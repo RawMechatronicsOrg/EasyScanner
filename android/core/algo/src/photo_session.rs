@@ -140,10 +140,11 @@ impl PhotoSession {
         Ok(name)
     }
 
-    /// Write `laser.ply` from the cloud (through a temporary file: a reader
-    /// must never find half of one). `None` when the cloud is empty.
+    /// Write `laser.ply` from the cloud's confirmed points (through a
+    /// temporary file: a reader must never find half of one). `None` when
+    /// none is confirmed yet.
     pub fn write_laser(&self, cloud: &PointCloud) -> io::Result<Option<usize>> {
-        if cloud.is_empty() {
+        if cloud.confirmed_len() == 0 {
             return Ok(None);
         }
         let path = self.dir.join(LASER_PLY);
@@ -257,6 +258,7 @@ mod tests {
     use super::*;
     use crate::geom::{Pose, mat_from_quat, norm, rodrigues, rotation_distance, sub};
     use crate::keyframe::TrackedPose;
+    use crate::voxel::VoxelCfg;
 
     fn info() -> SessionInfo {
         SessionInfo {
@@ -376,7 +378,13 @@ mod tests {
         let s = PhotoSession::open(dir.clone(), info()).unwrap();
         let mut cloud = PointCloud::new(10);
         assert_eq!(s.write_laser(&cloud).unwrap(), None);
-        cloud.push([180.0, 180.0, -12.0], [9, 9, 9]);
+        // seen once: pending, so nothing to write yet
+        cloud.push([180.0, 180.0, -12.0], [9, 9, 9], 1, [180.0, 180.0, -400.0]);
+        assert_eq!(s.write_laser(&cloud).unwrap(), None);
+        assert!(!dir.join(LASER_PLY).exists());
+        cloud.clear();
+        cloud.configure_voxels(VoxelCfg::every_point());
+        cloud.push([180.0, 180.0, -12.0], [9, 9, 9], 1, [180.0, 180.0, -400.0]);
         assert_eq!(s.write_laser(&cloud).unwrap(), Some(1));
         let bytes = fs::read(dir.join(LASER_PLY)).unwrap();
         let body = &bytes[bytes.len() - PointCloud::BYTES_PER_POINT..];

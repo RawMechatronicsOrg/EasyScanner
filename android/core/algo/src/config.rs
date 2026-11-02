@@ -8,6 +8,7 @@ use std::path::Path;
 use crate::geom::{Intrinsics, V3, normalize};
 use crate::keyframe::KeyframeCfg;
 use crate::laser::LaserColor;
+use crate::voxel::VoxelCfg;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -158,6 +159,8 @@ pub struct Config {
     pub draw: DrawCfg,
     pub camera: CameraCfg,
     pub keyframes: KeyframeCfg,
+    /// The consensus a point needs before it is exported.
+    pub voxel: VoxelCfg,
     pub calib_views: usize,
     pub plane_views: usize,
     pub max_cloud_points: usize,
@@ -173,6 +176,7 @@ impl Default for Config {
             draw: DrawCfg::default(),
             camera: CameraCfg::default(),
             keyframes: KeyframeCfg::default(),
+            voxel: VoxelCfg::default(),
             calib_views: 64,
             plane_views: 10,
             max_cloud_points: 6_000_000,
@@ -336,6 +340,8 @@ mod tests {
         assert_eq!(cfg.board.squares_y, 8);
         assert_eq!(cfg.laser.laser_color(), LaserColor::Green);
         assert_eq!(cfg.calib_views, 64);
+        let cfg: Config = serde_json::from_str(r#"{"voxel":{"min_views":3}}"#).unwrap();
+        assert_eq!((cfg.voxel.min_views, cfg.voxel.size_mm), (3, VoxelCfg::default().size_mm));
     }
 
     #[test]

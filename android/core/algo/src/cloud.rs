@@ -1,40 +1,74 @@
 //! The accumulated scan: XYZ (board frame, mm) + RGB, exportable as a binary
 //! little-endian PLY (exports use a Z-up frame over the board, see
 //! [`FaceOutFrame::cornered`]).
+//!
+//! Every point is kept at full detail together with its voxel in the
+//! consensus grid ([`crate::voxel`]), and every export writes only the
+//! points whose voxel is confirmed: the raw cloud includes what is still
+//! pending, the files never do. A voxel confirmed later brings all its
+//! earlier points along, so nothing gathered while it was pending is lost.
 
 use std::io::{self, Write};
 
 use crate::geom::{FaceOutFrame, V3};
+use crate::voxel::{LEVELS, VoxelCfg, VoxelGrid};
 
 pub struct PointCloud {
     pub max_points: usize,
     xyz: Vec<[f32; 3]>,
     rgb: Vec<[u8; 3]>,
+    /// Each point's voxel in `grid`.
+    vox: Vec<u32>,
+    grid: VoxelGrid,
+    /// A point was refused since the last clear because `max_points` is reached.
+    full: bool,
 }
 
 impl PointCloud {
+    /// Bytes per point in the PLY.
     pub const BYTES_PER_POINT: usize = 3 * 4 + 3;
 
     pub fn new(max_points: usize) -> Self {
-        PointCloud { max_points, xyz: Vec::new(), rgb: Vec::new() }
+        PointCloud {
+            max_points,
+            xyz: Vec::new(),
+            rgb: Vec::new(),
+            vox: Vec::new(),
+            grid: VoxelGrid::new(VoxelCfg::default()),
+            full: false,
+        }
     }
 
-    /// Add a point; returns false once the cloud is full.
+    /// The consensus rule; see [`VoxelGrid::configure`].
+    pub fn configure_voxels(&mut self, cfg: VoxelCfg) {
+        self.grid.configure(cfg);
+    }
+
+    /// Add a point `p` seen in `frame` by a camera centred at `cam` (both in
+    /// the board frame). Returns false when it is not kept: the cloud or the
+    /// voxel grid is full, or the point is unusable (see [`VoxelGrid::add`]).
     #[inline]
-    pub fn push(&mut self, p: V3, rgb: [u8; 3]) -> bool {
+    pub fn push(&mut self, p: V3, rgb: [u8; 3], frame: u64, cam: V3) -> bool {
         if self.xyz.len() >= self.max_points {
+            self.full = true;
             return false;
         }
+        let Some(v) = self.grid.add(p, frame, cam) else { return false };
         self.xyz.push([p[0] as f32, p[1] as f32, p[2] as f32]);
         self.rgb.push(rgb);
+        self.vox.push(v);
         true
     }
 
     pub fn clear(&mut self) {
         self.xyz.clear();
         self.rgb.clear();
+        self.vox.clear();
+        self.grid.clear();
+        self.full = false;
     }
 
+    /// All points held, pending ones included.
     pub fn len(&self) -> usize {
         self.xyz.len()
     }
@@ -43,21 +77,33 @@ impl PointCloud {
         self.xyz.is_empty()
     }
 
+    /// Points of confirmed voxels: what an export writes.
+    pub fn confirmed_len(&self) -> usize {
+        self.grid.counts().confirmed_points
+    }
+
+    /// The consensus grid, for its counts.
+    pub fn voxels(&self) -> &VoxelGrid {
+        &self.grid
+    }
+
+    /// Points are being refused for lack of room (the cloud's or the grid's).
+    pub fn full(&self) -> bool {
+        self.full || self.grid.refused()
+    }
+
+    /// Bytes allocated: the points, their voxel indices and the grid.
     pub fn nbytes(&self) -> usize {
-        self.len() * Self::BYTES_PER_POINT
+        self.xyz.capacity() * 12 + self.rgb.capacity() * 3 + self.vox.capacity() * 4 + self.grid.nbytes()
     }
 
-    /// Up to `n` points, strided over the whole cloud, for the live preview.
-    pub fn sample(&self, n: usize, out: &mut Vec<[f32; 3]>) {
-        out.clear();
-        if self.xyz.is_empty() || n == 0 {
-            return;
-        }
-        let step = if self.xyz.len() > n { self.xyz.len() / n + 1 } else { 1 };
-        out.extend(self.xyz.iter().step_by(step));
+    /// Up to `n` voxels for the live preview, by display level (see
+    /// [`VoxelGrid::sample`]).
+    pub fn sample(&self, n: usize, out: &mut [Vec<[f32; 3]>; LEVELS]) {
+        self.grid.sample(n, out);
     }
 
-    /// Write the cloud as binary PLY (same layout the desktop prototype exported).
+    /// Write the confirmed points as binary PLY (same layout the desktop prototype exported).
     pub fn write_ply(&self, w: &mut impl Write) -> io::Result<usize> {
         self.write_ply_with(w, |p| *p)
     }
@@ -68,17 +114,21 @@ impl PointCloud {
     }
 
     fn write_ply_with(&self, w: &mut impl Write, map: impl Fn(&[f32; 3]) -> [f32; 3]) -> io::Result<usize> {
+        // counted from the points themselves: the header must match the body
+        let n = self.vox.iter().filter(|&&v| self.grid.confirmed(v)).count();
         write!(
             w,
-            "ply\nformat binary_little_endian 1.0\nelement vertex {}\n\
+            "ply\nformat binary_little_endian 1.0\nelement vertex {n}\n\
              property float x\nproperty float y\nproperty float z\n\
-             property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n",
-            self.len()
+             property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n"
         )?;
         let mut buf = Vec::with_capacity(64 * 1024);
-        for (p, c) in self.xyz.iter().zip(&self.rgb) {
-            for v in map(p) {
-                buf.extend_from_slice(&v.to_le_bytes());
+        for ((p, c), &v) in self.xyz.iter().zip(&self.rgb).zip(&self.vox) {
+            if !self.grid.confirmed(v) {
+                continue;
+            }
+            for x in map(p) {
+                buf.extend_from_slice(&x.to_le_bytes());
             }
             buf.extend_from_slice(c);
             if buf.len() >= 60 * 1024 {
@@ -87,7 +137,7 @@ impl PointCloud {
             }
         }
         w.write_all(&buf)?;
-        Ok(self.len())
+        Ok(n)
     }
 }
 
@@ -95,11 +145,21 @@ impl PointCloud {
 mod tests {
     use super::*;
 
+    /// A cloud that confirms every point at once: these tests are about the
+    /// file, not the consensus.
+    fn open_cloud(max_points: usize) -> PointCloud {
+        let mut c = PointCloud::new(max_points);
+        c.configure_voxels(VoxelCfg::every_point());
+        c
+    }
+
+    const CAM: V3 = [0.0, 0.0, -400.0];
+
     #[test]
     fn ply_has_header_and_packed_records() {
-        let mut c = PointCloud::new(10);
-        c.push([1.0, 2.0, 3.0], [10, 20, 30]);
-        c.push([-1.5, 0.0, 9.25], [255, 0, 1]);
+        let mut c = open_cloud(10);
+        c.push([1.0, 2.0, 3.0], [10, 20, 30], 1, CAM);
+        c.push([-1.5, 0.0, 9.25], [255, 0, 1], 1, CAM);
         let mut out = Vec::new();
         assert_eq!(c.write_ply(&mut out).unwrap(), 2);
         let text = String::from_utf8_lossy(&out);
@@ -114,8 +174,8 @@ mod tests {
 
     #[test]
     fn ply_in_a_face_out_frame() {
-        let mut c = PointCloud::new(10);
-        c.push([10.0, 20.0, -3.0], [1, 2, 3]); // 3 mm above the board (camera side is -Z)
+        let mut c = open_cloud(10);
+        c.push([10.0, 20.0, -3.0], [1, 2, 3], 1, CAM); // 3 mm above the board (camera side is -Z)
         let mut out = Vec::new();
         c.write_ply_in(&mut out, &FaceOutFrame::centred(100.0, 60.0)).unwrap();
         let body = &out[out.len() - PointCloud::BYTES_PER_POINT..];
@@ -125,9 +185,9 @@ mod tests {
 
     #[test]
     fn ply_in_the_cornered_frame_stands_on_the_board() {
-        let mut c = PointCloud::new(10);
-        c.push([1.0, 2.0, -3.0], [10, 20, 30]); // 3 mm above the board (camera side is -Z)
-        c.push([-1.5, 0.0, 9.25], [255, 0, 1]);
+        let mut c = open_cloud(10);
+        c.push([1.0, 2.0, -3.0], [10, 20, 30], 1, CAM); // 3 mm above the board (camera side is -Z)
+        c.push([-1.5, 0.0, 9.25], [255, 0, 1], 1, CAM);
         let mut out = Vec::new();
         c.write_ply_in(&mut out, &FaceOutFrame::cornered(100.0)).unwrap();
         let body = &out[out.len() - 2 * PointCloud::BYTES_PER_POINT..];
@@ -140,11 +200,78 @@ mod tests {
     fn capacity_and_sampling() {
         let mut c = PointCloud::new(5);
         for i in 0..8 {
-            c.push([i as f64, 0.0, 0.0], [0; 3]);
+            c.push([i as f64 * 10.0, 0.0, -5.0], [0; 3], i, CAM);
         }
         assert_eq!(c.len(), 5);
-        let mut s = Vec::new();
+        assert!(c.full());
+        let mut s: [Vec<[f32; 3]>; LEVELS] = Default::default();
         c.sample(2, &mut s);
-        assert!(s.len() <= 2 && !s.is_empty());
+        let n: usize = s.iter().map(Vec::len).sum();
+        assert!(n <= 2 && n > 0 && s[0].len() == n, "one look each: all pending");
+        c.clear();
+        assert!(c.is_empty() && !c.full());
+    }
+
+    /// Deterministic noise: xorshift, uniform in [-1, 1).
+    struct Noise(u64);
+
+    impl Noise {
+        fn next(&mut self) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+        }
+    }
+
+    /// A hand scan of a 40x40 mm plateau 20 mm above the board, as the
+    /// engine would push it: the stripe sweeps it at 0.6 mm per frame in
+    /// passes from three places, every point with 0.35 mm of scatter, plus
+    /// one frame whose pose was 4 mm off.
+    #[test]
+    fn only_points_independent_passes_agree_on_are_exported() {
+        let mut c = PointCloud::new(1_000_000);
+        let mut noise = Noise(41);
+        let gauss = |n: &mut Noise| 0.35 * (n.next() + n.next() + n.next());
+        let plateau = -20.0;
+        let mut frame = 0;
+        let mut pass = |c: &mut PointCloud, from: V3, z_err: f64, frames: usize| {
+            for k in 0..frames {
+                frame += 1;
+                let x = 0.6 * k as f64;
+                // one stripe across the plateau, a point every 0.4 mm
+                for j in 0..100 {
+                    let y = 0.4 * j as f64;
+                    c.push([x + gauss(&mut noise), y, plateau + z_err + gauss(&mut noise)], [200, 0, 0], frame, from);
+                }
+            }
+        };
+        // one slow pass: 6700 points, none of them confirmed
+        pass(&mut c, [20.0, 20.0, -320.0], 0.0, 67);
+        assert_eq!((c.len(), c.confirmed_len()), (6700, 0));
+        let mut out = Vec::new();
+        assert_eq!(c.write_ply(&mut out).unwrap(), 0, "nothing confirmed yet");
+        // the bad frame
+        let before = c.len();
+        pass(&mut c, [20.0, 20.0, -320.0], 4.0, 1);
+        let ghost = before..c.len();
+        // two more passes from 25° to either side confirm the plateau
+        pass(&mut c, [160.0, 20.0, -290.0], 0.0, 67);
+        pass(&mut c, [-120.0, 20.0, -290.0], 0.0, 67);
+        let n = c.confirmed_len();
+        assert!(n > c.len() / 2, "{n} of {} confirmed", c.len());
+        assert!(c.voxels().counts().conflict_voxels < c.voxels().len() / 20, "{:?}", c.voxels().counts());
+
+        let mut out = Vec::new();
+        assert_eq!(c.write_ply(&mut out).unwrap(), n);
+        let header_end = out.windows(11).position(|w| w == b"end_header\n").unwrap() + 11;
+        let body = &out[header_end..];
+        assert_eq!(body.len(), n * PointCloud::BYTES_PER_POINT);
+        let zs: Vec<f32> = body.chunks(PointCloud::BYTES_PER_POINT).map(|r| f32::from_le_bytes(r[8..12].try_into().unwrap())).collect();
+        // the ghost stripe's voxels, 4 mm up, were seen from one place only
+        let ghost_kept = ghost.filter(|&i| c.grid.confirmed(c.vox[i])).count();
+        assert_eq!(ghost_kept, 0);
+        let worst = zs.iter().map(|z| (z - plateau as f32).abs()).fold(0.0, f32::max);
+        assert!(worst < 2.0, "an exported point {worst} mm off the plateau");
     }
 }

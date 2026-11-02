@@ -74,9 +74,10 @@
     <string name="laser_live">Lines %1$d/%2$d · spread %3$.2f · last fit %4$s</string>
 
     <string name="title_scan">5 · Scan</string>
-    <string name="body_scan">Put the object on the board. Start, then sweep the laser over it and walk slowly around it, the board always in view.</string>
+    <string name="body_scan">Put the object on the board. Start, then sweep the laser over it and walk slowly around it, the board always in view. A spot seen from one place stays grey; swept again from elsewhere it turns amber, then green. Only the coloured points are saved.</string>
     <string name="body_scan_photos">Photos are taken on the way: hold still for a moment now and then.</string>
-    <string name="scan_live">%1$s points · %2$s</string>
+    <string name="scan_live">%1$s points confirmed, %2$s pending · %3$s</string>
+    <string name="scan_full">Memory full: points in new places are no longer kept.</string>
     <string name="scan_photos">%1$d photos (%2$s)</string>
     <string name="scan_no_photos">no photos</string>
     <string name="act_resume">Resume</string>
@@ -96,7 +97,7 @@
     <string name="closed_saved">The scan session was closed and saved to %1$s.</string>
     <string name="closed_kept">The scan session was closed; copying it to Download failed, it stays in the app (%1$s) and is offered at the next start.</string>
     <string name="done_failed">The copy to Download failed (%1$s). The scan stays in the app\'s files: %2$s</string>
-    <string name="done_empty">Nothing was captured: the scan had no points and no photos.</string>
+    <string name="done_empty">Nothing was captured: the scan had no confirmed points and no photos.</string>
     <string name="act_new_scan">New scan</string>
     <string name="act_share_ply">Share PLY</string>
 

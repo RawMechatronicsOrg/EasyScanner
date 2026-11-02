@@ -24,6 +24,7 @@ use scan_algo::photo_session::{Cylinder, PhotoSession, SessionInfo};
 use scan_algo::plane::{PlaneCalibrator, PlaneFit};
 use scan_algo::stripe::{self, BoardStripe};
 use scan_algo::volume::Volume;
+use scan_algo::voxel::LEVELS;
 use scan_algo::overlay;
 use serde::Deserialize;
 
@@ -65,7 +66,8 @@ pub mod cmd {
 /// The Z-up cloud a session keeps next to orbiter-native's `laser.ply`.
 const SESSION_SCAN_PLY: &str = "scan.ply";
 
-/// Points drawn from the accumulated cloud each frame.
+/// Voxels drawn from the accumulated cloud each frame, one dot each,
+/// coloured by their confirmation level.
 const PREVIEW_POINTS: usize = 4000;
 /// Analysis frames kept for posing stills (~4 s at 30 fps, ~2 s at 60).
 const TRACK_FRAMES: usize = 128;
@@ -147,7 +149,8 @@ pub struct Engine {
     cloud: PointCloud,
     /// The cloud has points the open session (or, with none open, any session) has not written.
     cloud_unsaved: bool,
-    preview: Vec<[f32; 3]>,
+    /// Preview dots (board frame) by confirmation level, see `voxel`.
+    preview: [Vec<[f32; 3]>; LEVELS],
     frame_no: u64,
     laser: LaserDetector,
     laser_px: Vec<[f32; 2]>,
@@ -191,7 +194,7 @@ impl Engine {
             plane_solved_at: 0,
             scan_on: false,
             cloud_unsaved: false,
-            preview: Vec::new(),
+            preview: Default::default(),
             frame_no: 0,
             laser: LaserDetector::default(),
             laser_px: Vec::new(),
@@ -239,6 +242,11 @@ impl Engine {
         self.calib.target = cfg.calib_views.max(4);
         self.plane_cal.min_lines = cfg.plane_views.max(3);
         self.cloud.max_points = cfg.max_cloud_points;
+        if cfg.voxel != self.cfg.voxel {
+            self.cloud.configure_voxels(cfg.voxel);
+            // the same points, judged anew: what an export writes may differ
+            self.cloud_unsaved |= !self.cloud.is_empty();
+        }
         self.cfg = cfg;
         let k_before = self.k_base;
         self.reload_calibrations();
@@ -397,6 +405,8 @@ impl Engine {
         if let (true, Some((n, d)), Some(p)) = (classified, plane, pose) {
             let mut inside = vec![false; self.laser_px.len()];
             let mut pushed = false;
+            // the consensus needs to know which frame saw a point, and from where
+            let (frame, cam) = (self.frame_no, p.camera_position());
             let (cloud, px, scan_on) = (&mut self.cloud, &self.laser_px, self.scan_on);
             stripe::to_laser_plane(px, &k, n, d, |i, x| {
                 let b = p.to_board(x);
@@ -404,7 +414,7 @@ impl Engine {
                     inside[i] = true;
                     if scan_on {
                         let (u, v) = (px[i][0].round() as usize, px[i][1].round() as usize);
-                        cloud.push(b, f.rgb_at(u.min(f.width - 1), v.min(f.height - 1)));
+                        cloud.push(b, f.rgb_at(u.min(f.width - 1), v.min(f.height - 1)), frame, cam);
                         pushed = true;
                     }
                 }
@@ -415,8 +425,8 @@ impl Engine {
             }
         }
         if self.cloud.is_empty() {
-            self.preview.clear();
-        } else if self.preview.is_empty() || self.frame_no.is_multiple_of(10) {
+            self.preview.iter_mut().for_each(Vec::clear);
+        } else if self.preview.iter().all(Vec::is_empty) || self.frame_no.is_multiple_of(10) {
             self.cloud.sample(PREVIEW_POINTS, &mut self.preview);
         }
         let t_laser = t_laser0.elapsed();
@@ -580,8 +590,15 @@ impl Engine {
         o.set(h::PLANE_OK, plane_ok as u8 as f64);
         o.set(h::PLANE_STALE, (self.plane.is_some() && !plane_ok) as u8 as f64);
         o.set(h::SCAN_ON, self.scan_on as u8 as f64);
-        o.set(h::CLOUD_POINTS, self.cloud.len() as f64);
+        // what an export would write; the raw count, pending points included, beside it
+        let vox = self.cloud.voxels().counts();
+        o.set(h::CLOUD_POINTS, vox.confirmed_points as f64);
+        o.set(h::CLOUD_RAW, self.cloud.len() as f64);
         o.set(h::CLOUD_MB, self.cloud.nbytes() as f64 / 1e6);
+        o.set(h::VOXELS, vox.voxels as f64);
+        o.set(h::VOXELS_CONFIRMED, vox.confirmed_voxels as f64);
+        o.set(h::VOXELS_CONFLICT, vox.conflict_voxels as f64);
+        o.set(h::CLOUD_FULL, self.cloud.full() as u8 as f64);
         o.set(h::IN_VOLUME, self.pts_in.len() as f64);
         o.set(h::K_CALIBRATED, self.k_file.is_some() as u8 as f64);
         o.set(h::K_OK, k_ok as u8 as f64);
@@ -623,10 +640,13 @@ impl Engine {
                 overlay::volume_edges(k, &p, vol, 4, &mut self.segs);
                 self.out.segments(layer::VOLUME, &self.segs);
             }
-            if draw.cloud && !self.preview.is_empty() {
-                self.pts.clear();
-                overlay::project_points(k, &p, &self.preview, &mut self.pts);
-                self.out.points(layer::CLOUD, &self.pts);
+            if draw.cloud {
+                // pending first, the most confirmed on top
+                for (kind, dots) in layer::CLOUD_BY_LEVEL.into_iter().zip(&self.preview) {
+                    self.pts.clear();
+                    overlay::project_points(k, &p, dots, &mut self.pts);
+                    self.out.points(kind, &self.pts);
+                }
             }
         }
         if classified {
@@ -714,18 +734,18 @@ impl Engine {
             cmd::SCAN_STOP => {
                 self.scan_on = false;
                 let saved = self.checkpoint();
-                format!("paused — {} pts{saved}", self.cloud.len())
+                format!("paused — {}{saved}", self.points_note())
             }
             cmd::CHECKPOINT => {
                 self.scan_on = false;
                 // a still asked for now never comes back: the camera is closing
                 self.trigger.clear_pending();
                 let saved = self.checkpoint();
-                format!("paused — {} pts{saved}", self.cloud.len())
+                format!("paused — {}{saved}", self.points_note())
             }
             cmd::CLOUD_CLEAR => {
                 self.cloud.clear();
-                self.preview.clear();
+                self.preview.iter_mut().for_each(Vec::clear);
                 self.cloud_unsaved = false;
                 self.scan_on = false;
                 "cloud cleared".to_string()
@@ -778,9 +798,18 @@ impl Engine {
         msg
     }
 
+    /// "N of M pts confirmed", for the status line.
+    fn points_note(&self) -> String {
+        format!("{} of {} pts confirmed", self.cloud.confirmed_len(), self.cloud.len())
+    }
+
     fn export_ply(&self, path: &str) -> String {
-        if self.cloud.is_empty() {
-            return "nothing to export yet".to_string();
+        if self.cloud.confirmed_len() == 0 {
+            return if self.cloud.is_empty() {
+                "nothing to export yet".to_string()
+            } else {
+                format!("nothing confirmed to export yet ({} pts pending)", self.cloud.len())
+            };
         }
         match self.write_scan_ply(Path::new(path)) {
             Ok(n) => format!("exported {n} pts -> {path}"),
@@ -788,8 +817,8 @@ impl Engine {
         }
     }
 
-    /// The cloud as a Z-up PLY over the board, through a temporary file so a
-    /// reader never finds half of one.
+    /// The cloud's confirmed points as a Z-up PLY over the board, through a
+    /// temporary file so a reader never finds half of one.
     fn write_scan_ply(&self, path: &Path) -> std::io::Result<usize> {
         let tmp = path.with_extension("ply.tmp");
         let mut w = BufWriter::new(fs::File::create(&tmp)?);
@@ -804,10 +833,15 @@ impl Engine {
 
     /// Write the cloud into the open session (`laser.ply` for orbiter-recon,
     /// `scan.ply` Z up) when it has points the session lacks, so leaving the
-    /// screen or a killed process loses nothing. Returns a note for the status line.
+    /// screen or a killed process loses nothing. Only confirmed points are
+    /// written; the pending ones stay in memory, where later passes may
+    /// still confirm them. Returns a note for the status line.
     fn checkpoint(&mut self) -> String {
         if self.photos.is_none() || self.cloud.is_empty() {
             return String::new();
+        }
+        if self.cloud.confirmed_len() == 0 {
+            return ", nothing confirmed to save yet".to_string();
         }
         if !self.cloud_unsaved {
             return ", saved".to_string();
@@ -818,8 +852,13 @@ impl Engine {
         }
     }
 
+    /// Both session clouds; nothing while no point is confirmed (no file
+    /// then rather than an empty one).
     fn write_session_clouds(&mut self) -> std::io::Result<usize> {
         let Some(s) = &self.photos else { return Ok(0) };
+        if self.cloud.confirmed_len() == 0 {
+            return Ok(0);
+        }
         let n = s.write_laser(&self.cloud)?.unwrap_or(0);
         self.write_scan_ply(&s.dir().join(SESSION_SCAN_PLY))?;
         self.cloud_unsaved = false;
@@ -878,7 +917,7 @@ impl Engine {
                 );
                 if a.fresh && !self.cloud_unsaved {
                     self.cloud.clear();
-                    self.preview.clear();
+                    self.preview.iter_mut().for_each(Vec::clear);
                 }
                 // whatever the cloud holds now is not in this session yet
                 self.cloud_unsaved = !self.cloud.is_empty();
@@ -908,8 +947,10 @@ impl Engine {
         self.events |= ev::MESSAGES;
         let laser = if self.cloud.is_empty() {
             "no laser cloud (orbiter-recon needs laser.ply)".to_string()
+        } else if self.cloud.confirmed_len() == 0 {
+            format!("no laser cloud: none of {} pts confirmed (orbiter-recon needs laser.ply)", self.cloud.len())
         } else if !self.cloud_unsaved {
-            format!("laser.ply + {SESSION_SCAN_PLY} {} pts", self.cloud.len())
+            format!("laser.ply + {SESSION_SCAN_PLY} {} pts", self.cloud.confirmed_len())
         } else {
             match self.write_session_clouds() {
                 Ok(n) => format!("laser.ply + {SESSION_SCAN_PLY} {n} pts"),
@@ -917,8 +958,8 @@ impl Engine {
             }
         };
         let s = self.photos.take().expect("checked above");
-        if s.count() == 0 && self.cloud.is_empty() {
-            // nothing taken: leave no session behind
+        if s.count() == 0 && self.cloud.confirmed_len() == 0 {
+            // nothing taken (pending points are never written): leave no session behind
             remove_empty_session(&s.dir().join("photos"));
             self.msgs.photos = format!("photos {why}: nothing taken");
             return self.msgs.photos.clone();

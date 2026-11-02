@@ -41,7 +41,9 @@ pub mod h {
     pub const PLANE_RMS: usize = 33;
     pub const PLANE_OK: usize = 34;
     pub const SCAN_ON: usize = 35;
+    /// points an export writes: those of confirmed voxels (see `CLOUD_RAW`)
     pub const CLOUD_POINTS: usize = 36;
+    /// memory the cloud holds (points + voxel grid), MB
     pub const CLOUD_MB: usize = 37;
     pub const IN_VOLUME: usize = 38;
     pub const K_CALIBRATED: usize = 39;
@@ -67,7 +69,18 @@ pub mod h {
     /// a laser plane is saved but was fitted with another camera model
     pub const PLANE_STALE: usize = 53;
     pub const N_MARKERS: usize = 54;
-    pub const LEN: usize = 55;
+    // 55–59: the frame/point gates
+    /// all points held, pending ones included
+    pub const CLOUD_RAW: usize = 60;
+    /// occupied voxels of the consensus grid
+    pub const VOXELS: usize = 61;
+    /// voxels at levels 1–3 (their points are exported)
+    pub const VOXELS_CONFIRMED: usize = 62;
+    /// voxels seen from enough viewpoints whose points disagree
+    pub const VOXELS_CONFLICT: usize = 63;
+    /// points are being refused: the cloud or the voxel grid is full
+    pub const CLOUD_FULL: usize = 64;
+    pub const LEN: usize = 65;
 }
 
 /// One-shot event bits in `h::EVENTS`.
@@ -105,11 +118,24 @@ pub mod layer {
     pub const AXIS_Y: f32 = 5.0;
     pub const AXIS_Z: f32 = 6.0;
     pub const VOLUME: f32 = 7.0;
+    /// The accumulated cloud in one colour; no longer emitted (see `CLOUD_L0`..), kept for compatibility.
+    #[allow(dead_code)]
     pub const CLOUD: f32 = 8.0;
     pub const LASER_RAW: f32 = 9.0;
     pub const LASER_IN: f32 = 10.0;
     pub const LASER_OUT: f32 = 11.0;
     pub const LASER_FIT: f32 = 12.0;
+    /// The cloud preview by confirmation level (`scan_algo::voxel`), one dot
+    /// per voxel: pending — one viewpoint, too little evidence, or a
+    /// conflict; not exported.
+    pub const CLOUD_L0: f32 = 13.0;
+    /// confirmed: `min_views` viewpoints agree (exported)
+    pub const CLOUD_L1: f32 = 14.0;
+    /// one viewpoint more
+    pub const CLOUD_L2: f32 = 15.0;
+    /// two or more viewpoints more: strongly confirmed
+    pub const CLOUD_L3: f32 = 16.0;
+    pub const CLOUD_BY_LEVEL: [f32; scan_algo::voxel::LEVELS] = [CLOUD_L0, CLOUD_L1, CLOUD_L2, CLOUD_L3];
 }
 
 #[derive(Default)]

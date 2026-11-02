@@ -42,7 +42,21 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         Layer.LASER_IN to stroke(Color.rgb(255, 255, 0), 3f, round = true),
         Layer.LASER_OUT to stroke(Color.rgb(120, 120, 120), 3f, round = true),
         Layer.LASER_FIT to stroke(Color.rgb(255, 165, 0), 2f),
+        // the cloud by confirmation: grey, then amber -> lime -> green as
+        // more viewpoints agree; the confirmed levels a little larger
+        Layer.CLOUD_L0 to stroke(Color.rgb(185, 185, 185), 2.5f, round = true),
+        Layer.CLOUD_L1 to stroke(Color.rgb(255, 150, 0), 3f, round = true),
+        Layer.CLOUD_L2 to stroke(Color.rgb(170, 225, 0), 3f, round = true),
+        Layer.CLOUD_L3 to stroke(Color.rgb(0, 215, 110), 3.5f, round = true),
     )
+
+    /**
+     * Dark rims drawn under the cloud dots, so each level keeps its colour
+     * over a bright, grey or same-coloured camera picture alike.
+     */
+    private val halos = listOf(Layer.CLOUD_L0, Layer.CLOUD_L1, Layer.CLOUD_L2, Layer.CLOUD_L3).associateWith {
+        stroke(Color.argb(150, 0, 0, 0), paints.getValue(it).strokeWidth / dp + 2f, round = true)
+    }
 
     override fun onDraw(canvas: Canvas) {
         val r = source?.latest() ?: return
@@ -66,12 +80,17 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         canvas.concat(m)
         r.forEachLayer { kind, stride, count, offset ->
             val paint = paints[kind] ?: return@forEachLayer
-            val base = paint.strokeWidth
-            paint.strokeWidth = base / s // widths are in screen pixels
-            if (stride == 4) canvas.drawLines(r.data, offset, count * 4, paint)
-            else if (stride == 2) canvas.drawPoints(r.data, offset, count * 2, paint)
-            paint.strokeWidth = base
+            halos[kind]?.let { draw(canvas, r, stride, count, offset, it, s) }
+            draw(canvas, r, stride, count, offset, paint, s)
         }
         canvas.restore()
+    }
+
+    private fun draw(canvas: Canvas, r: FrameResult, stride: Int, count: Int, offset: Int, paint: Paint, s: Float) {
+        val base = paint.strokeWidth
+        paint.strokeWidth = base / s // widths are in screen pixels
+        if (stride == 4) canvas.drawLines(r.data, offset, count * 4, paint)
+        else if (stride == 2) canvas.drawPoints(r.data, offset, count * 2, paint)
+        paint.strokeWidth = base
     }
 }

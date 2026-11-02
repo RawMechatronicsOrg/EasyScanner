@@ -20,3 +20,4 @@ pub mod photo_session;
 pub mod plane;
 pub mod stripe;
 pub mod volume;
+pub mod voxel;
