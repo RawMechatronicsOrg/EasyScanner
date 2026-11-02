@@ -450,6 +450,65 @@ fn failing_photos_stop_the_photos_not_the_session() {
 }
 
 #[test]
+fn the_scan_gate_waits_for_a_steady_pose_drops_a_jump_and_logs_it() {
+    use scan_algo::gate::{GateCfg, Reject};
+    let k = truth_k();
+    let (mut e, dir) = engine("gate", k);
+    let r = Renderer::new();
+    let session = dir.join("session");
+    let arg = serde_json::json!({"dir": session, "session_id": "g", "started_utc": "x", "photos": false});
+    assert!(e.command(cmd::PHOTOS_START, &arg.to_string()).starts_with("photos on"));
+    let recover = GateCfg::default().recover_frames as usize;
+    let reason = |out: &[f32]| out[h::GATE_REASON] as u8;
+
+    // a steady, clearly tilted view (no IPPE ambiguity): accepted once the
+    // motion is measured and the pose has held for `recover` frames
+    let steady = pose(450.0, 0.45, -0.35, 0.2, [10.0, -15.0]);
+    let yuv = r.render(&k, &steady, None);
+    let mut t = 9_000_000_000;
+    let mut first = None;
+    for i in 0..20 {
+        t += FRAME_NS;
+        let out = step_at(&mut e, &yuv, t);
+        eprintln!("frame {i}: gate {} margin {:.1} jump {:.2}", reason(&out), out[h::POSE_MARGIN], out[h::GATE_JUMP_MM]);
+        if reason(&out) == 0 && first.is_none() {
+            first = Some(i);
+        }
+    }
+    let first = first.expect("a steady board pose is never accepted");
+    assert!(first >= 3 + recover - 1, "accepted at frame {first}, before the motion and the hysteresis allowed");
+    assert!(step_at(&mut e, &yuv, t + FRAME_NS)[h::GATE_ACCEPT_PCT] > 0.0);
+    t += FRAME_NS;
+
+    // one frame from 40 mm away (a flip's stand-in): a jump, then `recover` good frames
+    t += FRAME_NS;
+    let out = step_at(&mut e, &r.render(&k, &pose(450.0, 0.45, -0.35, 0.2, [50.0, -15.0]), None), t);
+    assert_eq!(reason(&out), Reject::Jump as u8, "jump {} mm", out[h::GATE_JUMP_MM]);
+    for i in 1..recover {
+        t += FRAME_NS;
+        let out = step_at(&mut e, &yuv, t);
+        assert_eq!(reason(&out), Reject::Recovering as u8, "frame {i} after the jump");
+        assert_eq!(out[h::GATE_GOOD_RUN] as usize, i);
+    }
+    t += FRAME_NS;
+    assert_eq!(reason(&step_at(&mut e, &yuv, t)), 0, "the run is long enough again");
+
+    // every posed frame is in the session's frame log
+    e.command(cmd::SCAN_STOP, "");
+    let rows: Vec<serde_json::Value> = std::fs::read_to_string(session.join("frames.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 21 + 1 + recover);
+    assert_eq!(rows[20 + 1]["verdict"], "jump");
+    assert_eq!(rows.last().unwrap()["verdict"], "accept");
+    // the first frame has nothing to measure its motion against
+    assert_eq!(rows[0]["verdict"], "settling");
+    assert!(rows[0]["corners"].as_u64().unwrap() >= 12 && rows[0]["jump_mm"].is_null(), "{}", rows[0]);
+}
+
+#[test]
 fn opencv_exceptions_become_errors() {
     // the C++ wrapper must share libopencv_java4's C++ runtime, or a
     // cv::Exception would terminate the process instead of returning Err

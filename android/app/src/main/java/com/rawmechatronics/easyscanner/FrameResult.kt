@@ -88,7 +88,33 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val K_OK = 52
         const val PLANE_STALE = 53
         const val N_MARKERS = 54
-        const val LEN = 55
+        /** The scan gate on this frame: [Gate.ACCEPT] or why not. */
+        const val GATE_REASON = 55
+        /** Pose vs its constant-velocity prediction, mm at the working volume's corners. */
+        const val GATE_JUMP_MM = 56
+        /** Frames in a row that passed every check. */
+        const val GATE_GOOD_RUN = 57
+        /** In-volume stripe points the gates held back this frame. */
+        const val GATE_GATED = 58
+        /** Share of the last 30 frames the gate accepted, %. */
+        const val GATE_ACCEPT_PCT = 59
+        const val LEN = 60
+    }
+
+    /** Scan gate verdicts in [H.GATE_REASON], mirroring `scan_algo::gate::Reject`. */
+    object Gate {
+        const val ACCEPT = 0
+        const val NO_POSE = 1
+        const val FEW_CORNERS = 2
+        const val POSE_RMS = 3
+        const val AMBIGUOUS = 4
+        const val IMU_DISAGREE = 5
+        const val SETTLING = 6
+        const val MOVING = 7
+        const val TURNING = 8
+        const val UNPREDICTABLE = 9
+        const val JUMP = 10
+        const val RECOVERING = 11
     }
 
     /** Event bits in [H.EVENTS], mirroring `frame_out::ev`. */
@@ -126,6 +152,10 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val LASER_IN = 10
         const val LASER_OUT = 11
         const val LASER_FIT = 12
+        /** Points of a frame the scan gate rejected. */
+        const val LASER_FRAME_GATED = 17
+        /** Points the point gate rejected (grazing, faint, out of range). */
+        const val LASER_POINT_GATED = 18
     }
 
     /** Calibration states in [H.CALIB_STATE], mirroring `calib::CalibState`. */

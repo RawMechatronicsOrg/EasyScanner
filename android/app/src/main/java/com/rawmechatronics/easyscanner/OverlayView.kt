@@ -42,6 +42,9 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         Layer.LASER_IN to stroke(Color.rgb(255, 255, 0), 3f, round = true),
         Layer.LASER_OUT to stroke(Color.rgb(120, 120, 120), 3f, round = true),
         Layer.LASER_FIT to stroke(Color.rgb(255, 165, 0), 2f),
+        // held back by the scan gates: red for a whole frame, orange for single points
+        Layer.LASER_FRAME_GATED to stroke(Color.rgb(255, 60, 60), 3f, round = true),
+        Layer.LASER_POINT_GATED to stroke(Color.rgb(255, 150, 0), 3f, round = true),
     )
 
     override fun onDraw(canvas: Canvas) {

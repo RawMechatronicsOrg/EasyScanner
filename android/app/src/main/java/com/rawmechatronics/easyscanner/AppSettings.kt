@@ -32,6 +32,7 @@ data class AppSettings(
     val roiTracking: Boolean,
     val draw: Draw,
     val photos: Photos,
+    val gate: Gate,
     /** The four tool modes instead of the guided steps. */
     val expertMode: Boolean,
     /** [board] as last confirmed in the guided Board step, or null. */
@@ -58,6 +59,25 @@ data class AppSettings(
         val maxTurnDegS: Double,
         /** Take photo keyframes during every scan. */
         val withScan: Boolean,
+    )
+
+    /**
+     * What may enter the scan cloud (`core/algo/src/gate.rs`, whose doc
+     * comments give the reasons for the defaults, mirrored here).
+     */
+    data class Gate(
+        val enabled: Boolean,
+        val minCorners: Int,
+        val maxReprojPx: Double,
+        val minMargin: Double,
+        val maxSpeedMmS: Double,
+        val maxTurnDegS: Double,
+        val maxJumpMm: Double,
+        val recoverFrames: Int,
+        val minIncidenceDeg: Double,
+        val minMass: Double,
+        val minRangeMm: Double,
+        val maxRangeMm: Double,
     )
 
     /** The core's `Config` JSON (`core/algo/src/config.rs`). */
@@ -111,6 +131,20 @@ data class AppSettings(
             put("turn_deg", if (motion) photos.turnDeg else 0.0)
             put("max_speed_mm_s", photos.maxSpeedMmS)
             put("max_turn_deg_s", photos.maxTurnDegS)
+        })
+        put("gate", JSONObject().apply {
+            put("enabled", gate.enabled)
+            put("min_corners", gate.minCorners)
+            put("max_reproj_px", gate.maxReprojPx)
+            put("min_margin", gate.minMargin)
+            put("max_speed_mm_s", gate.maxSpeedMmS)
+            put("max_turn_deg_s", gate.maxTurnDegS)
+            put("max_jump_mm", gate.maxJumpMm)
+            put("recover_frames", gate.recoverFrames)
+            put("min_incidence_deg", gate.minIncidenceDeg)
+            put("min_mass", gate.minMass)
+            put("min_range_mm", gate.minRangeMm)
+            put("max_range_mm", gate.maxRangeMm)
         })
         put("calib_views", calibViews)
         put("plane_views", planeViews)
@@ -166,6 +200,20 @@ data class AppSettings(
                     maxSpeedMmS = dbl("photo_max_speed", 40.0),
                     maxTurnDegS = dbl("photo_max_turn", 8.0),
                     withScan = p.getBoolean("photos_with_scan", true),
+                ),
+                gate = Gate(
+                    enabled = p.getBoolean("gate_enabled", true),
+                    minCorners = int("gate_min_corners", 12).coerceAtLeast(4),
+                    maxReprojPx = dbl("gate_max_reproj_px", 1.2),
+                    minMargin = dbl("gate_min_margin", 3.0),
+                    maxSpeedMmS = dbl("gate_max_speed", 50.0),
+                    maxTurnDegS = dbl("gate_max_turn", 10.0),
+                    maxJumpMm = dbl("gate_max_jump_mm", 3.0),
+                    recoverFrames = int("gate_recover_frames", 5).coerceAtLeast(0),
+                    minIncidenceDeg = dbl("gate_min_incidence_deg", 15.0),
+                    minMass = dbl("gate_min_mass", 100.0),
+                    minRangeMm = dbl("gate_min_range_mm", 120.0),
+                    maxRangeMm = dbl("gate_max_range_mm", 600.0),
                 ),
                 expertMode = p.getBoolean("expert_mode", false),
                 boardConfirmed = p.getString("board_confirmed", null),

@@ -20,7 +20,7 @@ the four tool modes underneath instead:
 | **View** | ChArUco pose overlay (grid, outline, axes, working volume) + 6-DOF pose, reprojection RMS, pose-flip margin, focus |
 | **Camera** | live intrinsics calibration from varied board views, solved in the background, gated on RMS and plausibility |
 | **Laser** | laser-plane calibration: on-board stripes at varied tilts → RANSAC plane `n·X = d` (camera frame) |
-| **Scan** | triangulate the stripe against the plane, keep points inside the working volume, accumulate in the board frame, export PLY; **Photos** takes posed full-resolution keyframes for the photogrammetry pass |
+| **Scan** | triangulate the stripe against the plane, keep points inside the working volume that pass the [scan gates](#scan-gates), accumulate in the board frame, export PLY; **Photos** takes posed full-resolution keyframes for the photogrammetry pass |
 
 How the phone's position in the world is determined is deliberately left
 open: today it is the ChArUco board pose (IPPE + temporal disambiguation),
@@ -46,7 +46,8 @@ Data flow per frame, all on one processing thread:
 Camera2 YUV_420_888 ──(direct ByteBuffers, no copy)──▶ nativeProcess
   luma plane wrapped as cv::Mat ─▶ CharucoDetector (tracking ROI) ─▶ solvePnPGeneric IPPE
   YUV planes ─▶ laser response inside the projected volume (rayon bands)
-            ─▶ per-line peaks + centroids ─▶ chains ─▶ board-plane / laser-plane rays
+            ─▶ per-line peaks + centroids (+ peak mass) ─▶ chains ─▶ board-plane / laser-plane rays
+  points in the working volume ─▶ frame gate (pose track, hysteresis) ─▶ point gate ─▶ cloud
   ─▶ float[] header + layers ──▶ TripleBuffer ──▶ OverlayView (drawn in place) + HUD
 ```
 
@@ -90,6 +91,45 @@ Camera2 YUV_420_888 ──(direct ByteBuffers, no copy)──▶ nativeProcess
   while the camera calibration collects views (one resolution per solve). A
   frame rate held back by the camera itself (long exposure) is reported, not
   "fixed" by shrinking.
+
+## Scan gates
+
+A laser point is the frame's board pose applied to a camera-frame point, so
+one bad pose spoils every point of its frame at once, magnified by their
+distance from the camera. The cloud therefore takes a frame's points only when
+its pose is trustworthy, and of those only the ones that triangulate well —
+at the cost of a slower point rate, never of a wrong point
+(`core/algo/src/gate.rs`, config section `gate`; the defaults' reasons are in
+its doc comments). The yardstick is the laser plane's own 0.35 mm rms on a
+real phone: a gated error source should cost about as much, not more.
+
+**Frame gate** (every frame, posed or not), the first failing check is the reason:
+
+| check | default | why |
+|---|---|---|
+| corners | ≥ 12 (≤ 2/3 of the board's) | a planar pose from a handful of corners has a weak tilt; orbiter-native's `MIN_POSE_CORNERS` |
+| reprojection RMS | ≤ 1.2 px | a sharp board fits 0.7–1.0 px on the A23 at every analysis size; stricter than photos (1.5), which recon still refines |
+| IPPE margin | ≥ 3 | below 3 the board tracker calls the view ambiguous and may keep the worse-fitting branch for continuity; a pose without a margin (iterative PnP) is rejected too. Costs views within ~15–20° of looking straight down: tilt the phone |
+| gyro vs board rotation | ≤ 1° | when an IMU source supplies it (none in this engine yet: the check is idle) |
+| pose jump | ≤ 3 mm | the pose against a constant-velocity prediction from the posed frames of the last 250 ms (the pair of frames whose line explains the most of them, so a flipped frame in the history is outvoted), measured as the farthest any point of the working volume would move — max over its corners, which bounds every point inside. Catches single-frame flips and jitter that the 200 ms speed average smooths over |
+| speed / turn | ≤ 50 mm/s, ≤ 10°/s | a rolling shutter reads the frame out over ~20 ms: 10 ms × 50 mm/s = 0.5 mm, and 0.1° at 300 mm is 0.5 mm |
+| hysteresis | 5 frames | after any reject (a board loss included) the frame must pass 5 in a row before its points count: a pose coming back from a flip wobbles |
+
+**Point gate** (each in-volume point of an accepted frame): range from the
+camera 120–600 mm (inside the close focus the stripe is blurred; depth error
+grows with the square of the range), the angle between the camera ray and the
+laser plane ≥ 15° (the depth error grows as 1/sin of it: ×3.9 at 15°), and the
+stripe peak's windowed mass ≥ 100 in the detector's 1920-px reference units
+(twice the detector's own floor: the faint fringe of a stripe rests on a
+couple of noisy pixels). `LaserDetector::masses()` gives the mass per point,
+parallel to the points.
+
+On screen, in-volume points the gates hold back are drawn **red** (the frame
+was rejected) or **orange** (the point was); yellow ones go into the cloud.
+The HUD's `gate:` line says why a frame is held (`pose jumped`, `steadying
+2/5`, …), the share of the last 30 frames accepted and the prediction jump;
+the guided Scan step says it while scanning. The thresholds are editable in
+Settings → Scan gates (expert mode).
 
 ## Calibration notes
 
@@ -185,6 +225,11 @@ exposure) is retried after 3 s; five failures in a row close the session.
                         corners, sharpness, laser_on / pass_id, sensor timestamp
   photos/left_0001.jpg  the camera's JPEG
   laser.ply             the laser cloud, written when Photos is stopped
+  frames.jsonl          EasyScanner's own diagnostics, one row per posed analysis frame:
+                        ts_ns, corners, rms_px, margin, speed_mm_s, turn_deg_s, jump_mm,
+                        jump_deg, imu_disagree_deg, verdict (accept or the reject reason),
+                        good_run, stripe_px, in_volume, points {kept, frame_gated, too_near,
+                        too_far, grazing, faint}, scanning; null = not measured
   ```
 
   Everything is in native's board frame: origin at the board centre, +Z out
@@ -195,6 +240,11 @@ exposure) is retried after 3 s; five failures in a row close the session.
   the laser off by hand for a clean pass and keep the detector on.
   No `stripe/*.npz` sidecars: recon masks the stripe from the pixels instead
   (its documented fallback).
+
+`frames.jsonl` is buffered and written about once a second (and on every
+pause / checkpoint); orbiter-recon ignores it, and a session that captured
+nothing is removed with it. `session.json`'s `params.gate` records the
+thresholds the cloud was gated with.
 
 So the reconstruction is Orbiter's own `orbiter-recon` (Path B in
 [`native/docs/PHOTOGRAMMETRY.md`](https://github.com/RawMechatronicsOrg/Orbiter/blob/main/native/docs/PHOTOGRAMMETRY.md);
@@ -280,6 +330,11 @@ slashes.
 - Ported: board detection + pose, live intrinsics calibration, laser detection,
   on-board reconstruction, laser-plane calibration, plane triangulation +
   volume classification, cloud accumulation + PLY export, overlay, HUD.
+- Scan gates (frame + point, `gate.rs`) and the per-frame `frames.jsonl`:
+  host tests pass; the engine e2e test (a steady pose accepted after the
+  hysteresis, a 40 mm one-frame jump rejected, the rows logged) is built but
+  not yet run on a device. The thresholds are reasoned from the error budget,
+  not yet tuned on a phone's `frames.jsonl`.
 - Added beyond the desktop prototype: posed photo keyframes in orbiter-native's session
   format (above). Verified: engine e2e on the emulator (still pose 0.2 mm /
   0.02° from truth), orbiter-recon's `write_sparse` accepts a synthetic

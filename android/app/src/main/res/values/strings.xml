@@ -79,6 +79,7 @@
     <string name="scan_live">%1$s points · %2$s</string>
     <string name="scan_photos">%1$d photos (%2$s)</string>
     <string name="scan_no_photos">no photos</string>
+    <string name="scan_gate">Points held back: %1$s</string>
     <string name="act_resume">Resume</string>
     <string name="act_finish">Finish</string>
     <string name="act_discard">Discard</string>
