@@ -14,8 +14,9 @@ import kotlin.math.sqrt
  * writes them (float x y z, uchar red green blue) but tolerant of other
  * property orders, types and extra properties. Larger clouds are thinned by a
  * stride to at most `maxPoints`, which is all the phone's viewer needs.
+ * [hasColour]: the file had red, green and blue; without them [rgb] is grey.
  */
-class PlyCloud(val xyz: FloatArray, val rgb: ByteArray, val total: Int) {
+class PlyCloud(val xyz: FloatArray, val rgb: ByteArray, val total: Int, val hasColour: Boolean = true) {
     val count get() = xyz.size / 3
 
     /** A robust centre (per-axis median) and radius (90th-percentile distance), so stray stripes do not frame the view. */
@@ -110,7 +111,7 @@ class PlyCloud(val xyz: FloatArray, val rgb: ByteArray, val total: Int) {
                     rgb[3 * k + 2] = channel(b, at + pb.offset, pb.type)
                 }
             }
-            return PlyCloud(xyz, rgb, n)
+            return PlyCloud(xyz, rgb, n, pr != null && pg != null && pb != null)
         }
 
         private const val GREY = 0xB0.toByte()

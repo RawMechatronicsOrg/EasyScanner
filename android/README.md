@@ -247,13 +247,35 @@ Settings → Scan gates (expert mode).
 
 The gallery button (top right, next to Settings) opens **Scans**: every session
 in `files/sessions/` and every expert-mode export in `files/scans/`, newest
-first, with its point count and photos. A scan opens on its cloud, OpenGL ES 2
-points in their own colours (`scan.ply`, else `laser.ply`; clouds over 1.5 M
-points are thinned by a stride): one finger orbits about the cloud's median,
-two fingers zoom and pan, a double tap frames it again. The session's photos
-sit under it; a tap shows one full screen, turned the way the preview showed
-it, and taps on the right or left third step through them. `PlyCloud.kt` reads
-any binary little-endian PLY, not only the engine's layout.
+first, as cards in a grid (two to three columns in landscape, one to two in
+portrait, from the list's width: `ScanGrid.kt`). A card shows the first photo,
+the capture time (read from the name), the point and photo counts, and
+whether the scan is in Download (a session's `exported.json`; for an export,
+its copy found through MediaStore); its buttons share the PLY, copy the scan
+to Download and delete it from the phone (its Download copy stays). There is
+no FileProvider, so sharing always hands over the copy in
+`Download/EasyScanner/`, making it first when there is none.
+
+A scan opens on its cloud, OpenGL ES 2 points (`scan.ply`, else `laser.ply`;
+clouds over 1.5 M points are thinned by a stride), coloured by height by
+default — viridis over the cloud's 1st–99th percentile of Z (`HeightRamp.kt`),
+since the laser-tinted RGB is often one pink — or, by the toggle, in the
+PLY's own colours. One finger orbits about the cloud's median, two fingers
+zoom and pan, a double tap frames it again. The session's photos sit beside
+it in landscape and under it in portrait; a tap shows one full screen, where
+taps on the right or left third, or swipes, step through them. The action bar
+shares the PLY or copies the scan to Download. `PlyCloud.kt` reads any binary
+little-endian PLY, not only the engine's layout.
+
+Photos are stored in the raw sensor orientation and nothing records how the
+phone was held, so each photo is turned by its own pose (`Photos.kt`): the
+board lies face up under the object, so its +Z in the camera frame is the
+world's up, and the quarter turn that brings its image projection to the top
+stands the photo upright — on any screen orientation, since the screen
+follows the phone. Photos looking within ~15° of straight down take the
+session's most common turn; a session without poses falls back to the
+sensor orientation against the current screen rotation; an EXIF turn, when a
+camera writes one, wins.
 
 ## Photo keyframes → dense mesh and texture
 

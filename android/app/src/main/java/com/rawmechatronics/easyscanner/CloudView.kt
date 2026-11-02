@@ -2,6 +2,7 @@ package com.rawmechatronics.easyscanner
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Color
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -9,6 +10,7 @@ import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import androidx.core.content.ContextCompat
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import javax.microedition.khronos.egl.EGLConfig
@@ -17,13 +19,24 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * A point cloud on the phone: OpenGL ES 2 points with their own colours, Z up.
- * One finger orbits, two fingers zoom and pan, a double tap frames it again.
- * Renders only when something changes.
+ * A point cloud on the phone: OpenGL ES 2 points, Z up, coloured by height
+ * or in their own colours ([colouring]). One finger orbits, two fingers zoom
+ * and pan, a double tap frames it again. Renders only when something changes.
  */
 class CloudView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : GLSurfaceView(context, attrs) {
 
-    private val renderer = Renderer(resources.displayMetrics.density)
+    /** [HEIGHT]: [HeightRamp] over the cloud's Z range; [OWN]: the PLY's RGB (the laser-tinted camera colour). */
+    enum class Colouring { HEIGHT, OWN }
+
+    private val renderer = Renderer(resources.displayMetrics.density, ContextCompat.getColor(context, R.color.rwm_bg_canvas))
+
+    /** Both colourings are uploaded with the cloud, so switching only binds the other buffer. */
+    var colouring = Colouring.HEIGHT
+        set(value) {
+            field = value
+            queueEvent { renderer.own = value == Colouring.OWN }
+            requestRender()
+        }
 
     init {
         setEGLContextClientVersion(2)
@@ -32,10 +45,11 @@ class CloudView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         renderMode = RENDERMODE_WHEN_DIRTY
     }
 
-    fun show(cloud: PlyCloud) {
+    /** [heights]: [HeightRamp.colours] of the cloud, made by the caller off the main thread like the cloud itself. */
+    fun show(cloud: PlyCloud, heights: ByteArray) {
         val (centre, radius) = cloud.bounds()
         queueEvent {
-            renderer.upload(cloud, centre, radius)
+            renderer.upload(cloud, heights, centre, radius)
             requestRender()
         }
     }
@@ -83,10 +97,14 @@ class CloudView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         return true
     }
 
-    private class Renderer(private val density: Float) : GLSurfaceView.Renderer {
+    private class Renderer(private val density: Float, background: Int) : GLSurfaceView.Renderer {
+        private val clear = floatArrayOf(Color.red(background) / 255f, Color.green(background) / 255f, Color.blue(background) / 255f)
         private var program = 0
-        private var buffers = IntArray(2)
+        /** Positions, own colours, height colours. */
+        private var buffers = IntArray(3)
         private var cloud: PlyCloud? = null
+        private var heights: ByteArray? = null
+        var own = false
         private var count = 0
         private val centre = FloatArray(3)
         private val target = FloatArray(3)
@@ -99,24 +117,27 @@ class CloudView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         private val view = FloatArray(16)
         private val mvp = FloatArray(16)
 
-        fun upload(cloud: PlyCloud, c: FloatArray, r: Float) {
+        fun upload(cloud: PlyCloud, heights: ByteArray, c: FloatArray, r: Float) {
             this.cloud = cloud
+            this.heights = heights
             centre.indices.forEach { centre[it] = c[it] }
             radius = r
             reset()
-            push(cloud)
+            push(cloud, heights)
         }
 
-        private fun push(cloud: PlyCloud) {
+        private fun push(cloud: PlyCloud, heights: ByteArray) {
             val pos = ByteBuffer.allocateDirect(cloud.xyz.size * 4).order(ByteOrder.nativeOrder())
             pos.asFloatBuffer().put(cloud.xyz)
-            val col = ByteBuffer.allocateDirect(cloud.rgb.size).order(ByteOrder.nativeOrder()).put(cloud.rgb)
-            col.position(0)
-            if (buffers[0] == 0) GLES20.glGenBuffers(2, buffers, 0)
+            if (buffers[0] == 0) GLES20.glGenBuffers(3, buffers, 0)
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, buffers[0])
             GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, cloud.xyz.size * 4, pos, GLES20.GL_STATIC_DRAW)
-            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, buffers[1])
-            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, cloud.rgb.size, col, GLES20.GL_STATIC_DRAW)
+            for ((buffer, rgb) in listOf(buffers[1] to cloud.rgb, buffers[2] to heights)) {
+                val col = ByteBuffer.allocateDirect(rgb.size).order(ByteOrder.nativeOrder()).put(rgb)
+                col.position(0)
+                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, buffer)
+                GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, rgb.size, col, GLES20.GL_STATIC_DRAW)
+            }
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
             count = cloud.count
         }
@@ -149,11 +170,13 @@ class CloudView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         }
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-            GLES20.glClearColor(0.031f, 0.031f, 0.039f, 1f)
+            GLES20.glClearColor(clear[0], clear[1], clear[2], 1f)
             GLES20.glEnable(GLES20.GL_DEPTH_TEST)
             program = link(VERTEX, FRAGMENT)
-            buffers = IntArray(2)   // a new context lost the old buffers
-            cloud?.let(::push)
+            buffers = IntArray(3)   // a new context lost the old buffers
+            val c = cloud
+            val h = heights
+            if (c != null && h != null) push(c, h)
         }
 
         override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
@@ -179,7 +202,7 @@ class CloudView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, buffers[0])
             GLES20.glEnableVertexAttribArray(aPos)
             GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 0, 0)
-            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, buffers[1])
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, if (own) buffers[1] else buffers[2])
             GLES20.glEnableVertexAttribArray(aCol)
             GLES20.glVertexAttribPointer(aCol, 3, GLES20.GL_UNSIGNED_BYTE, true, 0, 0)
             GLES20.glDrawArrays(GLES20.GL_POINTS, 0, count)

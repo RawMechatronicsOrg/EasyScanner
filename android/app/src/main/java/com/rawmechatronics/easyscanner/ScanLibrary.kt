@@ -1,6 +1,10 @@
 package com.rawmechatronics.easyscanner
 
 import java.io.File
+import java.text.ParseException
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 /**
  * What the app has captured, for the on-phone viewer: the scan sessions
@@ -8,19 +12,65 @@ import java.io.File
  * expert-mode exports (the PLY files in `files/scans/`), newest first.
  */
 object ScanLibrary {
-    class Item(val name: String, val modified: Long, val dir: File?, val cloud: File?, val points: Int?, val photos: List<File>)
+    /**
+     * [name]: the session id (`yyyyMMdd-HHmmss`) or the export's file name
+     * without `.ply`; [captured]: when it was taken, read from that name (the
+     * newest file's time when the name says nothing); [dir]: the session, null
+     * for an export; [copied]: a session's `exported.json` marker, or for an
+     * export, its copy found in Download/EasyScanner.
+     */
+    data class Item(
+        val name: String,
+        val captured: Long,
+        val dir: File?,
+        val cloud: File?,
+        val points: Int?,
+        val photos: List<File>,
+        val copied: Boolean,
+    ) {
+        val isSession get() = dir != null
+        /** What the item is on disk: deleting it removes exactly this. */
+        val root: File? get() = dir ?: cloud
+    }
 
-    fun list(files: File): List<Item> {
-        val sessions = (File(files, "sessions").listFiles() ?: emptyArray()).filter { it.isDirectory }.mapNotNull { d ->
-            val cloud = cloudOf(d)
-            val photos = photos(d)
-            if (cloud == null && photos.isEmpty()) null
-            else Item(d.name, newest(d), d, cloud, cloud?.let(PlyCloud::vertexCount), photos)
+    /** [exportsInDownload]: the file names of our copies directly in Download/EasyScanner (see [ScanShare.downloads]). */
+    fun list(files: File, exportsInDownload: Set<String> = emptySet(), zone: TimeZone = TimeZone.getDefault()): List<Item> {
+        val sessions = (File(files, "sessions").listFiles() ?: emptyArray()).filter { it.isDirectory }.mapNotNull { session(it, zone) }
+        val scans = (File(files, "scans").listFiles { f -> f.isFile && f.name.endsWith(".ply") } ?: emptyArray())
+            .map { export(it, it.name in exportsInDownload, zone) }
+        return (sessions + scans).sortedByDescending { it.captured }
+    }
+
+    /** A session folder as an item; null when it holds neither a cloud nor a photo (nothing to show). */
+    fun session(dir: File, zone: TimeZone = TimeZone.getDefault()): Item? {
+        val cloud = cloudOf(dir)
+        val photos = photos(dir)
+        if (cloud == null && photos.isEmpty()) return null
+        return Item(dir.name, capturedAt(dir.name, zone) ?: newest(dir), dir, cloud, cloud?.let(PlyCloud::vertexCount), photos, SessionExport.isCopied(dir))
+    }
+
+    /** An expert-mode export (a loose PLY); [inDownload]: its copy is in Download/EasyScanner. */
+    fun export(ply: File, inDownload: Boolean, zone: TimeZone = TimeZone.getDefault()): Item {
+        val name = ply.name.removeSuffix(".ply")
+        return Item(name, capturedAt(name, zone) ?: ply.lastModified(), null, ply, PlyCloud.vertexCount(ply), emptyList(), inDownload)
+    }
+
+    /**
+     * The local time a capture was named after: sessions are `yyyyMMdd-HHmmss`,
+     * expert-mode exports `scan_yyyyMMdd_HHmmss` (MainActivity); null for any
+     * other name.
+     */
+    fun capturedAt(name: String, zone: TimeZone = TimeZone.getDefault()): Long? {
+        val m = STAMP.find(name) ?: return null
+        val fmt = SimpleDateFormat("yyyyMMddHHmmss", Locale.US).apply {
+            timeZone = zone
+            isLenient = false
         }
-        val scans = (File(files, "scans").listFiles { f -> f.isFile && f.name.endsWith(".ply") } ?: emptyArray()).map {
-            Item(it.name.removeSuffix(".ply"), it.lastModified(), null, it, PlyCloud.vertexCount(it), emptyList())
+        return try {
+            fmt.parse(m.groupValues[1] + m.groupValues[2])?.time
+        } catch (_: ParseException) {
+            null
         }
-        return (sessions + scans).sortedByDescending { it.modified }
     }
 
     /** The Z-up scan.ply when the session has one, else orbiter-recon's laser.ply (board-centred, also Z up). */
@@ -32,4 +82,6 @@ object ScanLibrary {
             .sortedBy { it.name }
 
     private fun newest(dir: File): Long = dir.walkTopDown().filter { it.isFile }.maxOfOrNull { it.lastModified() } ?: dir.lastModified()
+
+    private val STAMP = Regex("(?:^|_)(\\d{8})[-_](\\d{6})$")
 }
