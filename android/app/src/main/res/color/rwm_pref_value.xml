@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A settings row's value (Geist Mono): one step brighter than the note, greyed with the row. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="@color/rwm_border_strong" android:state_enabled="false" />
+    <item android:color="@color/rwm_fg_secondary" />
+</selector>

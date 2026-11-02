@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A section head, the portal's "01 / LABEL ─────": the index (set in code as
+  the category's summary) in mono amber, the label in Rajdhani, a hairline
+  filling the rest of the row. TalkBack reads the label as a heading.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:paddingStart="@dimen/settings_gutter"
+    android:paddingTop="24dp"
+    android:paddingEnd="@dimen/settings_gutter"
+    android:paddingBottom="8dp">
+
+    <TextView
+        android:id="@android:id/summary"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="8dp"
+        android:importantForAccessibility="no"
+        android:maxLines="1"
+        android:textAllCaps="true"
+        android:textAppearance="@style/TextAppearance.RWM.Kicker" />
+
+    <TextView
+        android:id="@android:id/title"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:textAllCaps="true"
+        android:textAppearance="@style/TextAppearance.RWM.Pref.Section" />
+
+    <View
+        android:layout_width="0dp"
+        android:layout_height="1dp"
+        android:layout_gravity="center_vertical"
+        android:layout_marginStart="12dp"
+        android:layout_weight="1"
+        android:background="@color/rwm_border" />
+</LinearLayout>

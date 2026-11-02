@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The drafting hairline between settings rows, inset to the rows' gutter. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:insetLeft="@dimen/settings_gutter"
+    android:insetRight="@dimen/settings_gutter">
+    <shape android:shape="rectangle">
+        <solid android:color="@color/rwm_border_subtle" />
+        <size android:height="1dp" />
+    </shape>
+</inset>

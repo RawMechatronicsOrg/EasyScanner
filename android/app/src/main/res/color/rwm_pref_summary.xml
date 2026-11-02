@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A settings row's note: muted, and further down when the row is disabled. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="@color/rwm_border_strong" android:state_enabled="false" />
+    <item android:color="@color/rwm_fg_muted" />
+</selector>

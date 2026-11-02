@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Settings → Advanced → Scan gates (core/algo/src/gate.rs; the README's
+  table gives each default's reason). Every gate depends on expert_mode,
+  a switch of the main screen: Screen resolves such a dependency itself,
+  so the gates stay greyed unless expert mode is on, as before.
+-->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <Preference
+        android:key="gates_locked"
+        android:icon="@drawable/ic_rwm_lock"
+        android:layout="@layout/pref_note"
+        android:persistent="false"
+        android:selectable="false"
+        android:summary="@string/pref_gates_locked"
+        app:allowDividerAbove="false"
+        app:allowDividerBelow="false" />
+
+    <PreferenceCategory android:title="@string/pref_sec_gate">
+        <SwitchPreferenceCompat
+            android:key="gate_enabled"
+            android:dependency="expert_mode"
+            android:title="@string/pref_gate_enabled"
+            android:summary="@string/pref_gate_enabled_note"
+            android:defaultValue="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_sec_pose">
+        <EditTextPreference
+            android:key="gate_min_corners"
+            android:dependency="expert_mode"
+            android:title="@string/pref_gate_min_corners"
+            android:summary="@string/pref_gate_min_corners_note"
+            android:defaultValue="12" />
+        <EditTextPreference
+            android:key="gate_max_reproj_px"
+            android:dependency="expert_mode"
+            android:title="@string/pref_gate_max_reproj_px"
+            android:summary="@string/pref_gate_max_reproj_px_note"
+            android:defaultValue="1.2" />
+        <EditTextPreference
+            android:key="gate_min_margin"
+            android:dependency="expert_mode"
+            android:title="@string/pref_gate_min_margin"
+            android:summary="@string/pref_gate_min_margin_note"
+            android:defaultValue="3" />
+        <EditTextPreference
+            android:key="gate_max_jump_mm"
+            android:dependency="expert_mode"
+            android:title="@string/pref_gate_max_jump_mm"
+            android:summary="@string/pref_gate_max_jump_mm_note"
+            android:defaultValue="3" />
+        <EditTextPreference
+            android:key="gate_max_speed"
+            android:dependency="expert_mode"
+            android:title="@string/pref_gate_max_speed"
+            android:summary="@string/pref_gate_max_speed_note"
+            android:defaultValue="50" />
+        <EditTextPreference
+            android:key="gate_max_turn"
+            android:dependency="expert_mode"
+            android:title="@string/pref_gate_max_turn"
+            android:defaultValue="10" />
+        <EditTextPreference
+            android:key="gate_recover_frames"
+            android:dependency="expert_mode"
+            android:title="@string/pref_gate_recover_frames"
+            android:summary="@string/pref_gate_recover_frames_note"
+            android:defaultValue="5" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_sec_points">
+        <EditTextPreference
+            android:key="gate_min_range_mm"
+            android:dependency="expert_mode"
+            android:title="@string/pref_gate_min_range_mm"
+            android:summary="@string/pref_gate_min_range_mm_note"
+            android:defaultValue="120" />
+        <EditTextPreference
+            android:key="gate_max_range_mm"
+            android:dependency="expert_mode"
+            android:title="@string/pref_gate_max_range_mm"
+            android:summary="@string/pref_gate_max_range_mm_note"
+            android:defaultValue="600" />
+        <EditTextPreference
+            android:key="gate_min_incidence_deg"
+            android:dependency="expert_mode"
+            android:title="@string/pref_gate_min_incidence_deg"
+            android:summary="@string/pref_gate_min_incidence_deg_note"
+            android:defaultValue="15" />
+        <EditTextPreference
+            android:key="gate_min_mass"
+            android:dependency="expert_mode"
+            android:title="@string/pref_gate_min_mass"
+            android:summary="@string/pref_gate_min_mass_note"
+            android:defaultValue="100" />
+    </PreferenceCategory>
+</PreferenceScreen>

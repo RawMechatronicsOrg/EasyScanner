@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Settings → About: the version, the maker, and the licences of the fonts
+  bundled in the APK (assets/licenses/, which the OFL requires to ship with
+  them). Each licence opens in LicenceScreen.
+-->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory android:title="@string/pref_sec_app">
+        <Preference
+            android:key="about_version"
+            android:persistent="false"
+            android:selectable="false"
+            android:title="@string/pref_version" />
+        <Preference
+            android:key="about_maker"
+            android:persistent="false"
+            android:selectable="false"
+            android:title="@string/pref_maker" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_sec_licences">
+        <Preference
+            android:persistent="false"
+            android:title="@string/pref_font_rajdhani"
+            android:summary="@string/pref_font_rajdhani_note"
+            android:widgetLayout="@layout/pref_widget_chevron"
+            app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$LicenceScreen">
+            <extra android:name="asset" android:value="licenses/OFL-Rajdhani.txt" />
+        </Preference>
+        <Preference
+            android:persistent="false"
+            android:title="@string/pref_font_geist"
+            android:summary="@string/pref_font_geist_note"
+            android:widgetLayout="@layout/pref_widget_chevron"
+            app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$LicenceScreen">
+            <extra android:name="asset" android:value="licenses/OFL-Geist.txt" />
+        </Preference>
+        <Preference
+            android:persistent="false"
+            android:title="@string/pref_font_geist_mono"
+            android:summary="@string/pref_font_geist_mono_note"
+            android:widgetLayout="@layout/pref_widget_chevron"
+            app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$LicenceScreen">
+            <extra android:name="asset" android:value="licenses/OFL-GeistMono.txt" />
+        </Preference>
+    </PreferenceCategory>
+
+    <Preference
+        android:layout="@layout/pref_note"
+        android:persistent="false"
+        android:selectable="false"
+        android:summary="@string/pref_licences_note"
+        app:allowDividerAbove="false"
+        app:allowDividerBelow="false" />
+</PreferenceScreen>

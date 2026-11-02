@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Settings screens in the RWM identity. SettingsActivity applies
+  ThemeOverlay.RWM.Settings to its theme (the shared themes.xml sets no
+  preferenceTheme), and PreferenceFragmentCompat takes every row, section
+  head, divider and dialog layout from PreferenceThemeOverlay.RWM:
+  - rows: title in Geist, the value in Geist Mono and the note muted below
+    it, hairlines between rows, none at a section head;
+  - section heads: "01 / LABEL ─────", a mono amber index, the label in
+    Rajdhani, a hairline filling the row (the portal's section head);
+  - switches are the theme's amber MaterialSwitch, sliders take its accent.
+  Text gets its face from the TextAppearance on each view, never from a
+  theme-wide font.
+-->
+<resources>
+    <style name="ThemeOverlay.RWM.Settings" parent="">
+        <item name="preferenceTheme">@style/PreferenceThemeOverlay.RWM</item>
+    </style>
+
+    <style name="PreferenceThemeOverlay.RWM" parent="PreferenceThemeOverlay">
+        <item name="preferenceStyle">@style/Preference.RWM</item>
+        <item name="preferenceScreenStyle">@style/Preference.RWM</item>
+        <item name="preferenceCategoryStyle">@style/Preference.RWM.Category</item>
+        <item name="switchPreferenceCompatStyle">@style/Preference.RWM.Switch</item>
+        <item name="seekBarPreferenceStyle">@style/Preference.RWM.SeekBar</item>
+        <item name="dialogPreferenceStyle">@style/Preference.RWM.Dialog</item>
+        <item name="editTextPreferenceStyle">@style/Preference.RWM.EditText</item>
+        <item name="preferenceFragmentCompatStyle">@style/PreferenceFragment.RWM</item>
+        <item name="preferenceFragmentListStyle">@style/PreferenceFragmentList.RWM</item>
+    </style>
+
+    <!-- ── rows ── -->
+    <style name="Preference.RWM" parent="Preference.Material">
+        <item name="android:layout">@layout/pref_row</item>
+        <item name="allowDividerAbove">true</item>
+        <item name="allowDividerBelow">true</item>
+        <item name="iconSpaceReserved">false</item>
+        <item name="singleLineTitle">false</item>
+    </style>
+
+    <style name="Preference.RWM.Category" parent="Preference.Category.Material">
+        <item name="android:layout">@layout/pref_category</item>
+        <item name="allowDividerAbove">false</item>
+        <item name="allowDividerBelow">false</item>
+        <item name="iconSpaceReserved">false</item>
+    </style>
+
+    <style name="Preference.RWM.Switch" parent="Preference.SwitchPreferenceCompat.Material">
+        <item name="android:layout">@layout/pref_row</item>
+        <item name="android:widgetLayout">@layout/pref_widget_switch</item>
+        <item name="allowDividerAbove">true</item>
+        <item name="allowDividerBelow">true</item>
+        <item name="iconSpaceReserved">false</item>
+        <item name="singleLineTitle">false</item>
+    </style>
+
+    <style name="Preference.RWM.SeekBar" parent="Preference.SeekBarPreference.Material">
+        <item name="android:layout">@layout/pref_seekbar</item>
+        <item name="allowDividerAbove">true</item>
+        <item name="allowDividerBelow">true</item>
+        <item name="iconSpaceReserved">false</item>
+        <item name="singleLineTitle">false</item>
+    </style>
+
+    <!-- ListPreference -->
+    <style name="Preference.RWM.Dialog" parent="Preference.DialogPreference.Material">
+        <item name="android:layout">@layout/pref_row</item>
+        <item name="allowDividerAbove">true</item>
+        <item name="allowDividerBelow">true</item>
+        <item name="iconSpaceReserved">false</item>
+        <item name="singleLineTitle">false</item>
+    </style>
+
+    <style name="Preference.RWM.EditText" parent="Preference.DialogPreference.EditTextPreference.Material">
+        <item name="android:layout">@layout/pref_row</item>
+        <item name="android:dialogLayout">@layout/pref_dialog_edittext</item>
+        <item name="allowDividerAbove">true</item>
+        <item name="allowDividerBelow">true</item>
+        <item name="iconSpaceReserved">false</item>
+        <item name="singleLineTitle">false</item>
+    </style>
+
+    <!-- the screen: a centred column at most settings_max_width wide, hairline dividers -->
+    <style name="PreferenceFragment.RWM" parent="PreferenceFragment.Material">
+        <item name="android:layout">@layout/pref_screen</item>
+        <item name="android:divider">@drawable/rwm_pref_divider</item>
+        <item name="allowDividerAfterLastItem">false</item>
+    </style>
+
+    <style name="PreferenceFragmentList.RWM" parent="PreferenceFragmentList.Material">
+        <item name="android:scrollbarStyle">outsideOverlay</item>
+    </style>
+
+    <!-- ── type ── -->
+    <style name="TextAppearance.RWM.Pref.Title" parent="TextAppearance.RWM.Subtitle">
+        <item name="android:textColor">@color/rwm_pref_title</item>
+    </style>
+
+    <style name="TextAppearance.RWM.Pref.Summary" parent="TextAppearance.RWM.Body">
+        <item name="android:textColor">@color/rwm_pref_summary</item>
+    </style>
+
+    <!-- the label of a section head: Rajdhani, capitals, tracked out, muted -->
+    <style name="TextAppearance.RWM.Pref.Section" parent="TextAppearance.RWM.Label">
+        <item name="android:textSize">14sp</item>
+        <item name="android:letterSpacing">0.12</item>
+        <item name="android:textColor">@color/rwm_fg_muted</item>
+    </style>
+
+    <!-- a note row (Board, locked scan gates, licences) -->
+    <style name="TextAppearance.RWM.Pref.Note" parent="TextAppearance.RWM.Body">
+        <item name="android:textSize">13sp</item>
+        <item name="android:textColor">@color/rwm_pref_summary</item>
+    </style>
+
+    <!-- the live number beside a slider -->
+    <style name="TextAppearance.RWM.Pref.SliderValue" parent="TextAppearance.RWM.Data">
+        <item name="android:textSize">13sp</item>
+        <item name="android:textColor">@color/rwm_pref_value</item>
+    </style>
+
+    <!-- the number being typed in a value dialog, and its unit -->
+    <style name="TextAppearance.RWM.Pref.Input" parent="TextAppearance.RWM.Data">
+        <item name="android:textSize">18sp</item>
+    </style>
+
+    <style name="TextAppearance.RWM.Pref.Unit" parent="TextAppearance.RWM.Data">
+        <item name="android:textSize">16sp</item>
+        <item name="android:textColor">@color/rwm_fg_muted</item>
+    </style>
+</resources>

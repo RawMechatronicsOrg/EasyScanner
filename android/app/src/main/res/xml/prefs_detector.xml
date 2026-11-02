@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings → Advanced → Detector & overlay: board and laser detection, the working volume, the overlay. -->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory android:title="@string/pref_sec_board_detector">
+        <SwitchPreferenceCompat
+            android:key="aruco3"
+            android:title="@string/pref_aruco3"
+            android:summary="@string/pref_aruco3_note"
+            android:defaultValue="false" />
+        <SwitchPreferenceCompat
+            android:key="roi_tracking"
+            android:title="@string/pref_roi_tracking"
+            android:summary="@string/pref_roi_tracking_note"
+            android:defaultValue="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_sec_laser_detector">
+        <SeekBarPreference
+            android:key="laser_thresh"
+            android:title="@string/pref_laser_thresh"
+            android:summary="@string/pref_laser_thresh_note"
+            android:defaultValue="12"
+            android:max="80"
+            app:min="1"
+            app:showSeekBarValue="true" />
+        <SeekBarPreference
+            android:key="laser_min_sat"
+            android:title="@string/pref_laser_min_sat"
+            android:summary="@string/pref_laser_min_sat_note"
+            android:defaultValue="40"
+            android:max="200"
+            app:min="0"
+            app:showSeekBarValue="true" />
+        <SwitchPreferenceCompat
+            android:key="laser_without_board"
+            android:title="@string/pref_laser_without_board"
+            android:summary="@string/pref_laser_without_board_note"
+            android:defaultValue="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_sec_volume">
+        <EditTextPreference
+            android:key="volume_height_mm"
+            android:title="@string/pref_volume_height_mm"
+            android:summary="@string/pref_volume_height_mm_note"
+            android:defaultValue="0" />
+        <EditTextPreference
+            android:key="volume_margin_mm"
+            android:title="@string/pref_volume_margin_mm"
+            android:summary="@string/pref_volume_margin_mm_note"
+            android:defaultValue="20" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_sec_overlay">
+        <SwitchPreferenceCompat
+            android:key="draw_grid"
+            android:title="@string/pref_draw_grid"
+            android:defaultValue="true" />
+        <SwitchPreferenceCompat
+            android:key="draw_axes"
+            android:title="@string/pref_draw_axes"
+            android:defaultValue="true" />
+        <SwitchPreferenceCompat
+            android:key="draw_corners"
+            android:title="@string/pref_draw_corners"
+            android:defaultValue="true" />
+        <SwitchPreferenceCompat
+            android:key="draw_volume"
+            android:title="@string/pref_draw_volume"
+            android:defaultValue="true" />
+        <SwitchPreferenceCompat
+            android:key="draw_cloud"
+            android:title="@string/pref_draw_cloud"
+            android:defaultValue="true" />
+    </PreferenceCategory>
+</PreferenceScreen>

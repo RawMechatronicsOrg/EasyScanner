@@ -1,323 +1,115 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  The main Settings screen: what a scan needs, then Advanced, one sub-screen
+  per group of engineering knobs (prefs_*.xml, opened through app:fragment).
+  AppSettings reads every value by key, so a key may move between screens
+  but never change its name, type, default or dependency
+  (SettingsXmlTest holds them to the list).
+-->
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
-    <PreferenceCategory android:title="Interface">
-        <SwitchPreferenceCompat
-            android:key="expert_mode"
-            android:title="Expert mode"
-            android:summary="The four tool modes (View, Camera, Laser, Scan) instead of the guided steps"
-            android:defaultValue="false" />
+    <PreferenceCategory android:title="@string/pref_sec_board">
+        <Preference
+            android:key="screen_board"
+            android:persistent="false"
+            android:title="@string/pref_board"
+            android:widgetLayout="@layout/pref_widget_chevron"
+            app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$BoardScreen" />
     </PreferenceCategory>
 
-    <PreferenceCategory android:title="Performance">
-        <ListPreference
-            android:key="target_fps"
-            android:title="Target frame rate"
-            android:defaultValue="30"
-            android:entries="@array/fps_labels"
-            android:entryValues="@array/fps_values"
-            app:useSimpleSummaryProvider="true" />
-        <SwitchPreferenceCompat
-            android:key="auto_resolution"
-            android:title="Auto resolution"
-            android:summary="Lower the analysis resolution until processing keeps up with the target frame rate (and raise it back when there is headroom)"
-            android:defaultValue="true" />
-        <ListPreference
-            android:key="max_long_side"
-            android:title="Maximum resolution"
-            android:summary="%s — the starting point for auto, the fixed size otherwise"
-            android:defaultValue="1920"
-            android:entries="@array/long_side_labels"
-            android:entryValues="@array/long_side_values" />
-    </PreferenceCategory>
-
-    <PreferenceCategory android:title="Camera">
-        <ListPreference
-            android:key="camera_id"
-            android:title="Back camera"
-            app:useSimpleSummaryProvider="true" />
-        <SwitchPreferenceCompat
-            android:key="manual_focus"
-            android:title="Manual focus"
-            android:summary="Lock the lens: the calibration only holds at the focus it was taken at"
-            android:defaultValue="false" />
-        <SeekBarPreference
-            android:key="focus_tenths"
-            android:title="Focus (tenths of a diopter; 30 = 33 cm)"
-            android:dependency="manual_focus"
-            android:defaultValue="30"
-            android:max="100"
-            app:min="0"
-            app:showSeekBarValue="true" />
-        <SwitchPreferenceCompat
-            android:key="manual_exposure"
-            android:title="Manual exposure"
-            android:summary="Short exposure makes the laser stand out"
-            android:defaultValue="false" />
-        <SeekBarPreference
-            android:key="exposure_us"
-            android:title="Exposure (µs)"
-            android:dependency="manual_exposure"
-            android:defaultValue="8000"
-            android:max="33000"
-            app:min="100"
-            app:seekBarIncrement="100"
-            app:showSeekBarValue="true" />
-        <SeekBarPreference
-            android:key="iso"
-            android:title="ISO"
-            android:dependency="manual_exposure"
-            android:defaultValue="400"
-            android:max="3200"
-            app:min="50"
-            app:seekBarIncrement="50"
-            app:showSeekBarValue="true" />
-        <SeekBarPreference
-            android:key="exposure_comp"
-            android:title="Exposure compensation (auto exposure, steps)"
-            android:defaultValue="0"
-            android:max="12"
-            app:min="-12"
-            app:showSeekBarValue="true" />
-    </PreferenceCategory>
-
-    <PreferenceCategory android:title="ChArUco board">
-        <EditTextPreference
-            android:key="board_squares_x"
-            android:title="Squares X"
-            android:defaultValue="8"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="board_squares_y"
-            android:title="Squares Y"
-            android:defaultValue="8"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="board_square_mm"
-            android:title="Square (mm)"
-            android:defaultValue="45.0"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="board_marker_mm"
-            android:title="Marker (mm)"
-            android:defaultValue="33.3"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="board_dict"
-            android:title="ArUco dictionary id (5 = DICT_5X5_100)"
-            android:defaultValue="5"
-            app:useSimpleSummaryProvider="true" />
-    </PreferenceCategory>
-
-    <PreferenceCategory android:title="Laser">
+    <PreferenceCategory android:title="@string/pref_sec_laser">
         <SwitchPreferenceCompat
             android:key="laser_enabled"
-            android:title="Detect the laser stripe"
+            android:title="@string/pref_laser_enabled"
+            android:summary="@string/pref_laser_enabled_note"
             android:defaultValue="true" />
         <ListPreference
             android:key="laser_color"
-            android:title="Laser colour"
+            android:title="@string/pref_laser_color"
             android:defaultValue="red"
             android:entries="@array/laser_color_labels"
-            android:entryValues="@array/laser_color_values"
-            app:useSimpleSummaryProvider="true" />
-        <SeekBarPreference
-            android:key="laser_thresh"
-            android:title="Response floor (lower = more sensitive)"
-            android:defaultValue="12"
-            android:max="80"
-            app:min="1"
-            app:showSeekBarValue="true" />
-        <SeekBarPreference
-            android:key="laser_min_sat"
-            android:title="Minimum saturation"
-            android:defaultValue="40"
-            android:max="200"
-            app:min="0"
-            app:showSeekBarValue="true" />
-        <SwitchPreferenceCompat
-            android:key="laser_without_board"
-            android:title="Search without the board"
-            android:summary="Look for the stripe in the whole frame when no pose is known (shown, not triangulated)"
-            android:defaultValue="true" />
-        <EditTextPreference
-            android:key="volume_height_mm"
-            android:title="Working volume height (mm, 0 = board side)"
-            android:defaultValue="0"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="volume_margin_mm"
-            android:title="Working volume margin (mm)"
-            android:defaultValue="20"
-            app:useSimpleSummaryProvider="true" />
+            android:entryValues="@array/laser_color_values" />
     </PreferenceCategory>
 
-    <PreferenceCategory android:title="Scan gates (expert mode)">
-        <SwitchPreferenceCompat
-            android:key="gate_enabled"
-            android:dependency="expert_mode"
-            android:title="Gate the scan cloud"
-            android:summary="Keep a frame's laser points only when its board pose is trustworthy, and only points that triangulate well"
-            android:defaultValue="true" />
-        <EditTextPreference
-            android:key="gate_min_corners"
-            android:dependency="expert_mode"
-            android:title="Fewest board corners"
-            android:defaultValue="12"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="gate_max_reproj_px"
-            android:dependency="expert_mode"
-            android:title="Worst pose reprojection RMS (px)"
-            android:defaultValue="1.2"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="gate_min_margin"
-            android:dependency="expert_mode"
-            android:title="Fewest pose-flip margin (x)"
-            android:defaultValue="3"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="gate_max_speed"
-            android:dependency="expert_mode"
-            android:title="Fastest motion (mm/s)"
-            android:defaultValue="50"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="gate_max_turn"
-            android:dependency="expert_mode"
-            android:title="Fastest turn (deg/s)"
-            android:defaultValue="10"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="gate_max_jump_mm"
-            android:dependency="expert_mode"
-            android:title="Largest pose jump against its prediction (mm)"
-            android:defaultValue="3"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="gate_recover_frames"
-            android:dependency="expert_mode"
-            android:title="Good frames in a row after a rejected one"
-            android:defaultValue="5"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="gate_min_incidence_deg"
-            android:dependency="expert_mode"
-            android:title="Smallest ray / laser plane angle (deg)"
-            android:defaultValue="15"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="gate_min_mass"
-            android:dependency="expert_mode"
-            android:title="Weakest stripe peak (mass)"
-            android:defaultValue="100"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="gate_min_range_mm"
-            android:dependency="expert_mode"
-            android:title="Nearest point (mm)"
-            android:defaultValue="120"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="gate_max_range_mm"
-            android:dependency="expert_mode"
-            android:title="Farthest point (mm)"
-            android:defaultValue="600"
-            app:useSimpleSummaryProvider="true" />
-    </PreferenceCategory>
-
-    <PreferenceCategory android:title="Photos">
+    <PreferenceCategory android:title="@string/pref_sec_photos">
         <SwitchPreferenceCompat
             android:key="photos_with_scan"
-            android:title="Take photos during every scan"
-            android:summary="Posed full-resolution photos next to the laser cloud, for a textured mesh (orbiter-recon)"
+            android:title="@string/pref_photos_with_scan"
+            android:summary="@string/pref_photos_with_scan_note"
             android:defaultValue="true" />
-        <ListPreference
-            android:key="photo_trigger"
-            android:title="Take a photo"
-            android:defaultValue="both"
-            android:entries="@array/photo_trigger_labels"
-            android:entryValues="@array/photo_trigger_values"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="photo_interval_s"
-            android:title="Interval (s)"
-            android:defaultValue="5"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="photo_move_mm"
-            android:title="Movement: distance (mm)"
-            android:defaultValue="50"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="photo_turn_deg"
-            android:title="Movement: turn (degrees)"
-            android:defaultValue="10"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="photo_max_speed"
-            android:title="Hold while moving faster than (mm/s)"
-            android:defaultValue="40"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            android:key="photo_max_turn"
-            android:title="Hold while turning faster than (deg/s)"
-            android:defaultValue="8"
-            app:useSimpleSummaryProvider="true" />
+        <Preference
+            android:key="screen_photos"
+            android:persistent="false"
+            android:title="@string/pref_photo_timing"
+            android:widgetLayout="@layout/pref_widget_chevron"
+            app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$PhotoScreen" />
     </PreferenceCategory>
 
-    <PreferenceCategory android:title="Motion sensors">
+    <PreferenceCategory android:title="@string/pref_sec_general">
         <SwitchPreferenceCompat
             android:key="imu_enabled"
-            android:title="Use the gyroscope"
-            android:summary="Calibrates itself against the board while you turn the phone, then checks every board pose and settles ambiguous ones"
+            android:title="@string/pref_imu_enabled"
+            android:summary="@string/pref_imu_enabled_note"
             android:defaultValue="true" />
         <SwitchPreferenceCompat
-            android:key="imu_smooth"
-            android:title="Smooth the rotation with the gyroscope"
-            android:summary="Experimental: steadier scan points, but a gyro calibration error then reaches the cloud"
-            android:dependency="imu_enabled"
+            android:key="expert_mode"
+            android:title="@string/pref_expert_mode"
+            android:summary="@string/pref_expert_mode_note"
             android:defaultValue="false" />
-        <SwitchPreferenceCompat
-            android:key="imu_record"
-            android:title="Record the motion sensors"
-            android:summary="Gyroscope and accelerometer into each scan session (imu.bin), for the reconstruction"
-            android:defaultValue="true" />
     </PreferenceCategory>
 
-    <PreferenceCategory android:title="Calibration">
-        <SeekBarPreference
-            android:key="calib_views"
-            android:title="Camera calibration views"
-            android:defaultValue="64"
-            android:max="128"
-            app:min="8"
-            app:showSeekBarValue="true" />
-        <SeekBarPreference
-            android:key="plane_views"
-            android:title="Laser plane distinct lines"
-            android:defaultValue="10"
-            android:max="32"
-            app:min="3"
-            app:showSeekBarValue="true" />
+    <PreferenceCategory android:title="@string/pref_sec_advanced">
+        <Preference
+            android:key="screen_camera"
+            android:persistent="false"
+            android:title="@string/pref_screen_camera"
+            android:summary="@string/pref_screen_camera_note"
+            android:widgetLayout="@layout/pref_widget_chevron"
+            app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$CameraScreen" />
+        <Preference
+            android:key="screen_detector"
+            android:persistent="false"
+            android:title="@string/pref_screen_detector"
+            android:summary="@string/pref_screen_detector_note"
+            android:widgetLayout="@layout/pref_widget_chevron"
+            app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$DetectorScreen" />
+        <Preference
+            android:key="screen_gates"
+            android:persistent="false"
+            android:title="@string/pref_screen_gates"
+            android:summary="@string/pref_screen_gates_note"
+            android:widgetLayout="@layout/pref_widget_chevron"
+            app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$GatesScreen" />
+        <Preference
+            android:key="screen_motion"
+            android:persistent="false"
+            android:title="@string/pref_screen_motion"
+            android:summary="@string/pref_screen_motion_note"
+            android:widgetLayout="@layout/pref_widget_chevron"
+            app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$MotionScreen" />
+        <Preference
+            android:key="screen_calibration"
+            android:persistent="false"
+            android:title="@string/pref_screen_calibration"
+            android:summary="@string/pref_screen_calibration_note"
+            android:widgetLayout="@layout/pref_widget_chevron"
+            app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$CalibrationScreen" />
+        <Preference
+            android:key="screen_performance"
+            android:persistent="false"
+            android:title="@string/pref_screen_performance"
+            android:summary="@string/pref_screen_performance_note"
+            android:widgetLayout="@layout/pref_widget_chevron"
+            app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$PerformanceScreen" />
     </PreferenceCategory>
 
-    <PreferenceCategory android:title="Detector and overlay">
-        <SwitchPreferenceCompat
-            android:key="aruco3"
-            android:title="ArUco3 fast detection"
-            android:summary="Faster on large boards, but loses small or distant ones (and the governor shrinks the image)"
-            android:defaultValue="false" />
-        <SwitchPreferenceCompat
-            android:key="roi_tracking"
-            android:title="Track the board (search near its last position)"
-            android:defaultValue="true" />
-        <SwitchPreferenceCompat android:key="draw_grid" android:title="Draw the board grid" android:defaultValue="true" />
-        <SwitchPreferenceCompat android:key="draw_axes" android:title="Draw the axes" android:defaultValue="true" />
-        <SwitchPreferenceCompat android:key="draw_corners" android:title="Draw detected corners" android:defaultValue="true" />
-        <SwitchPreferenceCompat android:key="draw_volume" android:title="Draw the working volume" android:defaultValue="true" />
-        <SwitchPreferenceCompat android:key="draw_cloud" android:title="Draw the scan cloud" android:defaultValue="true" />
+    <PreferenceCategory android:title="@string/pref_sec_about">
+        <Preference
+            android:key="screen_about"
+            android:persistent="false"
+            android:title="@string/pref_about"
+            android:widgetLayout="@layout/pref_widget_chevron"
+            app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$AboutScreen" />
     </PreferenceCategory>
 </PreferenceScreen>

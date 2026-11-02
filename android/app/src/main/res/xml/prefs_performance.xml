@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings → Advanced → Performance: the frame rate and the analysis resolution (ResolutionGovernor). -->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <PreferenceCategory android:title="@string/pref_sec_frame_rate">
+        <ListPreference
+            android:key="target_fps"
+            android:title="@string/pref_target_fps"
+            android:defaultValue="30"
+            android:entries="@array/fps_labels"
+            android:entryValues="@array/fps_values" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_sec_resolution">
+        <SwitchPreferenceCompat
+            android:key="auto_resolution"
+            android:title="@string/pref_auto_resolution"
+            android:summary="@string/pref_auto_resolution_note"
+            android:defaultValue="true" />
+        <ListPreference
+            android:key="max_long_side"
+            android:title="@string/pref_max_long_side"
+            android:summary="@string/pref_max_long_side_note"
+            android:defaultValue="1920"
+            android:entries="@array/long_side_labels"
+            android:entryValues="@array/long_side_values" />
+    </PreferenceCategory>
+</PreferenceScreen>
