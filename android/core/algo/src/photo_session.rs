@@ -9,6 +9,8 @@
 //!   photos.jsonl          one row per photograph, appended as each one lands
 //!   photos/left_0001.jpg  the camera's own JPEG, raw sensor orientation
 //!   laser.ply             the laser cloud in the same frame, mm (written on finish)
+//!   frames.jsonl          EasyScanner's own: one row per posed analysis frame, what the
+//!                         scan gates saw and kept (`gate::FrameRow`); recon ignores it
 //! ```
 //!
 //! Everything is in orbiter-native's board frame ([`FaceOutFrame::centred`]):
@@ -24,6 +26,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::cloud::PointCloud;
@@ -37,6 +40,10 @@ const FRAME_NOTE: &str = "board — origin at the board centre, +z out of the pr
 const EYE_NOTE: &str = "raw sensor frame; quarter_turns_cw/flip are display-only and NOT applied here";
 const SIDE: &str = "left";
 pub const LASER_PLY: &str = "laser.ply";
+pub const FRAMES_JSONL: &str = "frames.jsonl";
+/// `frames.jsonl` rows between flushes (~1 s at 30 fps): one write a second
+/// on the processing thread, and a killed process loses at most that much.
+const FRAME_FLUSH_ROWS: u32 = 30;
 
 /// orbiter-native's scan volume: a cylinder standing on the board centre.
 #[derive(Clone, Copy, Debug)]
@@ -74,6 +81,11 @@ pub struct PhotoSession {
     n: u32,
     pass_id: u32,
     last_laser: Option<bool>,
+    /// `frames.jsonl`, opened with its first row.
+    frames: Option<BufWriter<File>>,
+    frame_rows: u32,
+    /// Writing it failed: a diagnostic log is not worth retrying every frame.
+    frames_failed: bool,
 }
 
 impl PhotoSession {
@@ -86,7 +98,18 @@ impl PhotoSession {
         fs::create_dir(&dir)?;
         fs::create_dir(dir.join("photos"))?;
         let frame = FaceOutFrame::centred(info.board.width_mm(), info.board.height_mm());
-        Ok(PhotoSession { dir, info, frame, wh: None, n: 0, pass_id: 0, last_laser: None })
+        Ok(PhotoSession {
+            dir,
+            info,
+            frame,
+            wh: None,
+            n: 0,
+            pass_id: 0,
+            last_laser: None,
+            frames: None,
+            frame_rows: 0,
+            frames_failed: false,
+        })
     }
 
     pub fn dir(&self) -> &Path {
@@ -154,6 +177,48 @@ impl PhotoSession {
         drop(w);
         fs::rename(&tmp, &path)?;
         Ok(Some(n))
+    }
+
+    /// Append one row to `frames.jsonl` (created with the first), buffered and
+    /// flushed every [`FRAME_FLUSH_ROWS`] rows and by [`Self::flush_frames`].
+    /// The first error is returned and ends the log: every later row is
+    /// skipped, so a full disk costs one warning, not one per frame.
+    pub fn log_frame(&mut self, row: &impl Serialize) -> io::Result<()> {
+        if self.frames_failed {
+            return Ok(());
+        }
+        let res = self.write_frame(row);
+        if res.is_err() {
+            self.frames_failed = true;
+            self.frames = None;
+        }
+        res
+    }
+
+    fn write_frame(&mut self, row: &impl Serialize) -> io::Result<()> {
+        if self.frames.is_none() {
+            let f = OpenOptions::new().create(true).append(true).open(self.dir.join(FRAMES_JSONL))?;
+            self.frames = Some(BufWriter::with_capacity(64 * 1024, f));
+        }
+        let w = self.frames.as_mut().expect("opened above");
+        serde_json::to_writer(&mut *w, row)?;
+        w.write_all(b"\n")?;
+        self.frame_rows += 1;
+        if self.frame_rows.is_multiple_of(FRAME_FLUSH_ROWS) {
+            w.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Write out the buffered `frames.jsonl` rows.
+    pub fn flush_frames(&mut self) -> io::Result<()> {
+        self.frames.as_mut().map_or(Ok(()), |w| w.flush())
+    }
+
+    /// Delete `frames.jsonl`: the session is removed for having captured nothing.
+    pub fn discard_frames(&mut self) {
+        self.frames = None;
+        let _ = fs::remove_file(self.dir.join(FRAMES_JSONL));
     }
 
     fn write_session_json(&self, wh: (u32, u32)) -> io::Result<()> {
@@ -383,6 +448,26 @@ mod tests {
         let f = |i: usize| f32::from_le_bytes(body[i..i + 4].try_into().unwrap());
         assert_eq!((f(0), f(4), f(8)), (0.0, 0.0, 12.0));
         assert!(!dir.join("laser.ply.tmp").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn frame_log_rows_flush_and_discard() {
+        let dir = scratch("frames");
+        let mut s = PhotoSession::open(dir.clone(), info()).unwrap();
+        let path = dir.join(FRAMES_JSONL);
+        assert!(!path.exists(), "created with its first row, not with the session");
+        for i in 0..FRAME_FLUSH_ROWS + 2 {
+            s.log_frame(&json!({ "ts_ns": i, "verdict": "accept" })).unwrap();
+        }
+        // flushed at the 30th row, the last two still buffered
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), FRAME_FLUSH_ROWS as usize);
+        s.flush_frames().unwrap();
+        let rows: Vec<Value> = fs::read_to_string(&path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(rows.len(), FRAME_FLUSH_ROWS as usize + 2);
+        assert_eq!(rows[31]["ts_ns"], 31);
+        s.discard_frames();
+        assert!(!path.exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 

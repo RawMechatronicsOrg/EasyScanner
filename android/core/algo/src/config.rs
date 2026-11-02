@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::gate::GateCfg;
 use crate::geom::{Intrinsics, V3, normalize};
 use crate::keyframe::KeyframeCfg;
 use crate::laser::LaserColor;
@@ -158,6 +159,8 @@ pub struct Config {
     pub draw: DrawCfg,
     pub camera: CameraCfg,
     pub keyframes: KeyframeCfg,
+    /// What may enter the scan cloud (`gate.rs`).
+    pub gate: GateCfg,
     pub calib_views: usize,
     pub plane_views: usize,
     pub max_cloud_points: usize,
@@ -173,6 +176,7 @@ impl Default for Config {
             draw: DrawCfg::default(),
             camera: CameraCfg::default(),
             keyframes: KeyframeCfg::default(),
+            gate: GateCfg::default(),
             calib_views: 64,
             plane_views: 10,
             max_cloud_points: 6_000_000,

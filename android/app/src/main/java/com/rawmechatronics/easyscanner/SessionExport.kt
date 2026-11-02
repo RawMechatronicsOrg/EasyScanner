@@ -25,6 +25,8 @@ object SessionExport {
     /** Files of a copy that broke off, one relative path a line: a retry skips them instead of doubling them. */
     private const val PROGRESS = ".export_progress"
     const val SCAN_PLY = "scan.ply"
+    /** The core's per-frame diagnostics (`core/algo/src/photo_session.rs`): copied, but not a capture by itself. */
+    const val FRAMES_LOG = "frames.jsonl"
 
     /** [names]: the top-level files copied (scan.ply, session.json, ...). */
     class Copied(val relativeDir: String, val files: Int, val photos: Int, val names: Set<String>, val scanUri: Uri?)
@@ -32,7 +34,7 @@ object SessionExport {
     /** Sessions under [root] with something in them that was never copied out, oldest first. */
     fun pending(root: File, except: File?): List<File> =
         (root.listFiles() ?: emptyArray())
-            .filter { it.isDirectory && it != except && !File(it, MARKER).exists() && contents(it).isNotEmpty() }
+            .filter { it.isDirectory && it != except && !File(it, MARKER).exists() && contents(it).any { f -> f.name != FRAMES_LOG } }
             .sortedBy { it.name }
 
     fun photoCount(dir: File) = File(dir, "photos").listFiles { f -> f.name.endsWith(".jpg") && !f.name.startsWith(".") }?.size ?: 0
@@ -47,7 +49,7 @@ object SessionExport {
      */
     fun copyToDownloads(ctx: Context, dir: File): Copied {
         val files = contents(dir)
-        if (files.isEmpty()) throw IOException("nothing was captured")
+        if (files.none { it.name != FRAMES_LOG }) throw IOException("nothing was captured")
         val base = "${Environment.DIRECTORY_DOWNLOADS}/$DOWNLOADS_DIR/${dir.name}"
         val progress = File(dir, PROGRESS)
         val done = if (progress.exists()) progress.readLines().toHashSet() else HashSet()

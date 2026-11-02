@@ -153,6 +153,81 @@
             app:useSimpleSummaryProvider="true" />
     </PreferenceCategory>
 
+    <PreferenceCategory android:title="Scan gates (expert mode)">
+        <SwitchPreferenceCompat
+            android:key="gate_enabled"
+            android:dependency="expert_mode"
+            android:title="Gate the scan cloud"
+            android:summary="Keep a frame's laser points only when its board pose is trustworthy, and only points that triangulate well"
+            android:defaultValue="true" />
+        <EditTextPreference
+            android:key="gate_min_corners"
+            android:dependency="expert_mode"
+            android:title="Fewest board corners"
+            android:defaultValue="12"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            android:key="gate_max_reproj_px"
+            android:dependency="expert_mode"
+            android:title="Worst pose reprojection RMS (px)"
+            android:defaultValue="1.2"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            android:key="gate_min_margin"
+            android:dependency="expert_mode"
+            android:title="Fewest pose-flip margin (x)"
+            android:defaultValue="3"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            android:key="gate_max_speed"
+            android:dependency="expert_mode"
+            android:title="Fastest motion (mm/s)"
+            android:defaultValue="50"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            android:key="gate_max_turn"
+            android:dependency="expert_mode"
+            android:title="Fastest turn (deg/s)"
+            android:defaultValue="10"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            android:key="gate_max_jump_mm"
+            android:dependency="expert_mode"
+            android:title="Largest pose jump against its prediction (mm)"
+            android:defaultValue="3"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            android:key="gate_recover_frames"
+            android:dependency="expert_mode"
+            android:title="Good frames in a row after a rejected one"
+            android:defaultValue="5"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            android:key="gate_min_incidence_deg"
+            android:dependency="expert_mode"
+            android:title="Smallest ray / laser plane angle (deg)"
+            android:defaultValue="15"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            android:key="gate_min_mass"
+            android:dependency="expert_mode"
+            android:title="Weakest stripe peak (mass)"
+            android:defaultValue="100"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            android:key="gate_min_range_mm"
+            android:dependency="expert_mode"
+            android:title="Nearest point (mm)"
+            android:defaultValue="120"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            android:key="gate_max_range_mm"
+            android:dependency="expert_mode"
+            android:title="Farthest point (mm)"
+            android:defaultValue="600"
+            app:useSimpleSummaryProvider="true" />
+    </PreferenceCategory>
+
     <PreferenceCategory android:title="Photos">
         <SwitchPreferenceCompat
             android:key="photos_with_scan"

@@ -30,6 +30,7 @@ import androidx.core.content.ContextCompat
 import androidx.preference.PreferenceManager
 import com.rawmechatronics.easyscanner.FrameResult.Calib
 import com.rawmechatronics.easyscanner.FrameResult.Ev
+import com.rawmechatronics.easyscanner.FrameResult.Gate
 import com.rawmechatronics.easyscanner.FrameResult.H
 import com.rawmechatronics.easyscanner.FrameResult.Photo
 import com.rawmechatronics.easyscanner.databinding.ActivityMainBinding
@@ -359,6 +360,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             else -> "none"
         }
         sb.append("plane: %s  cloud %d pts %.1f MB".format(plane, f(H.CLOUD_POINTS).toInt(), f(H.CLOUD_MB)))
+        if (settings?.gate?.enabled == false) sb.append("\ngate: off")
+        else {
+            sb.append("\ngate: %s".format(gateLabel(f(H.GATE_REASON).toInt(), f(H.GATE_GOOD_RUN).toInt())))
+            if (has(H.GATE_ACCEPT_PCT)) sb.append("  %.0f%% of frames".format(f(H.GATE_ACCEPT_PCT)))
+            if (has(H.GATE_JUMP_MM)) sb.append("  jump %.1f mm".format(f(H.GATE_JUMP_MM)))
+            if (f(H.GATE_GATED) > 0f) sb.append("  held %d pts".format(f(H.GATE_GATED).toInt()))
+        }
         val photoState = f(H.PHOTO_STATE).toInt()
         if (photoState != Photo.OFF) {
             sb.append("\nphotos %d  %s".format(f(H.PHOTO_COUNT).toInt(), photoStateLabel(photoState)))
@@ -394,6 +402,23 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             renderButtons()
         }
         if (!expert) renderWizard()
+    }
+
+    /** Why the scan gate holds the frame's points back ([goodRun]: frames in a row that passed). */
+    private fun gateLabel(reason: Int, goodRun: Int) = when (reason) {
+        Gate.ACCEPT -> "ok"
+        Gate.NO_POSE -> "no board"
+        Gate.FEW_CORNERS -> "too few board corners"
+        Gate.POSE_RMS -> "board pose fits badly"
+        Gate.AMBIGUOUS -> "pose ambiguous, tilt the phone"
+        Gate.IMU_DISAGREE -> "gyro disagrees with the board"
+        Gate.SETTLING -> "measuring motion"
+        Gate.MOVING -> "moving too fast"
+        Gate.TURNING -> "turning too fast"
+        Gate.UNPREDICTABLE -> "pose unsteady"
+        Gate.JUMP -> "pose jumped"
+        Gate.RECOVERING -> "steadying %d/%d".format(goodRun, settings?.gate?.recoverFrames ?: 0)
+        else -> "?"
     }
 
     private fun photoStateLabel(state: Int) = when (state) {
@@ -701,8 +726,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 else getString(R.string.scan_photos, f(H.PHOTO_COUNT).toInt(), photoStateLabel(photoState))
                 val intro = getString(R.string.body_scan) +
                     if (st.photos.withScan) " " + getString(R.string.body_scan_photos) else ""
+                val reason = f(H.GATE_REASON).toInt()
+                // the scan gate holding points back, while it matters
+                val held = if (scanOn && st.gate.enabled && reason != Gate.ACCEPT) {
+                    "\n" + getString(R.string.scan_gate, gateLabel(reason, f(H.GATE_GOOD_RUN).toInt()))
+                } else ""
                 body = intro + "\n\n" + getString(R.string.scan_live, pointsText(f(H.CLOUD_POINTS)), photos) +
-                    msg("scan") + msg("photos")
+                    held + msg("scan") + msg("photos")
                 acts = listOf(
                     Act(getString(if (scanOn) R.string.act_pause else if (open) R.string.act_resume else R.string.act_start)) {
                         toggleScan()

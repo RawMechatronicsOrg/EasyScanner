@@ -67,7 +67,18 @@ pub mod h {
     /// a laser plane is saved but was fitted with another camera model
     pub const PLANE_STALE: usize = 53;
     pub const N_MARKERS: usize = 54;
-    pub const LEN: usize = 55;
+    /// the scan gate on this frame: 0 accepted, else `scan_algo::gate::Reject`
+    pub const GATE_REASON: usize = 55;
+    /// how far the pose sits from its constant-velocity prediction (mm at the
+    /// working volume's corners); NaN without a prediction
+    pub const GATE_JUMP_MM: usize = 56;
+    /// frames in a row that passed every check (the hysteresis counts these)
+    pub const GATE_GOOD_RUN: usize = 57;
+    /// in-volume stripe points the gates held back this frame
+    pub const GATE_GATED: usize = 58;
+    /// share of the last 30 frames the gate accepted, %
+    pub const GATE_ACCEPT_PCT: usize = 59;
+    pub const LEN: usize = 60;
 }
 
 /// One-shot event bits in `h::EVENTS`.
@@ -110,6 +121,10 @@ pub mod layer {
     pub const LASER_IN: f32 = 10.0;
     pub const LASER_OUT: f32 = 11.0;
     pub const LASER_FIT: f32 = 12.0;
+    /// in-volume stripe points of a frame the scan gate rejected
+    pub const LASER_FRAME_GATED: f32 = 17.0;
+    /// in-volume stripe points the point gate rejected (grazing, faint, range)
+    pub const LASER_POINT_GATED: f32 = 18.0;
 }
 
 #[derive(Default)]

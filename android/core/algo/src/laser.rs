@@ -172,6 +172,8 @@ impl Roi {
 /// Pixel tolerances scaled from the desktop prototype's 1920-px reference.
 #[derive(Clone, Copy, Debug)]
 struct Tolerances {
+    /// The frame's long side over 1920 px.
+    scale: f32,
     peak_win: usize,
     max_gap: f32,
     dy_step: f32,
@@ -183,6 +185,7 @@ impl Tolerances {
     fn for_frame(w: usize, h: usize, p: &LaserParams) -> Self {
         let s = (w.max(h) as f32 / 1920.0).max(0.1);
         Self {
+            scale: s,
             peak_win: ((10.0 * s).round() as usize).max(2),
             max_gap: 28.0 * s,
             dy_step: 10.0 * s,
@@ -218,19 +221,22 @@ struct Band {
 #[derive(Default)]
 pub struct LaserDetector {
     resp: Vec<u8>,
-    row_cen: Vec<f32>,
+    /// Per row: the windowed centroid around its peak (NaN: none) and its mass.
+    row_cen: Vec<[f32; 2]>,
     bands: Vec<Band>,
     col_val: Vec<u8>,
     col_row: Vec<u32>,
-    col_pts: Vec<[f32; 2]>,
-    row_pts: Vec<[f32; 2]>,
+    /// Peaks as `[x, y, mass]`, the mass in reference units (see [`Self::masses`]).
+    col_pts: Vec<[f32; 3]>,
+    row_pts: Vec<[f32; 3]>,
+    mass: Vec<f32>,
     pub stats: LaserStats,
 }
 
 impl LaserDetector {
     /// Find the stripe centre-line. Fills `out` with sub-pixel points ordered
     /// along the stripe and returns true, or clears it and returns false when
-    /// no stripe is present.
+    /// no stripe is present. [`Self::masses`] then holds each point's peak mass.
     pub fn detect(&mut self, f: &YuvFrame, roi: &Roi, p: &LaserParams, out: &mut Vec<[f32; 2]>) -> bool {
         out.clear();
         if p.color == LaserColor::Auto {
@@ -238,9 +244,11 @@ impl LaserDetector {
             let mut green = Vec::new();
             let r = self.detect_color(f, roi, p, LaserColor::Red, &mut red);
             let red_stats = self.stats;
+            let red_mass = std::mem::take(&mut self.mass);
             let g = self.detect_color(f, roi, p, LaserColor::Green, &mut green);
             if r && (!g || red.len() >= green.len()) {
                 self.stats = red_stats;
+                self.mass = red_mass;
                 *out = red;
                 return true;
             }
@@ -251,6 +259,15 @@ impl LaserDetector {
             return false;
         }
         self.detect_color(f, roi, p, p.color, out)
+    }
+
+    /// The summed response in each point's peak window, parallel to the points
+    /// the last [`Self::detect`] returned (empty when it found none): how much
+    /// laser light the centroid rests on. In the 1920-px reference units of
+    /// [`LaserParams::min_mass`] (the window and the stripe's own width both
+    /// scale with the frame), so one threshold holds at every analysis size.
+    pub fn masses(&self) -> &[f32] {
+        &self.mass
     }
 
     fn detect_color(
@@ -265,13 +282,14 @@ impl LaserDetector {
         let tol = Tolerances::for_frame(w, h, p);
         let y0 = roi.y0.min(h);
         let y1 = roi.y1().min(h);
+        self.mass.clear();
         self.stats = LaserStats { area: roi.area() as u32, ..Default::default() };
         if y1 <= y0 {
             return false;
         }
 
         self.resp.resize(w * h, 0);
-        self.row_cen.resize(h, f32::NAN);
+        self.row_cen.resize(h, [f32::NAN, 0.0]);
         let rows = y1 - y0;
         let n_bands = (rayon::current_num_threads() * 2).min(rows.div_ceil(16)).max(1);
         let band_rows = rows.div_ceil(n_bands);
@@ -307,7 +325,7 @@ impl LaserDetector {
                     let (sx0, sx1) = roi.spans[y - roi.y0];
                     let (sx0, sx1) = ((sx0 as usize).min(w), (sx1 as usize).min(w));
                     row_out.fill(0);
-                    *cen = f32::NAN;
+                    *cen = [f32::NAN, 0.0];
                     if sx1 <= sx0 {
                         continue;
                     }
@@ -364,7 +382,7 @@ impl LaserDetector {
                         moment += rv as u64 * (a + xi) as u64;
                     }
                     if mass as f32 > min_mass {
-                        *cen = (moment as f64 / mass as f64) as f32;
+                        *cen = [(moment as f64 / mass as f64) as f32, mass as f32];
                     }
                 }
             });
@@ -414,14 +432,14 @@ impl LaserDetector {
                 moment += rv as u64 * yy as u64;
             }
             if mass as f32 > min_mass {
-                self.col_pts.push([x as f32, (moment as f64 / mass as f64) as f32]);
+                self.col_pts.push([x as f32, (moment as f64 / mass as f64) as f32, mass as f32 / tol.scale]);
             }
         }
         self.row_pts.clear();
         for y in y0..y1 {
-            let c = self.row_cen[y];
+            let [c, mass] = self.row_cen[y];
             if !c.is_nan() {
-                self.row_pts.push([c, y as f32]);
+                self.row_pts.push([c, y as f32, mass / tol.scale]);
             }
         }
 
@@ -439,7 +457,8 @@ impl LaserDetector {
             return false;
         }
         let step = if pts.len() > p.max_points { pts.len() / p.max_points + 1 } else { 1 };
-        out.extend(pts.iter().step_by(step));
+        out.extend(pts.iter().step_by(step).map(|q| [q[0], q[1]]));
+        self.mass.extend(pts.iter().step_by(step).map(|q| q[2]));
         true
     }
 }
@@ -448,9 +467,9 @@ impl LaserDetector {
 /// Consecutive peaks join a chain when their scan-axis gap ≤ `max_gap`
 /// (bridges the board's white squares) and their centre moves by at most
 /// `dy_step + 0.6·gap` (follows a curve, rejects a jump to a stray speck).
-/// `rows` selects which coordinate is the scan axis. Returns whether at least
-/// `min_points` survive.
-fn keep_chains(pts: &mut Vec<[f32; 2]>, rows: bool, tol: &Tolerances, min_points: usize) -> bool {
+/// `rows` selects which coordinate is the scan axis (a point's third value, its
+/// mass, rides along). Returns whether at least `min_points` survive.
+fn keep_chains(pts: &mut Vec<[f32; 3]>, rows: bool, tol: &Tolerances, min_points: usize) -> bool {
     if pts.len() < min_points {
         pts.clear();
         return false;
@@ -598,6 +617,56 @@ mod tests {
         assert!(!det.detect(&img.frame(), &roi, &LaserParams::default(), &mut out));
         let inside = Roi { y0: 30, spans: vec![(0, 320); 60] };
         assert!(det.detect(&img.frame(), &inside, &LaserParams::default(), &mut out));
+    }
+
+    #[test]
+    fn masses_follow_the_points_and_the_stripe_brightness() {
+        // a bright left half and a dim right half (the laser at 30 % there)
+        let img = TestImage::new(640, 240, |x, y| {
+            let d = (y as f64 - 120.0).abs();
+            let k = (-d * d / 2.0).exp() * if x < 320 { 1.0 } else { 0.3 };
+            let bg = [90.0, 95.0, 92.0];
+            let laser = [255.0, 30.0, 40.0];
+            [0, 1, 2].map(|i| (bg[i] * (1.0 - k) + laser[i] * k).round() as u8)
+        });
+        for color in [LaserColor::Red, LaserColor::Auto] {
+            let p = LaserParams { color, ..LaserParams::default() };
+            let mut det = LaserDetector::default();
+            let mut out = Vec::new();
+            assert!(det.detect(&img.frame(), &Roi::full(640, 240), &p, &mut out));
+            assert_eq!(det.masses().len(), out.len(), "{color:?}");
+            let mean = |left: bool| {
+                let m: Vec<f32> =
+                    out.iter().zip(det.masses()).filter(|(q, _)| (q[0] < 320.0) == left).map(|(_, m)| *m).collect();
+                m.iter().sum::<f32>() / m.len() as f32
+            };
+            let (bright, dim) = (mean(true), mean(false));
+            assert!(bright > 2.0 * dim && dim > 0.0, "{color:?}: {bright} vs {dim}");
+            // nothing found: no masses either
+            assert!(!det.detect(&img.frame(), &Roi { y0: 0, spans: vec![(0, 640); 60] }, &p, &mut out));
+            assert!(det.masses().is_empty());
+        }
+    }
+
+    #[test]
+    fn mass_is_in_reference_units_at_every_size() {
+        // the same soft stripe, scaled with the frame: 1920 and 640 px wide
+        let mass = |w: usize| {
+            let s = w as f64 / 1920.0;
+            let img = TestImage::new(w, w / 2, |_, y| {
+                let d = (y as f64 - w as f64 / 4.0) / s;
+                let k = (-d * d / 8.0).exp();
+                let bg = [90.0, 95.0, 92.0];
+                let laser = [255.0, 30.0, 40.0];
+                [0, 1, 2].map(|i| (bg[i] * (1.0 - k) + laser[i] * k).round() as u8)
+            });
+            let mut det = LaserDetector::default();
+            let mut out = Vec::new();
+            assert!(det.detect(&img.frame(), &Roi::full(w, w / 2), &LaserParams::default(), &mut out));
+            det.masses().iter().sum::<f32>() / out.len() as f32
+        };
+        let (big, small) = (mass(1920), mass(640));
+        assert!((big / small - 1.0).abs() < 0.15, "{big} vs {small}");
     }
 
     #[test]

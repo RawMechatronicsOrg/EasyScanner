@@ -62,7 +62,8 @@ pub struct TrackedPose {
     pub margin: f64,
     /// Laser stripe pixels found in the frame (0 = no stripe in view).
     pub stripe_px: usize,
-    /// Stripe points that landed inside the working volume.
+    /// Stripe points that landed inside the working volume and passed the
+    /// scan gates (`gate.rs`): what this frame gives the cloud while scanning.
     pub kept: usize,
     /// Laplacian variance over the board — a motion-blur / focus proxy,
     /// comparable within one analysis size.
@@ -130,6 +131,20 @@ impl PoseTrack {
 
     pub fn latest(&self) -> Option<&TrackedPose> {
         self.frames.back().and_then(|f| f.1.as_ref())
+    }
+
+    /// The newest frame's numbers, to fill in what is known only after it was
+    /// pushed (the stripe points it gave the cloud).
+    pub fn latest_mut(&mut self) -> Option<&mut TrackedPose> {
+        self.frames.back_mut().and_then(|f| f.1.as_mut())
+    }
+
+    /// The posed frames before the newest one, newest first: back to
+    /// `window_ns` before it, and no further than the last frame without a
+    /// board (motion is never followed across a board loss).
+    pub fn history(&self, window_ns: i64) -> impl Iterator<Item = &TrackedPose> {
+        let since = self.newest_ts().unwrap_or(0) - window_ns;
+        self.frames.iter().rev().skip(1).map_while(move |(t, p)| p.as_ref().filter(|_| *t >= since))
     }
 
     /// The pose at `ts_ns`: the frame's own, or interpolated between the
@@ -385,6 +400,28 @@ mod tests {
         t.push(5_000, tracked(5_000, [0.0; 3], 0.0));
         t.push(100, tracked(100, [0.0; 3], 0.0));
         assert_eq!(t.frames.len(), 1);
+    }
+
+    #[test]
+    fn history_stops_at_a_board_loss_and_the_window() {
+        let mut t = PoseTrack::new(16);
+        for i in 0..4 {
+            t.push(i * FRAME, tracked(i * FRAME, [0.0; 3], 0.0));
+        }
+        t.push(4 * FRAME, None);
+        for i in 5..9 {
+            t.push(i * FRAME, tracked(i * FRAME, [0.0; 3], 0.0));
+        }
+        let ts = |t: &PoseTrack, w: i64| t.history(w).map(|p| p.ts_ns / FRAME).collect::<Vec<_>>();
+        // newest first, the newest itself left out, nothing from before the loss
+        assert_eq!(ts(&t, 10 * FRAME), [7, 6, 5]);
+        assert_eq!(ts(&t, 2 * FRAME), [7, 6]);
+        t.latest_mut().unwrap().kept = 9;
+        assert_eq!(t.latest().unwrap().kept, 9);
+        // the newest frame is left out whether it has a pose or not
+        t.push(9 * FRAME, None);
+        assert!(t.latest_mut().is_none());
+        assert_eq!(ts(&t, 10 * FRAME), [8, 7, 6, 5]);
     }
 
     #[test]

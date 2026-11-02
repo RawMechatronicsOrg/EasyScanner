@@ -1,7 +1,8 @@
 //! The per-frame pipeline and the scanner's modes — the desktop prototype's `app.py`
 //! main loop without the window: board pose → live intrinsics calibration →
 //! laser stripe in the working volume → laser-plane calibration → plane
-//! triangulation into the board-frame cloud → overlay layers.
+//! triangulation, through the scan gates, into the board-frame cloud →
+//! overlay layers.
 //!
 //! One `Engine` is driven from a single thread (the app's processing thread):
 //! frames, configuration and commands all arrive there, so it needs no locks.
@@ -17,10 +18,11 @@ use opencv::core::{CV_8UC1, Mat};
 use scan_algo::cloud::PointCloud;
 use scan_algo::config::{self, Config, IntrinsicsFile, SavedPlane};
 use scan_algo::focus::laplacian_variance;
+use scan_algo::gate::{self, FrameGate, FrameInput, FrameRow, PointCounts, PointFate, Verdict};
 use scan_algo::geom::{FaceOutFrame, Intrinsics, Pose, V3, euler_xyz_deg};
 use scan_algo::keyframe::{Due, Hold, Miss, PoseTrack, TrackedPose, Trigger};
 use scan_algo::laser::{LaserDetector, LaserParams, Roi, YuvFrame};
-use scan_algo::photo_session::{Cylinder, PhotoSession, SessionInfo};
+use scan_algo::photo_session::{Cylinder, FRAMES_JSONL, PhotoSession, SessionInfo};
 use scan_algo::plane::{PlaneCalibrator, PlaneFit};
 use scan_algo::stripe::{self, BoardStripe};
 use scan_algo::volume::Volume;
@@ -161,6 +163,11 @@ pub struct Engine {
     pts: Vec<[f32; 2]>,
     pts_in: Vec<[f32; 2]>,
     pts_out: Vec<[f32; 2]>,
+    /// In-volume stripe points the frame gate held back with their frame …
+    pts_frame_gated: Vec<[f32; 2]>,
+    /// … and those the point gate rejected one by one.
+    pts_point_gated: Vec<[f32; 2]>,
+    gate: FrameGate,
     track: PoseTrack,
     trigger: Trigger,
     photos: Option<PhotoSession>,
@@ -205,6 +212,9 @@ impl Engine {
             pts: Vec::new(),
             pts_in: Vec::new(),
             pts_out: Vec::new(),
+            pts_frame_gated: Vec::new(),
+            pts_point_gated: Vec::new(),
+            gate: FrameGate::default(),
             track: PoseTrack::new(TRACK_FRAMES),
             trigger: Trigger::default(),
             photos: None,
@@ -389,39 +399,7 @@ impl Engine {
             }
         }
 
-        // ── classify by 3-D volume membership; accumulate the scan ──
-        self.pts_in.clear();
-        self.pts_out.clear();
-        let plane = self.usable_plane();
-        let classified = !self.plane_active && plane.is_some() && pose.is_some() && found;
-        if let (true, Some((n, d)), Some(p)) = (classified, plane, pose) {
-            let mut inside = vec![false; self.laser_px.len()];
-            let mut pushed = false;
-            let (cloud, px, scan_on) = (&mut self.cloud, &self.laser_px, self.scan_on);
-            stripe::to_laser_plane(px, &k, n, d, |i, x| {
-                let b = p.to_board(x);
-                if vol.contains(&p, b) {
-                    inside[i] = true;
-                    if scan_on {
-                        let (u, v) = (px[i][0].round() as usize, px[i][1].round() as usize);
-                        cloud.push(b, f.rgb_at(u.min(f.width - 1), v.min(f.height - 1)));
-                        pushed = true;
-                    }
-                }
-            });
-            self.cloud_unsaved |= pushed;
-            for (q, ins) in self.laser_px.iter().zip(&inside) {
-                if *ins { self.pts_in.push(*q) } else { self.pts_out.push(*q) }
-            }
-        }
-        if self.cloud.is_empty() {
-            self.preview.clear();
-        } else if self.preview.is_empty() || self.frame_no.is_multiple_of(10) {
-            self.cloud.sample(PREVIEW_POINTS, &mut self.preview);
-        }
-        let t_laser = t_laser0.elapsed();
-
-        // ── photo keyframes: this frame's pose for the stills, then the trigger ──
+        // ── this frame's pose into the track (the stills' poses, the gate's motion) ──
         let tracked = pose_res.as_ref().map(|p| TrackedPose {
             ts_ns,
             pose: p.pose,
@@ -429,10 +407,73 @@ impl Engine {
             corners: n_corners,
             margin: p.margin.unwrap_or(f64::NAN),
             stripe_px: if found { self.laser_px.len() } else { 0 },
-            kept: self.pts_in.len(),
+            // filled in below, once the gates have had their say
+            kept: 0,
             sharpness: sharpness.unwrap_or(f64::NAN),
         });
         self.track.push(ts_ns, tracked);
+
+        // ── the frame gate: may this frame's stripe enter the cloud at all? ──
+        let board = self.cfg.board;
+        let board_corners = ((board.squares_x - 1).max(0) * (board.squares_y - 1).max(0)) as usize;
+        // the jump is measured at the volume's corners: it bounds every point inside;
+        // no gyro source feeds this engine, so the gate's IMU check stays idle (None)
+        let gate_in =
+            pose.and_then(|p| FrameInput::from_track(&self.cfg.gate, &self.track, &vol.corners(&p), board_corners, None));
+        let verdict = self.gate.check(&self.cfg.gate, gate_in.as_ref());
+
+        // ── classify by 3-D volume membership and the point gate; accumulate the scan ──
+        self.pts_in.clear();
+        self.pts_out.clear();
+        self.pts_frame_gated.clear();
+        self.pts_point_gated.clear();
+        let mut counts = PointCounts::default();
+        let plane = self.usable_plane();
+        let classified = !self.plane_active && plane.is_some() && pose.is_some() && found;
+        if let (true, Some((n, d)), Some(p)) = (classified, plane, pose) {
+            // None: outside the working volume
+            let mut inside: Vec<Option<PointFate>> = vec![None; self.laser_px.len()];
+            let mut pushed = false;
+            let (cloud, px, scan_on) = (&mut self.cloud, &self.laser_px, self.scan_on);
+            let (gate_cfg, mass) = (&self.cfg.gate, self.laser.masses());
+            stripe::to_laser_plane(px, &k, n, d, |i, x| {
+                let b = p.to_board(x);
+                if vol.contains(&p, b) {
+                    // a mass that is missing (it never is) counts as no light at all
+                    let fate = gate::point_fate(gate_cfg, verdict, x, n, mass.get(i).copied().unwrap_or(0.0));
+                    inside[i] = Some(fate);
+                    if scan_on && fate == PointFate::Kept {
+                        let (u, v) = (px[i][0].round() as usize, px[i][1].round() as usize);
+                        cloud.push(b, f.rgb_at(u.min(f.width - 1), v.min(f.height - 1)));
+                        pushed = true;
+                    }
+                }
+            });
+            self.cloud_unsaved |= pushed;
+            for (q, fate) in self.laser_px.iter().zip(&inside) {
+                match fate {
+                    None => self.pts_out.push(*q),
+                    Some(PointFate::Kept) => self.pts_in.push(*q),
+                    Some(PointFate::FrameGated) => self.pts_frame_gated.push(*q),
+                    Some(PointFate::PointGated(_)) => self.pts_point_gated.push(*q),
+                }
+                if let Some(fate) = fate {
+                    counts.add(*fate);
+                }
+            }
+        }
+        if let Some(t) = self.track.latest_mut() {
+            t.kept = counts.kept;
+        }
+        self.log_frame(ts_ns, gate_in.as_ref(), verdict, found, &counts);
+        if self.cloud.is_empty() {
+            self.preview.clear();
+        } else if self.preview.is_empty() || self.frame_no.is_multiple_of(10) {
+            self.cloud.sample(PREVIEW_POINTS, &mut self.preview);
+        }
+        let t_laser = t_laser0.elapsed();
+
+        // ── photo keyframes: the stills' poses are in the track, then the trigger ──
         if found {
             self.stripe_seen.push_back(ts_ns);
         }
@@ -457,8 +498,26 @@ impl Engine {
             o.set(h::CAM_SPEED, v);
             o.set(h::CAM_TURN, w);
         }
+        o.set(h::GATE_REASON, verdict.code());
+        o.set(h::GATE_JUMP_MM, gate_in.and_then(|g| g.jump).map_or(f64::NAN, |j| j.mm));
+        o.set(h::GATE_GOOD_RUN, self.gate.good_run() as f64);
+        o.set(h::GATE_GATED, counts.gated() as f64);
+        o.set(h::GATE_ACCEPT_PCT, self.gate.accept_pct());
         o.set(h::EVENTS, self.events as f64);
         Ok(&self.out.buf)
+    }
+
+    /// One `frames.jsonl` row for a posed frame, when a session is open.
+    fn log_frame(&mut self, ts_ns: i64, input: Option<&FrameInput>, verdict: Verdict, found: bool, counts: &PointCounts) {
+        let (Some(s), Some(input)) = (self.photos.as_mut(), input) else { return };
+        let mut row = FrameRow::new(ts_ns, input, verdict, self.gate.good_run());
+        row.stripe_px = if found { self.laser_px.len() } else { 0 };
+        row.in_volume = counts.kept + counts.gated();
+        row.points = *counts;
+        row.scanning = self.scan_on;
+        if let Err(e) = s.log_frame(&row) {
+            log::warn!("{FRAMES_JSONL}: {e} — no more frame rows in this session");
+        }
     }
 
     /// The last result reached the app: its one-shot events are delivered.
@@ -582,7 +641,7 @@ impl Engine {
         o.set(h::SCAN_ON, self.scan_on as u8 as f64);
         o.set(h::CLOUD_POINTS, self.cloud.len() as f64);
         o.set(h::CLOUD_MB, self.cloud.nbytes() as f64 / 1e6);
-        o.set(h::IN_VOLUME, self.pts_in.len() as f64);
+        o.set(h::IN_VOLUME, (self.pts_in.len() + self.pts_frame_gated.len() + self.pts_point_gated.len()) as f64);
         o.set(h::K_CALIBRATED, self.k_file.is_some() as u8 as f64);
         o.set(h::K_OK, k_ok as u8 as f64);
         o.set(h::N_MARKERS, n_markers as f64);
@@ -631,6 +690,8 @@ impl Engine {
         }
         if classified {
             self.out.points(layer::LASER_OUT, &self.pts_out);
+            self.out.points(layer::LASER_FRAME_GATED, &self.pts_frame_gated);
+            self.out.points(layer::LASER_POINT_GATED, &self.pts_point_gated);
             self.out.points(layer::LASER_IN, &self.pts_in);
         } else {
             self.out.points(layer::LASER_RAW, &self.laser_px);
@@ -806,6 +867,10 @@ impl Engine {
     /// `scan.ply` Z up) when it has points the session lacks, so leaving the
     /// screen or a killed process loses nothing. Returns a note for the status line.
     fn checkpoint(&mut self) -> String {
+        // the app may be leaving the screen: the frame log goes to disk too
+        if let Some(Err(e)) = self.photos.as_mut().map(|s| s.flush_frames()) {
+            log::warn!("{FRAMES_JSONL}: {e}");
+        }
         if self.photos.is_none() || self.cloud.is_empty() {
             return String::new();
         }
@@ -865,6 +930,8 @@ impl Engine {
             params: serde_json::json!({
                 "source": "easyscanner",
                 "capture": self.cfg.keyframes,
+                // what decided which laser points went into laser.ply
+                "gate": self.cfg.gate,
                 "max_interpolation_ms": MAX_INTERP_GAP_NS as f64 * 1e-6,
             }),
         };
@@ -916,12 +983,16 @@ impl Engine {
                 Err(e) => format!("the cloud was NOT written: {e}"),
             }
         };
-        let s = self.photos.take().expect("checked above");
+        let mut s = self.photos.take().expect("checked above");
         if s.count() == 0 && self.cloud.is_empty() {
-            // nothing taken: leave no session behind
+            // nothing taken: leave no session behind, nor its frame log
+            s.discard_frames();
             remove_empty_session(&s.dir().join("photos"));
             self.msgs.photos = format!("photos {why}: nothing taken");
             return self.msgs.photos.clone();
+        }
+        if let Err(e) = s.flush_frames() {
+            log::warn!("{FRAMES_JSONL}: {e}");
         }
         self.msgs.photos = format!("photos {why}: {} in {} | {laser}", s.count(), s.dir().display());
         self.msgs.photos.clone()
