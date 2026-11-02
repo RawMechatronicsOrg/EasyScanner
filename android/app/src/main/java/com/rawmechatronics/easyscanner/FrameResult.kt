@@ -88,7 +88,13 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val K_OK = 52
         const val PLANE_STALE = 53
         const val N_MARKERS = 54
-        const val LEN = 55
+        // 55–64: the frame gates and the voxel consensus
+        const val IMU_RATE_HZ = 65
+        const val IMU_STATE = 66
+        const val IMU_PROGRESS = 67
+        const val GYRO_DISAGREE_DEG = 68
+        const val IMU_RMS_DEG = 69
+        const val LEN = 70
     }
 
     /** Event bits in [H.EVENTS], mirroring `frame_out::ev`. */
@@ -97,6 +103,7 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val INTRINSICS_SAVED = 2
         const val PLANE_SAVED = 4
         const val PHOTO_DUE = 8
+        const val IMU_CALIB_SAVED = 16
     }
 
     /** Photo keyframe states in [H.PHOTO_STATE], mirroring `frame_out::photo_state`. */
@@ -126,6 +133,15 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val LASER_IN = 10
         const val LASER_OUT = 11
         const val LASER_FIT = 12
+    }
+
+    /** Gyroscope states in [H.IMU_STATE], mirroring `imu::ImuState`. */
+    object Imu {
+        const val OFF = 0
+        const val COLLECTING = 1
+        const val CALIBRATED = 2
+        const val REJECTED = 3
+        const val NO_CLOCK = 4
     }
 
     /** Calibration states in [H.CALIB_STATE], mirroring `calib::CalibState`. */

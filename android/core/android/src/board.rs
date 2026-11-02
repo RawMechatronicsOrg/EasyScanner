@@ -1,13 +1,15 @@
 //! ChArUco board detection and the camera-relative-to-board pose — the same
 //! math as the desktop prototype's `detect.py` (CharucoDetector → matchImagePoints →
-//! solvePnPGeneric/IPPE with temporal flip disambiguation), plus a tracking
-//! ROI so a found board is searched for near where it was.
+//! solvePnPGeneric/IPPE with temporal flip disambiguation, guided by the
+//! gyroscope once it is calibrated), plus a tracking ROI so a found board is
+//! searched for near where it was.
 
 use opencv::core::{self, Mat, Point2f, Point3f, Rect, Vector};
 use opencv::prelude::*;
 use opencv::{calib3d, objdetect};
 use scan_algo::config::BoardSpec;
-use scan_algo::geom::{Intrinsics, M3, Pose, V3, norm, rodrigues, rotation_distance};
+use scan_algo::geom::{Intrinsics, M3, Pose, V3, norm, rodrigues};
+use scan_algo::imu::choose_branch;
 
 pub fn make_board(spec: &BoardSpec) -> opencv::Result<objdetect::CharucoBoard> {
     let dict = objdetect::get_predefined_dictionary_i32(spec.dict)?;
@@ -141,8 +143,11 @@ impl BoardTracker {
         self.marker_ids.len()
     }
 
-    /// Board→camera pose from the current detection.
-    pub fn solve_pose(&mut self, k: &Intrinsics) -> opencv::Result<Option<PoseResult>> {
+    /// Board→camera pose from the current detection. `predicted`: the
+    /// rotation the calibrated gyro expects now (the last trusted board
+    /// rotation turned by the gyro since), which decides between tied IPPE
+    /// branches — see `imu::choose_branch`.
+    pub fn solve_pose(&mut self, k: &Intrinsics, predicted: Option<&M3>) -> opencv::Result<Option<PoseResult>> {
         if self.corners.len() < 4 {
             return Ok(None);
         }
@@ -193,21 +198,12 @@ impl BoardTracker {
             return Ok(Some(PoseResult { pose, reproj_rms: rms, margin: None }));
         }
 
-        let mut order: Vec<usize> = (0..cands.len()).collect();
-        order.sort_by(|&a, &b| cands[a].1.total_cmp(&cands[b].1));
-        let mut best = order[0];
-        let margin = if order.len() > 1 { cands[order[1]].1 / cands[order[0]].1.max(1e-6) } else { 99.0 };
         // Near-frontal views tie the two planar branches and the winner would
-        // flip frame to frame; while ambiguous, stay with the branch nearest
-        // the previous pose — unless it fits far worse.
-        if let (Some(prev), true) = (self.prev_r, cands.len() > 1 && margin < 3.0) {
-            let nearest = (0..cands.len())
-                .min_by(|&a, &b| rotation_distance(&prev, &cands[a].0.r).total_cmp(&rotation_distance(&prev, &cands[b].0.r)))
-                .unwrap();
-            if cands[nearest].1 <= cands[best].1 * 2.0 {
-                best = nearest;
-            }
-        }
+        // flip frame to frame; while ambiguous, keep the branch the gyro
+        // predicts, else the one nearest the previous pose — unless it fits
+        // far worse. The margin stays runner-up error / best error either way.
+        let rots: Vec<(M3, f64)> = cands.iter().map(|(p, e)| (p.r, *e)).collect();
+        let (best, margin) = choose_branch(&rots, self.prev_r.as_ref(), predicted).expect("candidates are not empty");
         let (pose, rms) = cands[best];
         self.prev_r = Some(pose.r);
         Ok(Some(PoseResult { pose, reproj_rms: rms, margin: Some(margin) }))

@@ -35,7 +35,8 @@ android/
   core/                   Rust workspace
     algo/                 pure Rust, host-testable: laser detector, geometry, plane fit,
                           stripe reconstruction, volume ROI, overlay geometry, focus,
-                          point cloud + PLY, config and calibration file formats
+                          point cloud + PLY, gyroscope (camera↔IMU calibration, rotation
+                          check, recording), config and calibration file formats
     android/              cdylib libeasyscanner_core.so: OpenCV ChArUco + PnP +
                           calibrateCamera, the per-frame engine, JNI bridge
 ```
@@ -185,6 +186,8 @@ exposure) is retried after 3 s; five failures in a row close the session.
                         corners, sharpness, laser_on / pass_id, sensor timestamp
   photos/left_0001.jpg  the camera's JPEG
   laser.ply             the laser cloud, written when Photos is stopped
+  imu.bin               gyroscope + accelerometer while the session was open (see Gyroscope)
+  imu_calib.json        the camera↔IMU calibration in use at the close, if any
   ```
 
   Everything is in native's board frame: origin at the board centre, +Z out
@@ -212,6 +215,135 @@ object fill ≥ 25 % of the frame from 150–500 mm; `views.SelectParams`), so
 scan with the laser and take photos in the same session. Changing the board
 or the camera, re-calibrating the camera, or (expert mode) leaving Scan mode
 closes the session, its files kept.
+
+## Gyroscope (IMU)
+
+A planar board pose is weakest in its rotation: near-frontal views tie the
+two IPPE branches, few corners or blur make it jitter, and a planar PnP
+trades tilt for shift. The rotation between two frames is exactly what the
+phone's gyroscope measures well, so the app ties it to the camera and uses
+it as a second witness. Only the inertial part — Android's `SensorManager`,
+not ARCore's video tracking. Position is never taken from the IMU (the
+accelerometer integrated twice drifts by centimetres within 0.1 s); the
+accelerometer is only recorded.
+
+- **Capture** (`ImuSource.kt`): `TYPE_GYROSCOPE` (the OS's bias estimate
+  already removed) and `TYPE_ACCELEROMETER` on their own `HandlerThread`, at
+  200 Hz (5000 µs) with no batching in the sensor hub, started and stopped
+  with the camera. 200 Hz because Android 12+ caps listeners there without
+  `HIGH_SAMPLING_RATE_SENSORS`, a debuggable build asking for more without
+  it gets a `SecurityException`, visual-inertial pipelines use 200 Hz, and
+  hand motion has nothing above a few tens of Hz. Each sensor appends to a
+  batch; `FrameProcessor` swaps the batches out under a lock right before
+  each frame and hands them to the engine (`nativeImu`), so the engine stays
+  on its one thread, lock-free, and neither thread waits for the other.
+- **Clocks**: sensor events are stamped with `CLOCK_BOOTTIME`
+  (`elapsedRealtimeNanos`); the camera reports its clock in
+  `SENSOR_INFO_TIMESTAMP_SOURCE` (sent as `camera.timestamp_source`).
+  REALTIME is the same clock. Otherwise most HALs stamp `CLOCK_MONOTONIC`,
+  which lags by the time spent in deep sleep: the app sends
+  `imu.boot_minus_mono_ns` and the core takes whichever guess puts the
+  newest gyro sample just after the frame being processed (−0.5 … +2 s); if
+  neither fits, the HUD says so and the gyro is not used. Either way a small
+  offset remains (the timestamp marks the start of the exposure, the board
+  is seen around mid-exposure and mid-readout, the sensor pipeline adds its
+  delay), and the calibration estimates it. It moves by half an exposure
+  time when auto-exposure changes — a few ms, ≈ 0.1° at 20 °/s, far below
+  what the uses need.
+- **Calibration** (`core/algo/src/imu.rs`, `Inertial`), automatic whenever
+  the board is in view and this camera has none: good frames only (≥ 20
+  corners, reprojection ≤ 1 px, IPPE margin ≥ 4) form pairs — a frame and the
+  newest good one ≥ 250 ms before it, one pair per 100 ms, the newest 240
+  kept with their gyro samples. For each candidate time offset (5 ms grid
+  over ±100 ms, then 0.25 ms) the gyro is integrated over every pair's
+  shifted interval (quaternions, ω linear between samples, prefix sums so an
+  offset costs two lookups per pair), and `R_ci` follows in closed form —
+  Horn's quaternion method on the rotation vectors (`r_cam = R_ci·r_imu`,
+  the rotation-only hand-eye problem). The offset with the least residual
+  wins; the gyro bias is then solved linearly from the residuals (a bias b
+  adds b·Δt to a pair's rotation vector), the gyro re-integrated with it,
+  four rounds; pairs off by more than 4× the median (≥ 1°) are dropped.
+  Accepted with ≥ 60 consistent pairs, ≥ 3° rms turn about the second
+  principal axis (turning about one axis leaves `R_ci` free about it), a fit
+  ≤ 0.8° rms per pair, the best offset not at the end of the range, and
+  `R_ci` within 10° of an axis-aligned rotation (a phone camera is mounted
+  square to the body). On synthetic data (host tests: 0.08° board noise,
+  0.45 °/s bias, 23 ms offset) it is accepted after ~8 s of turning with
+  `R_ci` 0.11°, offset 1.3 ms and bias 0.03 °/s off; all 210 pairs of 28 s
+  give 0.05°, 0.5 ms, 0.01 °/s. The solve runs on the processing thread
+  every 15 new pairs until one is accepted: ~7 ms for 210 pairs on a desktop
+  core, so expect a frame or two of hiccup per attempt on a phone.
+- **Bias**: solved jointly — every pair constrains it while the phone turns,
+  whereas a hand-held phone is never still enough to read it off at rest.
+  In use, every 15 new pairs re-check the calibration on the newest 120: a
+  median over 0.8° means it no longer fits (it is dropped and solved again);
+  otherwise the bias takes half the correction those pairs suggest, which
+  follows the OS's own re-calibrations and temperature drift.
+- **`imu_calib.json`** (app files dir), one entry per camera id:
+  `{"cameras": {"0": {"q_ci_wxyz", "offset_ms", "gyro_bias_rad_s",
+  "rms_deg", "pairs", "spread_deg", "timestamp_source", "saved_unix_s"}}}`
+  with `v_cam = R_ci·v_imu` and `t_imu = t_cam + base + offset`. An entry
+  solved with another timestamp source, or implausible, is ignored.
+
+Once calibrated:
+
+- **Rotation check**: each posed frame's rotation against the last trusted
+  rotation turned by the gyro since (normally the previous frame): header
+  `GYRO_DISAGREE_DEG`, `Engine::gyro_disagreement_deg()` for the frame gate.
+  A frame within `imu.disagree_deg` (2.5°, + 0.5°/s of bridged gap) becomes
+  the next reference; one that is not, is not — a single flipped frame does
+  not also condemn the correct one after it. Three frames in a row that
+  disagree with the reference but agree with each other replace it (the
+  board was first seen on the wrong branch); a new reference prefers an
+  unambiguous frame (margin ≥ 3). Dropouts up to 3 s are bridged.
+- **IPPE branch choice** (`board.rs` → `imu::choose_branch`): when the two
+  branches tie (margin < 3) the one the gyro predicts is kept when it is
+  clearly the nearer, else the one nearest the previous pose as before;
+  never one fitting more than twice as badly. The prediction survives a lost
+  board and a previous pose that was already wrong. The margin still means
+  runner-up error / best error.
+- **Rotation smoothing**, `imu.smooth`, **off by default** (Settings →
+  Motion sensors): a complementary filter — the gyro carries the rotation
+  from frame to frame, the board pulls it back with gain dt/(τ + dt), τ =
+  `imu.smooth_tau_s` 0.15 s — for the pose that places the volume and
+  triangulates the laser points (photos keep the raw pose). The rotation
+  turns about the board centre so the board stays where the camera saw it
+  (a planar PnP's rotation error comes with a compensating shift). On
+  synthetic data it cuts 0.3° of board jitter to about a third; the price is
+  that calibration errors reach the cloud low-passed, and a wrong one lags
+  the board by about τ. Frames the check does not trust are not followed.
+
+**Recording**: every session gets `imu.bin` — all gyroscope and
+accelerometer samples while it is open, raw, in the sensors' clock — and on
+close the calibration in use as `imu_calib.json` (same format):
+
+```
+offset 0   "ESIMU01\n"
+offset 8   u32 n, then n bytes of JSON header (space-padded: records start 8-aligned):
+           schema, units, frame, clock, camera_id, camera_timestamp_source,
+           camera_to_imu_base_ns, boot_minus_mono_ns, calibration, sensors
+then       24-byte records, little-endian: i64 t_ns | u32 kind (1 gyro rad/s, 2 accel m/s²) | f32 x y z
+```
+
+Each kind is in time order, the two come interleaved in batches (sort by
+`t_ns`). `imu.record` turns it off. **HUD**: the `gyro` line (rate,
+calibration progress or fit, this frame's disagreement); event bit 16 when a
+calibration is saved. Config keys (`imu` section): `enabled`, `smooth`,
+`smooth_tau_s`, `disagree_deg`, `record`, `boot_minus_mono_ns`, `sensors`,
+`min_pairs`, `min_spread_deg`, `max_rms_deg`, `max_offset_ms`,
+`min_corners`, `max_reproj_px`, `min_margin`.
+
+**Not verified on a device**: all of it. The host tests cover integration
+accuracy, the calibration recovering a known `R_ci`, offset and bias from
+noisy synthetic data, the check flagging an injected flip (and not the frame
+after), a wrong first reference, the branch choice across a dropout,
+smoothing, the clock guess and the file formats; the engine e2e test
+`gyro_checks_the_rendered_board_rotation` (rendered board + synthetic gyro,
+a saved calibration) still has to run on a phone. Open on real hardware:
+the actual sample rate and delivery latency, how the A23's camera stamps its
+frames, the board's real rotation noise against the 0.8° acceptance and the
+2.5° trust threshold, rolling-shutter skew during fast turns, and whether
+smoothing helps a real scan.
 
 ## Toolchain
 

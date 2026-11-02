@@ -67,7 +67,19 @@ pub mod h {
     /// a laser plane is saved but was fitted with another camera model
     pub const PLANE_STALE: usize = 53;
     pub const N_MARKERS: usize = 54;
-    pub const LEN: usize = 55;
+    // 55–64: the frame gates and the voxel consensus
+    // ── the gyroscope (`scan_algo::imu`) ──
+    /// gyro samples delivered per second
+    pub const IMU_RATE_HZ: usize = 65;
+    /// see `imu::ImuState`: 0 off, 1 collecting, 2 calibrated, 3 rejected (collecting), 4 no shared clock
+    pub const IMU_STATE: usize = 66;
+    /// calibration progress 0–1
+    pub const IMU_PROGRESS: usize = 67;
+    /// this frame's board rotation against the gyro's prediction (deg); NaN unchecked
+    pub const GYRO_DISAGREE_DEG: usize = 68;
+    /// the fit of the calibration in use, or of the last attempt (rms deg per pair)
+    pub const IMU_RMS_DEG: usize = 69;
+    pub const LEN: usize = 70;
 }
 
 /// One-shot event bits in `h::EVENTS`.
@@ -77,6 +89,8 @@ pub mod ev {
     pub const PLANE_SAVED: u32 = 4;
     /// take a photo keyframe now (the app requests a still)
     pub const PHOTO_DUE: u32 = 8;
+    /// the camera↔IMU calibration was solved and saved (`imu_calib.json`)
+    pub const IMU_CALIB_SAVED: u32 = 16;
 }
 
 /// Values of `h::PHOTO_STATE`.

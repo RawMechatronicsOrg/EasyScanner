@@ -18,6 +18,13 @@ internal object NativeLib {
     @JvmStatic external fun nativeMessages(handle: Long): String
 
     /**
+     * Inertial samples of one [kind] ([ImuSource.KIND_GYRO] rad/s,
+     * [ImuSource.KIND_ACCEL] m/s²): [n] timestamps (`SensorEvent.timestamp`,
+     * ns) and x/y/z interleaved in [xyz]. Called before the frame they precede.
+     */
+    @JvmStatic external fun nativeImu(handle: Long, kind: Int, n: Int, ts: LongArray, xyz: FloatArray)
+
+    /**
      * Process one YUV_420_888 frame in place ([timestampNs]: its sensor
      * timestamp). Returns the number of floats written to [out], or `-needed`
      * when [out] is too small.

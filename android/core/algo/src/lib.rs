@@ -1,5 +1,6 @@
 //! EasyScanner's pure-Rust core: the laser stripe detector, camera geometry,
-//! laser-plane fit, point cloud, overlay geometry, and the config and
+//! laser-plane fit, point cloud, overlay geometry, the gyroscope (camera↔IMU
+//! calibration, rotation check, IMU recording), and the config and
 //! calibration file formats.
 //!
 //! Everything here is independent of OpenCV and of Android so it can be unit
@@ -13,6 +14,8 @@ pub mod cloud;
 pub mod config;
 pub mod focus;
 pub mod geom;
+pub mod imu;
+pub mod imu_record;
 pub mod keyframe;
 pub mod laser;
 pub mod overlay;
