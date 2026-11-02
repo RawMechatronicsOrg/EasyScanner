@@ -115,10 +115,11 @@
     </style>
 
     <!-- every other action: a hairline that turns amber when pressed -->
+    <!-- three of these share a landscape panel's row: tight side padding keeps a 10-letter label whole -->
     <style name="Widget.RWM.Button.Ghost" parent="Widget.Material3.Button.OutlinedButton">
         <item name="android:minHeight">48dp</item>
-        <item name="android:paddingStart">12dp</item>
-        <item name="android:paddingEnd">12dp</item>
+        <item name="android:paddingStart">8dp</item>
+        <item name="android:paddingEnd">8dp</item>
         <item name="android:textAppearance">@style/TextAppearance.RWM.Label</item>
         <item name="android:maxLines">1</item>
         <item name="android:ellipsize">end</item>
@@ -160,8 +161,15 @@
         <item name="elevation">0dp</item>
     </style>
 
+    <!-- set on the view itself: the list dialog's title template ignores a textAppearance's font -->
     <style name="RWM.DialogTitle" parent="MaterialAlertDialog.Material3.Title.Text">
         <item name="android:textAppearance">@style/TextAppearance.RWM.Title</item>
+        <item name="android:fontFamily">@font/rajdhani</item>
+        <item name="android:textFontWeight">700</item>
+        <item name="android:textSize">20sp</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0.02</item>
+        <item name="android:textColor">@color/rwm_fg_primary</item>
     </style>
 
     <!-- a status chip laid over the camera picture -->

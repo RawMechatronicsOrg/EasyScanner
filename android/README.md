@@ -279,7 +279,7 @@ camera writes one, wins.
 
 ## Photo keyframes → dense mesh and texture
 
-Every guided scan runs in a session (expert mode: **Scan → Photos ▶**); with
+Every guided scan runs in a session (expert mode: **Scan → Photos off/on**); with
 Settings → Photos → *Take photos during every scan* off it keeps only the
 cloud. The scan's confirmed points go into the session as `laser.ply` (native
 frame) and `scan.ply` (Z up) on every pause, whenever the app leaves the screen

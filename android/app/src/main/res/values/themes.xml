@@ -32,6 +32,8 @@
         <item name="colorOutlineVariant">@color/rwm_border</item>
 
         <item name="android:windowBackground">@color/rwm_bg_canvas</item>
+        <!-- RWM lifts a surface by one grey step, never by mixing the amber into it -->
+        <item name="elevationOverlayEnabled">false</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:enforceNavigationBarContrast">false</item>
@@ -83,9 +85,11 @@
     </style>
 
     <style name="ThemeOverlay.RWM.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="elevationOverlayEnabled">false</item>
         <item name="colorSurface">@color/rwm_bg_subtle</item>
         <item name="colorSurfaceContainerHigh">@color/rwm_bg_subtle</item>
         <item name="materialAlertDialogTitleTextStyle">@style/RWM.DialogTitle</item>
+        <item name="android:windowTitleStyle">@style/RWM.DialogTitle</item>
         <item name="buttonBarPositiveButtonStyle">@style/Widget.RWM.Button.Text</item>
         <item name="buttonBarNegativeButtonStyle">@style/Widget.RWM.Button.Text</item>
         <item name="buttonBarNeutralButtonStyle">@style/Widget.RWM.Button.Text</item>

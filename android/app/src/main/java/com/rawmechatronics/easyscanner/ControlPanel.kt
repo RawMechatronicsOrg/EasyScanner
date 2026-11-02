@@ -2,6 +2,7 @@ package com.rawmechatronics.easyscanner
 
 import android.view.View
 import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.TextView
 import com.rawmechatronics.easyscanner.databinding.ActivityMainBinding
 
@@ -67,6 +68,13 @@ class ControlPanel(private val b: ActivityMainBinding, private val afterAction: 
         b.secondaryRow.visibility = if (ownRow) View.VISIBLE else View.GONE
         rowButtons.forEachIndexed { i, btn -> bind(btn, if (ownRow) p.secondary.getOrNull(i) else null) }
         inlineButtons.forEachIndexed { i, btn -> bind(btn, if (ownRow) null else p.secondary.getOrNull(i)) }
+        // the primary is a little wider beside one hairline action; three in a row share it evenly
+        val weight = if (!ownRow && p.secondary.size == inlineButtons.size) 1f else PRIMARY_WEIGHT
+        val lp = b.action1.layoutParams as LinearLayout.LayoutParams
+        if (lp.weight != weight) {
+            lp.weight = weight
+            b.action1.layoutParams = lp
+        }
     }
 
     private fun bind(btn: Button, a: Act?) {
@@ -79,6 +87,11 @@ class ControlPanel(private val b: ActivityMainBinding, private val afterAction: 
         if (a == null || !a.enabled) return
         a.run()
         afterAction()
+    }
+
+    private companion object {
+        /** The primary's share of its row beside one secondary action (the layout's own weight). */
+        const val PRIMARY_WEIGHT = 1.3f
     }
 }
 

@@ -15,13 +15,13 @@
     <string name="act_reset">Reset</string>
     <string name="act_forget_k">Forget K</string>
     <string name="act_force">Force fit</string>
-    <string name="act_forget_plane">Forget plane</string>
-    <string name="act_export">Export PLY</string>
+    <string name="act_forget_plane">Drop plane</string>
+    <string name="act_export">Export</string>
     <string name="act_clear">Clear</string>
     <string name="act_laser_on">Laser: on</string>
     <string name="act_laser_off">Laser: off</string>
-    <string name="act_photos_on">Photos: on</string>
-    <string name="act_photos_off">Photos: off</string>
+    <string name="act_photos_on">Photos on</string>
+    <string name="act_photos_off">Photos off</string>
 
     <string name="hint_view">Point the phone at the ChArUco board: the overlay shows the pose and its error.</string>
     <string name="hint_camera">Start, then move and tilt the board slowly through the frame until it says SAVED.</string>
