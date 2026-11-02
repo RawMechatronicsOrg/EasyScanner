@@ -130,10 +130,10 @@
         <item name="rippleColor">@color/rwm_accent_900</item>
     </style>
 
-    <!-- a square icon action on the panel (scans, settings) -->
+    <!-- a square icon action on the panel (scans, settings): a 48 dp touch target -->
     <style name="Widget.RWM.Button.Icon" parent="Widget.RWM.Button.Ghost">
-        <item name="android:minWidth">44dp</item>
-        <item name="android:minHeight">44dp</item>
+        <item name="android:minWidth">48dp</item>
+        <item name="android:minHeight">48dp</item>
         <item name="android:insetTop">0dp</item>
         <item name="android:insetBottom">0dp</item>
         <item name="android:paddingStart">10dp</item>
