@@ -203,7 +203,7 @@ was rejected) or **cyan** (the point was); yellow ones go into the cloud.
 The HUD's `gate:` line says why a frame is held (`pose jumped`, `steadying
 2/5`, …), the share of the last 30 frames accepted and the prediction jump;
 the guided Scan step says it while scanning. The thresholds are editable in
-Settings → Scan gates (expert mode).
+Settings → Advanced → Scan gates (expert mode).
 
 ## Calibration notes
 
@@ -217,7 +217,7 @@ Settings → Scan gates (expert mode).
   Galaxy A23 reports `[3125, 3125, 0, 0, 0]`).
 - Video stabilisation, OIS and distortion correction are switched off when the
   camera allows it, so the image geometry stays fixed.
-- Lock focus (Settings → Camera → Manual focus) before calibrating: the focal
+- Lock focus (Settings → Advanced → Camera & exposure → Manual focus) before calibrating: the focal
   length breathes with focus. The focus is stored with the calibration and the
   HUD warns when it differs.
 - Calibration files keep the desktop prototype's formats, in the app's files dir:
@@ -290,7 +290,7 @@ session that never got there — the process was killed — is offered for
 copying on the next start; a session is deleted only when nothing was
 captured, or on Discard. In a session the phone takes a
 full-resolution still on its own, either every N seconds or once the camera
-has moved / turned far enough since the last one (Settings → Photos; long
+has moved / turned far enough since the last one (Settings → Photos → Photo timing; long
 press on the button takes one at the next steady frame). A due keyframe waits
 while the board is out of view, the pose fits badly or rests on fewer than 12
 corners, or the camera moves faster than the blur limits (measured over
@@ -448,7 +448,7 @@ Once calibrated:
   never one fitting more than twice as badly. The prediction survives a lost
   board and a previous pose that was already wrong. The margin still means
   runner-up error / best error.
-- **Rotation smoothing**, `imu.smooth`, **off by default** (Settings →
+- **Rotation smoothing**, `imu.smooth`, **off by default** (Settings → Advanced →
   Motion sensors): a complementary filter — the gyro carries the rotation
   from frame to frame, the board pulls it back with gain dt/(τ + dt), τ =
   `imu.smooth_tau_s` 0.15 s — for the pose that places the volume and

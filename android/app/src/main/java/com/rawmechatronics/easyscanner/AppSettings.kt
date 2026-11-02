@@ -6,7 +6,7 @@ import androidx.preference.PreferenceManager
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Everything the Settings screen controls (keys in `res/xml/preferences.xml`). */
+/** Everything the Settings screen controls (keys in `res/xml/preferences.xml` and the `prefs_*.xml` screens it opens). */
 data class AppSettings(
     val targetFps: Int,
     val autoResolution: Boolean,
