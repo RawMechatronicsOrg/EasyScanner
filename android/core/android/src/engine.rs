@@ -32,7 +32,7 @@ use scan_algo::overlay;
 use serde::Deserialize;
 
 use crate::board::{BoardTracker, PoseResult, corner_bbox, distance};
-use crate::calib::{CalibState, LiveCalibrator, Outcome};
+use crate::calib::{CalibState, LiveCalibrator, Outcome, Purpose};
 use crate::frame_out::{FrameOut, ev, h, layer, photo_state};
 
 /// Commands from the app (`NativeCore.Cmd`).
@@ -64,6 +64,8 @@ pub mod cmd {
     pub const CHECKPOINT: i32 = 19;
     /// no more photos in the open session, which keeps the scan (no still stream can be had)
     pub const PHOTOS_OFF: i32 = 20;
+    /// check the saved calibration on a few views (a full one when none is saved at this focus)
+    pub const CALIB_CHECK: i32 = 21;
 }
 
 /// The Z-up cloud a session keeps next to orbiter-native's `laser.ply`.
@@ -357,8 +359,10 @@ impl Engine {
         // ── live intrinsics calibration: every genuinely new view ──
         if self.calib_active && pose_res.is_some() && !self.calib.solving() {
             if self.calib.capture(&self.tracker.corners, &self.tracker.ids, (w, hgt)) {
-                let (n, t) = (self.calib.count(), self.calib.target);
-                self.msgs.calib = if n < t {
+                let (n, t) = (self.calib.count(), self.calib.needed());
+                self.msgs.calib = if let (Purpose::Check(_), true) = (self.calib.purpose, n < t) {
+                    format!("checking the saved calibration: {n}/{t} views — tilt the phone around the board")
+                } else if n < t {
                     format!("collecting {n}/{t} — move the board")
                 } else {
                     format!("{n} views — last solve rejected, vary angles & retrying")
@@ -608,6 +612,22 @@ impl Engine {
                 self.msgs.calib = format!("solve REJECTED ({reason}) — add more varied angles");
                 self.events |= ev::MESSAGES;
             }
+            Some(Outcome::Holds { rms_saved, rms_free }) => {
+                self.calib_active = false;
+                self.calib.reset();
+                self.calib_state = CalibState::Verified;
+                self.msgs.calib = format!("saved calibration holds | rms {rms_saved:.2} px (free fit {rms_free:.2})");
+                self.events |= ev::MESSAGES | ev::INTRINSICS_VERIFIED;
+            }
+            Some(Outcome::Drifted { rms_saved, rms_free }) => {
+                // the check's views are a start on the full calibration
+                self.calib.continue_full();
+                self.calib_state = CalibState::Collecting;
+                self.msgs.calib = format!(
+                    "saved calibration no longer fits (rms {rms_saved:.2} vs {rms_free:.2} px) — full calibration: keep moving"
+                );
+                self.events |= ev::MESSAGES;
+            }
             None => {}
         }
     }
@@ -677,7 +697,7 @@ impl Engine {
         o.set(h::CALIB_STATE, calib_state as i32 as f64);
         o.set(h::CALIB_ACTIVE, self.calib_active as u8 as f64);
         o.set(h::CALIB_COUNT, self.calib.count() as f64);
-        o.set(h::CALIB_TARGET, self.calib.target as f64);
+        o.set(h::CALIB_TARGET, self.calib.needed() as f64);
         o.set(h::CALIB_RMS, self.calib.last_rms.unwrap_or(f64::NAN));
         o.set(h::PLANE_ACTIVE, self.plane_active as u8 as f64);
         o.set(h::PLANE_LINES, self.plane_cal.n_lines() as f64);
@@ -765,8 +785,17 @@ impl Engine {
         self.events |= ev::MESSAGES;
         let solving = self.calib.solving();
         let msg = match code {
-            cmd::CALIB_START | cmd::CALIB_STOP | cmd::CALIB_RESET if solving => "solving… please wait".to_string(),
-            cmd::CALIB_START => {
+            cmd::CALIB_START | cmd::CALIB_CHECK | cmd::CALIB_STOP | cmd::CALIB_RESET if solving => "solving… please wait".to_string(),
+            cmd::CALIB_CHECK if self.k_ok() => {
+                self.calib_active = true;
+                self.calib.start_check(self.k_base);
+                self.calib_state = CalibState::Checking;
+                self.plane_active = false;
+                self.scan_on = false;
+                self.msgs.calib = "checking the saved calibration — tilt the phone around the board".into();
+                return self.msgs.calib.clone();
+            }
+            cmd::CALIB_START | cmd::CALIB_CHECK => {
                 self.calib_active = true;
                 self.calib.reset();
                 self.calib_state = CalibState::Collecting;

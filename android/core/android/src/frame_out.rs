@@ -113,6 +113,8 @@ pub mod ev {
     pub const PHOTO_DUE: u32 = 8;
     /// the camera↔IMU calibration was solved and saved (`imu_calib.json`)
     pub const IMU_CALIB_SAVED: u32 = 16;
+    /// the saved camera calibration held its check (`cmd::CALIB_CHECK`)
+    pub const INTRINSICS_VERIFIED: u32 = 32;
 }
 
 /// Values of `h::PHOTO_STATE`.

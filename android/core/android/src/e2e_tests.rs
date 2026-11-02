@@ -322,6 +322,61 @@ fn live_calibration_converges_from_a_wrong_guess() {
     assert!((f.cx - k.cx).abs() < 3.0 && (f.cy - k.cy).abs() < 3.0);
 }
 
+/// A check of the saved calibration [saved] on frames rendered with the true
+/// K: true when it holds, false when it goes on into a full calibration.
+fn calibration_check_holds(name: &str, saved: Intrinsics) -> bool {
+    let k = truth_k();
+    let (mut e, dir) = engine(name, saved);
+    let file = config::IntrinsicsFile {
+        fx: saved.fx,
+        fy: saved.fy,
+        cx: saved.cx,
+        cy: saved.cy,
+        dist: saved.dist.to_vec(),
+        calibrated: true,
+        width: W as u32,
+        height: H as u32,
+        camera_id: Some("test".into()),
+        focus_diopters: None,
+        rms_px: Some(0.1),
+    };
+    config::save_intrinsics(&dir, &file).unwrap();
+    // a configure reloads the calibrations from disk
+    e.configure(r#"{"camera":{"id":"test"}}"#).unwrap();
+    assert_eq!(step(&mut e, &Renderer::new().render(&k, &viewpoints(1)[0], None))[h::K_OK], 1.0, "saved K not in use");
+    e.command(cmd::CALIB_CHECK, "");
+    let r = Renderer::new();
+    let views = viewpoints(40);
+    let start = Instant::now();
+    let mut i = 0;
+    while start.elapsed() < Duration::from_secs(90) {
+        let out = step(&mut e, &r.render(&k, &views[i % views.len()], None));
+        i += 1;
+        if out[h::EVENTS] as u32 & ev::INTRINSICS_VERIFIED != 0 {
+            eprintln!("{name}: {}", e.messages());
+            return true;
+        }
+        if e.messages().contains("no longer fits") {
+            eprintln!("{name}: {}", e.messages());
+            assert_eq!(out[h::CALIB_TARGET], 64.0, "a drifted check goes on to a full calibration");
+            return false;
+        }
+        if e.messages().contains("solving") || out[h::CALIB_STATE] == 2.0 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    panic!("{name}: no verdict: {}", e.messages());
+}
+
+#[test]
+fn a_saved_calibration_is_checked_not_redone() {
+    let k = truth_k();
+    // the true intrinsics: a dozen views confirm them in seconds
+    assert!(calibration_check_holds("check_ok", k));
+    // a focal length 6 % off (another focus, a bumped lens): full calibration
+    assert!(!calibration_check_holds("check_drift", Intrinsics { fx: k.fx * 1.06, fy: k.fy * 1.06, ..k }));
+}
+
 #[test]
 fn tracking_survives_a_resolution_switch() {
     // board tracked on the right of a 1280x960 frame, then the governor drops

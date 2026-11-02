@@ -140,6 +140,7 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val PLANE_SAVED = 4
         const val PHOTO_DUE = 8
         const val IMU_CALIB_SAVED = 16
+        const val INTRINSICS_VERIFIED = 32
     }
 
     /** Photo keyframe states in [H.PHOTO_STATE], mirroring `frame_out::photo_state`. */
@@ -199,6 +200,10 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val SOLVING = 2
         const val SAVED = 3
         const val REJECTED = 4
+        /** Collecting views to check the saved calibration. */
+        const val CHECKING = 5
+        /** The saved calibration held its check. */
+        const val VERIFIED = 6
     }
 }
 
