@@ -515,3 +515,71 @@ fn opencv_exceptions_become_errors() {
     let m = Mat::new_rows_cols_with_default(10, 10, core::CV_8UC1, Scalar::all(0.0)).unwrap();
     assert!(Mat::roi(&m, core::Rect::new(5, 5, 20, 20)).is_err());
 }
+
+#[test]
+fn gyro_checks_the_rendered_board_rotation() {
+    use scan_algo::geom::{quat_from_mat, transpose};
+    use scan_algo::imu::{ImuCalib, KIND_GYRO, SOURCE_REALTIME, q_log, save_imu_calib};
+    let k = truth_k();
+    let (mut e, dir) = engine("gyro", k);
+    // a saved calibration: the IMU on its side under the camera, 8 ms late
+    let r_ci: M3 = [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
+    let calib = ImuCalib {
+        q_ci_wxyz: quat_from_mat(&r_ci),
+        offset_ms: 8.0,
+        gyro_bias_rad_s: [0.0; 3],
+        rms_deg: 0.2,
+        pairs: 60,
+        spread_deg: [6.0, 4.0, 2.0],
+        timestamp_source: SOURCE_REALTIME.into(),
+        saved_unix_s: None,
+    };
+    save_imu_calib(&dir, "test", &calib).unwrap();
+    let cfg = format!(
+        r#"{{"camera":{{"id":"test","timestamp_source":"realtime","guess":{{"fx":{},"fy":{},"cx":{},"cy":{},"dist":[0,0,0,0,0],"width":{},"height":{}}}}}}}"#,
+        k.fx, k.fy, k.cx, k.cy, k.width, k.height
+    );
+    e.configure(&cfg).unwrap();
+
+    // the board turning in front of the camera, and the gyro riding on the phone
+    let at = |s: f64| pose(480.0, 0.3 * (1.1 * s).sin(), 0.25 * (0.8 * s + 1.0).sin(), 0.2 * (0.6 * s).sin(), [0.0, 0.0]);
+    let r_wi = |s: f64| mat_mul(&transpose(&at(s).r), &r_ci);
+    let t0 = 900_000_000_000i64;
+    let offset = 8_000_000i64;
+    let mut next = t0 + offset - 500_000_000;
+    // a turn the board does not show: 6 rad/s about IMU x between frames 19 and 20 (~11°)
+    let kicked = |s: f64| (19.0 * FRAME_NS as f64 * 1e-9..20.0 * FRAME_NS as f64 * 1e-9).contains(&s);
+    let mut feed = |e: &mut Engine, until: i64| {
+        let (mut ts, mut xyz) = (Vec::new(), Vec::new());
+        while next <= until {
+            let s = (next - offset - t0) as f64 * 1e-9;
+            let h = 1e-5;
+            let w = q_log(quat_from_mat(&mat_mul(&transpose(&r_wi(s - h)), &r_wi(s + h)))).map(|c| c * 0.5 / h);
+            let kick = if kicked(s) { 6.0 } else { 0.0 };
+            ts.push(next);
+            xyz.extend([(w[0] + kick) as f32, w[1] as f32, w[2] as f32]);
+            next += 5_000_000;
+        }
+        e.imu_samples(KIND_GYRO, &ts, &xyz);
+    };
+    let r = Renderer::new();
+    let mut worst: f64 = 0.0;
+    for j in 0..28 {
+        let t = t0 + j * FRAME_NS;
+        feed(&mut e, t + offset + 60_000_000);
+        let out = step_at(&mut e, &r.render(&k, &at((t - t0) as f64 * 1e-9), None), t);
+        assert_eq!(out[h::DETECTED], 1.0);
+        assert_eq!(out[h::IMU_STATE], 2.0, "the saved calibration is in use: {}", e.messages());
+        let d = out[h::GYRO_DISAGREE_DEG] as f64;
+        eprintln!("frame {j}: gyro vs board {d:.2}°, {:.0} Hz", out[h::IMU_RATE_HZ]);
+        assert_eq!(e.gyro_disagreement_deg().map(|v| v as f32), (!d.is_nan()).then_some(out[h::GYRO_DISAGREE_DEG]));
+        match j {
+            20 => assert!(d > 5.0, "a turn the board does not show went unnoticed: {d}°"),
+            // judged against frame 19 until three frames agree among themselves
+            21 | 22 => {}
+            _ if !d.is_nan() => worst = worst.max(d),
+            _ => {}
+        }
+    }
+    assert!(worst < 1.0, "the gyro and the rendered board disagree by {worst}°");
+}

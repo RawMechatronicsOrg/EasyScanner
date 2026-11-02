@@ -34,6 +34,7 @@
 
     <string name="need_camera">Camera permission is required.</string>
     <string name="no_camera">No back camera found.</string>
+    <string name="imu_calibrated">Gyroscope calibrated against the camera</string>
 
     <!-- guided steps -->
     <string name="step_board">Board</string>

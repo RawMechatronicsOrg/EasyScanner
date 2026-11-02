@@ -7,6 +7,7 @@ use std::path::Path;
 
 use crate::gate::GateCfg;
 use crate::geom::{Intrinsics, V3, normalize};
+use crate::imu::ImuCfg;
 use crate::keyframe::KeyframeCfg;
 use crate::laser::LaserColor;
 use crate::voxel::VoxelCfg;
@@ -148,6 +149,9 @@ pub struct CameraCfg {
     pub guess: Option<IntrinsicsJson>,
     /// Locked lens focus (diopters); `None` while autofocus runs.
     pub focus_diopters: Option<f64>,
+    /// `SENSOR_INFO_TIMESTAMP_SOURCE`: "realtime" (the sensor events' clock)
+    /// or "unknown" (see `imu::Inertial`).
+    pub timestamp_source: String,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -164,6 +168,7 @@ pub struct Config {
     pub gate: GateCfg,
     /// The consensus a point needs before it is exported.
     pub voxel: VoxelCfg,
+    pub imu: ImuCfg,
     pub calib_views: usize,
     pub plane_views: usize,
     pub max_cloud_points: usize,
@@ -181,6 +186,7 @@ impl Default for Config {
             keyframes: KeyframeCfg::default(),
             gate: GateCfg::default(),
             voxel: VoxelCfg::default(),
+            imu: ImuCfg::default(),
             calib_views: 64,
             plane_views: 10,
             max_cloud_points: 6_000_000,

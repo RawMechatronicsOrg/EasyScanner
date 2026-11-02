@@ -1,6 +1,7 @@
 //! EasyScanner's pure-Rust core: the laser stripe detector, camera geometry,
 //! laser-plane fit, the gates on what enters the point cloud, point cloud,
-//! overlay geometry, and the config and calibration file formats.
+//! overlay geometry, the gyroscope (camera↔IMU calibration, rotation check,
+//! IMU recording), and the config and calibration file formats.
 //!
 //! Everything here is independent of OpenCV and of Android so it can be unit
 //! tested on the host. The OpenCV-backed parts (ChArUco detection, PnP,
@@ -14,6 +15,8 @@ pub mod config;
 pub mod focus;
 pub mod gate;
 pub mod geom;
+pub mod imu;
+pub mod imu_record;
 pub mod keyframe;
 pub mod laser;
 pub mod overlay;

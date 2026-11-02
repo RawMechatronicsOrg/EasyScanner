@@ -1,6 +1,7 @@
 package com.rawmechatronics.easyscanner
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.preference.PreferenceManager
 import org.json.JSONArray
 import org.json.JSONObject
@@ -33,6 +34,7 @@ data class AppSettings(
     val draw: Draw,
     val photos: Photos,
     val gate: Gate,
+    val imu: Imu,
     /** The four tool modes instead of the guided steps. */
     val expertMode: Boolean,
     /** [board] as last confirmed in the guided Board step, or null. */
@@ -48,6 +50,16 @@ data class AppSettings(
         val label get() = "$paper · ${board.squaresX}×${board.squaresY} · ${board.squareMm.fmt()} mm"
     }
     data class Draw(val grid: Boolean, val axes: Boolean, val corners: Boolean, val volume: Boolean, val cloud: Boolean)
+
+    /**
+     * The motion sensors: [enabled] uses the gyroscope (calibration, checks,
+     * branch choice), [smooth] also fuses it into the triangulation pose
+     * (experimental), [record] writes them into scan sessions.
+     */
+    data class Imu(val enabled: Boolean, val smooth: Boolean, val record: Boolean) {
+        /** Whether the sensors need to run at all. */
+        val wanted get() = enabled || record
+    }
 
     /** Photo keyframes: [trigger] is "both", "interval" or "motion". */
     data class Photos(
@@ -81,7 +93,7 @@ data class AppSettings(
     )
 
     /** The core's `Config` JSON (`core/algo/src/config.rs`). */
-    fun nativeConfig(camera: CameraInfo?): String = JSONObject().apply {
+    fun nativeConfig(camera: CameraInfo?, sensors: ImuSource? = null): String = JSONObject().apply {
         put("board", JSONObject().apply {
             put("squares_x", board.squaresX)
             put("squares_y", board.squaresY)
@@ -121,6 +133,15 @@ data class AppSettings(
                 })
             }
             if (manualFocus && camera?.manualFocus == true) put("focus_diopters", focusDiopters.toDouble())
+            camera?.let { put("timestamp_source", if (it.timestampRealtime) "realtime" else "unknown") }
+        })
+        put("imu", JSONObject().apply {
+            put("enabled", imu.enabled)
+            put("smooth", imu.smooth)
+            put("record", imu.record)
+            // the second clock guess for a camera that does not stamp REALTIME
+            put("boot_minus_mono_ns", SystemClock.elapsedRealtimeNanos() - System.nanoTime())
+            sensors?.let { put("sensors", it.describe()) }
         })
         put("keyframes", JSONObject().apply {
             // a trigger that is not selected is sent as 0 = off
@@ -214,6 +235,11 @@ data class AppSettings(
                     minMass = dbl("gate_min_mass", 100.0),
                     minRangeMm = dbl("gate_min_range_mm", 120.0),
                     maxRangeMm = dbl("gate_max_range_mm", 600.0),
+                ),
+                imu = Imu(
+                    enabled = p.getBoolean("imu_enabled", true),
+                    smooth = p.getBoolean("imu_smooth", false),
+                    record = p.getBoolean("imu_record", true),
                 ),
                 expertMode = p.getBoolean("expert_mode", false),
                 boardConfirmed = p.getString("board_confirmed", null),
