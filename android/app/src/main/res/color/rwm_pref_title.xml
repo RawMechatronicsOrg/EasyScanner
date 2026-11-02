@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A settings row's title; greyed when the row is (a dependency off, expert mode off). -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="@color/rwm_fg_muted" android:state_enabled="false" />
+    <item android:color="@color/rwm_fg_primary" />
+</selector>

@@ -1,0 +1,247 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Settings screens (SettingsActivity, res/xml/preferences.xml and the
+  prefs_*.xml screens it opens). A row's summary in XML is its note; the
+  value line above it is formatted in code from the units below.
+-->
+<resources>
+    <!-- section heads: the index ("01 /") is added in code, the label is set in capitals by the layout -->
+    <string name="pref_section_index">%1$02d /</string>
+    <string name="pref_not_set">Not set: the default applies</string>
+
+    <!-- units after a number (a space goes before a unit that starts with a letter, none before ° or ×);
+         a word takes the plural of the number -->
+    <string name="unit_mm">mm</string>
+    <string name="unit_mm_s">mm/s</string>
+    <string name="unit_px_rms">px RMS</string>
+    <string name="unit_s">s</string>
+    <string name="unit_deg">°</string>
+    <string name="unit_deg_s">°/s</string>
+    <string name="unit_times">×</string>
+    <plurals name="unit_corners">
+        <item quantity="one">corner</item>
+        <item quantity="other">corners</item>
+    </plurals>
+    <plurals name="unit_frames">
+        <item quantity="one">frame</item>
+        <item quantity="other">frames</item>
+    </plurals>
+
+    <!-- ── main screen ── -->
+    <string name="pref_sec_board">Board</string>
+    <string name="pref_sec_laser">Laser</string>
+    <string name="pref_sec_photos">Photos</string>
+    <string name="pref_sec_general">General</string>
+    <string name="pref_sec_advanced">Advanced</string>
+    <string name="pref_sec_about">About</string>
+
+    <string name="pref_board">Printed board</string>
+    <!-- A2 · 8 × 10 · 45 mm squares · DICT_5X5_100 -->
+    <string name="pref_board_value">%1$d × %2$d · %3$s mm squares · %4$s</string>
+    <string name="pref_board_preset">%1$s · %2$s</string>
+
+    <string name="pref_laser_enabled">Detect the laser stripe</string>
+    <string name="pref_laser_enabled_note">Off, the scanner only tracks the board</string>
+    <string name="pref_laser_color">Laser colour</string>
+
+    <string name="pref_photos_with_scan">Take photos during every scan</string>
+    <string name="pref_photos_with_scan_note">Posed full-resolution photos beside the laser cloud, for a textured mesh</string>
+    <string name="pref_photo_timing">Photo timing</string>
+    <string name="pref_photo_timing_both">Every %1$s s, or after %2$s mm / %3$s°</string>
+    <string name="pref_photo_timing_interval">Every %1$s s</string>
+    <string name="pref_photo_timing_motion">After %1$s mm / %2$s°</string>
+
+    <string name="pref_imu_enabled">Use the gyroscope</string>
+    <string name="pref_imu_enabled_note">Calibrates itself against the board while you turn the phone, then checks every board pose and settles ambiguous ones</string>
+    <string name="pref_expert_mode">Expert mode</string>
+    <string name="pref_expert_mode_note">The four tool modes (View, Camera, Laser, Scan) instead of the guided steps; unlocks the scan gates</string>
+
+    <string name="pref_screen_camera">Camera &amp; exposure</string>
+    <string name="pref_screen_camera_note">Back camera, focus lock, exposure</string>
+    <string name="pref_screen_detector">Detector &amp; overlay</string>
+    <string name="pref_screen_detector_note">Board and laser detection, the working volume, what the picture shows</string>
+    <string name="pref_screen_gates">Scan gates</string>
+    <string name="pref_screen_gates_note">Which frames and points may enter the cloud; changed in expert mode</string>
+    <string name="pref_screen_motion">Motion sensors</string>
+    <string name="pref_screen_motion_note">Gyroscope smoothing and sensor recording</string>
+    <string name="pref_screen_calibration">Calibration</string>
+    <string name="pref_screen_calibration_note">How much the camera and laser calibrations collect</string>
+    <string name="pref_screen_performance">Performance</string>
+    <string name="pref_screen_performance_note">Frame rate and analysis resolution</string>
+
+    <string name="pref_about">About Easy Scanner</string>
+    <string name="pref_about_value">%1$s · RawMechatronics</string>
+
+    <!-- ── board ── -->
+    <string name="pref_sec_grid">Grid</string>
+    <string name="pref_sec_size">Size</string>
+    <string name="pref_sec_markers">Markers</string>
+    <string name="pref_board_squares_x">Squares along X</string>
+    <string name="pref_board_squares_y">Squares along Y</string>
+    <string name="pref_board_square_mm">Square size</string>
+    <string name="pref_board_marker_mm">Marker size</string>
+    <string name="pref_board_marker_mm_note">The black marker inside a white square</string>
+    <string name="pref_board_dict">Marker dictionary</string>
+    <string name="pref_board_dict_note">OpenCV\'s predefined ArUco dictionary</string>
+    <string name="pref_board_note">The numbers printed on the sheet. Changing any of them asks the Board step to confirm the board again.</string>
+    <!-- OpenCV's PredefinedDictionaryType, by id -->
+    <string-array name="aruco_dict_names" translatable="false">
+        <item>DICT_4X4_50</item>
+        <item>DICT_4X4_100</item>
+        <item>DICT_4X4_250</item>
+        <item>DICT_4X4_1000</item>
+        <item>DICT_5X5_50</item>
+        <item>DICT_5X5_100</item>
+        <item>DICT_5X5_250</item>
+        <item>DICT_5X5_1000</item>
+        <item>DICT_6X6_50</item>
+        <item>DICT_6X6_100</item>
+        <item>DICT_6X6_250</item>
+        <item>DICT_6X6_1000</item>
+        <item>DICT_7X7_50</item>
+        <item>DICT_7X7_100</item>
+        <item>DICT_7X7_250</item>
+        <item>DICT_7X7_1000</item>
+        <item>DICT_ARUCO_ORIGINAL</item>
+        <item>DICT_APRILTAG_16h5</item>
+        <item>DICT_APRILTAG_25h9</item>
+        <item>DICT_APRILTAG_36h10</item>
+        <item>DICT_APRILTAG_36h11</item>
+        <item>DICT_ARUCO_MIP_36h12</item>
+    </string-array>
+    <string name="pref_board_dict_value">%1$s · %2$s</string>
+
+    <!-- ── photo timing ── -->
+    <string name="pref_sec_trigger">Trigger</string>
+    <string name="pref_sec_steadiness">Steadiness</string>
+    <string name="pref_photo_trigger">When to take a photo</string>
+    <string name="pref_photo_interval_s">Time between photos</string>
+    <string name="pref_photo_move_mm">Distance moved</string>
+    <string name="pref_photo_move_mm_note">Since the last photo</string>
+    <string name="pref_photo_turn_deg">Angle turned</string>
+    <string name="pref_photo_turn_deg_note">Since the last photo</string>
+    <string name="pref_photo_max_speed">Wait while moving faster than</string>
+    <string name="pref_photo_max_speed_note">Motion blurs a photo: it waits until the phone is this steady</string>
+    <string name="pref_photo_max_turn">Wait while turning faster than</string>
+
+    <!-- ── camera and exposure ── -->
+    <string name="pref_sec_camera">Camera</string>
+    <string name="pref_sec_focus">Focus</string>
+    <string name="pref_sec_exposure">Exposure</string>
+    <string name="pref_camera_id">Back camera</string>
+    <string name="pref_manual_focus">Manual focus</string>
+    <string name="pref_manual_focus_note">Lock the lens: a calibration only holds at the focus it was taken at</string>
+    <string name="pref_focus_tenths">Focus distance</string>
+    <!-- 3.0 D · 33 cm; the slider shows tenths of a diopter -->
+    <string name="pref_focus_value">%1$s D · %2$s</string>
+    <string name="pref_focus_value_note">The slider is in tenths of a diopter</string>
+    <string name="pref_focus_infinity">infinity</string>
+    <string name="pref_distance_cm">%1$d cm</string>
+    <string name="pref_distance_m">%1$s m</string>
+    <string name="pref_manual_exposure">Manual exposure</string>
+    <string name="pref_manual_exposure_note">A short exposure makes the laser stand out</string>
+    <string name="pref_exposure_us">Exposure time</string>
+    <!-- 8.0 ms · 1/125 s; the slider shows microseconds -->
+    <string name="pref_exposure_value">%1$s · 1/%2$d s</string>
+    <string name="pref_exposure_value_note">The slider is in microseconds</string>
+    <string name="pref_exposure_ms">%1$s ms</string>
+    <string name="pref_exposure_us_value">%1$d µs</string>
+    <string name="pref_iso">Sensitivity (ISO)</string>
+    <string name="pref_iso_note">Higher is brighter, and noisier</string>
+    <string name="pref_exposure_comp">Auto-exposure compensation</string>
+    <string name="pref_exposure_comp_note">In the camera\'s steps (often ⅓ EV); below 0 is darker</string>
+
+    <!-- ── detector and overlay ── -->
+    <string name="pref_sec_board_detector">Board detector</string>
+    <string name="pref_sec_laser_detector">Laser detector</string>
+    <string name="pref_sec_volume">Working volume</string>
+    <string name="pref_sec_overlay">Overlay</string>
+    <string name="pref_aruco3">Fast board detection (ArUco3)</string>
+    <string name="pref_aruco3_note">Faster on large boards, but loses small or distant ones, and the auto resolution makes boards small</string>
+    <string name="pref_roi_tracking">Track the board</string>
+    <string name="pref_roi_tracking_note">Search near its last position first, the whole picture on a miss</string>
+    <string name="pref_laser_thresh">Stripe response floor</string>
+    <string name="pref_laser_thresh_note">Lower finds fainter stripes, and more false ones</string>
+    <string name="pref_laser_min_sat">Minimum colour saturation</string>
+    <string name="pref_laser_min_sat_note">How colourful a pixel must be to count as laser light</string>
+    <string name="pref_laser_without_board">Search without the board</string>
+    <string name="pref_laser_without_board_note">Look for the stripe in the whole picture when no board pose is known: shown, not measured</string>
+    <string name="pref_volume_height_mm">Volume height</string>
+    <string name="pref_volume_height_mm_note">Above the board; 0 = the board\'s longer side</string>
+    <string name="pref_volume_margin_mm">Volume margin</string>
+    <string name="pref_volume_margin_mm_note">How far the volume reaches past the board\'s edges</string>
+    <string name="pref_draw_grid">Board grid</string>
+    <string name="pref_draw_axes">Board axes</string>
+    <string name="pref_draw_corners">Detected corners</string>
+    <string name="pref_draw_volume">Working volume</string>
+    <string name="pref_draw_cloud">Scan cloud</string>
+
+    <!-- ── scan gates ── -->
+    <string name="pref_gates_locked">Turn on expert mode to change these. They keep wrong points out of the cloud.</string>
+    <string name="pref_sec_gate">Gate</string>
+    <string name="pref_sec_pose">Board pose</string>
+    <string name="pref_sec_points">Points</string>
+    <string name="pref_gate_enabled">Filter the scan cloud</string>
+    <string name="pref_gate_enabled_note">Keep a frame\'s points only when its board pose is trustworthy, and only points that measure well</string>
+    <string name="pref_gate_min_corners">Board corners seen</string>
+    <string name="pref_gate_min_corners_note">A pose from a few corners has a weak tilt</string>
+    <string name="pref_gate_max_reproj_px">Board fit error</string>
+    <string name="pref_gate_max_reproj_px_note">How far the detected corners may sit from the fitted pose</string>
+    <string name="pref_gate_min_margin">Lead over the flipped pose</string>
+    <string name="pref_gate_min_margin_note">How many times better the pose must fit than its mirror image; below 3 the view is ambiguous: tilt the phone</string>
+    <string name="pref_gate_max_jump_mm">Pose jump</string>
+    <string name="pref_gate_max_jump_mm_note">Against the motion predicted from the last quarter second</string>
+    <string name="pref_gate_max_speed">Moving speed</string>
+    <string name="pref_gate_max_speed_note">The rolling shutter skews the picture while the phone moves</string>
+    <string name="pref_gate_max_turn">Turning speed</string>
+    <string name="pref_gate_recover_frames">Steady frames after a rejected one</string>
+    <string name="pref_gate_recover_frames_note">A pose coming back from a flip wobbles for a few frames</string>
+    <string name="pref_gate_min_range_mm">Nearest point</string>
+    <string name="pref_gate_min_range_mm_note">Closer, the stripe is out of focus</string>
+    <string name="pref_gate_max_range_mm">Farthest point</string>
+    <string name="pref_gate_max_range_mm_note">The depth error grows with the square of the range</string>
+    <string name="pref_gate_min_incidence_deg">Ray angle to the laser plane</string>
+    <string name="pref_gate_min_incidence_deg_note">The depth error grows as 1/sin of it</string>
+    <string name="pref_gate_min_mass">Faintest stripe peak</string>
+    <string name="pref_gate_min_mass_note">The peak\'s response mass, in the detector\'s 1920-px units</string>
+
+    <!-- ── motion sensors ── -->
+    <string name="pref_sec_gyroscope">Gyroscope</string>
+    <string name="pref_sec_recording">Recording</string>
+    <string name="pref_imu_smooth">Smooth the rotation with the gyroscope</string>
+    <string name="pref_imu_smooth_note">Experimental: steadier scan points, but a gyro calibration error then reaches the cloud. Needs the gyroscope on.</string>
+    <string name="pref_imu_record">Record the motion sensors</string>
+    <string name="pref_imu_record_note">Gyroscope and accelerometer into each scan session (imu.bin), for the reconstruction</string>
+
+    <!-- ── calibration ── -->
+    <string name="pref_sec_views">Views</string>
+    <string name="pref_calib_views">Camera calibration views</string>
+    <string name="pref_calib_views_note">Board views collected before each solve</string>
+    <string name="pref_plane_views">Laser plane lines</string>
+    <string name="pref_plane_views_note">Distinct stripe lines collected before the plane fit</string>
+
+    <!-- ── performance ── -->
+    <string name="pref_sec_frame_rate">Frame rate</string>
+    <string name="pref_sec_resolution">Resolution</string>
+    <string name="pref_target_fps">Target frame rate</string>
+    <string name="pref_auto_resolution">Auto resolution</string>
+    <string name="pref_auto_resolution_note">Lower the analysis resolution until processing keeps up with the frame rate, and raise it again when there is headroom</string>
+    <string name="pref_max_long_side">Maximum resolution</string>
+    <string name="pref_max_long_side_note">Where auto starts; the fixed size when auto is off</string>
+
+    <!-- ── about and licences ── -->
+    <string name="pref_sec_app">Easy Scanner</string>
+    <string name="pref_sec_licences">Open-source licences</string>
+    <string name="pref_version">Version</string>
+    <!-- 0.3.1 · build 5 -->
+    <string name="pref_version_value">%1$s · build %2$d</string>
+    <string name="pref_maker">Made by</string>
+    <string name="pref_maker_value" translatable="false">RawMechatronics</string>
+    <string name="pref_font_rajdhani" translatable="false">Rajdhani</string>
+    <string name="pref_font_rajdhani_note">Display type · SIL Open Font License 1.1</string>
+    <string name="pref_font_geist" translatable="false">Geist</string>
+    <string name="pref_font_geist_note">Text · SIL Open Font License 1.1</string>
+    <string name="pref_font_geist_mono" translatable="false">Geist Mono</string>
+    <string name="pref_font_geist_mono_note">Data · SIL Open Font License 1.1</string>
+    <string name="pref_licences_note">The fonts ship inside the app under the SIL Open Font License; tap one for its full text.</string>
+</resources>

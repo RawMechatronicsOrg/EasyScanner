@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings → Printed board: the ChArUco board as printed on the sheet. -->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory android:title="@string/pref_sec_grid">
+        <EditTextPreference
+            android:key="board_squares_x"
+            android:title="@string/pref_board_squares_x"
+            android:defaultValue="8" />
+        <EditTextPreference
+            android:key="board_squares_y"
+            android:title="@string/pref_board_squares_y"
+            android:defaultValue="8" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_sec_size">
+        <EditTextPreference
+            android:key="board_square_mm"
+            android:title="@string/pref_board_square_mm"
+            android:defaultValue="45.0" />
+        <EditTextPreference
+            android:key="board_marker_mm"
+            android:title="@string/pref_board_marker_mm"
+            android:summary="@string/pref_board_marker_mm_note"
+            android:defaultValue="33.3" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_sec_markers">
+        <EditTextPreference
+            android:key="board_dict"
+            android:title="@string/pref_board_dict"
+            android:summary="@string/pref_board_dict_note"
+            android:defaultValue="5" />
+    </PreferenceCategory>
+
+    <Preference
+        android:layout="@layout/pref_note"
+        android:persistent="false"
+        android:selectable="false"
+        android:summary="@string/pref_board_note"
+        app:allowDividerAbove="false"
+        app:allowDividerBelow="false" />
+</PreferenceScreen>

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings → Advanced → Calibration: how much the camera and laser-plane calibrations collect. -->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory android:title="@string/pref_sec_views">
+        <SeekBarPreference
+            android:key="calib_views"
+            android:title="@string/pref_calib_views"
+            android:summary="@string/pref_calib_views_note"
+            android:defaultValue="64"
+            android:max="128"
+            app:min="8"
+            app:showSeekBarValue="true" />
+        <SeekBarPreference
+            android:key="plane_views"
+            android:title="@string/pref_plane_views"
+            android:summary="@string/pref_plane_views_note"
+            android:defaultValue="10"
+            android:max="32"
+            app:min="3"
+            app:showSeekBarValue="true" />
+    </PreferenceCategory>
+</PreferenceScreen>

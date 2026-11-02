@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings → Advanced → Camera & exposure. The camera list is filled in code (CameraScreen). -->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory android:title="@string/pref_sec_camera">
+        <ListPreference
+            android:key="camera_id"
+            android:title="@string/pref_camera_id" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_sec_focus">
+        <SwitchPreferenceCompat
+            android:key="manual_focus"
+            android:title="@string/pref_manual_focus"
+            android:summary="@string/pref_manual_focus_note"
+            android:defaultValue="false" />
+        <SeekBarPreference
+            android:key="focus_tenths"
+            android:title="@string/pref_focus_tenths"
+            android:dependency="manual_focus"
+            android:defaultValue="30"
+            android:max="100"
+            app:min="0"
+            app:showSeekBarValue="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_sec_exposure">
+        <SwitchPreferenceCompat
+            android:key="manual_exposure"
+            android:title="@string/pref_manual_exposure"
+            android:summary="@string/pref_manual_exposure_note"
+            android:defaultValue="false" />
+        <SeekBarPreference
+            android:key="exposure_us"
+            android:title="@string/pref_exposure_us"
+            android:dependency="manual_exposure"
+            android:defaultValue="8000"
+            android:max="33000"
+            app:min="100"
+            app:seekBarIncrement="100"
+            app:showSeekBarValue="true" />
+        <SeekBarPreference
+            android:key="iso"
+            android:title="@string/pref_iso"
+            android:summary="@string/pref_iso_note"
+            android:dependency="manual_exposure"
+            android:defaultValue="400"
+            android:max="3200"
+            app:min="50"
+            app:seekBarIncrement="50"
+            app:showSeekBarValue="true" />
+        <SeekBarPreference
+            android:key="exposure_comp"
+            android:title="@string/pref_exposure_comp"
+            android:summary="@string/pref_exposure_comp_note"
+            android:defaultValue="0"
+            android:max="12"
+            app:min="-12"
+            app:showSeekBarValue="true" />
+    </PreferenceCategory>
+</PreferenceScreen>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Settings screens' geometry: a readable column, centred on a wide (landscape) screen. -->
+<resources>
+    <!-- the widest a settings column grows: ~70 characters of a summary per line -->
+    <dimen name="settings_max_width">640dp</dimen>
+    <!-- the side gutter of every row, section head and divider -->
+    <dimen name="settings_gutter">20dp</dimen>
+    <dimen name="settings_row_min_height">64dp</dimen>
+    <!-- room above the first section head and below the last row (plus the navigation bar) -->
+    <dimen name="settings_list_top">4dp</dimen>
+    <dimen name="settings_list_bottom">32dp</dimen>
+</resources>

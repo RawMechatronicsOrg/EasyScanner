@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings → Photo timing: when a posed photo keyframe is taken, and how steady the phone must be. -->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <PreferenceCategory android:title="@string/pref_sec_trigger">
+        <ListPreference
+            android:key="photo_trigger"
+            android:title="@string/pref_photo_trigger"
+            android:defaultValue="both"
+            android:entries="@array/photo_trigger_labels"
+            android:entryValues="@array/photo_trigger_values" />
+        <EditTextPreference
+            android:key="photo_interval_s"
+            android:title="@string/pref_photo_interval_s"
+            android:defaultValue="5" />
+        <EditTextPreference
+            android:key="photo_move_mm"
+            android:title="@string/pref_photo_move_mm"
+            android:summary="@string/pref_photo_move_mm_note"
+            android:defaultValue="50" />
+        <EditTextPreference
+            android:key="photo_turn_deg"
+            android:title="@string/pref_photo_turn_deg"
+            android:summary="@string/pref_photo_turn_deg_note"
+            android:defaultValue="10" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_sec_steadiness">
+        <EditTextPreference
+            android:key="photo_max_speed"
+            android:title="@string/pref_photo_max_speed"
+            android:summary="@string/pref_photo_max_speed_note"
+            android:defaultValue="40" />
+        <EditTextPreference
+            android:key="photo_max_turn"
+            android:title="@string/pref_photo_max_turn"
+            android:defaultValue="8" />
+    </PreferenceCategory>
+</PreferenceScreen>

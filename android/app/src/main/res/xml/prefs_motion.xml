@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Settings → Advanced → Motion sensors. Smoothing depends on imu_enabled
+  (Use the gyroscope, on the main screen), resolved by Screen.
+-->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <PreferenceCategory android:title="@string/pref_sec_gyroscope">
+        <SwitchPreferenceCompat
+            android:key="imu_smooth"
+            android:title="@string/pref_imu_smooth"
+            android:summary="@string/pref_imu_smooth_note"
+            android:dependency="imu_enabled"
+            android:defaultValue="false" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_sec_recording">
+        <SwitchPreferenceCompat
+            android:key="imu_record"
+            android:title="@string/pref_imu_record"
+            android:summary="@string/pref_imu_record_note"
+            android:defaultValue="true" />
+    </PreferenceCategory>
+</PreferenceScreen>

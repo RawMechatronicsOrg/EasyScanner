@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A slider row: title and note as on every row, then the slider (the theme's
+  amber) with its live value in Geist Mono. The slider's track starts on the
+  text gutter: its 12dp thumb padding is taken back by a negative margin.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="?android:attr/selectableItemBackground"
+    android:clipChildren="false"
+    android:clipToPadding="false"
+    android:minHeight="@dimen/settings_row_min_height"
+    android:orientation="vertical"
+    android:paddingStart="@dimen/settings_gutter"
+    android:paddingTop="14dp"
+    android:paddingEnd="@dimen/settings_gutter"
+    android:paddingBottom="4dp">
+
+    <!-- the slider's label; its text is the preference's title, bound in code -->
+    <TextView
+        android:id="@android:id/title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:labelFor="@id/seekbar"
+        android:textAlignment="viewStart"
+        android:textAppearance="@style/TextAppearance.RWM.Pref.Title"
+        tools:ignore="LabelFor" />
+
+    <TextView
+        android:id="@android:id/summary"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:maxLines="4"
+        android:textAlignment="viewStart"
+        android:textAppearance="@style/TextAppearance.RWM.Pref.Summary" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <!-- 15dp above and below the 18dp thumb: a 48dp touch band -->
+        <SeekBar
+            android:id="@id/seekbar"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="-12dp"
+            android:layout_weight="1"
+            android:background="@null"
+            android:paddingStart="12dp"
+            android:paddingTop="15dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="15dp" />
+
+        <TextView
+            android:id="@id/seekbar_value"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="end"
+            android:minWidth="48dp"
+            android:singleLine="true"
+            android:textAppearance="@style/TextAppearance.RWM.Pref.SliderValue" />
+    </LinearLayout>
+</LinearLayout>

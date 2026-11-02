@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The value dialog of a typed setting (EditTextPreference): the number in
+  Geist Mono and its unit beside it (set in code from the setting's unit).
+  Every typed setting is a number; Rows narrows the keyboard to whole
+  numbers where AppSettings reads an Int.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="24dp"
+    android:paddingTop="8dp"
+    android:paddingEnd="24dp"
+    android:paddingBottom="4dp">
+
+    <TextView
+        android:id="@android:id/message"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="12dp"
+        android:textAppearance="@style/TextAppearance.RWM.Body"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+
+        <!-- labelled in code: its hint is the setting's title (EditValueDialog) -->
+        <EditText
+            android:id="@android:id/edit"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:importantForAutofill="no"
+            android:inputType="numberDecimal"
+            android:minHeight="48dp"
+            android:textAppearance="@style/TextAppearance.RWM.Pref.Input"
+            tools:ignore="LabelFor" />
+
+        <TextView
+            android:id="@+id/pref_unit"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:importantForAccessibility="no"
+            android:textAppearance="@style/TextAppearance.RWM.Pref.Unit" />
+    </LinearLayout>
+</LinearLayout>
