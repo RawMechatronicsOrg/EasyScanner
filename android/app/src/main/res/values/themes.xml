@@ -1,14 +1,83 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  The RWM theme: Material 3 dark mapped onto the RWM tokens (colors.xml),
+  Geist for text, Rajdhani for display (styles.xml). Every screen derives
+  from Base.Theme.EasyScanner, so the palette and type live in one place.
+-->
 <resources>
-    <style name="Theme.EasyScanner" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="colorPrimary">#818CF8</item>
-        <item name="colorOnPrimary">#08080A</item>
-        <item name="android:windowBackground">#08080A</item>
-        <item name="android:statusBarColor">#08080A</item>
-        <item name="android:navigationBarColor">#08080A</item>
+    <style name="Base.Theme.EasyScanner" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/rwm_accent_500</item>
+        <item name="colorOnPrimary">@color/rwm_fg_on_accent</item>
+        <item name="colorPrimaryContainer">@color/rwm_accent_900</item>
+        <item name="colorOnPrimaryContainer">@color/rwm_accent_100</item>
+        <item name="colorSecondary">@color/rwm_accent_300</item>
+        <item name="colorOnSecondary">@color/rwm_fg_on_accent</item>
+        <item name="colorSecondaryContainer">@color/rwm_bg_subtle</item>
+        <item name="colorOnSecondaryContainer">@color/rwm_fg_primary</item>
+        <item name="colorError">@color/rwm_danger</item>
+        <item name="colorOnError">@color/rwm_fg_primary</item>
+
+        <item name="android:colorBackground">@color/rwm_bg_canvas</item>
+        <item name="colorOnBackground">@color/rwm_fg_primary</item>
+        <item name="colorSurface">@color/rwm_bg_surface</item>
+        <item name="colorOnSurface">@color/rwm_fg_primary</item>
+        <item name="colorSurfaceVariant">@color/rwm_bg_subtle</item>
+        <item name="colorOnSurfaceVariant">@color/rwm_fg_secondary</item>
+        <item name="colorSurfaceContainerLowest">@color/rwm_bg_canvas</item>
+        <item name="colorSurfaceContainerLow">@color/rwm_bg_surface</item>
+        <item name="colorSurfaceContainer">@color/rwm_bg_surface</item>
+        <item name="colorSurfaceContainerHigh">@color/rwm_bg_subtle</item>
+        <item name="colorSurfaceContainerHighest">@color/rwm_bg_muted</item>
+        <item name="colorOutline">@color/rwm_border_strong</item>
+        <item name="colorOutlineVariant">@color/rwm_border</item>
+
+        <item name="android:windowBackground">@color/rwm_bg_canvas</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+
+        <item name="android:fontFamily">@font/geist</item>
+        <item name="fontFamily">@font/geist</item>
+        <item name="textAppearanceHeadlineSmall">@style/TextAppearance.RWM.Display</item>
+        <item name="textAppearanceTitleLarge">@style/TextAppearance.RWM.Title</item>
+        <item name="textAppearanceTitleMedium">@style/TextAppearance.RWM.Subtitle</item>
+        <item name="textAppearanceTitleSmall">@style/TextAppearance.RWM.Subtitle</item>
+        <item name="textAppearanceBodyLarge">@style/TextAppearance.RWM.BodyLarge</item>
+        <item name="textAppearanceBodyMedium">@style/TextAppearance.RWM.Body</item>
+        <item name="textAppearanceBodySmall">@style/TextAppearance.RWM.Caption</item>
+        <item name="textAppearanceLabelLarge">@style/TextAppearance.RWM.Label</item>
+        <item name="textAppearanceLabelMedium">@style/TextAppearance.RWM.Kicker</item>
+
+        <item name="materialButtonStyle">@style/Widget.RWM.Button</item>
+        <item name="materialButtonOutlinedStyle">@style/Widget.RWM.Button.Ghost</item>
+        <item name="borderlessButtonStyle">@style/Widget.RWM.Button.Text</item>
+        <item name="materialSwitchStyle">@style/Widget.RWM.Switch</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.RWM.Dialog</item>
+
+        <item name="shapeAppearanceCornerExtraSmall">@style/ShapeAppearance.RWM.Small</item>
+        <item name="shapeAppearanceCornerSmall">@style/ShapeAppearance.RWM.Small</item>
+        <item name="shapeAppearanceCornerMedium">@style/ShapeAppearance.RWM.Medium</item>
+        <item name="shapeAppearanceCornerLarge">@style/ShapeAppearance.RWM.Medium</item>
+        <item name="shapeAppearanceCornerExtraLarge">@style/ShapeAppearance.RWM.Medium</item>
     </style>
 
-    <style name="Theme.EasyScanner.Settings" parent="Theme.Material3.Dark">
-        <item name="colorPrimary">#818CF8</item>
+    <!-- the scanner: full screen, the camera picture runs under the system bars -->
+    <style name="Theme.EasyScanner" parent="Base.Theme.EasyScanner" />
+
+    <!-- settings, scans, the scan viewer: an action bar on the surface tone -->
+    <style name="Theme.EasyScanner.Settings" parent="Base.Theme.EasyScanner">
+        <item name="windowActionBar">true</item>
+        <item name="windowNoTitle">false</item>
+        <item name="actionBarStyle">@style/Widget.RWM.ActionBar</item>
+        <item name="actionBarTheme">@style/ThemeOverlay.Material3.Dark.ActionBar</item>
+    </style>
+
+    <style name="ThemeOverlay.RWM.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorSurface">@color/rwm_bg_subtle</item>
+        <item name="colorSurfaceContainerHigh">@color/rwm_bg_subtle</item>
+        <item name="materialAlertDialogTitleTextStyle">@style/RWM.DialogTitle</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.RWM.Button.Text</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Widget.RWM.Button.Text</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Widget.RWM.Button.Text</item>
     </style>
 </resources>

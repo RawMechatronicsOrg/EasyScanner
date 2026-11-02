@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A status chip over the camera picture: the canvas, see-through, on a hairline. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/rwm_bg_scrim" />
+    <stroke android:width="1dp" android:color="@color/rwm_border_strong" />
+    <corners android:radius="999dp" />
+</shape>

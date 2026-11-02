@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  RWM design tokens, the dark theme of the RawMechatronics portal
+  (sfot-lab/RawMechatronicsPortal/src/styles/tokens.css), converted from
+  OKLCH to sRGB. Palette first, then the semantic names the UI uses: views
+  and styles use only the semantic ones.
+-->
+<resources>
+    <!-- palette: amber accent, hue 65 (55 on the deeper shades) -->
+    <color name="rwm_accent_100">#FFDCAB</color>
+    <color name="rwm_accent_300">#FFBB6D</color>
+    <color name="rwm_accent_400">#FFA746</color>
+    <color name="rwm_accent_500">#F59300</color>
+    <color name="rwm_accent_600">#E26600</color>
+    <color name="rwm_accent_700">#BB4900</color>
+    <color name="rwm_accent_900">#572000</color>
+
+    <!-- semantic: backgrounds, one ramp step per elevation -->
+    <color name="rwm_bg_canvas">#080808</color>
+    <color name="rwm_bg_surface">#101010</color>
+    <color name="rwm_bg_subtle">#191919</color>
+    <color name="rwm_bg_muted">#353535</color>
+    <!-- the canvas behind text laid over the camera picture -->
+    <color name="rwm_bg_scrim">#C7080808</color>
+
+    <!-- semantic: text -->
+    <color name="rwm_fg_primary">#FAFAFA</color>
+    <color name="rwm_fg_secondary">#B7B7B7</color>
+    <color name="rwm_fg_muted">#868686</color>
+    <color name="rwm_fg_on_accent">#0F0703</color>
+    <color name="rwm_fg_accent">#FFA746</color>
+
+    <!-- semantic: drafting hairlines -->
+    <color name="rwm_border_subtle">#1F1F1F</color>
+    <color name="rwm_border">#2E2E2E</color>
+    <color name="rwm_border_strong">#4D4D4D</color>
+    <color name="rwm_grid_line">#0EFFFFFF</color>
+
+    <!-- signals: kept apart from the accent by hue (warning 88, danger 25) -->
+    <color name="rwm_success">#31AA40</color>
+    <color name="rwm_warning">#DDB13A</color>
+    <color name="rwm_danger">#DF202E</color>
+
+    <!-- the scan cloud's confirmation levels (scan_algo::voxel), pending first -->
+    <color name="cloud_level_0">#8C8C8C</color>
+    <color name="cloud_level_1">#F59300</color>
+    <color name="cloud_level_2">#ABD64D</color>
+    <color name="cloud_level_3">#31AA40</color>
+</resources>

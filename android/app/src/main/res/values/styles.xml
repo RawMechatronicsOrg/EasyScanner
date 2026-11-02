@@ -1,0 +1,183 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  RWM type and components, after the portal's component layer
+  (RawMechatronicsPortal/src/app/globals.css):
+  - Rajdhani, upper case, tracked out: titles, buttons, step labels;
+  - Geist: reading text; Geist Mono: data, kickers ("01 / LABEL"), the HUD;
+  - amber fills the one primary action; everything else is a hairline.
+-->
+<resources>
+    <!-- ── type ── -->
+    <style name="TextAppearance.RWM.Display" parent="TextAppearance.Material3.HeadlineSmall">
+        <item name="fontFamily">@font/rajdhani</item>
+        <item name="android:fontFamily">@font/rajdhani</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textSize">28sp</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0.01</item>
+        <item name="android:textColor">@color/rwm_fg_primary</item>
+    </style>
+
+    <style name="TextAppearance.RWM.Title" parent="TextAppearance.Material3.TitleLarge">
+        <item name="fontFamily">@font/rajdhani</item>
+        <item name="android:fontFamily">@font/rajdhani</item>
+        <item name="android:textFontWeight">700</item>
+        <item name="android:textSize">22sp</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0.02</item>
+        <item name="android:textColor">@color/rwm_fg_primary</item>
+    </style>
+
+    <style name="TextAppearance.RWM.Subtitle" parent="TextAppearance.Material3.TitleMedium">
+        <item name="fontFamily">@font/geist</item>
+        <item name="android:fontFamily">@font/geist</item>
+        <item name="android:textFontWeight">500</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:textColor">@color/rwm_fg_primary</item>
+    </style>
+
+    <style name="TextAppearance.RWM.BodyLarge" parent="TextAppearance.Material3.BodyLarge">
+        <item name="fontFamily">@font/geist</item>
+        <item name="android:fontFamily">@font/geist</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:textColor">@color/rwm_fg_secondary</item>
+    </style>
+
+    <style name="TextAppearance.RWM.Body" parent="TextAppearance.Material3.BodyMedium">
+        <item name="fontFamily">@font/geist</item>
+        <item name="android:fontFamily">@font/geist</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:lineSpacingMultiplier">1.3</item>
+        <item name="android:textColor">@color/rwm_fg_secondary</item>
+    </style>
+
+    <style name="TextAppearance.RWM.Caption" parent="TextAppearance.Material3.BodySmall">
+        <item name="fontFamily">@font/geist</item>
+        <item name="android:fontFamily">@font/geist</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">@color/rwm_fg_muted</item>
+    </style>
+
+    <!-- buttons, tabs, step labels -->
+    <style name="TextAppearance.RWM.Label" parent="TextAppearance.Material3.LabelLarge">
+        <item name="fontFamily">@font/rajdhani</item>
+        <item name="android:fontFamily">@font/rajdhani</item>
+        <item name="android:textFontWeight">600</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0.06</item>
+    </style>
+
+    <!-- "01 / BOARD", "EASY SCANNER": mono, amber, widely tracked -->
+    <style name="TextAppearance.RWM.Kicker" parent="TextAppearance.Material3.LabelMedium">
+        <item name="fontFamily">@font/geist_mono</item>
+        <item name="android:fontFamily">@font/geist_mono</item>
+        <item name="android:textFontWeight">500</item>
+        <item name="android:textSize">11sp</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0.16</item>
+        <item name="android:textColor">@color/rwm_fg_accent</item>
+    </style>
+
+    <!-- measurements and live values -->
+    <style name="TextAppearance.RWM.Data" parent="TextAppearance.Material3.BodySmall">
+        <item name="fontFamily">@font/geist_mono</item>
+        <item name="android:fontFamily">@font/geist_mono</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:lineSpacingMultiplier">1.25</item>
+        <item name="android:textColor">@color/rwm_fg_primary</item>
+    </style>
+
+    <!-- ── components ── -->
+    <style name="ShapeAppearance.RWM.Small" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">6dp</item>
+    </style>
+
+    <style name="ShapeAppearance.RWM.Medium" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">10dp</item>
+    </style>
+
+    <!-- the one primary action: amber fill, dark label -->
+    <style name="Widget.RWM.Button" parent="Widget.Material3.Button">
+        <item name="android:minHeight">48dp</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">16dp</item>
+        <item name="android:textAppearance">@style/TextAppearance.RWM.Label</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="backgroundTint">@color/rwm_button_primary_bg</item>
+        <item name="android:textColor">@color/rwm_button_primary_fg</item>
+        <item name="iconTint">@color/rwm_button_primary_fg</item>
+        <item name="shapeAppearance">@style/ShapeAppearance.RWM.Small</item>
+        <item name="rippleColor">@color/rwm_fg_on_accent</item>
+    </style>
+
+    <!-- every other action: a hairline that turns amber when pressed -->
+    <style name="Widget.RWM.Button.Ghost" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:minHeight">48dp</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:textAppearance">@style/TextAppearance.RWM.Label</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:textColor">@color/rwm_button_ghost_fg</item>
+        <item name="iconTint">@color/rwm_button_ghost_fg</item>
+        <item name="strokeColor">@color/rwm_button_ghost_stroke</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="shapeAppearance">@style/ShapeAppearance.RWM.Small</item>
+        <item name="rippleColor">@color/rwm_accent_900</item>
+    </style>
+
+    <!-- a square icon action on the panel (scans, settings) -->
+    <style name="Widget.RWM.Button.Icon" parent="Widget.RWM.Button.Ghost">
+        <item name="android:minWidth">44dp</item>
+        <item name="android:minHeight">44dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">10dp</item>
+        <item name="iconPadding">0dp</item>
+        <item name="iconGravity">textStart</item>
+        <item name="iconSize">22dp</item>
+    </style>
+
+    <style name="Widget.RWM.Button.Text" parent="Widget.Material3.Button.TextButton">
+        <item name="android:textAppearance">@style/TextAppearance.RWM.Label</item>
+        <item name="android:textColor">@color/rwm_fg_accent</item>
+    </style>
+
+    <style name="Widget.RWM.Switch" parent="Widget.Material3.CompoundButton.MaterialSwitch">
+        <item name="thumbTint">@color/rwm_switch_thumb</item>
+        <item name="trackTint">@color/rwm_switch_track</item>
+        <item name="trackDecorationTint">@color/rwm_border_strong</item>
+    </style>
+
+    <style name="Widget.RWM.ActionBar" parent="Widget.Material3.ActionBar.Solid">
+        <item name="background">@color/rwm_bg_surface</item>
+        <item name="titleTextStyle">@style/TextAppearance.RWM.Title</item>
+        <item name="elevation">0dp</item>
+    </style>
+
+    <style name="RWM.DialogTitle" parent="MaterialAlertDialog.Material3.Title.Text">
+        <item name="android:textAppearance">@style/TextAppearance.RWM.Title</item>
+    </style>
+
+    <!-- a status chip laid over the camera picture -->
+    <style name="Widget.RWM.Chip" parent="">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">28dp</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:background">@drawable/rwm_chip_bg</item>
+        <item name="android:textAppearance">@style/TextAppearance.RWM.Data</item>
+        <item name="android:textSize">11sp</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0.06</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:drawablePadding">6dp</item>
+    </style>
+</resources>
