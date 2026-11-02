@@ -1,19 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!--
+  The scanner, landscape: the camera picture at its own aspect on the left,
+  the control panel on the right. MainActivity sizes the picture (as large as
+  the height allows, leaving the panel its minimum width). Over the picture:
+  status chips, the full HUD (expert mode, or a tap on the picture) and, while
+  there is a cloud, the legend of its confirmation colours.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#08080A"
-    android:fitsSystemWindows="true">
+    android:background="@color/rwm_bg_canvas"
+    android:orientation="horizontal">
 
     <FrameLayout
         android:id="@+id/previewFrame"
         android:layout_width="0dp"
-        android:layout_height="0dp"
-        app:layout_constraintDimensionRatio="3:4"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent">
+        android:layout_height="match_parent"
+        android:layout_gravity="center_vertical"
+        android:background="#000000">
 
         <TextureView
             android:id="@+id/texture"
@@ -23,150 +30,302 @@
         <com.rawmechatronics.easyscanner.OverlayView
             android:id="@+id/overlay"
             android:layout_width="match_parent"
-            android:layout_height="match_parent" />
+            android:layout_height="match_parent"
+            android:contentDescription="@string/cd_preview" />
+
+        <LinearLayout
+            android:id="@+id/chips"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|start"
+            android:layout_margin="12dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/chipBoard"
+                style="@style/Widget.RWM.Chip"
+                android:drawableStart="@drawable/rwm_dot"
+                tools:text="Board 46" />
+
+            <TextView
+                android:id="@+id/chipGyro"
+                style="@style/Widget.RWM.Chip"
+                android:layout_marginStart="6dp"
+                android:drawableStart="@drawable/rwm_dot"
+                tools:text="Gyro 40%" />
+
+            <TextView
+                android:id="@+id/chipCloud"
+                style="@style/Widget.RWM.Chip"
+                android:layout_marginStart="6dp"
+                android:drawableStart="@drawable/rwm_dot"
+                tools:text="12k confirmed" />
+
+            <TextView
+                android:id="@+id/chipGate"
+                style="@style/Widget.RWM.Chip"
+                android:layout_marginStart="6dp"
+                android:drawableStart="@drawable/rwm_dot"
+                tools:text="Hold · pose jumped" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/chipFps"
+            style="@style/Widget.RWM.Chip"
+            android:layout_gravity="top|end"
+            android:layout_margin="12dp"
+            android:paddingStart="12dp"
+            android:textColor="@color/rwm_fg_secondary"
+            tools:text="30 fps · 1280×960" />
 
         <TextView
             android:id="@+id/hud"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_margin="6dp"
-            android:background="#B308080A"
-            android:fontFamily="monospace"
-            android:padding="6dp"
-            android:textColor="#FAFAFA"
-            android:textSize="10sp" />
+            android:layout_gravity="top|start"
+            android:layout_marginStart="12dp"
+            android:layout_marginTop="50dp"
+            android:layout_marginEnd="12dp"
+            android:background="@drawable/rwm_panel_bg"
+            android:padding="8dp"
+            android:textAppearance="@style/TextAppearance.RWM.Data"
+            android:textSize="10sp"
+            android:visibility="gone" />
 
-        <ImageButton
-            android:id="@+id/settingsButton"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_gravity="top|end"
-            android:layout_margin="6dp"
-            android:background="#B308080A"
-            android:contentDescription="@string/settings"
-            android:src="@android:drawable/ic_menu_preferences" />
+        <LinearLayout
+            android:id="@+id/legend"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|start"
+            android:layout_margin="12dp"
+            android:background="@drawable/rwm_chip_bg"
+            android:gravity="center_vertical"
+            android:minHeight="28dp"
+            android:orientation="horizontal"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:visibility="gone">
 
-        <ImageButton
-            android:id="@+id/libraryButton"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_gravity="top|end"
-            android:layout_marginTop="6dp"
-            android:layout_marginEnd="56dp"
-            android:background="#B308080A"
-            android:contentDescription="@string/library"
-            android:src="@android:drawable/ic_menu_gallery" />
+            <TextView
+                style="@style/RWM.LegendTitle"
+                android:text="@string/legend_title" />
+
+            <TextView
+                android:id="@+id/legend0"
+                style="@style/RWM.LegendEntry"
+                android:drawableTint="@color/cloud_level_0"
+                android:text="@string/legend_0" />
+
+            <TextView
+                android:id="@+id/legend1"
+                style="@style/RWM.LegendEntry"
+                android:drawableTint="@color/cloud_level_1"
+                android:text="@string/legend_1" />
+
+            <TextView
+                android:id="@+id/legend2"
+                style="@style/RWM.LegendEntry"
+                android:drawableTint="@color/cloud_level_2"
+                android:text="@string/legend_2" />
+
+            <TextView
+                android:id="@+id/legend3"
+                style="@style/RWM.LegendEntry"
+                android:drawableTint="@color/cloud_level_3"
+                android:text="@string/legend_3" />
+        </LinearLayout>
     </FrameLayout>
 
+    <!-- the drafting hairline between the picture and the panel -->
+    <View
+        android:layout_width="1dp"
+        android:layout_height="match_parent"
+        android:background="@color/rwm_border" />
+
     <LinearLayout
+        android:id="@+id/panel"
         android:layout_width="0dp"
-        android:layout_height="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:background="@color/rwm_bg_surface"
         android:orientation="vertical"
-        android:padding="8dp"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/previewFrame">
+        android:paddingStart="20dp"
+        android:paddingTop="14dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="14dp">
 
-        <!-- the guided steps (filled in code); the mode toggle replaces them in expert mode -->
         <LinearLayout
-            android:id="@+id/steps"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/brand_kicker"
+                android:textAppearance="@style/TextAppearance.RWM.Kicker" />
+
+            <Button
+                android:id="@+id/libraryButton"
+                style="@style/Widget.RWM.Button.Icon"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:contentDescription="@string/library"
+                app:icon="@drawable/ic_rwm_scans" />
+
+            <Button
+                android:id="@+id/settingsButton"
+                style="@style/Widget.RWM.Button.Icon"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:contentDescription="@string/settings"
+                app:icon="@drawable/ic_rwm_settings" />
+        </LinearLayout>
+
+        <com.rawmechatronics.easyscanner.StepStrip
+            android:id="@+id/stepStrip"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp" />
+
+        <!-- the step's title, its number on the right in mono: the portal's section head -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:baselineAligned="true"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/stepTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textAppearance="@style/TextAppearance.RWM.Title"
+                tools:text="Camera calibration" />
+
+            <TextView
+                android:id="@+id/stepKicker"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:maxLines="1"
+                android:textAppearance="@style/TextAppearance.RWM.Kicker"
+                tools:text="03 / 05" />
+        </LinearLayout>
+
+        <!-- a moment's note: why a tapped step is locked -->
         <TextView
-            android:id="@+id/stepTitle"
+            android:id="@+id/note"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingTop="8dp"
-            android:textColor="#FAFAFA"
-            android:textSize="18sp"
-            android:textStyle="bold" />
+            android:layout_marginTop="2dp"
+            android:textAppearance="@style/TextAppearance.RWM.Kicker"
+            android:textColor="@color/rwm_warning"
+            android:visibility="gone"
+            tools:text="Finish board first" />
 
-        <com.google.android.material.button.MaterialButtonToggleGroup
-            android:id="@+id/modes"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            app:selectionRequired="true"
-            app:singleSelection="true">
-
-            <Button
-                android:id="@+id/modeView"
-                style="?attr/materialButtonOutlinedStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="@string/mode_view" />
-
-            <Button
-                android:id="@+id/modeCamera"
-                style="?attr/materialButtonOutlinedStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="@string/mode_camera" />
-
-            <Button
-                android:id="@+id/modeLaser"
-                style="?attr/materialButtonOutlinedStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="@string/mode_laser" />
-
-            <Button
-                android:id="@+id/modeScan"
-                style="?attr/materialButtonOutlinedStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="@string/mode_scan" />
-        </com.google.android.material.button.MaterialButtonToggleGroup>
-
-        <TextView
-            android:id="@+id/status"
+        <ScrollView
             android:layout_width="match_parent"
             android:layout_height="0dp"
+            android:layout_marginTop="6dp"
             android:layout_weight="1"
-            android:paddingTop="6dp"
-            android:textColor="#D8D4D4"
-            android:textSize="13sp" />
+            android:fadingEdgeLength="16dp"
+            android:requiresFadingEdge="vertical"
+            android:scrollbars="none">
 
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textAppearance="@style/TextAppearance.RWM.Body" />
+
+                <TextView
+                    android:id="@+id/readout"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/rwm_readout_bg"
+                    android:paddingStart="10dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="8dp"
+                    android:textAppearance="@style/TextAppearance.RWM.Data"
+                    android:visibility="gone" />
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- three secondary actions get a row of their own above the primary one -->
         <LinearLayout
+            android:id="@+id/secondaryRow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
             android:orientation="horizontal">
 
             <Button
-                android:id="@+id/action1"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="4dp"
-                android:layout_weight="1" />
-
-            <Button
                 android:id="@+id/action2"
-                style="?attr/materialButtonOutlinedStyle"
+                style="@style/Widget.RWM.Button.Ghost"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="4dp"
                 android:layout_weight="1" />
 
             <Button
                 android:id="@+id/action3"
-                style="?attr/materialButtonOutlinedStyle"
+                style="@style/Widget.RWM.Button.Ghost"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="4dp"
+                android:layout_marginStart="8dp"
                 android:layout_weight="1" />
 
             <Button
                 android:id="@+id/action4"
-                style="?attr/materialButtonOutlinedStyle"
+                style="@style/Widget.RWM.Button.Ghost"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
                 android:layout_weight="1" />
         </LinearLayout>
+
+        <!-- the primary action on the right (the thumb's side); up to two secondaries beside it -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/inline1"
+                style="@style/Widget.RWM.Button.Ghost"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:layout_weight="1" />
+
+            <Button
+                android:id="@+id/inline2"
+                style="@style/Widget.RWM.Button.Ghost"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:layout_weight="1" />
+
+            <Button
+                android:id="@+id/action1"
+                style="@style/Widget.RWM.Button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1.3" />
+        </LinearLayout>
     </LinearLayout>
-</androidx.constraintlayout.widget.ConstraintLayout>
+</LinearLayout>

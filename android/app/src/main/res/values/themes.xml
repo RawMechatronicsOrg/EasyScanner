@@ -36,8 +36,18 @@
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:enforceNavigationBarContrast">false</item>
 
-        <item name="android:fontFamily">@font/geist</item>
-        <item name="fontFamily">@font/geist</item>
+        <!--
+          Geist reaches plain text through the default text appearances, not a
+          theme-wide android:fontFamily: that one overrides every
+          textAppearance's font, so Rajdhani and Geist Mono would never show.
+        -->
+        <item name="android:textAppearance">@style/TextAppearance.RWM.Body</item>
+        <item name="android:textAppearanceSmall">@style/TextAppearance.RWM.Caption</item>
+        <item name="android:textAppearanceMedium">@style/TextAppearance.RWM.Body</item>
+        <item name="android:textAppearanceLarge">@style/TextAppearance.RWM.BodyLarge</item>
+        <item name="android:textAppearanceListItem">@style/TextAppearance.RWM.Subtitle</item>
+        <item name="android:textAppearanceListItemSmall">@style/TextAppearance.RWM.Subtitle</item>
+        <item name="android:textAppearanceListItemSecondary">@style/TextAppearance.RWM.Body</item>
         <item name="textAppearanceHeadlineSmall">@style/TextAppearance.RWM.Display</item>
         <item name="textAppearanceTitleLarge">@style/TextAppearance.RWM.Title</item>
         <item name="textAppearanceTitleMedium">@style/TextAppearance.RWM.Subtitle</item>

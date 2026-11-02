@@ -180,4 +180,34 @@
         <item name="android:maxLines">1</item>
         <item name="android:drawablePadding">6dp</item>
     </style>
+
+    <!-- the cloud legend over the camera picture: "CLOUD  ● PENDING  ● CONFIRMED …" -->
+    <style name="RWM.LegendTitle" parent="">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textAppearance">@style/TextAppearance.RWM.Kicker</item>
+        <item name="android:textSize">10sp</item>
+    </style>
+
+    <style name="RWM.LegendEntry" parent="">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginStart">12dp</item>
+        <item name="android:drawableStart">@drawable/rwm_dot</item>
+        <item name="android:drawablePadding">5dp</item>
+        <item name="android:textAppearance">@style/TextAppearance.RWM.Data</item>
+        <item name="android:textSize">10sp</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0.06</item>
+        <item name="android:textColor">@color/rwm_fg_secondary</item>
+    </style>
+
+    <!-- a cell of the step / mode strip: a bar over an upper-case label -->
+    <style name="RWM.StepLabel" parent="">
+        <item name="android:textAppearance">@style/TextAppearance.RWM.Label</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:letterSpacing">0.08</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+    </style>
 </resources>

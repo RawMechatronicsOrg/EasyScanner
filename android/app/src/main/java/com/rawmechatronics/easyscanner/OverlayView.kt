@@ -7,17 +7,21 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.util.AttributeSet
 import android.view.View
+import androidx.core.content.ContextCompat
 import com.rawmechatronics.easyscanner.FrameResult.Layer
 
 /**
  * Draws the newest [FrameResult]'s layers over the camera preview. Layers are
  * in analysis-frame pixels (sensor orientation); one matrix rotates and
  * scales them onto the view, so the float data is drawn in place, uncopied.
+ * The board is drawn as drafting hairlines with amber corners, the cloud in
+ * the RWM confirmation colours (`cloud_level_*`).
  */
 class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null) : View(ctx, attrs) {
 
     var source: TripleBuffer<FrameResult>? = null
-    var sensorOrientation = 90
+    /** Degrees clockwise from the analysis frame to the display (see [PreviewGeometry.frameRotation]). */
+    var frameRotation = 0
 
     private val m = Matrix()
     private val dp = resources.displayMetrics.density
@@ -29,10 +33,12 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         if (round) strokeCap = Paint.Cap.ROUND
     }
 
+    private fun color(id: Int) = ContextCompat.getColor(context, id)
+
     private val paints = mapOf(
-        Layer.CORNERS to stroke(Color.rgb(129, 140, 248), 5f, round = true),
-        Layer.GRID to stroke(Color.argb(170, 90, 180, 200), 1f),
-        Layer.OUTLINE to stroke(Color.rgb(129, 140, 248), 2f),
+        Layer.CORNERS to stroke(color(R.color.rwm_accent_400), 5f, round = true),
+        Layer.GRID to stroke(Color.argb(90, 255, 255, 255), 1f),
+        Layer.OUTLINE to stroke(Color.argb(220, 250, 250, 250), 1.5f),
         Layer.AXIS_X to stroke(Color.rgb(255, 64, 64), 3f),
         Layer.AXIS_Y to stroke(Color.rgb(64, 230, 64), 3f),
         Layer.AXIS_Z to stroke(Color.rgb(64, 120, 255), 3f),
@@ -48,10 +54,10 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         Layer.LASER_POINT_GATED to stroke(Color.rgb(0, 200, 255), 3f, round = true),
         // the cloud by confirmation: grey, then amber -> lime -> green as
         // more viewpoints agree; the confirmed levels a little larger
-        Layer.CLOUD_L0 to stroke(Color.rgb(185, 185, 185), 2.5f, round = true),
-        Layer.CLOUD_L1 to stroke(Color.rgb(255, 150, 0), 3f, round = true),
-        Layer.CLOUD_L2 to stroke(Color.rgb(170, 225, 0), 3f, round = true),
-        Layer.CLOUD_L3 to stroke(Color.rgb(0, 215, 110), 3.5f, round = true),
+        Layer.CLOUD_L0 to stroke(color(R.color.cloud_level_0), 2.5f, round = true),
+        Layer.CLOUD_L1 to stroke(color(R.color.cloud_level_1), 3f, round = true),
+        Layer.CLOUD_L2 to stroke(color(R.color.cloud_level_2), 3f, round = true),
+        Layer.CLOUD_L3 to stroke(color(R.color.cloud_level_3), 3.5f, round = true),
     )
 
     /**
@@ -67,7 +73,7 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         val fw = r[FrameResult.H.FRAME_W]
         val fh = r[FrameResult.H.FRAME_H]
         if (fw <= 0f || fh <= 0f) return
-        val rot = ((sensorOrientation % 360) + 360) % 360
+        val rot = ((frameRotation % 360) + 360) % 360
         val (rw, rh) = if (rot % 180 == 0) fw to fh else fh to fw
         val s = minOf(width / rw, height / rh)
         m.reset()

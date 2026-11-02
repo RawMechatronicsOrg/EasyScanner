@@ -4,36 +4,39 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
+import android.content.res.ColorStateList
 import android.graphics.SurfaceTexture
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.hardware.camera2.CameraManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
-import android.view.Gravity
+import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import androidx.appcompat.app.AppCompatActivity
-import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.widget.TextViewCompat
 import androidx.preference.PreferenceManager
 import com.rawmechatronics.easyscanner.FrameResult.Calib
 import com.rawmechatronics.easyscanner.FrameResult.Ev
-import com.rawmechatronics.easyscanner.FrameResult.Gate
 import com.rawmechatronics.easyscanner.FrameResult.H
-import com.rawmechatronics.easyscanner.FrameResult.Imu
 import com.rawmechatronics.easyscanner.FrameResult.Photo
 import com.rawmechatronics.easyscanner.databinding.ActivityMainBinding
 import org.json.JSONObject
@@ -47,17 +50,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 /**
- * The scanner screen: live preview + pose overlay + HUD under one of two
- * panels — the guided steps (board → focus → camera → laser plane → scan →
- * saved), or in expert mode the desktop prototype's four modes: viewfinder,
- * camera (intrinsics) calibration, laser-plane calibration and scanning.
+ * The scanner screen, landscape: the live picture with the pose overlay and
+ * status chips on the left, the control panel on the right — the guided steps
+ * (board → focus → camera → laser plane → scan → saved), or in expert mode the
+ * desktop prototype's four modes: viewfinder, camera (intrinsics)
+ * calibration, laser-plane calibration and scanning. The panel's look lives
+ * in [ControlPanel] and [StepStrip], the read-outs in [Hud], the picture's
+ * geometry in [PreviewGeometry]; this class holds the state and the actions.
  */
 class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     private enum class Mode { VIEW, CAMERA, LASER, SCAN }
-
-    /** One button of the guided panel. */
-    private class Act(val label: String, val enabled: Boolean = true, val run: () -> Unit)
 
     private lateinit var b: ActivityMainBinding
     private lateinit var mgr: CameraManager
@@ -91,8 +94,14 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     private val wizard = Wizard()
     private var readiness = Readiness(boardConfirmed = false, focusLocked = false, calibrated = false, planeReady = false)
-    private val stepViews = ArrayList<TextView>()
-    private var acts: List<Act?> = emptyList()
+    private lateinit var panel: ControlPanel
+    /** The full HUD over the picture: null follows the mode (shown in expert mode), a tap sets it. */
+    private var hudShown: Boolean? = null
+    /** A note the kicker shows instead of the step number until [noteUntil] (uptime ms). */
+    private var note = ""
+    private var noteUntil = 0L
+    /** The display rotation the picture was laid out for (Surface.ROTATION_*). */
+    private var displayRotation = Surface.ROTATION_90
     /** The last copy to Download, for the Saved step, and the session it is of. */
     private var copied: SessionExport.Copied? = null
     private var exporting: File? = null
@@ -115,6 +124,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         b = ActivityMainBinding.inflate(layoutInflater)
         setContentView(b.root)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // the bars hide (hideSystemBars); what stays is the camera cut-out, kept clear of the panel
+        padBelowBars(b.root)
         mgr = getSystemService(CameraManager::class.java)
         imu = ImuSource(getSystemService(SensorManager::class.java))
         processor = FrameProcessor(filesDir.absolutePath, this, imu)
@@ -127,50 +138,33 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         )
         b.overlay.source = processor.results
         settings = AppSettings.load(this)
+        panel = ControlPanel(b) { renderPanel() }
 
         b.settingsButton.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
         b.libraryButton.setOnClickListener { startActivity(Intent(this, LibraryActivity::class.java)) }
-        b.modes.check(R.id.modeView)
-        b.modes.addOnButtonCheckedListener { _, id, checked ->
-            if (checked && expert) setMode(
-                when (id) {
-                    R.id.modeCamera -> Mode.CAMERA
-                    R.id.modeLaser -> Mode.LASER
-                    R.id.modeScan -> Mode.SCAN
-                    else -> Mode.VIEW
-                }
-            )
+        b.stepStrip.onSelect = ::onStripSelect
+        // a tap on the picture shows or hides the full read-out
+        b.overlay.setOnClickListener {
+            hudShown = !(hudShown ?: expert)
+            renderHud()
         }
-        for (s in STEPS) {
-            val v = TextView(this).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, 6, 0, 6)
-                textSize = 13f
-                setOnClickListener { openStep(s) }
-            }
-            b.steps.addView(v, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            stepViews.add(v)
-        }
-        listOf(b.action1, b.action2, b.action3, b.action4).forEachIndexed { i, btn ->
-            btn.setOnClickListener { onAction(i) }
-        }
-        b.action4.setOnLongClickListener {
-            if (!expert || mode != Mode.SCAN || photoDir == null) return@setOnLongClickListener false
-            processor.command(Cmd.PHOTO_SNAP) { renderStatus() }
-            true
+        b.root.addOnLayoutChangeListener { _, l, t, r, bottom, ol, ot, or, ob ->
+            if (r - l != or - ol || bottom - t != ob - ot) b.root.post { layoutPreview() }
         }
         b.texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) = startCamera()
-            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = applyPreviewTransform()
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture) = true
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
         }
+        getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, main)
         applyInterface()
         setMode(Mode.VIEW)
     }
 
     override fun onResume() {
         super.onResume()
+        hideSystemBars()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             askCamera.launch(Manifest.permission.CAMERA)
         } else {
@@ -190,6 +184,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     override fun onDestroy() {
+        getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
         camera.quit()
         imu.quit()
         processor.release()
@@ -210,12 +205,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         }
         val inf = CameraInfo.query(mgr, st.cameraId.takeIf { it in ids } ?: ids.first(), st.targetFps, st.maxLongSide)
         info = inf
-        val pv = inf.previewSize
-        val portrait = inf.sensorOrientation % 180 != 0
-        (b.previewFrame.layoutParams as ConstraintLayout.LayoutParams).dimensionRatio =
-            if (portrait) "${pv.height}:${pv.width}" else "${pv.width}:${pv.height}"
-        b.previewFrame.requestLayout()
-        b.overlay.sensorOrientation = inf.sensorOrientation
+        layoutPreview()
 
         processor.configure(st.nativeConfig(inf, imu))
         if (st.imu.wanted) imu.start() else imu.stop()
@@ -225,7 +215,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 .also { it.reset(0, System.nanoTime()) }
         } else null
         camera.open(inf, b.texture.surfaceTexture!!, sizes.first(), st)
-        renderButtons()
+        renderPanel()
         offerPending()
     }
 
@@ -315,16 +305,16 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         status(msg)
         if (fatal) {
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-            processor.command(Cmd.PHOTOS_OFF, msg) { renderStatus() }
+            processor.command(Cmd.PHOTOS_OFF, msg) { renderPanel() }
             camera.setStills(emptyList())
         } else {
-            processor.command(Cmd.PHOTO_FAILED, msg) { renderStatus() }
+            processor.command(Cmd.PHOTO_FAILED, msg) { renderPanel() }
         }
     }
 
     override fun onMessages(json: String) {
         messages = runCatching { JSONObject(json) }.getOrDefault(messages)
-        renderStatus()
+        renderPanel()
     }
 
     override fun onError(msg: String) {
@@ -332,74 +322,91 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
-    // ── HUD / buttons ────────────────────────────────────────────────────────
+    // ── picture: size, turns, system bars ────────────────────────────────────
+
+    private fun currentRotation(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.rotation ?: Surface.ROTATION_0
+        else @Suppress("DEPRECATION") windowManager.defaultDisplay.rotation
+
+    /**
+     * Size the picture for the display's rotation and the preview's aspect: as
+     * tall as the screen allows, the panel taking the rest (at least
+     * [PANEL_MIN_DP]); then the texture's and the overlay's turns.
+     */
+    private fun layoutPreview() {
+        displayRotation = currentRotation()
+        // before the camera is open: the sensors' usual 4:3, so the texture gets a size to open it on
+        val inf = info
+        val rot = inf?.let { PreviewGeometry.frameRotation(it.sensorOrientation, displayRotation) } ?: 0
+        b.overlay.frameRotation = rot
+        val pv = inf?.previewSize
+        val aspect = when {
+            pv == null -> 4f / 3f
+            rot % 180 == 0 -> pv.width.toFloat() / pv.height
+            else -> pv.height.toFloat() / pv.width
+        }
+        val availW = b.root.width - b.root.paddingLeft - b.root.paddingRight
+        val availH = b.root.height - b.root.paddingTop - b.root.paddingBottom
+        if (availW <= 0 || availH <= 0) return
+        val (w, h) = PreviewGeometry.fit(availW, availH, aspect, (PANEL_MIN_DP * resources.displayMetrics.density).toInt())
+        val lp = b.previewFrame.layoutParams as LinearLayout.LayoutParams
+        if (lp.width != w || lp.height != h) {
+            lp.width = w
+            lp.height = h
+            b.previewFrame.layoutParams = lp
+        }
+        applyPreviewTransform()
+        b.overlay.invalidate()
+    }
+
+    private fun applyPreviewTransform() {
+        val pv = info?.previewSize ?: return
+        val tv = b.texture
+        if (tv.width == 0 || tv.height == 0) return
+        // only the buffer's aspect matters here, and every preview size has the sensor's
+        tv.setTransform(PreviewGeometry.textureMatrix(tv.width, tv.height, pv.width, pv.height, displayRotation))
+    }
+
+    /** A turn to the other landscape: a 180° flip keeps the size, so no layout pass reports it. */
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (currentRotation() != displayRotation) layoutPreview()
+        }
+    }
+
+    /** The scanner is a viewfinder: the system bars stay out of the picture until swiped in. */
+    private fun hideSystemBars() {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    // ── HUD and chips ────────────────────────────────────────────────────────
 
     private fun renderHud() {
         val r = processor.results.latest() ?: return
-        fun f(slot: Int) = r[slot]
-        fun has(slot: Int) = !f(slot).isNaN()
-        val sb = StringBuilder()
-        sb.append("%.0fx%.0f  %.1f fps  proc %.1f ms (board %.1f, laser %.1f)\n".format(
-            f(H.FRAME_W), f(H.FRAME_H), fps.fps, r.procMs, f(H.T_BOARD_MS), f(H.T_LASER_MS)))
-        sb.append(governor?.let { "auto: ${it.status}" } ?: "fixed resolution").append('\n')
-        if (r.flag(H.DETECTED)) {
-            sb.append("board %d pts  rms %.2f px  margin %s  focus %s\n".format(
-                f(H.N_CORNERS).toInt(), f(H.REPROJ_RMS),
-                if (has(H.POSE_MARGIN)) "%.1fx".format(f(H.POSE_MARGIN)) else "-",
-                if (has(H.FOCUS_PCT)) "%.0f%%".format(f(H.FOCUS_PCT)) else "-"))
-            sb.append("cam X %.1f  Y %.1f  Z %.1f mm  d %.0f\n".format(
-                f(H.CAM_X), f(H.CAM_Y), f(H.CAM_Z), f(H.DISTANCE)))
-            sb.append("    roll %.1f  pitch %.1f  yaw %.1f deg\n".format(f(H.ROLL), f(H.PITCH), f(H.YAW)))
-        } else {
-            sb.append("board: not found (%d corners, %d markers)\n".format(f(H.N_CORNERS).toInt(), f(H.N_MARKERS).toInt()))
-        }
-        sb.append("K: %s  fx %.0f cx %.0f cy %.0f\n".format(
-            messages.optString("intrinsics", "?"), f(H.FX), f(H.CX), f(H.CY)))
-        when (f(H.LASER_STATE).toInt()) {
-            0 -> sb.append("laser: off")
-            1 -> sb.append("laser: none (peak %.0f)".format(f(H.LASER_PEAK)))
-            else -> {
-                sb.append("laser: %d pts  peak %.0f".format(f(H.LASER_POINTS).toInt(), f(H.LASER_PEAK)))
-                if (has(H.LASER_LENGTH)) sb.append("  on board %.0f mm @ %.0f deg".format(f(H.LASER_LENGTH), f(H.LASER_ANGLE)))
-                if (f(H.IN_VOLUME) > 0f) sb.append("  in volume %d".format(f(H.IN_VOLUME).toInt()))
+        val st = settings
+        val full = hudShown ?: expert
+        b.hud.visibility = if (full) View.VISIBLE else View.GONE
+        if (full) {
+            val modeLine = when {
+                !expert -> Hud.ModeLine.NONE
+                mode == Mode.CAMERA -> Hud.ModeLine.CAMERA
+                mode == Mode.LASER -> Hud.ModeLine.LASER
+                else -> Hud.ModeLine.NONE
             }
+            b.hud.setIfChanged(Hud.full(r, Hud.Context(
+                fps.fps, governor?.status, messages.optString("intrinsics", "?"),
+                st?.gate?.enabled != false, st?.gate?.recoverFrames ?: 0, modeLine,
+            )))
         }
-        sb.append('\n')
-        val plane = when {
-            r.flag(H.PLANE_OK) -> "ok"
-            r.flag(H.PLANE_STALE) -> "STALE (camera re-calibrated)"
-            else -> "none"
-        }
-        // the cloud: what an export writes (confirmed by independent viewpoints) of all it holds
-        sb.append("plane: %s  cloud %d of %d pts confirmed  %.1f MB%s".format(plane, f(H.CLOUD_POINTS).toInt(),
-            f(H.CLOUD_RAW).toInt(), f(H.CLOUD_MB), if (r.flag(H.CLOUD_FULL)) "  FULL" else ""))
-        if (f(H.VOXELS) > 0f) sb.append("\nvoxels %d  confirmed %d  conflicting %d".format(
-            f(H.VOXELS).toInt(), f(H.VOXELS_CONFIRMED).toInt(), f(H.VOXELS_CONFLICT).toInt()))
-        if (settings?.gate?.enabled == false) sb.append("\ngate: off")
-        else {
-            sb.append("\ngate: %s".format(gateLabel(f(H.GATE_REASON).toInt(), f(H.GATE_GOOD_RUN).toInt())))
-            if (has(H.GATE_ACCEPT_PCT)) sb.append("  %.0f%% of frames".format(f(H.GATE_ACCEPT_PCT)))
-            if (has(H.GATE_JUMP_MM)) sb.append("  jump %.1f mm".format(f(H.GATE_JUMP_MM)))
-            if (f(H.GATE_GATED) > 0f) sb.append("  held %d pts".format(f(H.GATE_GATED).toInt()))
-        }
-        sb.append('\n').append(imuLine(r))
-        val photoState = f(H.PHOTO_STATE).toInt()
-        if (photoState != Photo.OFF) {
-            sb.append("\nphotos %d  %s".format(f(H.PHOTO_COUNT).toInt(), photoStateLabel(photoState)))
-            if (has(H.CAM_SPEED)) sb.append("  moving %.0f mm/s %.1f deg/s".format(f(H.CAM_SPEED), f(H.CAM_TURN)))
-        }
+        renderChips(r)
+        val photoState = r[H.PHOTO_STATE].toInt()
         // the core closed our session (board, camera or calibration changed, the laser plane re-fitted)
-        val closedByCore = photoState == Photo.OFF && photoDir != null && f(H.PHOTO_SERIAL).toInt() == photoSerial
-        if (expert) when (mode) {
-            Mode.CAMERA -> sb.append("\ncalib %d/%d views  last rms %s".format(
-                f(H.CALIB_COUNT).toInt(), f(H.CALIB_TARGET).toInt(),
-                if (has(H.CALIB_RMS)) "%.2f px".format(f(H.CALIB_RMS)) else "-"))
-            Mode.LASER -> sb.append("\nlines %d/%d  spread %.2f  last fit %s".format(
-                f(H.PLANE_LINES).toInt(), f(H.PLANE_TARGET).toInt(), f(H.PLANE_SPREAD),
-                if (has(H.PLANE_RMS)) "%.2f mm".format(f(H.PLANE_RMS)) else "-"))
-            else -> {}
-        }
-        b.hud.text = sb
+        val closedByCore = photoState == Photo.OFF && photoDir != null && r[H.PHOTO_SERIAL].toInt() == photoSerial
 
         // every read of r is above: what follows can render, which takes a newer frame
         val newCalib = r.flag(H.CALIB_ACTIVE)
@@ -411,58 +418,48 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             // its files are kept: hand them to Download right away rather than at the next start
             dir?.let { exportClosed(it) }
         }
-        if (newCalib != calibActive || newPlane != planeActive || newScan != scanOn) {
-            calibActive = newCalib
-            planeActive = newPlane
-            scanOn = newScan
-            renderButtons()
+        calibActive = newCalib
+        planeActive = newPlane
+        scanOn = newScan
+        renderPanel()
+    }
+
+    /** What a person scanning needs at a glance: the board, the gyro, the cloud, why points are held. */
+    private fun renderChips(r: FrameResult) {
+        val st = settings
+        when (val board = Hud.board(r, st?.gate?.maxReprojPx ?: 1.2)) {
+            is Hud.Board.Seen -> chip(b.chipBoard, getString(R.string.chip_board, board.corners),
+                if (board.goodFit) R.color.rwm_success else R.color.rwm_warning)
+            is Hud.Board.Wrong -> chip(b.chipBoard, getString(R.string.chip_wrong_board), R.color.rwm_danger)
+            Hud.Board.None -> chip(b.chipBoard, getString(R.string.chip_no_board), R.color.rwm_fg_muted)
         }
-        if (!expert) renderWizard()
-    }
-
-    /** Why the scan gate holds the frame's points back ([goodRun]: frames in a row that passed). */
-    private fun gateLabel(reason: Int, goodRun: Int) = when (reason) {
-        Gate.ACCEPT -> "ok"
-        Gate.NO_POSE -> "no board"
-        Gate.FEW_CORNERS -> "too few board corners"
-        Gate.POSE_RMS -> "board pose fits badly"
-        Gate.AMBIGUOUS -> "pose ambiguous, tilt the phone"
-        Gate.IMU_DISAGREE -> "gyro disagrees with the board"
-        Gate.SETTLING -> "measuring motion"
-        Gate.MOVING -> "moving too fast"
-        Gate.TURNING -> "turning too fast"
-        Gate.UNPREDICTABLE -> "pose unsteady"
-        Gate.JUMP -> "pose jumped"
-        Gate.RECOVERING -> "steadying %d/%d".format(goodRun, settings?.gate?.recoverFrames ?: 0)
-        else -> "?"
-    }
-
-    /** The gyroscope's HUD line: rate, calibration, this frame's check against the board. */
-    private fun imuLine(r: FrameResult): String {
-        fun f(slot: Int) = r[slot]
-        val rms = f(H.IMU_RMS_DEG).let { if (it.isNaN()) "-" else "%.2f°".format(it) }
-        val state = when (f(H.IMU_STATE).toInt()) {
-            Imu.COLLECTING -> "calibrating %.0f%% (turn it about two axes)".format(100 * f(H.IMU_PROGRESS))
-            Imu.REJECTED -> "calibrating %.0f%%, last fit %s".format(100 * f(H.IMU_PROGRESS), rms)
-            Imu.CALIBRATED -> "calibrated rms %s".format(rms)
-            Imu.NO_CLOCK -> "no clock shared with the camera"
-            else -> return "gyro: off"
+        when (val g = Hud.gyro(r)) {
+            null -> b.chipGyro.visibility = View.GONE
+            is Hud.Gyro.Calibrating -> chip(b.chipGyro, getString(R.string.chip_gyro_calibrating, g.percent),
+                if (g.lastFitRejected) R.color.rwm_warning else R.color.rwm_accent_500)
+            Hud.Gyro.Calibrated -> chip(b.chipGyro, getString(R.string.chip_gyro_ok), R.color.rwm_success)
+            Hud.Gyro.NoClock -> chip(b.chipGyro, getString(R.string.chip_gyro_no_clock), R.color.rwm_warning)
         }
-        val d = f(H.GYRO_DISAGREE_DEG)
-        val check = if (d.isNaN()) "" else "  vs board %.1f°".format(d)
-        return "gyro %.0f Hz  %s%s".format(f(H.IMU_RATE_HZ), state, check)
+        val cloud = Hud.cloud(r)
+        if (cloud == null) b.chipCloud.visibility = View.GONE
+        else chip(b.chipCloud, getString(R.string.chip_cloud, Hud.pointsText(cloud)),
+            if (cloud > 0f) R.color.cloud_level_3 else R.color.cloud_level_0)
+        val hold = Hud.hold(r, st?.gate?.enabled != false, scanOn)
+        if (hold == null) b.chipGate.visibility = View.GONE
+        else chip(b.chipGate, getString(R.string.chip_hold, Hud.gateLabel(hold, r[H.GATE_GOOD_RUN].toInt(), st?.gate?.recoverFrames ?: 0)),
+            R.color.rwm_warning)
+        b.chipFps.setIfChanged(getString(R.string.chip_fps, fps.fps, r[H.FRAME_W].toInt(), r[H.FRAME_H].toInt()))
+        b.legend.visibility = if (cloud != null) View.VISIBLE else View.GONE
     }
 
-    private fun photoStateLabel(state: Int) = when (state) {
-        Photo.WAITING -> "waiting"
-        Photo.IN_FLIGHT -> "taking..."
-        Photo.HOLD_NO_BOARD -> "due: no board"
-        Photo.HOLD_POSE_RMS -> "due: pose rms high"
-        Photo.HOLD_FEW_CORNERS -> "due: too few board corners"
-        Photo.HOLD_SETTLING -> "due: measuring motion"
-        Photo.HOLD_MOVING -> "due: hold steady"
-        Photo.NO_PHOTOS -> "scan only"
-        else -> "?"
+    private fun chip(v: TextView, text: String, dotColor: Int) {
+        v.visibility = View.VISIBLE
+        v.setIfChanged(text)
+        // the tint is set once per change of colour, not per frame
+        if (v.tag != dotColor) {
+            v.tag = dotColor
+            TextViewCompat.setCompoundDrawableTintList(v, ColorStateList.valueOf(ContextCompat.getColor(this, dotColor)))
+        }
     }
 
     /**
@@ -485,128 +482,101 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             Mode.VIEW -> {}
         }
         mode = m
-        renderButtons()
-        renderStatus()
+        renderPanel()
     }
 
     private fun calibCollecting() = calibActive
 
     private fun laserEnabled() = PreferenceManager.getDefaultSharedPreferences(this).getBoolean("laser_enabled", true)
 
-    /** Guided steps or the expert mode toggle, as the settings say. */
+    /** Guided steps or the expert modes, as the settings say. */
     private fun applyInterface() {
-        val e = expert
-        b.steps.visibility = if (e) View.GONE else View.VISIBLE
-        b.stepTitle.visibility = if (e) View.GONE else View.VISIBLE
-        b.modes.visibility = if (e) View.VISIBLE else View.GONE
-        if (e) {
-            b.modes.check(
-                when (mode) {
-                    Mode.VIEW -> R.id.modeView
-                    Mode.CAMERA -> R.id.modeCamera
-                    Mode.LASER -> R.id.modeLaser
-                    Mode.SCAN -> R.id.modeScan
-                }
-            )
-        }
-        renderButtons()
-        renderStatus()
+        renderPanel()
     }
 
-    private fun renderButtons() {
-        if (!expert) {
-            renderWizard()
-            return
-        }
-        val labels: List<String?> = when (mode) {
-            Mode.VIEW -> listOf(getString(if (laserEnabled()) R.string.act_laser_on else R.string.act_laser_off), null, null, null)
-            Mode.CAMERA -> listOf(
-                getString(if (calibCollecting()) R.string.act_pause else R.string.act_start),
-                getString(R.string.act_capture), getString(R.string.act_reset), getString(R.string.act_forget_k),
-            )
-            Mode.LASER -> listOf(
-                getString(if (planeActive) R.string.act_pause else R.string.act_start),
-                getString(R.string.act_force), getString(R.string.act_forget_plane), null,
-            )
-            Mode.SCAN -> listOf(
-                getString(if (scanOn) R.string.act_stop else R.string.act_start),
-                getString(R.string.act_export), getString(R.string.act_clear),
-                getString(if (photoDir != null) R.string.act_photos_on else R.string.act_photos_off),
-            )
-        }
-        listOf<Button>(b.action1, b.action2, b.action3, b.action4).zip(labels).forEach { (btn, label) ->
-            btn.visibility = if (label == null) View.INVISIBLE else View.VISIBLE
-            btn.isEnabled = true
-            btn.text = label ?: ""
-        }
+    // ── the panel ────────────────────────────────────────────────────────────
+
+    /** The strip and the panel for the mode (expert) or the step (guided) on screen. */
+    private fun renderPanel() {
+        if (expert) renderExpert() else renderWizard()
+        val noting = SystemClock.uptimeMillis() < noteUntil
+        if (noting) b.note.setIfChanged(note)
+        b.note.visibility = if (noting) View.VISIBLE else View.GONE
     }
 
-    private fun renderStatus() {
-        if (!expert) {
-            renderWizard()
-            return
-        }
-        val (hint, key) = when (mode) {
-            Mode.VIEW -> R.string.hint_view to "intrinsics"
-            Mode.CAMERA -> R.string.hint_camera to "calib"
-            Mode.LASER -> R.string.hint_laser to "plane"
-            Mode.SCAN -> R.string.hint_scan to "scan"
-        }
+    private fun modeLabel(m: Mode) = when (m) {
+        Mode.VIEW -> R.string.mode_view
+        Mode.CAMERA -> R.string.mode_camera
+        Mode.LASER -> R.string.mode_laser
+        Mode.SCAN -> R.string.mode_scan
+    }
+
+    /** The desktop prototype's four tool modes, each with its raw actions. */
+    private fun renderExpert() {
+        b.stepStrip.set(Mode.entries.map {
+            StepStrip.Item(getString(modeLabel(it)), if (it == mode) StepStrip.State.CURRENT else StepStrip.State.OPEN)
+        })
         val keys = when (mode) {
-            Mode.SCAN -> listOf(key, "photos")
-            // the gyro calibrates itself while the board is in view: its line says how far
-            Mode.VIEW -> listOf(key, "imu")
-            else -> listOf(key)
+            Mode.VIEW -> listOf("intrinsics", "imu")
+            Mode.CAMERA -> listOf("calib")
+            Mode.LASER -> listOf("plane")
+            Mode.SCAN -> listOf("scan", "photos")
         }
-        val msg = keys.map { messages.optString(it, "") }.filter { it.isNotEmpty() }.joinToString("\n")
-        status(if (msg.isEmpty()) getString(hint) else "$msg\n\n${getString(hint)}")
+        val live = keys.map { messages.optString(it, "") }.filter { it.isNotEmpty() }.joinToString("\n")
+        val kicker = getString(R.string.expert_kicker)
+        panel.render(when (mode) {
+            Mode.VIEW -> PanelState(kicker, getString(R.string.title_view), getString(R.string.hint_view), live,
+                Act(getString(if (laserEnabled()) R.string.act_laser_on else R.string.act_laser_off)) {
+                    prefs().edit().putBoolean("laser_enabled", !laserEnabled()).apply()
+                    applySettingsLive()
+                })
+            Mode.CAMERA -> PanelState(kicker, getString(R.string.title_camera), getString(R.string.hint_camera), live,
+                Act(getString(if (calibCollecting()) R.string.act_pause else R.string.act_start)) {
+                    processor.command(if (calibCollecting()) Cmd.CALIB_STOP else Cmd.CALIB_START) { renderPanel() }
+                },
+                listOf(
+                    Act(getString(R.string.act_capture)) { processor.command(Cmd.CALIB_CAPTURE) { renderPanel() } },
+                    Act(getString(R.string.act_reset)) { processor.command(Cmd.CALIB_RESET) { renderPanel() } },
+                    Act(getString(R.string.act_forget_k)) { processor.command(Cmd.FORGET_INTRINSICS) { renderPanel() } },
+                ))
+            Mode.LASER -> PanelState(kicker, getString(R.string.title_laser), getString(R.string.hint_laser), live,
+                Act(getString(if (planeActive) R.string.act_pause else R.string.act_start)) {
+                    processor.command(if (planeActive) Cmd.PLANE_STOP else Cmd.PLANE_START) { renderPanel() }
+                },
+                listOf(
+                    Act(getString(R.string.act_force)) { processor.command(Cmd.PLANE_FORCE) { renderPanel() } },
+                    Act(getString(R.string.act_forget_plane)) { processor.command(Cmd.FORGET_PLANE) { renderPanel() } },
+                ))
+            Mode.SCAN -> PanelState(kicker, getString(R.string.title_scan), getString(R.string.hint_scan), live,
+                Act(getString(if (scanOn) R.string.act_stop else R.string.act_start)) {
+                    processor.command(if (scanOn) Cmd.SCAN_STOP else Cmd.SCAN_START) { renderPanel() }
+                },
+                listOf(
+                    Act(getString(R.string.act_export)) { exportPly() },
+                    Act(getString(R.string.act_clear)) { processor.command(Cmd.CLOUD_CLEAR) { renderPanel() } },
+                    Act(
+                        getString(if (photoDir != null) R.string.act_photos_on else R.string.act_photos_off),
+                        // a long press takes one photo now
+                        onLong = { if (photoDir != null) processor.command(Cmd.PHOTO_SNAP) { renderPanel() } },
+                    ) { if (photoDir == null) startPhotos() else stopPhotos() },
+                ))
+        })
+    }
+
+    /** Expert Scan → Export: a Z-up PLY of the confirmed cloud, copied to Download and offered to share. */
+    private fun exportPly() {
+        val dir = File(getExternalFilesDir(null), "scans").apply { mkdirs() }
+        val name = "scan_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".ply"
+        val file = File(dir, name)
+        processor.command(Cmd.EXPORT_PLY, file.absolutePath) { msg ->
+            renderPanel()
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            if (msg.startsWith("exported")) shareScan(file)   // engine.rs export_ply
+        }
     }
 
     private fun status(text: String) {
         b.status.text = text
-    }
-
-    private fun onAction(i: Int) {
-        if (!expert) {
-            acts.getOrNull(i)?.takeIf { it.enabled }?.run?.invoke()
-            renderWizard()
-            return
-        }
-        val show: (String) -> Unit = { renderStatus() }
-        when (mode) {
-            Mode.VIEW -> if (i == 0) {
-                val p = PreferenceManager.getDefaultSharedPreferences(this)
-                p.edit().putBoolean("laser_enabled", !laserEnabled()).apply()
-                applySettingsLive()
-                renderButtons()
-            }
-            Mode.CAMERA -> when (i) {
-                0 -> processor.command(if (calibCollecting()) Cmd.CALIB_STOP else Cmd.CALIB_START, done = show)
-                1 -> processor.command(Cmd.CALIB_CAPTURE, done = show)
-                2 -> processor.command(Cmd.CALIB_RESET, done = show)
-                3 -> processor.command(Cmd.FORGET_INTRINSICS, done = show)
-            }
-            Mode.LASER -> when (i) {
-                0 -> processor.command(if (planeActive) Cmd.PLANE_STOP else Cmd.PLANE_START, done = show)
-                1 -> processor.command(Cmd.PLANE_FORCE, done = show)
-                2 -> processor.command(Cmd.FORGET_PLANE, done = show)
-            }
-            Mode.SCAN -> when (i) {
-                0 -> processor.command(if (scanOn) Cmd.SCAN_STOP else Cmd.SCAN_START, done = show)
-                1 -> {
-                    val dir = File(getExternalFilesDir(null), "scans").apply { mkdirs() }
-                    val name = "scan_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".ply"
-                    val file = File(dir, name)
-                    processor.command(Cmd.EXPORT_PLY, file.absolutePath) { msg ->
-                        renderStatus()
-                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                        if (msg.startsWith("exported")) shareScan(file)   // engine.rs export_ply
-                    }
-                }
-                2 -> processor.command(Cmd.CLOUD_CLEAR, done = show)
-                3 -> if (photoDir == null) startPhotos() else stopPhotos()
-            }
-        }
     }
 
     // ── guided steps ─────────────────────────────────────────────────────────
@@ -633,13 +603,19 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         Step.BOARD, Step.FOCUS, Step.DONE -> Mode.VIEW
     }
 
+    private fun onStripSelect(i: Int) {
+        if (expert) setMode(Mode.entries[i]) else openStep(STEPS[i])
+    }
+
     private fun openStep(s: Step) {
         if (expert) return
         val rd = currentReadiness()
         if (!wizard.open(s, rd)) {
-            Toast.makeText(this, getString(R.string.step_locked, getString(stepLabel(rd.firstOpen))), Toast.LENGTH_SHORT).show()
+            // the kicker says what the step waits for, for a moment
+            note = getString(R.string.step_locked, getString(stepLabel(rd.firstOpen)))
+            noteUntil = SystemClock.uptimeMillis() + NOTE_MS
         }
-        renderWizard()
+        renderPanel()
     }
 
     private fun stepLabel(s: Step) = when (s) {
@@ -650,7 +626,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         Step.SCAN, Step.DONE -> R.string.step_scan
     }
 
-    /** The guided panel: step strip, title, what to do and how it goes, the buttons. */
+    /** One read-out line: an upper-case label padded to a column, then the value (mono, so the values align). */
+    private fun kv(label: Int, value: String) = getString(label).uppercase(Locale.ROOT).padEnd(KV_COLUMN) + value
+
+    /** The guided panel: the step strip, the step's heading, what to do, how it goes, its actions. */
     private fun renderWizard() {
         if (expert) return
         val r = processor.results.latest()
@@ -664,24 +643,22 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         }
         val st = settings ?: return
 
-        STEPS.forEachIndexed { i, s ->
-            val current = step == s || step == Step.DONE && s == Step.SCAN
-            val mark = when {
-                current -> "● "
-                rd.done(s) -> "✓ "
-                else -> "○ "
+        b.stepStrip.set(STEPS.map { s ->
+            val state = when {
+                step == s || step == Step.DONE && s == Step.SCAN -> StepStrip.State.CURRENT
+                rd.done(s) -> StepStrip.State.DONE
+                s <= rd.firstOpen -> StepStrip.State.OPEN
+                else -> StepStrip.State.LOCKED
             }
-            stepViews[i].setIfChanged(mark + getString(stepLabel(s)))
-            stepViews[i].setTextColor(if (current) Color.WHITE else if (rd.done(s)) DONE_COLOR else TODO_COLOR)
-        }
+            StepStrip.Item(getString(stepLabel(s)), state)
+        })
+        val kicker = if (step == Step.DONE) getString(R.string.step_kicker_done)
+        else getString(R.string.step_kicker, STEPS.indexOf(step) + 1, STEPS.size)
 
         fun f(slot: Int) = r?.get(slot) ?: Float.NaN
         fun msg(key: String) = messages.optString(key, "").let { if (it.isEmpty()) "" else "\n$it" }
-        val title: Int
-        val body: String
-        when (step) {
+        val p = when (step) {
             Step.BOARD -> {
-                title = R.string.title_board
                 val board = st.board
                 val name = AppSettings.BOARD_PRESETS.firstOrNull { it.board == board }?.label
                     ?: "${board.squaresX}×${board.squaresY} · ${board.squareMm} / ${board.markerMm} mm · dict ${board.dict}"
@@ -692,15 +669,12 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     f(H.N_MARKERS) >= 4f -> getString(R.string.board_mismatch, f(H.N_MARKERS).toInt())
                     else -> getString(R.string.board_none)
                 }
-                body = getString(R.string.body_board, name) + "\n\n" + live
-                acts = listOf(
+                PanelState(kicker, getString(R.string.title_board), getString(R.string.body_board),
+                    kv(R.string.ro_board, name) + "\n" + kv(R.string.ro_seen, live),
                     Act(getString(R.string.act_board_ok), enabled = seen && corners >= 12) { confirmBoard() },
-                    Act(getString(R.string.act_board_change)) { chooseBoard() },
-                    null, null,
-                )
+                    listOf(Act(getString(R.string.act_board_change)) { chooseBoard() }))
             }
             Step.FOCUS -> {
-                title = R.string.title_focus
                 val d = camera.focusDiopters
                 val live = if (st.manualFocus) getString(R.string.focus_locked, focusText(st.focusDiopters))
                 else getString(
@@ -709,115 +683,81 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     d?.let { focusText(it) } ?: "?",
                 )
                 val kFocus = messages.optDouble("k_focus").toFloat()
-                val calibrated = if (kFocus.isNaN()) "" else "\n" + getString(R.string.focus_calibrated, focusText(kFocus))
-                body = getString(R.string.body_focus) + "\n\n" + live + calibrated
-                acts = listOf(
-                    // not only once settled: some autofocus never reports it on a flat board
-                    Act(getString(R.string.act_focus_lock), enabled = d != null && !st.manualFocus) {
-                        d?.let { lockFocus(it) }
-                    },
-                    if (kFocus.isNaN()) null else Act(getString(R.string.act_focus_calibrated)) { lockFocus(kFocus) },
-                    if (st.manualFocus) Act(getString(R.string.act_focus_auto)) { unlockFocus() } else null,
-                    null,
-                )
+                val calibrated = if (kFocus.isNaN()) "" else "\n" + kv(R.string.ro_calibrated_at, focusText(kFocus))
+                PanelState(kicker, getString(R.string.title_focus), getString(R.string.body_focus),
+                    kv(R.string.ro_focus, live) + calibrated,
+                    // locked: the way back is autofocus; else lock where it is (not only once
+                    // settled: some autofocus never reports it on a flat board)
+                    if (st.manualFocus) Act(getString(R.string.act_focus_auto)) { unlockFocus() }
+                    else Act(getString(R.string.act_focus_lock), enabled = d != null) { d?.let { lockFocus(it) } },
+                    listOfNotNull(if (kFocus.isNaN()) null else Act(getString(R.string.act_focus_calibrated)) { lockFocus(kFocus) }))
             }
             Step.CAMERA -> {
-                title = R.string.title_camera
                 val rms = f(H.CALIB_RMS)
-                body = getString(R.string.body_camera) + "\n\n" +
-                    getString(R.string.camera_live, f(H.CALIB_COUNT).toInt(), f(H.CALIB_TARGET).toInt(),
-                        if (rms.isNaN()) "-" else "%.2f px".format(rms)) + msg("calib")
-                acts = listOf(
+                PanelState(kicker, getString(R.string.title_camera), getString(R.string.body_camera),
+                    kv(R.string.ro_views, getString(R.string.camera_live, f(H.CALIB_COUNT).toInt(), f(H.CALIB_TARGET).toInt())) + "\n" +
+                        kv(R.string.ro_last_fit, if (rms.isNaN()) "-" else "%.2f px".format(rms)) + msg("calib"),
                     Act(getString(if (calibActive) R.string.act_pause else R.string.act_start)) {
                         processor.command(if (calibActive) Cmd.CALIB_STOP else Cmd.CALIB_START)
                     },
-                    Act(getString(R.string.act_reset)) { processor.command(Cmd.CALIB_RESET) },
-                    null, null,
-                )
+                    listOf(Act(getString(R.string.act_reset)) { processor.command(Cmd.CALIB_RESET) }))
             }
             Step.LASER -> {
-                title = R.string.title_laser
                 val rms = f(H.PLANE_RMS)
-                val stale = if (r?.flag(H.PLANE_STALE) == true && !planeActive) "\n" + getString(R.string.laser_stale) else ""
-                body = getString(R.string.body_laser) + stale + "\n\n" +
-                    getString(R.string.laser_live, f(H.PLANE_LINES).toInt(), f(H.PLANE_TARGET).toInt(), f(H.PLANE_SPREAD),
-                        if (rms.isNaN()) "-" else "%.2f mm".format(rms)) + msg("plane")
-                acts = listOf(
+                val stale = if (r?.flag(H.PLANE_STALE) == true && !planeActive) "\n\n" + getString(R.string.laser_stale) else ""
+                PanelState(kicker, getString(R.string.title_laser), getString(R.string.body_laser) + stale,
+                    kv(R.string.ro_lines, getString(R.string.laser_live, f(H.PLANE_LINES).toInt(), f(H.PLANE_TARGET).toInt(), f(H.PLANE_SPREAD))) + "\n" +
+                        kv(R.string.ro_last_fit, if (rms.isNaN()) "-" else "%.2f mm".format(rms)) + msg("plane"),
                     Act(getString(if (planeActive) R.string.act_pause else R.string.act_start)) {
                         if (planeActive) processor.command(Cmd.PLANE_STOP) else {
                             ensureLaserOn()
                             processor.command(Cmd.PLANE_START)
                         }
                     },
-                    Act(getString(R.string.act_force), enabled = planeActive && f(H.PLANE_LINES) >= 3f) {
+                    listOf(Act(getString(R.string.act_force), enabled = planeActive && f(H.PLANE_LINES) >= 3f) {
                         processor.command(Cmd.PLANE_FORCE)
-                    },
-                    null, null,
-                )
+                    }))
             }
             Step.SCAN -> {
-                title = R.string.title_scan
                 val open = photoDir != null
                 val photoState = f(H.PHOTO_STATE).toInt()
                 val photos = if (!open || photoState == Photo.NO_PHOTOS) getString(R.string.scan_no_photos)
-                else getString(R.string.scan_photos, f(H.PHOTO_COUNT).toInt(), photoStateLabel(photoState))
+                else getString(R.string.scan_photos, f(H.PHOTO_COUNT).toInt(), Hud.photoStateLabel(photoState))
                 val intro = getString(R.string.body_scan) +
                     if (st.photos.withScan) " " + getString(R.string.body_scan_photos) else ""
                 val confirmed = f(H.CLOUD_POINTS)
                 val pending = f(H.CLOUD_RAW) - confirmed
-                val full = if (r?.flag(H.CLOUD_FULL) == true) "\n" + getString(R.string.scan_full) else ""
-                val reason = f(H.GATE_REASON).toInt()
+                val full = if (r?.flag(H.CLOUD_FULL) == true) "\n\n" + getString(R.string.scan_full) else ""
                 // the scan gate holding points back, while it matters
-                val held = if (scanOn && st.gate.enabled && reason != Gate.ACCEPT) {
-                    "\n" + getString(R.string.scan_gate, gateLabel(reason, f(H.GATE_GOOD_RUN).toInt()))
-                } else ""
-                body = intro + "\n\n" + getString(R.string.scan_live, pointsText(confirmed), pointsText(pending), photos) +
-                    full + held + msg("scan") + msg("photos")
-                acts = listOf(
+                val hold = r?.let { Hud.hold(it, st.gate.enabled, scanOn) }
+                val held = hold?.let {
+                    "\n" + kv(R.string.ro_held, getString(R.string.scan_gate, Hud.gateLabel(it, f(H.GATE_GOOD_RUN).toInt(), st.gate.recoverFrames)))
+                } ?: ""
+                PanelState(kicker, getString(R.string.title_scan), intro + full,
+                    kv(R.string.ro_cloud, getString(R.string.scan_live, Hud.pointsText(confirmed), Hud.pointsText(pending))) + "\n" +
+                        kv(R.string.ro_photos, photos) + held + msg("scan") + msg("photos"),
                     Act(getString(if (scanOn) R.string.act_pause else if (open) R.string.act_resume else R.string.act_start)) {
                         toggleScan()
                     },
-                    Act(getString(R.string.act_finish), enabled = open) { finishScan() },
-                    Act(getString(R.string.act_discard), enabled = open) { discardScan() },
-                    if (open && photoState != Photo.NO_PHOTOS) Act(getString(R.string.act_photo_now)) {
-                        processor.command(Cmd.PHOTO_SNAP)
-                    } else null,
-                )
+                    listOfNotNull(
+                        Act(getString(R.string.act_finish), enabled = open) { finishScan() },
+                        Act(getString(R.string.act_discard), enabled = open) { discardScan() },
+                        if (open && photoState != Photo.NO_PHOTOS) Act(getString(R.string.act_photo_now)) {
+                            processor.command(Cmd.PHOTO_SNAP)
+                        } else null,
+                    ))
             }
             Step.DONE -> {
-                title = R.string.title_done
-                body = copyNote
                 val uri = copied?.scanUri
-                acts = listOf(
+                PanelState(kicker, getString(R.string.title_done), copyNote, "",
                     Act(getString(R.string.act_new_scan)) { newScan() },
-                    uri?.let { Act(getString(R.string.act_share_ply)) { sharePly(it) } },
-                    null, null,
-                )
+                    listOfNotNull(uri?.let { Act(getString(R.string.act_share_ply)) { sharePly(it) } }))
             }
         }
-        b.stepTitle.setIfChanged(getString(title))
-        b.status.setIfChanged(body)
-        listOf<Button>(b.action1, b.action2, b.action3, b.action4).forEachIndexed { i, btn ->
-            val a = acts.getOrNull(i)
-            // the buttons a step has share the row
-            btn.visibility = if (a == null) View.GONE else View.VISIBLE
-            btn.setIfChanged(a?.label ?: "")
-            btn.isEnabled = a?.enabled == true
-        }
-    }
-
-    private fun TextView.setIfChanged(s: String) {
-        if (text.toString() != s) text = s
+        panel.render(p)
     }
 
     private fun focusText(d: Float) = if (d > 0.01f) "%.1f D (%.0f cm)".format(d, 100f / d) else "infinity"
-
-    private fun pointsText(n: Float) = when {
-        n.isNaN() -> "0"
-        n >= 1e6f -> "%.1f M".format(n / 1e6f)
-        n >= 1e3f -> "%.0f k".format(n / 1e3f)
-        else -> n.toInt().toString()
-    }
 
     private fun prefs() = PreferenceManager.getDefaultSharedPreferences(this)
 
@@ -831,7 +771,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun chooseBoard() {
         val presets = AppSettings.BOARD_PRESETS
         val labels = presets.map { it.label } + getString(R.string.board_other)
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(R.string.board_pick)
             .setItems(labels.toTypedArray()) { _, i ->
                 if (i < presets.size) {
@@ -899,7 +839,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     private fun discardScan() {
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(R.string.discard_title)
             .setMessage(R.string.discard_body)
             .setPositiveButton(R.string.act_discard) { _, _ ->
@@ -969,7 +909,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             val latest = pending.last()
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                AlertDialog.Builder(this)
+                MaterialAlertDialogBuilder(this)
                     .setTitle(R.string.pending_title)
                     .setMessage(getString(R.string.pending_body, pending.size, latest.name, SessionExport.photoCount(latest)))
                     .setPositiveButton(R.string.act_save_now) { _, _ -> copyPending(pending) }
@@ -1052,7 +992,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val arg = JSONObject().put("dir", dir.absolutePath).put("session_id", dir.name)
             .put("started_utc", utc).put("serial", serial).put("photos", photos).put("fresh", fresh)
         processor.command(Cmd.PHOTOS_START, arg.toString()) { msg ->
-            renderStatus()
+            renderPanel()
             // engine.rs open_photos: anything else is a refusal
             if (msg.startsWith("photos on")) {
                 if (photoSerial == serial && photoDir != null) onOpen()
@@ -1061,12 +1001,12 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 endPhotos()
             }
         }
-        renderButtons()
+        renderPanel()
     }
 
     private fun stopPhotos() {
         processor.command(Cmd.PHOTOS_STOP) { msg ->
-            renderStatus()
+            renderPanel()
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         }
         endPhotos()
@@ -1076,7 +1016,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun endPhotos() {
         photoDir = null
         camera.setStills(emptyList())
-        renderButtons()
+        renderPanel()
     }
 
     /** Delivered frame rate from sensor timestamps (smoothed). */
@@ -1100,7 +1040,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         /** No registered PLY type; a generic one keeps MediaStore from renaming the file. */
         const val PLY_MIME = "application/octet-stream"
         val STEPS = listOf(Step.BOARD, Step.FOCUS, Step.CAMERA, Step.LASER, Step.SCAN)
-        val DONE_COLOR = Color.rgb(120, 200, 140)
-        val TODO_COLOR = Color.rgb(140, 140, 150)
+        /** The panel's narrowest: its four buttons and the read-out's columns still fit. */
+        const val PANEL_MIN_DP = 300
+        /** How long a locked step's reason stays in the kicker. */
+        const val NOTE_MS = 2500L
+        /** The read-out's value column (the longest label is CALIBRATED). */
+        const val KV_COLUMN = 11
     }
 }

@@ -27,6 +27,39 @@ open: today it is the ChArUco board pose (IPPE + temporal disambiguation),
 produced in one place (`core/android/src/board.rs`) so another source can
 replace it.
 
+## The scanner screen
+
+Landscape, either way up (`sensorLandscape`; the other screens follow the
+phone). The camera picture takes the height at its own 4:3 on the left,
+the control panel the rest on the right (at least 300 dp), and the system
+bars hide until swiped in.
+
+- **Over the picture**: status chips — the board (corners, green when the
+  pose fits within the gate's RMS), the gyro's calibration, the confirmed
+  points, and while scanning why the gate holds points back — plus the frame
+  rate. A tap on the picture shows or hides the full engineering HUD (shown
+  by default in expert mode). While there is a cloud, a legend names its
+  colours: pending, confirmed, +1 view, +2 views.
+- **The panel**: the step strip (or the four modes in expert mode; a
+  dimmed step waits for an earlier one, and tapping it says which), the
+  step's title and number, what to do, a mono read-out of how it goes, and
+  the actions — the one amber action bottom right; up to two hairline actions
+  share its row, three get a row of their own.
+
+The code is split by job: `PreviewGeometry` (the picture's size and the
+quarter turns between sensor, texture and display; `onDisplayChanged`
+catches the 180° flip, which no layout pass reports), `Hud` (the chips' rules
+and the HUD text, unit-tested), `StepStrip` and `ControlPanel` (the panel's
+views; guided steps and expert modes both describe themselves as a
+`PanelState`), and `MainActivity` (the state and the actions).
+
+**Look**: the RawMechatronics identity — the portal's dark tokens
+(`res/values/colors.xml`, converted from its OKLCH), Rajdhani upper case for
+titles and buttons, Geist for text, Geist Mono for data (`res/font/`,
+bundled; their OFL licences ship in `assets/licenses/`). Text gets its font
+from a `TextAppearance.RWM.*` style: the theme sets no global
+`android:fontFamily`, which would override every text appearance's font.
+
 ## Layout
 
 ```
