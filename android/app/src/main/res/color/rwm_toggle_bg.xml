@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A segment of a toggle laid over the cloud: the see-through canvas, deep amber when it is the one chosen. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="@color/rwm_accent_900" android:state_checked="true" />
+    <item android:color="@color/rwm_bg_scrim" />
+</selector>

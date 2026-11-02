@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The scan list, the scan viewer and the photo viewer. -->
+<resources>
+    <!-- scan cards -->
+    <string name="library_kind_session">Session</string>
+    <string name="library_kind_export">Export</string>
+    <string name="library_in_download">In Download</string>
+    <string name="library_phone_only">Phone only</string>
+    <string name="library_no_photos">No photos · cloud only</string>
+    <string name="library_meta_points">%1$,d pts</string>
+    <string name="library_meta_no_cloud">no cloud</string>
+    <string name="library_meta_sep">" · "</string>
+    <string name="library_act_copy">Copy to Download</string>
+    <string name="library_act_copied">In Download</string>
+    <string name="library_act_delete">Delete</string>
+    <string name="library_open">Open</string>
+
+    <!-- empty list -->
+    <string name="library_empty_kicker">00 / Scans</string>
+    <string name="library_empty_title">No scans yet</string>
+    <string name="library_empty_body">Run a guided scan on the scanner screen: Finish keeps it here and copies it to Download/EasyScanner. Expert-mode exports are listed here too.</string>
+    <string name="library_empty_action">Back to the scanner</string>
+
+    <!-- copy, share, delete -->
+    <string name="library_copying">Copying to Download…</string>
+    <string name="library_copied_to">Copied to %1$s</string>
+    <string name="library_already_copied">Already in %1$s</string>
+    <string name="library_copy_failed">Could not copy: %1$s</string>
+    <string name="library_share_failed">Could not share: %1$s</string>
+    <string name="library_delete_title">Delete this scan?</string>
+    <string name="library_delete_copied">%1$s: %2$s will be deleted from the phone. Its copy in Download/EasyScanner stays.</string>
+    <string name="library_delete_phone_only">%1$s: %2$s will be deleted. It was never copied to Download, so nothing of it will be left.</string>
+    <string name="library_delete_what_session">the whole session folder (%1$s)</string>
+    <string name="library_delete_what_export">the PLY file</string>
+    <string name="library_deleted">Deleted %1$s</string>
+    <string name="library_delete_failed">Could not delete all of %1$s</string>
+
+    <!-- the scan viewer -->
+    <string name="viewer_colour_group">Cloud colours</string>
+    <string name="viewer_colour_height">Height</string>
+    <string name="viewer_colour_own">RGB</string>
+    <string name="viewer_colour_height_desc">Colour the cloud by height</string>
+    <string name="viewer_colour_own_desc">Show the cloud in its own colours</string>
+    <string name="viewer_legend">%1$.0f – %2$.0f mm</string>
+    <string name="viewer_hint">Drag to orbit · pinch to zoom · double tap to frame</string>
+    <string name="viewer_photos">Photos</string>
+
+    <!-- the photo viewer -->
+    <string name="photo_chip">%1$s · %2$s</string>
+    <string name="photo_description">Scan photo %1$d of %2$d, %3$s</string>
+    <string name="photo_next">Next photo</string>
+    <string name="photo_previous">Previous photo</string>
+    <string name="photo_close">Close</string>
+</resources>

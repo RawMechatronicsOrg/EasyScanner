@@ -1,22 +1,78 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Scans: a grid of scan cards (columns from the window width, LibraryActivity), or what to do when there are none. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:background="@color/rwm_bg_canvas">
 
-    <ListView
+    <!-- 6 dp here plus each card's 6 dp margin: 12 dp to the edges, 12 dp between cards -->
+    <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/list"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:divider="#22FFFFFF"
-        android:dividerHeight="1dp" />
+        android:clipToPadding="false"
+        android:padding="6dp"
+        android:scrollbarStyle="outsideOverlay"
+        android:scrollbars="vertical"
+        tools:listitem="@layout/item_scan_card" />
 
-    <TextView
+    <!-- scrolls when a landscape phone is too short for it -->
+    <ScrollView
         android:id="@+id/empty"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:gravity="center"
-        android:padding="24dp"
-        android:text="@string/library_empty"
-        android:textColor="#B0FAFAFA"
-        android:visibility="gone" />
+        android:fillViewport="true"
+        android:visibility="gone"
+        tools:visibility="visible">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="24dp">
+
+            <ImageView
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_rwm_scans"
+                app:tint="@color/rwm_fg_muted" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="@string/library_empty_kicker"
+                android:textAllCaps="true"
+                android:textAppearance="@style/TextAppearance.RWM.Kicker" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="@string/library_empty_title"
+                android:textAllCaps="true"
+                android:textAppearance="@style/TextAppearance.RWM.Display" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:gravity="center"
+                android:maxWidth="380dp"
+                android:text="@string/library_empty_body"
+                android:textAppearance="@style/TextAppearance.RWM.Body" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/emptyAction"
+                style="@style/Widget.RWM.Button"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="@string/library_empty_action" />
+        </LinearLayout>
+    </ScrollView>
 </FrameLayout>

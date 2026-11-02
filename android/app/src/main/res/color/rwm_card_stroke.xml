@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A card's hairline: amber while pressed or focused, as the portal's tiles on hover. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="@color/rwm_accent_500" android:state_pressed="true" />
+    <item android:color="@color/rwm_accent_500" android:state_focused="true" />
+    <item android:color="@color/rwm_accent_500" android:state_hovered="true" />
+    <item android:color="@color/rwm_border" />
+</selector>

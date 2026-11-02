@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The scan viewer's actions; their titles are the icons' descriptions and long-press tooltips. -->
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/share"
+        android:icon="@drawable/ic_rwm_share"
+        android:title="@string/act_share_ply"
+        app:showAsAction="always" />
+    <item
+        android:id="@+id/copy"
+        android:icon="@drawable/ic_rwm_download"
+        android:title="@string/library_act_copy"
+        app:showAsAction="always" />
+</menu>

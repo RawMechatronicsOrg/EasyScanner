@@ -1,0 +1,66 @@
+package com.rawmechatronics.easyscanner
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.TimeZone
+
+class ScanLibraryTest {
+    private val utc = TimeZone.getTimeZone("UTC")
+
+    private fun ply(f: File, n: Int) {
+        f.parentFile!!.mkdirs()
+        f.writeText("ply\nformat binary_little_endian 1.0\nelement vertex $n\nproperty float x\nproperty float y\nproperty float z\nend_header\n")
+    }
+
+    @Test
+    fun captureTimeFromTheName() {
+        assertEquals(1_793_235_980_000L, ScanLibrary.capturedAt("20261029-010620", utc))   // 2026-10-29 01:06:20 UTC
+        assertEquals(1_793_235_980_000L, ScanLibrary.capturedAt("scan_20261029_010620", utc))
+        assertNull(ScanLibrary.capturedAt("my-scan", utc))
+        assertNull(ScanLibrary.capturedAt("20261399-250000", utc))   // not a date
+    }
+
+    @Test
+    fun sessionsAndExportsNewestFirst() {
+        val files = Files.createTempDirectory("library").toFile()
+        try {
+            val old = File(files, "sessions/20261020-120000")
+            ply(File(old, "scan.ply"), 100)
+            File(old, "exported.json").writeText("{}")
+            val newer = File(files, "sessions/20261029-010620")
+            File(newer, "photos").mkdirs()
+            File(newer, "photos/left_0002.jpg").writeText("j")
+            File(newer, "photos/left_0001.jpg").writeText("j")
+            File(newer, "photos/.pending_1.jpg").writeText("j")
+            ply(File(newer, "laser.ply"), 7)
+            File(files, "sessions/20261030-000000").mkdirs()   // nothing captured: not listed
+            ply(File(files, "scans/scan_20261025_080000.ply"), 42)
+            ply(File(files, "scans/scan_20261026_080000.ply"), 43)
+
+            val items = ScanLibrary.list(files, setOf("scan_20261026_080000.ply"), utc)
+            assertEquals(listOf("20261029-010620", "scan_20261026_080000", "scan_20261025_080000", "20261020-120000"), items.map { it.name })
+
+            val s = items[0]
+            assertTrue(s.isSession)
+            assertEquals("laser.ply", s.cloud?.name)
+            assertEquals(7, s.points)
+            assertEquals(listOf("left_0001.jpg", "left_0002.jpg"), s.photos.map { it.name })
+            assertFalse(s.copied)
+            assertEquals(newer, s.root)
+
+            assertTrue(items[1].copied)    // its copy is in Download
+            assertFalse(items[2].copied)
+            assertFalse(items[2].isSession)
+            assertEquals(File(files, "scans/scan_20261025_080000.ply"), items[2].root)
+            assertTrue(items[3].copied)    // the session's marker
+            assertEquals(100, items[3].points)
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+}

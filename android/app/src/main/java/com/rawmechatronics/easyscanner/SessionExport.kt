@@ -37,6 +37,9 @@ object SessionExport {
             .filter { it.isDirectory && it != except && !File(it, MARKER).exists() && contents(it).any { f -> f.name != FRAMES_LOG } }
             .sortedBy { it.name }
 
+    /** The session was copied out once (its marker is there); the copy itself may since have been removed from Download. */
+    fun isCopied(dir: File) = File(dir, MARKER).exists()
+
     fun photoCount(dir: File) = File(dir, "photos").listFiles { f -> f.name.endsWith(".jpg") && !f.name.startsWith(".") }?.size ?: 0
 
     private fun contents(dir: File) = dir.walkTopDown()
@@ -69,8 +72,8 @@ object SessionExport {
         return Copied(base, files.size, photoCount(dir), names, scanUri)
     }
 
-    /** One file into the Downloads collection (our own entries need no storage permission). */
-    private fun copyOne(ctx: Context, f: File, relativePath: String): Uri {
+    /** One file into the Downloads collection (our own entries need no storage permission); [relativePath] ends in '/'. */
+    fun copyOne(ctx: Context, f: File, relativePath: String): Uri {
         val resolver = ctx.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, f.name)
