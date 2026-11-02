@@ -20,7 +20,7 @@ the four tool modes underneath instead:
 | **View** | ChArUco pose overlay (grid, outline, axes, working volume) + 6-DOF pose, reprojection RMS, pose-flip margin, focus |
 | **Camera** | live intrinsics calibration from varied board views, solved in the background, gated on RMS and plausibility |
 | **Laser** | laser-plane calibration: on-board stripes at varied tilts → RANSAC plane `n·X = d` (camera frame) |
-| **Scan** | triangulate the stripe against the plane, keep points inside the working volume that pass the [scan gates](#scan-gates), accumulate in the board frame, export PLY; **Photos** takes posed full-resolution keyframes for the photogrammetry pass |
+| **Scan** | triangulate the stripe against the plane, keep points inside the working volume that pass the [scan gates](#scan-gates), accumulate in the board frame, confirm them by voxel consensus, export PLY; **Photos** takes posed full-resolution keyframes for the photogrammetry pass |
 
 How the phone's position in the world is determined is deliberately left
 open: today it is the ChArUco board pose (IPPE + temporal disambiguation),
@@ -35,7 +35,8 @@ android/
   core/                   Rust workspace
     algo/                 pure Rust, host-testable: laser detector, geometry, plane fit,
                           stripe reconstruction, volume ROI, overlay geometry, focus,
-                          point cloud + PLY, config and calibration file formats
+                          point cloud + voxel consensus + PLY, config and calibration
+                          file formats
     android/              cdylib libeasyscanner_core.so: OpenCV ChArUco + PnP +
                           calibrateCamera, the per-frame engine, JNI bridge
 ```
@@ -47,9 +48,48 @@ Camera2 YUV_420_888 ──(direct ByteBuffers, no copy)──▶ nativeProcess
   luma plane wrapped as cv::Mat ─▶ CharucoDetector (tracking ROI) ─▶ solvePnPGeneric IPPE
   YUV planes ─▶ laser response inside the projected volume (rayon bands)
             ─▶ per-line peaks + centroids (+ peak mass) ─▶ chains ─▶ board-plane / laser-plane rays
-  points in the working volume ─▶ frame gate (pose track, hysteresis) ─▶ point gate ─▶ cloud
+  points in the working volume ─▶ frame gate (pose track, hysteresis) ─▶ point gate
+            ─▶ kept points + frame number + camera centre ─▶ cloud + voxel grid
   ─▶ float[] header + layers ──▶ TripleBuffer ──▶ OverlayView (drawn in place) + HUD
 ```
+
+## Voxel consensus
+
+A frame with a bad board pose triangulates its whole stripe into the wrong
+place, and nothing in that frame can tell. So a point counts only once
+independent looks agree on it (`core/algo/src/voxel.rs`): the board frame is
+cut into 3 mm voxels, and each voxel the cloud's points fall into keeps its
+point and frame counts, the viewpoints it was seen from (directions from the
+point to the camera centre, distinct when ≥ 8° apart) and the Welford mean
+and covariance of its points. A voxel is **confirmed** when ≥ 3 frames and
+≥ 8 points fell in it from ≥ 2 distinct viewpoints (each with ≥ 3 points of
+its own) and its points lie within 0.6 mm RMS of their best-fit plane; one
+seen from enough viewpoints but thicker than that is a **conflict** (the
+looks disagree) and stays unconfirmed until agreeing observations outweigh
+the stray ones. A slow pass from one place puts hundreds of points in a
+voxel and still gives one viewpoint: it stays pending. Where only side-by-side
+stripes cross a voxel, its thickness cannot tell a steep surface from two
+disagreeing layers, and the 3 mm voxel itself is the tolerance. Every threshold, and
+why it has its value, is documented on `VoxelCfg` (config section `voxel`;
+a new voxel size applies from the next clear).
+
+The cloud keeps every raw point with its voxel, so a voxel confirmed later
+brings all its earlier points along, at full detail. **Every export writes
+only the points of confirmed voxels**: the session's `laser.ply` and
+`scan.ply` (checkpoints, Finish), the expert-mode Export, and so the cloud
+`orbiter-recon` reads. While nothing is confirmed no cloud file is written.
+
+Live, the cloud is drawn one dot per voxel (its points' mean), coloured by
+level: **grey** pending (one viewpoint, too little evidence, or a conflict;
+not saved), **amber** confirmed by two viewpoints, **lime** three, **green**
+four or more — the same spot swept again from elsewhere moves up the ramp,
+so the colours show where the scan still needs another look. Each level is
+its own layer (kinds 13–16) with its own `Paint` and a dark rim, so the
+overlay stays a plain Canvas `drawPoints`. The header's `CLOUD_POINTS` is the
+confirmed count (what an export writes); `CLOUD_RAW` holds all points,
+`VOXELS` / `VOXELS_CONFIRMED` / `VOXELS_CONFLICT` the grid and `CLOUD_FULL`
+says points are being refused (6 M points or 500 k voxels); the HUD and the
+Scan step show confirmed and pending counts.
 
 ## Performance design
 
@@ -125,7 +165,7 @@ couple of noisy pixels). `LaserDetector::masses()` gives the mass per point,
 parallel to the points.
 
 On screen, in-volume points the gates hold back are drawn **red** (the frame
-was rejected) or **orange** (the point was); yellow ones go into the cloud.
+was rejected) or **cyan** (the point was); yellow ones go into the cloud.
 The HUD's `gate:` line says why a frame is held (`pose jumped`, `steadying
 2/5`, …), the share of the last 30 frames accepted and the prediction jump;
 the guided Scan step says it while scanning. The thresholds are editable in
@@ -152,7 +192,8 @@ Settings → Scan gates (expert mode).
   fitted with); a file taken with another camera is ignored, and a plane
   whose `k` is not the current calibration (or that has none, as the desktop
   prototype's) is kept but not used — the stripe rays it was fitted from
-  changed with the camera model. Expert-mode Export writes to
+  changed with the camera model. Expert-mode Export writes the confirmed
+  points (see Voxel consensus) to
   `/sdcard/Android/data/com.rawmechatronics.easyscanner/files/scans/scan_<time>.ply`
   (binary PLY, XYZ mm + RGB, Z up: the board frame turned 180° about its X
   axis and shifted by the board height, so the object stands on +Z over
@@ -184,8 +225,8 @@ any binary little-endian PLY, not only the engine's layout.
 
 Every guided scan runs in a session (expert mode: **Scan → Photos ▶**); with
 Settings → Photos → *Take photos during every scan* off it keeps only the
-cloud. The scan's cloud goes into the session as `laser.ply` (native frame)
-and `scan.ply` (Z up) on every pause, whenever the app leaves the screen
+cloud. The scan's confirmed points go into the session as `laser.ply` (native
+frame) and `scan.ply` (Z up) on every pause, whenever the app leaves the screen
 (the session stays open and carries on after the resume) and on Finish,
 which also copies the session to `Download/EasyScanner/<id>/` through
 MediaStore (`SessionExport.kt`; an `exported.json` marker remembers it). A
@@ -224,7 +265,7 @@ exposure) is retried after 3 s; five failures in a row close the session.
   photos.jsonl          one row per photo: pose (board->camera, q_wxyz + t_mm), pose rms,
                         corners, sharpness, laser_on / pass_id, sensor timestamp
   photos/left_0001.jpg  the camera's JPEG
-  laser.ply             the laser cloud, written when Photos is stopped
+  laser.ply             the laser cloud's confirmed points, written when Photos is stopped
   frames.jsonl          EasyScanner's own diagnostics, one row per posed analysis frame:
                         ts_ns, corners, rms_px, margin, speed_mm_s, turn_deg_s, jump_mm,
                         jump_deg, imu_disagree_deg, verdict (accept or the reject reason),
@@ -335,6 +376,10 @@ slashes.
   hysteresis, a 40 mm one-frame jump rejected, the rows logged) is built but
   not yet run on a device. The thresholds are reasoned from the error budget,
   not yet tuned on a phone's `frames.jsonl`.
+- Voxel consensus (above): host-tested on synthetic scans (a slow one-place
+  pass confirms nothing, a 4 mm ghost frame is never exported, 0.35 mm
+  scatter raises no conflicts, nor did 0.5 mm in a trial); not yet run on a
+  phone.
 - Added beyond the desktop prototype: posed photo keyframes in orbiter-native's session
   format (above). Verified: engine e2e on the emulator (still pose 0.2 mm /
   0.02° from truth), orbiter-recon's `write_sparse` accepts a synthetic

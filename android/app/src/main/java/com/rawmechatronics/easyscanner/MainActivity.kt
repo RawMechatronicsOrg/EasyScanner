@@ -359,7 +359,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             r.flag(H.PLANE_STALE) -> "STALE (camera re-calibrated)"
             else -> "none"
         }
-        sb.append("plane: %s  cloud %d pts %.1f MB".format(plane, f(H.CLOUD_POINTS).toInt(), f(H.CLOUD_MB)))
+        // the cloud: what an export writes (confirmed by independent viewpoints) of all it holds
+        sb.append("plane: %s  cloud %d of %d pts confirmed  %.1f MB%s".format(plane, f(H.CLOUD_POINTS).toInt(),
+            f(H.CLOUD_RAW).toInt(), f(H.CLOUD_MB), if (r.flag(H.CLOUD_FULL)) "  FULL" else ""))
+        if (f(H.VOXELS) > 0f) sb.append("\nvoxels %d  confirmed %d  conflicting %d".format(
+            f(H.VOXELS).toInt(), f(H.VOXELS_CONFIRMED).toInt(), f(H.VOXELS_CONFLICT).toInt()))
         if (settings?.gate?.enabled == false) sb.append("\ngate: off")
         else {
             sb.append("\ngate: %s".format(gateLabel(f(H.GATE_REASON).toInt(), f(H.GATE_GOOD_RUN).toInt())))
@@ -726,13 +730,16 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 else getString(R.string.scan_photos, f(H.PHOTO_COUNT).toInt(), photoStateLabel(photoState))
                 val intro = getString(R.string.body_scan) +
                     if (st.photos.withScan) " " + getString(R.string.body_scan_photos) else ""
+                val confirmed = f(H.CLOUD_POINTS)
+                val pending = f(H.CLOUD_RAW) - confirmed
+                val full = if (r?.flag(H.CLOUD_FULL) == true) "\n" + getString(R.string.scan_full) else ""
                 val reason = f(H.GATE_REASON).toInt()
                 // the scan gate holding points back, while it matters
                 val held = if (scanOn && st.gate.enabled && reason != Gate.ACCEPT) {
                     "\n" + getString(R.string.scan_gate, gateLabel(reason, f(H.GATE_GOOD_RUN).toInt()))
                 } else ""
-                body = intro + "\n\n" + getString(R.string.scan_live, pointsText(f(H.CLOUD_POINTS)), photos) +
-                    held + msg("scan") + msg("photos")
+                body = intro + "\n\n" + getString(R.string.scan_live, pointsText(confirmed), pointsText(pending), photos) +
+                    full + held + msg("scan") + msg("photos")
                 acts = listOf(
                     Act(getString(if (scanOn) R.string.act_pause else if (open) R.string.act_resume else R.string.act_start)) {
                         toggleScan()

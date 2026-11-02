@@ -69,7 +69,9 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val PLANE_RMS = 33
         const val PLANE_OK = 34
         const val SCAN_ON = 35
+        /** Points an export writes: those of confirmed voxels (see [CLOUD_RAW]). */
         const val CLOUD_POINTS = 36
+        /** Memory the cloud holds (points + voxel grid), MB. */
         const val CLOUD_MB = 37
         const val IN_VOLUME = 38
         const val K_CALIBRATED = 39
@@ -98,7 +100,16 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val GATE_GATED = 58
         /** Share of the last 30 frames the gate accepted, %. */
         const val GATE_ACCEPT_PCT = 59
-        const val LEN = 60
+        /** All points held, pending ones included. */
+        const val CLOUD_RAW = 60
+        const val VOXELS = 61
+        /** Voxels at levels 1–3: their points are exported. */
+        const val VOXELS_CONFIRMED = 62
+        /** Voxels seen from enough viewpoints whose points disagree. */
+        const val VOXELS_CONFLICT = 63
+        /** Points are being refused: the cloud or the voxel grid is full. */
+        const val CLOUD_FULL = 64
+        const val LEN = 65
     }
 
     /** Scan gate verdicts in [H.GATE_REASON], mirroring `scan_algo::gate::Reject`. */
@@ -152,6 +163,14 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val LASER_IN = 10
         const val LASER_OUT = 11
         const val LASER_FIT = 12
+        /** Cloud preview by confirmation level, one dot per voxel: pending (not exported). */
+        const val CLOUD_L0 = 13
+        /** Confirmed: independent viewpoints agree (exported). */
+        const val CLOUD_L1 = 14
+        /** One viewpoint more. */
+        const val CLOUD_L2 = 15
+        /** Two or more viewpoints more: strongly confirmed. */
+        const val CLOUD_L3 = 16
         /** Points of a frame the scan gate rejected. */
         const val LASER_FRAME_GATED = 17
         /** Points the point gate rejected (grazing, faint, out of range). */
