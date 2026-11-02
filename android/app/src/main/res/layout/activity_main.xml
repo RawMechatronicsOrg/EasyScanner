@@ -185,11 +185,39 @@
                 app:icon="@drawable/ic_rwm_settings" />
         </LinearLayout>
 
+        <!-- calibration: its four steps as a progress rule; expert mode: the four tools -->
         <com.rawmechatronics.easyscanner.StepStrip
             android:id="@+id/stepStrip"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp" />
+
+        <!-- the scan's own screen: no calibration on it, only the ways back to setup or calibration -->
+        <LinearLayout
+            android:id="@+id/scanBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <Button
+                android:id="@+id/setupButton"
+                style="@style/Widget.RWM.Button.Ghost"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/act_scan_setup" />
+
+            <Button
+                android:id="@+id/recalibrateButton"
+                style="@style/Widget.RWM.Button.Ghost"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="@string/act_recalibrate" />
+        </LinearLayout>
 
         <!-- the step's title, its number on the right in mono: the portal's section head -->
         <LinearLayout
@@ -218,17 +246,6 @@
                 android:textAppearance="@style/TextAppearance.RWM.Kicker"
                 tools:text="03 / 05" />
         </LinearLayout>
-
-        <!-- a moment's note: why a tapped step is locked -->
-        <TextView
-            android:id="@+id/note"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:textAppearance="@style/TextAppearance.RWM.Kicker"
-            android:textColor="@color/rwm_warning"
-            android:visibility="gone"
-            tools:text="Finish board first" />
 
         <ScrollView
             android:layout_width="match_parent"
@@ -262,6 +279,99 @@
                     android:paddingBottom="8dp"
                     android:textAppearance="@style/TextAppearance.RWM.Data"
                     android:visibility="gone" />
+
+                <!-- the scan's setup, asked before every scan: photos, object size, laser colour -->
+                <LinearLayout
+                    android:id="@+id/setupForm"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <LinearLayout style="@style/RWM.SetupRow">
+
+                        <TextView
+                            style="@style/RWM.SetupLabel"
+                            android:text="@string/setup_photos" />
+
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/photosSwitch"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/setup_photos_hint"
+                            android:textAppearance="@style/TextAppearance.RWM.Caption" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/photoTimingRow"
+                        style="@style/RWM.SetupRow">
+
+                        <TextView
+                            style="@style/RWM.SetupLabel"
+                            android:text="@string/setup_trigger" />
+
+                        <com.google.android.material.button.MaterialButtonToggleGroup
+                            android:id="@+id/photoTrigger"
+                            style="@style/RWM.SetupChoice">
+
+                            <Button android:id="@+id/triggerTime" style="@style/RWM.SetupOption" android:text="@string/setup_trigger_time" />
+                            <Button android:id="@+id/triggerMotion" style="@style/RWM.SetupOption" android:text="@string/setup_trigger_motion" />
+                            <Button android:id="@+id/triggerBoth" style="@style/RWM.SetupOption" android:text="@string/setup_trigger_both" />
+                        </com.google.android.material.button.MaterialButtonToggleGroup>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/photoRateRow"
+                        style="@style/RWM.SetupRow">
+
+                        <TextView
+                            style="@style/RWM.SetupLabel"
+                            android:text="@string/setup_rate" />
+
+                        <com.google.android.material.button.MaterialButtonToggleGroup
+                            android:id="@+id/photoRate"
+                            style="@style/RWM.SetupChoice">
+
+                            <Button android:id="@+id/rateFewer" style="@style/RWM.SetupOption" android:text="@string/setup_rate_fewer" />
+                            <Button android:id="@+id/rateNormal" style="@style/RWM.SetupOption" android:text="@string/setup_rate_normal" />
+                            <Button android:id="@+id/rateMore" style="@style/RWM.SetupOption" android:text="@string/setup_rate_more" />
+                        </com.google.android.material.button.MaterialButtonToggleGroup>
+                    </LinearLayout>
+
+                    <LinearLayout style="@style/RWM.SetupRow">
+
+                        <TextView
+                            style="@style/RWM.SetupLabel"
+                            android:text="@string/setup_size" />
+
+                        <com.google.android.material.button.MaterialButtonToggleGroup
+                            android:id="@+id/objectSize"
+                            style="@style/RWM.SetupChoice">
+
+                            <Button android:id="@+id/sizeSmall" style="@style/RWM.SetupOption" android:text="@string/setup_size_small" />
+                            <Button android:id="@+id/sizeMedium" style="@style/RWM.SetupOption" android:text="@string/setup_size_medium" />
+                            <Button android:id="@+id/sizeLarge" style="@style/RWM.SetupOption" android:text="@string/setup_size_large" />
+                        </com.google.android.material.button.MaterialButtonToggleGroup>
+                    </LinearLayout>
+
+                    <LinearLayout style="@style/RWM.SetupRow">
+
+                        <TextView
+                            style="@style/RWM.SetupLabel"
+                            android:text="@string/setup_laser" />
+
+                        <com.google.android.material.button.MaterialButtonToggleGroup
+                            android:id="@+id/laserColour"
+                            style="@style/RWM.SetupChoice">
+
+                            <Button android:id="@+id/laserRed" style="@style/RWM.SetupOption" android:text="@string/setup_laser_red" />
+                            <Button android:id="@+id/laserGreen" style="@style/RWM.SetupOption" android:text="@string/setup_laser_green" />
+                            <Button android:id="@+id/laserAuto" style="@style/RWM.SetupOption" android:text="@string/setup_laser_auto" />
+                        </com.google.android.material.button.MaterialButtonToggleGroup>
+                    </LinearLayout>
+                </LinearLayout>
             </LinearLayout>
         </ScrollView>
 

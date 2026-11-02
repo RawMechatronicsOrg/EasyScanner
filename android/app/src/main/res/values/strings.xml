@@ -154,4 +154,47 @@
     <string name="cd_step_done">done</string>
     <string name="cd_step_open">available</string>
     <string name="cd_step_locked">locked</string>
+
+    <!-- the per-launch flow: calibration, the scan's setup, the scan -->
+    <string name="kicker_calibration">Calibration · %1$02d / %2$02d</string>
+    <string name="kicker_setup">Before the scan</string>
+    <string name="kicker_scan_ready">Ready</string>
+    <string name="ro_object">Object</string>
+    <string name="scan_object_line">%1$s · %2$s laser</string>
+    <string name="scan_photos_planned">on · %1$s</string>
+    <string name="kicker_scan_on">Scanning</string>
+    <string name="kicker_scan_paused">Paused</string>
+    <string name="body_scan_short">Put the object on the board. Start, then sweep the laser over it and walk slowly around it, the board always in view.</string>
+    <string name="kicker_saved">Saved</string>
+    <string name="act_back">Back</string>
+    <string name="act_check">Check</string>
+    <string name="act_scan_setup">Scan setup</string>
+    <string name="act_recalibrate">Recalibrate</string>
+    <string name="act_start_scanning">Start scanning</string>
+    <string name="body_focus_launch">Hold the phone where you will scan from, about as far from the board as from the object, and wait until the picture is sharp. Lock the focus there; the saved calibration\'s focus is offered too, and it makes the camera step a short check.</string>
+    <string name="body_camera_check">A calibration for this focus is saved. Check it: Check, then tilt the phone slowly around the board for a few seconds. If it no longer fits, the step turns into a full calibration on its own.</string>
+    <string name="body_laser_launch">Laser on, nothing on the board. Start, then sweep the stripe across the board, changing the phone\'s tilt between sweeps. The plane is fitted afresh on every launch: the laser mount may have moved.</string>
+    <string name="title_setup">Scan setup</string>
+    <string name="setup_photos">Photos</string>
+    <string name="setup_photos_hint">For a textured mesh</string>
+    <string name="setup_trigger">Take one</string>
+    <string name="setup_trigger_time">By time</string>
+    <string name="setup_trigger_motion">On move</string>
+    <string name="setup_trigger_both">Either</string>
+    <string name="setup_rate">How often</string>
+    <string name="setup_rate_fewer">Fewer</string>
+    <string name="setup_rate_normal">Normal</string>
+    <string name="setup_rate_more">More</string>
+    <string name="setup_size">Object</string>
+    <string name="setup_size_small">≤ 80 mm</string>
+    <string name="setup_size_medium">≤ 160 mm</string>
+    <string name="setup_size_large">Board size</string>
+    <string name="setup_laser">Laser</string>
+    <string name="setup_laser_red">Red</string>
+    <string name="setup_laser_green">Green</string>
+    <string name="setup_laser_auto">Auto</string>
+    <string name="recalibrate_title">Recalibrate?</string>
+    <string name="recalibrate_body">The four calibration steps start again from the board.</string>
+    <string name="recalibrate_body_session">The four calibration steps start again from the board. The open scan ends; its files are kept and copied to Download.</string>
+    <string name="setup_locked_session">Finish or discard the scan first.</string>
 </resources>

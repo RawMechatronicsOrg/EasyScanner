@@ -3,6 +3,7 @@ package com.rawmechatronics.easyscanner
 import android.Manifest
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.SurfaceTexture
@@ -15,7 +16,6 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.view.Surface
@@ -93,13 +93,36 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private var photoSerial = 0
 
     private val wizard = Wizard()
-    private var readiness = Readiness(boardConfirmed = false, focusLocked = false, calibrated = false, planeReady = false)
+    private var readiness = Readiness.NONE
+
+    /**
+     * What this launch has done of the guided flow. It lives exactly as long
+     * as the activity: every launch calibrates afresh before it may scan
+     * (the board in view, the lens locked, the saved camera calibration
+     * checked, the laser plane fitted), and every scan asks for its setup.
+     */
+    private class Launch {
+        var boardConfirmed = false
+        var focusLocked = false
+        var cameraReady = false
+        var planeReady = false
+        var setupDone = false
+    }
+
+    private val launch = Launch()
+
+    /**
+     * Debuggable builds only: `am start -n com.rawmechatronics.easyscanner/.MainActivity
+     * --ez ui_review true` opens the flow as if this launch had calibrated, so
+     * the setup and scan screens can be reviewed on an emulator, which has
+     * neither a board nor a laser to calibrate with.
+     */
+    private val uiReview by lazy {
+        applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 && intent.getBooleanExtra(EXTRA_UI_REVIEW, false)
+    }
     private lateinit var panel: ControlPanel
     /** The full HUD over the picture: null follows the mode (shown in expert mode), a tap sets it. */
     private var hudShown: Boolean? = null
-    /** A note the kicker shows instead of the step number until [noteUntil] (uptime ms). */
-    private var note = ""
-    private var noteUntil = 0L
     /** The display rotation the picture was laid out for (Surface.ROTATION_*). */
     private var displayRotation = Surface.ROTATION_90
     /** The last copy to Download, for the Saved step, and the session it is of. */
@@ -142,7 +165,15 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
         b.settingsButton.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
         b.libraryButton.setOnClickListener { startActivity(Intent(this, LibraryActivity::class.java)) }
-        b.stepStrip.onSelect = ::onStripSelect
+        // only the expert modes are picked from the strip; the calibration's steps are a progress rule
+        b.stepStrip.onSelect = { i -> if (expert) setMode(Mode.entries[i]) }
+        b.setupButton.setOnClickListener { reopenSetup() }
+        b.recalibrateButton.setOnClickListener { recalibrate() }
+        bindSetupForm()
+        if (savedInstanceState == null) {
+            // a new launch focuses afresh: the lens runs on autofocus until the Focus step locks it
+            prefs().edit().putBoolean("manual_focus", false).apply()
+        }
         // a tap on the picture shows or hides the full read-out
         b.overlay.setOnClickListener {
             hudShown = !(hudShown ?: expert)
@@ -262,9 +293,16 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 }
             }
         }
-        if (r.events() and (Ev.INTRINSICS_SAVED or Ev.PLANE_SAVED) != 0) {
-            // a re-done calibration step is complete: the guided flow moves on
-            main.post { wizard.completed(currentReadiness()) }
+        val events = r.events()
+        if (events and (Ev.INTRINSICS_SAVED or Ev.INTRINSICS_VERIFIED or Ev.PLANE_SAVED) != 0) {
+            // a calibration step finished in this launch: the guided flow moves on
+            main.post {
+                if (events and (Ev.INTRINSICS_SAVED or Ev.INTRINSICS_VERIFIED) != 0) launch.cameraReady = true
+                // a new camera calibration voids any plane fitted with the old one
+                if (events and Ev.INTRINSICS_SAVED != 0) launch.planeReady = false
+                if (events and Ev.PLANE_SAVED != 0) launch.planeReady = true
+                renderPanel()
+            }
         }
         if (r.events() and Ev.IMU_CALIB_SAVED != 0) {
             main.post { Toast.makeText(this, R.string.imu_calibrated, Toast.LENGTH_SHORT).show() }
@@ -498,10 +536,15 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     /** The strip and the panel for the mode (expert) or the step (guided) on screen. */
     private fun renderPanel() {
-        if (expert) renderExpert() else renderWizard()
-        val noting = SystemClock.uptimeMillis() < noteUntil
-        if (noting) b.note.setIfChanged(note)
-        b.note.visibility = if (noting) View.VISIBLE else View.GONE
+        if (expert) {
+            // the expert tools have no calibration flow: the strip is theirs, the scan bar and setup are not
+            b.stepStrip.visibility = View.VISIBLE
+            b.scanBar.visibility = View.GONE
+            b.setupForm.visibility = View.GONE
+            renderExpert()
+        } else {
+            renderWizard()
+        }
     }
 
     private fun modeLabel(m: Mode) = when (m) {
@@ -579,15 +622,20 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         b.status.text = text
     }
 
-    // ── guided steps ─────────────────────────────────────────────────────────
+    // ── guided flow: calibration, the scan's setup, the scan ─────────────────
 
     private fun readinessOf(r: FrameResult): Readiness {
         val st = settings
+        if (uiReview) return Readiness(true, true, true, true, launch.setupDone)
         return Readiness(
-            boardConfirmed = st != null && st.boardConfirmed == st.board.key,
-            focusLocked = info?.manualFocus != true || st?.manualFocus == true,
-            calibrated = r.flag(H.K_OK),
-            planeReady = r.flag(H.PLANE_OK),
+            // the board confirmed in this launch, and its settings unchanged since
+            boardConfirmed = launch.boardConfirmed && st != null && st.boardConfirmed == st.board.key,
+            focusLocked = info?.manualFocus != true || (launch.focusLocked && st?.manualFocus == true),
+            // checked or solved in this launch, and still the one for this focus
+            cameraReady = launch.cameraReady && r.flag(H.K_OK),
+            // fitted in this launch, with the calibration in use
+            planeReady = launch.planeReady && r.flag(H.PLANE_OK),
+            setupDone = launch.setupDone,
         )
     }
 
@@ -600,22 +648,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         Step.CAMERA -> Mode.CAMERA
         Step.LASER -> Mode.LASER
         Step.SCAN -> Mode.SCAN
-        Step.BOARD, Step.FOCUS, Step.DONE -> Mode.VIEW
-    }
-
-    private fun onStripSelect(i: Int) {
-        if (expert) setMode(Mode.entries[i]) else openStep(STEPS[i])
-    }
-
-    private fun openStep(s: Step) {
-        if (expert) return
-        val rd = currentReadiness()
-        if (!wizard.open(s, rd)) {
-            // the kicker says what the step waits for, for a moment
-            note = getString(R.string.step_locked, getString(stepLabel(rd.firstOpen)))
-            noteUntil = SystemClock.uptimeMillis() + NOTE_MS
-        }
-        renderPanel()
+        Step.BOARD, Step.FOCUS, Step.SETUP, Step.DONE -> Mode.VIEW
     }
 
     private fun stepLabel(s: Step) = when (s) {
@@ -623,13 +656,77 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         Step.FOCUS -> R.string.step_focus
         Step.CAMERA -> R.string.step_camera
         Step.LASER -> R.string.step_laser
-        Step.SCAN, Step.DONE -> R.string.step_scan
+        Step.SETUP, Step.SCAN, Step.DONE -> R.string.step_scan
+    }
+
+    /**
+     * Back one calibration step from [s]: the step before it is undone, and
+     * with it everything after it, since each step rests on the ones before.
+     */
+    private fun back(s: Step) {
+        if (calibActive) processor.command(Cmd.CALIB_STOP)
+        if (planeActive) processor.command(Cmd.PLANE_STOP)
+        when (s) {
+            Step.FOCUS -> launch.boardConfirmed = false
+            Step.CAMERA -> launch.focusLocked = false
+            Step.LASER -> launch.cameraReady = false
+            else -> return
+        }
+        if (s <= Step.FOCUS) launch.focusLocked = false
+        if (s <= Step.CAMERA) {
+            launch.cameraReady = false
+            // the Focus step comes back: the lens runs on autofocus until it is locked again
+            unlockFocus()
+        }
+        launch.planeReady = false
+        launch.setupDone = false
+        renderPanel()
+    }
+
+    /** The scan screen's way back to the four calibration steps (on a yes). */
+    private fun recalibrate() {
+        if (scanOn) return
+        val open = photoDir != null
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.recalibrate_title)
+            .setMessage(if (open) R.string.recalibrate_body_session else R.string.recalibrate_body)
+            .setPositiveButton(R.string.act_recalibrate) { _, _ ->
+                photoDir?.let { dir ->
+                    // the session is closed and kept, like a Finish without the Saved step
+                    processor.command(Cmd.PHOTOS_STOP) { exportClosed(dir) }
+                    endPhotos()
+                }
+                processor.command(Cmd.CLOUD_CLEAR)
+                launch.boardConfirmed = false
+                launch.focusLocked = false
+                launch.cameraReady = false
+                launch.planeReady = false
+                launch.setupDone = false
+                renderPanel()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** The scan screen's way back to its setup: only between scans, since a session keeps its setup. */
+    private fun reopenSetup() {
+        if (scanOn) return
+        if (photoDir != null) {
+            Toast.makeText(this, R.string.setup_locked_session, Toast.LENGTH_SHORT).show()
+            return
+        }
+        launch.setupDone = false
+        renderPanel()
     }
 
     /** One read-out line: an upper-case label padded to a column, then the value (mono, so the values align). */
     private fun kv(label: Int, value: String) = getString(label).uppercase(Locale.ROOT).padEnd(KV_COLUMN) + value
 
-    /** The guided panel: the step strip, the step's heading, what to do, how it goes, its actions. */
+    /**
+     * The guided panel: one step on screen at a time. The four calibration
+     * steps share a progress rule and their own heading; the scan's setup and
+     * the scan have screens of their own, which the calibration never shares.
+     */
     private fun renderWizard() {
         if (expert) return
         val r = processor.results.latest()
@@ -642,18 +739,37 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             return
         }
         val st = settings ?: return
-
-        b.stepStrip.set(STEPS.map { s ->
-            val state = when {
-                step == s || step == Step.DONE && s == Step.SCAN -> StepStrip.State.CURRENT
-                rd.done(s) -> StepStrip.State.DONE
-                s <= rd.firstOpen -> StepStrip.State.OPEN
-                else -> StepStrip.State.LOCKED
-            }
-            StepStrip.Item(getString(stepLabel(s)), state)
-        })
-        val kicker = if (step == Step.DONE) getString(R.string.step_kicker_done)
-        else getString(R.string.step_kicker, STEPS.indexOf(step) + 1, STEPS.size)
+        val calibrating = step in CALIBRATION_STEPS
+        b.stepStrip.visibility = if (calibrating) View.VISIBLE else View.GONE
+        b.scanBar.visibility = if (step == Step.SCAN) View.VISIBLE else View.GONE
+        b.setupForm.visibility = if (step == Step.SETUP) View.VISIBLE else View.GONE
+        if (calibrating) {
+            b.stepStrip.set(CALIBRATION_STEPS.map { s ->
+                val state = when {
+                    s == step -> StepStrip.State.CURRENT
+                    rd.done(s) -> StepStrip.State.DONE
+                    else -> StepStrip.State.LOCKED
+                }
+                StepStrip.Item(getString(stepLabel(s)), state)
+            })
+        }
+        if (step == Step.SCAN) {
+            b.setupButton.isEnabled = !scanOn && photoDir == null
+            b.recalibrateButton.isEnabled = !scanOn
+        }
+        val kicker = when (step) {
+            Step.SETUP -> getString(R.string.kicker_setup)
+            Step.SCAN -> getString(
+                when {
+                    scanOn -> R.string.kicker_scan_on
+                    photoDir != null -> R.string.kicker_scan_paused
+                    else -> R.string.kicker_scan_ready
+                },
+            )
+            Step.DONE -> getString(R.string.kicker_saved)
+            else -> getString(R.string.kicker_calibration, CALIBRATION_STEPS.indexOf(step) + 1, CALIBRATION_STEPS.size)
+        }
+        val backAct = Act(getString(R.string.act_back)) { back(step) }
 
         fun f(slot: Int) = r?.get(slot) ?: Float.NaN
         fun msg(key: String) = messages.optString(key, "").let { if (it.isEmpty()) "" else "\n$it" }
@@ -676,36 +792,38 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             }
             Step.FOCUS -> {
                 val d = camera.focusDiopters
-                val live = if (st.manualFocus) getString(R.string.focus_locked, focusText(st.focusDiopters))
-                else getString(
+                val live = getString(
                     R.string.focus_live,
                     getString(if (camera.focusSettled) R.string.focus_settled else R.string.focus_moving),
                     d?.let { focusText(it) } ?: "?",
                 )
                 val kFocus = messages.optDouble("k_focus").toFloat()
                 val calibrated = if (kFocus.isNaN()) "" else "\n" + kv(R.string.ro_calibrated_at, focusText(kFocus))
-                PanelState(kicker, getString(R.string.title_focus), getString(R.string.body_focus),
+                PanelState(kicker, getString(R.string.title_focus), getString(R.string.body_focus_launch),
                     kv(R.string.ro_focus, live) + calibrated,
-                    // locked: the way back is autofocus; else lock where it is (not only once
-                    // settled: some autofocus never reports it on a flat board)
-                    if (st.manualFocus) Act(getString(R.string.act_focus_auto)) { unlockFocus() }
-                    else Act(getString(R.string.act_focus_lock), enabled = d != null) { d?.let { lockFocus(it) } },
-                    listOfNotNull(if (kFocus.isNaN()) null else Act(getString(R.string.act_focus_calibrated)) { lockFocus(kFocus) }))
+                    // not only once settled: some autofocus never reports it on a flat board
+                    Act(getString(R.string.act_focus_lock), enabled = d != null) { d?.let { lockFocus(it) } },
+                    listOfNotNull(
+                        backAct,
+                        if (kFocus.isNaN()) null else Act(getString(R.string.act_focus_calibrated)) { lockFocus(kFocus) },
+                    ))
             }
             Step.CAMERA -> {
                 val rms = f(H.CALIB_RMS)
-                PanelState(kicker, getString(R.string.title_camera), getString(R.string.body_camera),
+                // a calibration saved for this focus is checked; without one the check is a full calibration
+                val saved = r?.flag(H.K_OK) == true
+                PanelState(kicker, getString(R.string.title_camera),
+                    getString(if (saved) R.string.body_camera_check else R.string.body_camera),
                     kv(R.string.ro_views, getString(R.string.camera_live, f(H.CALIB_COUNT).toInt(), f(H.CALIB_TARGET).toInt())) + "\n" +
                         kv(R.string.ro_last_fit, if (rms.isNaN()) "-" else "%.2f px".format(rms)) + msg("calib"),
-                    Act(getString(if (calibActive) R.string.act_pause else R.string.act_start)) {
-                        processor.command(if (calibActive) Cmd.CALIB_STOP else Cmd.CALIB_START)
+                    Act(getString(if (calibActive) R.string.act_pause else if (saved) R.string.act_check else R.string.act_start)) {
+                        processor.command(if (calibActive) Cmd.CALIB_STOP else Cmd.CALIB_CHECK)
                     },
-                    listOf(Act(getString(R.string.act_reset)) { processor.command(Cmd.CALIB_RESET) }))
+                    listOf(backAct))
             }
             Step.LASER -> {
                 val rms = f(H.PLANE_RMS)
-                val stale = if (r?.flag(H.PLANE_STALE) == true && !planeActive) "\n\n" + getString(R.string.laser_stale) else ""
-                PanelState(kicker, getString(R.string.title_laser), getString(R.string.body_laser) + stale,
+                PanelState(kicker, getString(R.string.title_laser), getString(R.string.body_laser_launch),
                     kv(R.string.ro_lines, getString(R.string.laser_live, f(H.PLANE_LINES).toInt(), f(H.PLANE_TARGET).toInt(), f(H.PLANE_SPREAD))) + "\n" +
                         kv(R.string.ro_last_fit, if (rms.isNaN()) "-" else "%.2f mm".format(rms)) + msg("plane"),
                     Act(getString(if (planeActive) R.string.act_pause else R.string.act_start)) {
@@ -714,17 +832,29 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                             processor.command(Cmd.PLANE_START)
                         }
                     },
-                    listOf(Act(getString(R.string.act_force), enabled = planeActive && f(H.PLANE_LINES) >= 3f) {
-                        processor.command(Cmd.PLANE_FORCE)
-                    }))
+                    listOfNotNull(
+                        backAct,
+                        Act(getString(R.string.act_force), enabled = planeActive && f(H.PLANE_LINES) >= 3f) {
+                            processor.command(Cmd.PLANE_FORCE)
+                        },
+                    ))
+            }
+            Step.SETUP -> {
+                renderSetupForm()
+                PanelState(kicker, getString(R.string.title_setup), "", "",
+                    Act(getString(R.string.act_start_scanning)) { applySetup() })
             }
             Step.SCAN -> {
                 val open = photoDir != null
                 val photoState = f(H.PHOTO_STATE).toInt()
-                val photos = if (!open || photoState == Photo.NO_PHOTOS) getString(R.string.scan_no_photos)
-                else getString(R.string.scan_photos, f(H.PHOTO_COUNT).toInt(), Hud.photoStateLabel(photoState))
-                val intro = getString(R.string.body_scan) +
-                    if (st.photos.withScan) " " + getString(R.string.body_scan_photos) else ""
+                val photos = when {
+                    // before the session opens: what the setup asked for
+                    !open -> if (st.photos.withScan) getString(R.string.scan_photos_planned, triggerLabel(st)) else getString(R.string.scan_no_photos)
+                    photoState == Photo.NO_PHOTOS -> getString(R.string.scan_no_photos)
+                    else -> getString(R.string.scan_photos, f(H.PHOTO_COUNT).toInt(), Hud.photoStateLabel(photoState))
+                }
+                // once a session is open the read-out is what matters; the colours are in the picture's legend
+                val intro = if (open || scanOn) "" else getString(R.string.body_scan_short)
                 val confirmed = f(H.CLOUD_POINTS)
                 val pending = f(H.CLOUD_RAW) - confirmed
                 val full = if (r?.flag(H.CLOUD_FULL) == true) "\n\n" + getString(R.string.scan_full) else ""
@@ -733,9 +863,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 val held = hold?.let {
                     "\n" + kv(R.string.ro_held, getString(R.string.scan_gate, Hud.gateLabel(it, f(H.GATE_GOOD_RUN).toInt(), st.gate.recoverFrames)))
                 } ?: ""
-                PanelState(kicker, getString(R.string.title_scan), intro + full,
-                    kv(R.string.ro_cloud, getString(R.string.scan_live, Hud.pointsText(confirmed), Hud.pointsText(pending))) + "\n" +
-                        kv(R.string.ro_photos, photos) + held + msg("scan") + msg("photos"),
+                PanelState(kicker, getString(R.string.title_scan), (intro + full).trim(),
+                    kv(R.string.ro_object, objectLine(st)) + "\n" +
+                        kv(R.string.ro_cloud, getString(R.string.scan_live, Hud.pointsText(confirmed), Hud.pointsText(pending))) + "\n" +
+                        kv(R.string.ro_photos, photos) + held + msg("scan"),
                     Act(getString(if (scanOn) R.string.act_pause else if (open) R.string.act_resume else R.string.act_start)) {
                         toggleScan()
                     },
@@ -757,6 +888,77 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         panel.render(p)
     }
 
+    // ── the scan's setup ─────────────────────────────────────────────────────
+
+    /** Photo rate presets: (interval s, move mm, turn °) for Fewer, Normal, More. */
+    private val photoRates = listOf(Triple(8.0, 80.0, 15.0), Triple(5.0, 50.0, 10.0), Triple(3.0, 30.0, 6.0))
+    /** Object size presets: the working volume's height over the board (mm; 0 = the board's own size). */
+    private val objectSizes = listOf(80.0, 160.0, 0.0)
+    private val triggers = listOf("interval", "motion", "both")
+    private val laserColours = listOf("red", "green", "auto")
+
+    private fun bindSetupForm() {
+        // the timing rows matter only with photos on
+        b.photosSwitch.setOnCheckedChangeListener { _, on ->
+            b.photoTimingRow.visibility = if (on) View.VISIBLE else View.GONE
+            b.photoRateRow.visibility = if (on) View.VISIBLE else View.GONE
+        }
+    }
+
+    /** The form shows the settings in force, matched to the nearest preset. */
+    private fun renderSetupForm() {
+        val st = settings ?: return
+        if (b.setupForm.tag == true) return
+        b.setupForm.tag = true
+        b.photosSwitch.isChecked = st.photos.withScan
+        b.photoTimingRow.visibility = if (st.photos.withScan) View.VISIBLE else View.GONE
+        b.photoRateRow.visibility = if (st.photos.withScan) View.VISIBLE else View.GONE
+        val triggerIds = listOf(R.id.triggerTime, R.id.triggerMotion, R.id.triggerBoth)
+        b.photoTrigger.check(triggerIds[triggers.indexOf(st.photos.trigger).let { if (it < 0) 2 else it }])
+        val rate = photoRates.indices.minBy { kotlin.math.abs(photoRates[it].first - st.photos.intervalS) }
+        b.photoRate.check(listOf(R.id.rateFewer, R.id.rateNormal, R.id.rateMore)[rate])
+        val size = objectSizes.indices.minBy { kotlin.math.abs(objectSizes[it] - st.volumeHeightMm) }
+        b.objectSize.check(listOf(R.id.sizeSmall, R.id.sizeMedium, R.id.sizeLarge)[size])
+        b.laserColour.check(listOf(R.id.laserRed, R.id.laserGreen, R.id.laserAuto)[laserColours.indexOf(st.laserColor).coerceAtLeast(0)])
+    }
+
+    /** Write the form into the settings the core and the photo trigger read, and open the scan. */
+    private fun applySetup() {
+        val trigger = triggers[listOf(R.id.triggerTime, R.id.triggerMotion, R.id.triggerBoth).indexOf(b.photoTrigger.checkedButtonId).coerceAtLeast(0)]
+        val (interval, move, turn) = photoRates[listOf(R.id.rateFewer, R.id.rateNormal, R.id.rateMore).indexOf(b.photoRate.checkedButtonId).coerceAtLeast(0)]
+        val height = objectSizes[listOf(R.id.sizeSmall, R.id.sizeMedium, R.id.sizeLarge).indexOf(b.objectSize.checkedButtonId).coerceAtLeast(0)]
+        val laser = laserColours[listOf(R.id.laserRed, R.id.laserGreen, R.id.laserAuto).indexOf(b.laserColour.checkedButtonId).coerceAtLeast(0)]
+        prefs().edit()
+            .putBoolean("photos_with_scan", b.photosSwitch.isChecked)
+            .putString("photo_trigger", trigger)
+            .putString("photo_interval_s", fmt(interval))
+            .putString("photo_move_mm", fmt(move))
+            .putString("photo_turn_deg", fmt(turn))
+            .putString("volume_height_mm", fmt(height))
+            .putString("laser_color", laser)
+            .apply()
+        applySettingsLive()
+        b.setupForm.tag = null
+        launch.setupDone = true
+    }
+
+    private fun fmt(v: Double) = if (v == Math.rint(v)) v.toLong().toString() else v.toString()
+
+    /** The photo trigger as the setup named it. */
+    private fun triggerLabel(st: AppSettings) = getString(
+        when (st.photos.trigger) {
+            "interval" -> R.string.setup_trigger_time
+            "motion" -> R.string.setup_trigger_motion
+            else -> R.string.setup_trigger_both
+        },
+    ).lowercase(Locale.ROOT)
+
+    /** The scan screen's reminder of the object size and laser its setup chose. */
+    private fun objectLine(st: AppSettings): String {
+        val size = if (st.volumeHeightMm > 0) "≤ %.0f mm".format(st.volumeHeightMm) else getString(R.string.setup_size_large).lowercase(Locale.ROOT)
+        return getString(R.string.scan_object_line, size, st.laserColor)
+    }
+
     private fun focusText(d: Float) = if (d > 0.01f) "%.1f D (%.0f cm)".format(d, 100f / d) else "infinity"
 
     private fun prefs() = PreferenceManager.getDefaultSharedPreferences(this)
@@ -765,7 +967,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val st = settings ?: return
         prefs().edit().putString("board_confirmed", st.board.key).apply()
         settings = AppSettings.load(this)
-        wizard.completed(currentReadiness())
+        launch.boardConfirmed = true
+        renderPanel()
     }
 
     private fun chooseBoard() {
@@ -794,7 +997,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             .putInt("focus_tenths", (diopters * 10).roundToInt().coerceIn(0, closest))
             .apply()
         applySettingsLive()
-        wizard.completed(currentReadiness())
+        // a new focus wants its calibration checked, and a plane fitted with it
+        launch.focusLocked = true
+        launch.cameraReady = false
+        launch.planeReady = false
+        renderPanel()
     }
 
     private fun unlockFocus() {
@@ -854,9 +1061,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             .show()
     }
 
+    /** After a saved scan: the next one asks for its setup again; the calibration holds. */
     private fun newScan() {
         processor.command(Cmd.CLOUD_CLEAR)
         copied = null
+        launch.setupDone = false
         wizard.newScan(currentReadiness())
     }
 
@@ -1042,9 +1251,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val STEPS = listOf(Step.BOARD, Step.FOCUS, Step.CAMERA, Step.LASER, Step.SCAN)
         /** The panel's narrowest: its four buttons and the read-out's columns still fit. */
         const val PANEL_MIN_DP = 300
-        /** How long a locked step's reason stays in the kicker. */
-        const val NOTE_MS = 2500L
         /** The read-out's value column (the longest label is CALIBRATED). */
         const val KV_COLUMN = 11
+        /** See [uiReview]. */
+        const val EXTRA_UI_REVIEW = "ui_review"
     }
 }

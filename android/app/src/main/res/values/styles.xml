@@ -218,4 +218,44 @@
         <item name="android:maxLines">1</item>
         <item name="android:ellipsize">end</item>
     </style>
+
+    <!-- the scan's setup form: a label column, then the choice -->
+    <style name="RWM.SetupRow" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">46dp</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:orientation">horizontal</item>
+    </style>
+
+    <style name="RWM.SetupLabel" parent="">
+        <item name="android:layout_width">78dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textAppearance">@style/TextAppearance.RWM.Kicker</item>
+        <item name="android:textColor">@color/rwm_fg_secondary</item>
+        <item name="android:textSize">10sp</item>
+    </style>
+
+    <style name="RWM.SetupChoice" parent="">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="singleSelection">true</item>
+        <item name="selectionRequired">true</item>
+    </style>
+
+    <!-- one option of a setup choice: a hairline that turns amber when chosen -->
+    <style name="RWM.SetupOption" parent="Widget.RWM.Button.Ghost">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:minHeight">44dp</item>
+        <!-- the segmented row is the target: no extra inset above and below each segment -->
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:paddingStart">4dp</item>
+        <item name="android:paddingEnd">4dp</item>
+        <item name="android:textSize">13sp</item>
+        <item name="backgroundTint">@color/rwm_option_bg</item>
+    </style>
 </resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A setup option: the chosen one sits on the accent's darkest tint. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="@color/rwm_accent_900" android:state_checked="true" />
+    <item android:color="@android:color/transparent" />
+</selector>

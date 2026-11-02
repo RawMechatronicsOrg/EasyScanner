@@ -6,14 +6,36 @@ anchor. It is a native port of an earlier desktop prototype (Python + OpenCV,
 not part of this repository), which is why some file formats and tuning units
 below are described as "the desktop prototype's".
 
-The screen leads through the steps a scan needs — Board (pick the printed
-board, confirm it in view; markers seen without corners say the settings do
-not match the print), Focus (lock the lens where autofocus settled, or at the
-saved calibration's focus), Camera, Laser plane, Scan, Saved — each one done
-when its state holds (`Wizard.kt`: a confirmed board, a locked focus, a
-calibration at that focus, a plane fitted with that calibration), so a step
-whose prerequisite breaks comes back by itself. Settings → Expert mode shows
-the four tool modes underneath instead:
+The screen leads through a scan one step at a time, and calibration and
+scanning never share it. **Every launch calibrates afresh** before it may
+scan (`Wizard.kt`; nothing carries over from an earlier launch):
+
+1. **Board**: pick the printed board, confirm it in view (markers seen
+   without corners say the settings do not match the print).
+2. **Focus**: the lens starts on autofocus; lock it where it settled, or at
+   the saved calibration's focus.
+3. **Camera**: a calibration saved for this focus is *checked* on twelve
+   views (`cmd::CALIB_CHECK`: fitted with the saved intrinsics held fixed and
+   freely; it holds within 1.25× or 0.15 px), which takes seconds; one that no
+   longer fits, or none at all, turns into a full calibration.
+4. **Laser plane**: fitted again every launch, since the ball-head mount may
+   have moved.
+
+Then **the scan's setup**, asked before every scan: photos on or off, when
+to take one (by time, on movement, either) and how often (fewer, normal,
+more), the object's size (the working volume's height: up to 80 mm, 160 mm,
+or the board's size) and the laser colour. Only then **the scan's own
+screen**, which carries no calibration controls: start, pause, finish,
+discard, a photo now, and two ways back — Scan setup (between scans) and
+Recalibrate (after a confirmation; an open session is closed and kept). A
+finished scan shows its result; New scan asks for the setup again, the
+calibration holds until the app is closed.
+
+The calibration steps move on by themselves when their state holds and come
+back when a prerequisite breaks (a new focus lock voids the camera check, a
+new camera calibration the laser plane); Back undoes the previous step and
+everything after it. Settings → Expert mode shows the desktop prototype's
+four tool modes instead:
 
 | mode | does |
 |------|------|
@@ -40,11 +62,17 @@ bars hide until swiped in.
   rate. A tap on the picture shows or hides the full engineering HUD (shown
   by default in expert mode). While there is a cloud, a legend names its
   colours: pending, confirmed, +1 view, +2 views.
-- **The panel**: the step strip (or the four modes in expert mode; a
-  dimmed step waits for an earlier one, and tapping it says which), the
+- **The panel**: during calibration its four steps as a progress rule (in
+  expert mode the four tools, which it picks; the scan screen has Scan setup /
+  Recalibrate there instead), the
   step's title and number, what to do, a mono read-out of how it goes, and
   the actions — the one amber action bottom right; up to two hairline actions
   share its row, three get a row of their own.
+
+Debuggable builds open the flow as if calibrated with
+`adb shell am start -n com.rawmechatronics.easyscanner/.MainActivity --ez ui_review true`,
+so the setup and scan screens can be reviewed on an emulator, which has
+neither a board nor a laser.
 
 The code is split by job: `PreviewGeometry` (the picture's size and the
 quarter turns between sensor, texture and display; `onDisplayChanged`

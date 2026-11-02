@@ -60,6 +60,8 @@ class ControlPanel(private val b: ActivityMainBinding, private val afterAction: 
         b.stepKicker.setIfChanged(p.kicker)
         b.stepTitle.setIfChanged(p.title)
         b.status.setIfChanged(p.body)
+        // a step that is all form (the scan's setup) has no instruction line to keep room for
+        b.status.visibility = if (p.body.isEmpty()) View.GONE else View.VISIBLE
         b.readout.setIfChanged(p.readout)
         b.readout.visibility = if (p.readout.isEmpty()) View.GONE else View.VISIBLE
         bind(b.action1, p.primary)

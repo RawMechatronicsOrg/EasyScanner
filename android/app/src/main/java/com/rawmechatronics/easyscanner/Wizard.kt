@@ -1,77 +1,78 @@
 package com.rawmechatronics.easyscanner
 
-/** The guided flow's steps, in the order a first scan needs them. */
-enum class Step { BOARD, FOCUS, CAMERA, LASER, SCAN, DONE }
+/**
+ * The guided flow, in the order every launch walks it: the four calibration
+ * steps, the scan's setup, the scan, its result. Calibration and scanning
+ * never share a screen: the scan opens only once all four calibration steps
+ * are done in this launch.
+ */
+enum class Step { BOARD, FOCUS, CAMERA, LASER, SETUP, SCAN, DONE }
 
-/** What the guided flow needs to know, refreshed from every frame result. */
+/** The steps that calibrate the scanner, in order. */
+val CALIBRATION_STEPS = listOf(Step.BOARD, Step.FOCUS, Step.CAMERA, Step.LASER)
+
+/**
+ * What this launch has done so far, refreshed from every frame result.
+ * Nothing carries over from an earlier launch: the saved calibrations are
+ * there to be checked (the camera) or replaced (the laser plane), not trusted.
+ */
 data class Readiness(
-    /** The board in the settings is the one the user confirmed in view. */
+    /** The board in the settings was confirmed in view in this launch. */
     val boardConfirmed: Boolean,
-    /** The lens focus is locked, or the camera has no manual focus to lock. */
+    /** The lens was locked in this launch (or the camera has no manual focus). */
     val focusLocked: Boolean,
-    /** A camera calibration taken at this focus is saved. */
-    val calibrated: Boolean,
-    /** A laser plane fitted with this calibration is saved. */
+    /** A camera calibration for this focus was checked, or solved, in this launch. */
+    val cameraReady: Boolean,
+    /** The laser plane was fitted in this launch, with that calibration. */
     val planeReady: Boolean,
+    /** The scan's setup (photos, object size, laser colour) was confirmed for this scan. */
+    val setupDone: Boolean,
 ) {
     fun done(s: Step) = when (s) {
         Step.BOARD -> boardConfirmed
         Step.FOCUS -> focusLocked
-        Step.CAMERA -> calibrated
+        Step.CAMERA -> cameraReady
         Step.LASER -> planeReady
+        Step.SETUP -> setupDone
         Step.SCAN, Step.DONE -> false
     }
 
     /** The first step still to do: everything before it holds. */
     val firstOpen get() = Step.entries.first { !done(it) }
+
+    /** All four calibration steps hold: the scan may open. */
+    val calibrated get() = CALIBRATION_STEPS.all { done(it) }
+
+    companion object {
+        val NONE = Readiness(boardConfirmed = false, focusLocked = false, cameraReady = false, planeReady = false, setupDone = false)
+    }
 }
 
 /**
- * The step on screen. It follows the scanner's state — a step that becomes
- * done moves on, one whose prerequisite breaks (a new focus invalidates the
- * calibration) moves back — except while the user re-does a finished step,
- * which stays until it completes again. Pure logic, no Android calls.
+ * The step on screen: always the first one not done, so the flow moves on by
+ * itself and comes back when a prerequisite breaks (a new focus lock voids the
+ * camera check, a new camera calibration the laser plane). There is no
+ * jumping ahead; going back is done by clearing a step's state (see
+ * MainActivity's `back`). Only the result stays on screen until a new scan.
+ * Pure logic, no Android calls.
  */
 class Wizard {
     var step = Step.BOARD
         private set
 
-    /** The user opened a finished step to do it again. */
-    private var redoing = false
-
     fun update(r: Readiness): Step {
-        if (step != Step.DONE && !redoing) step = r.firstOpen
+        if (step != Step.DONE) step = r.firstOpen
         return step
     }
 
-    /**
-     * The user tapped [s]: any finished step or the first open one can be
-     * opened; later ones wait for their prerequisites.
-     */
-    fun open(s: Step, r: Readiness): Boolean {
-        val first = r.firstOpen
-        if (s == Step.DONE || s > first) return false
-        step = s
-        redoing = s != first
-        return true
-    }
-
-    /** The step on screen did what it is for (confirmed, locked, saved). */
-    fun completed(r: Readiness) {
-        redoing = false
-        update(r)
-    }
-
-    /** The scan is finished and saved. */
+    /** The scan is finished and saved: its result stays until [newScan]. */
     fun finished() {
         step = Step.DONE
-        redoing = false
     }
 
-    /** Leave the result for a new scan. */
+    /** Leave the result: the next scan starts at its setup, or wherever the state says. */
     fun newScan(r: Readiness) {
-        step = Step.SCAN
-        redoing = false
+        step = Step.SETUP
         update(r)
     }
 }
