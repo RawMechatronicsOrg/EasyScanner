@@ -39,12 +39,14 @@ class RigDiscovery(
     private val found = LinkedHashMap<String, FoundRig>()
     private val unresolved = ArrayDeque<NsdServiceInfo>()
     private var resolving = false
+    private val retries = HashMap<String, Int>()
     private var search: NsdManager.DiscoveryListener? = null
 
     fun start() {
         if (search != null) return
         found.clear()
         unresolved.clear()
+        retries.clear()
         resolving = false
         val listener = object : NsdManager.DiscoveryListener {
             // NsdManager calls back on its own thread; a callback of a search that was stopped is dropped
@@ -103,10 +105,10 @@ class RigDiscovery(
         // service; one answer is all a search needs, and it exists on every API level.
         @Suppress("DEPRECATION")
         nsd.resolveService(info, object : NsdManager.ResolveListener {
-            override fun onResolveFailed(failed: NsdServiceInfo, errorCode: Int) = done(null)
-            override fun onServiceResolved(resolved: NsdServiceInfo) = done(resolved)
+            override fun onResolveFailed(failed: NsdServiceInfo, errorCode: Int) = done(null, errorCode)
+            override fun onServiceResolved(resolved: NsdServiceInfo) = done(resolved, 0)
 
-            private fun done(resolved: NsdServiceInfo?) {
+            private fun done(resolved: NsdServiceInfo?, errorCode: Int) {
                 main.post {
                     if (search !== owner) return@post
                     resolving = false
@@ -115,7 +117,17 @@ class RigDiscovery(
                         found[resolved.serviceName] = FoundRig(resolved.serviceName, host, resolved.port)
                         onChange(found.values.toList())
                     }
-                    resolveNext()
+                    // A resolve of the search before this one may still be running (screen off
+                    // and on): the system then refuses a second. The service is not announced
+                    // again, so it is tried again here, a few times.
+                    val again = errorCode == NsdManager.FAILURE_ALREADY_ACTIVE &&
+                        (retries.merge(info.serviceName, 1, Int::plus) ?: 1) <= RESOLVE_RETRIES
+                    if (again) {
+                        unresolved.addLast(info)
+                        main.postDelayed({ if (search === owner) resolveNext() }, RESOLVE_RETRY_MS)
+                    } else {
+                        resolveNext()
+                    }
                 }
             }
         })
@@ -130,5 +142,7 @@ class RigDiscovery(
 
     companion object {
         const val SERVICE_TYPE = "_orbiter._tcp"
+        private const val RESOLVE_RETRIES = 5
+        private const val RESOLVE_RETRY_MS = 1000L
     }
 }

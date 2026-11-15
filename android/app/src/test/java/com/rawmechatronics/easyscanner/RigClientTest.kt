@@ -25,7 +25,11 @@ class RigClientTest {
     )
 
     @After
-    fun tearDown() = rig.close()
+    fun tearDown() {
+        rig.close()
+        // nothing was sent that the real firmware accepts and then misbehaves on
+        assertEquals(emptyList<String>(), rig.violations)
+    }
 
     private fun failsWith(kind: Kind, block: () -> Unit): RigException {
         try {
@@ -86,7 +90,15 @@ class RigClientTest {
         assertFalse(rig.laser)
         assertEquals("off", rig.light)
         assertFalse(rig.motors)
-        assertEquals("""POST /light {"mode":"parallel"}""", rig.requests[1])
+        assertEquals(
+            listOf(
+                // motors on first looks whether a task still runs
+                "GET /state", """POST /motors {"enabled":true}""",
+                """POST /light {"mode":"parallel"}""", """POST /laser {"enabled":true}""",
+                """POST /laser {"enabled":false}""", """POST /light {"mode":"off"}""", """POST /motors {"enabled":false}""",
+            ),
+            rig.requests,
+        )
     }
 
     @Test
@@ -206,13 +218,46 @@ class RigClientTest {
     }
 
     @Test
-    fun stopWithNothingMovingLeavesTheMotorsAlone() {
+    fun stopWithNothingMovingSendsNothingAndLeavesTheMotorsAlone() {
         rig.motors = true
-        rig.spinning = true
         client.stop()
-        assertFalse(rig.spinning)
         assertTrue(rig.motors)
-        assertEquals(listOf("""POST /spin/stop {"axis":"both"}""", "GET /state"), rig.requests)
+        // no /spin/stop with nothing spinning: the firmware would release a mutex it may not hold
+        assertEquals(listOf("GET /state"), rig.requests)
+    }
+
+    @Test
+    fun stopEndsASpinOnTheAxisThatSpins() {
+        rig.motors = true
+        rig.spinningEl = true
+        client.stop()
+        assertFalse(rig.spinningEl)
+        assertTrue(rig.motors)
+        assertEquals(listOf("GET /state", """POST /spin/stop {"axis":"el"}"""), rig.requests)
+
+        rig.requests.clear()
+        rig.spinningAz = true
+        rig.spinningEl = true
+        client.stop()
+        assertFalse(rig.spinningAz || rig.spinningEl)
+        assertEquals("""POST /spin/stop {"axis":"both"}""", rig.requests[1])
+    }
+
+    @Test
+    fun aSpinThatWillNotStopIsHaltedByTheMotors() {
+        rig.motors = true
+        rig.spinningAz = true
+        rig.intercept = { _, path, _ -> if (path == "/spin/stop") FakeRig.Response(500, """{"status":"error","message":"spin stop failed"}""") else null }
+        failsWith(Kind.REFUSED) { client.stop() }
+        assertFalse(rig.motors)
+    }
+
+    @Test
+    fun stopWithoutAReadableStateCutsTheMotors() {
+        rig.motors = true
+        rig.intercept = { _, path, _ -> if (path == "/state") FakeRig.Response(200, "garbage") else null }
+        client.stop()
+        assertFalse(rig.motors)
     }
 
     @Test
@@ -232,8 +277,71 @@ class RigClientTest {
         }
         assertEquals(MoveOutcome.Stopped, client.move(azimuthDeg = 200.0))
         assertFalse(rig.motors)
-        assertEquals(1, rig.count("""POST /motors {"enabled":false}"""))
-        assertEquals(1, rig.count("POST /spin/stop"))
+        assertTrue(rig.count("""POST /motors {"enabled":false}""") >= 1)
+        assertEquals(0, rig.count("POST /spin/stop"))
+    }
+
+    @Test
+    fun aStopThatCameBeforeTheMoveArrivedStillHaltsIt() {
+        // Stop pressed right after the jog button: the stop reads the rig before the /move is there
+        rig.movePolls = -1
+        rig.snapshotLag = 3
+        rig.intercept = { _, path, _ ->
+            if (path == "/move") Thread { client.stop() }.apply { start() }.join()
+            null
+        }
+        assertEquals(MoveOutcome.Stopped, client.move(elevationDeg = 30.0))
+        // the stop saw an idle rig and had nothing to halt; the move halted its own task
+        assertEquals(1, rig.count("POST /move"))
+        assertFalse(rig.motors)
+    }
+
+    @Test
+    fun aStopBeforeTheRunnerShowsTheTaskStillHaltsIt() {
+        // after the 202 the state still shows the task before for a moment: a stop then sees "idle"
+        rig.movePolls = -1
+        rig.snapshotLag = 2
+        var polls = 0
+        rig.intercept = { _, path, _ ->
+            if (path == "/state" && ++polls == 1) Thread { client.stop() }.apply { start() }.join()
+            null
+        }
+        assertEquals(MoveOutcome.Stopped, client.move(azimuthDeg = 120.0))
+        assertFalse(rig.motors)
+    }
+
+    @Test
+    fun aStoppedMoveThatHadAlreadyArrivedLeavesTheMotorsOn() {
+        // the move finished in the same moment: the arm is held where it arrived
+        rig.movePolls = 0
+        var polls = 0
+        rig.intercept = { _, path, _ ->
+            if (path == "/state" && ++polls == 1) Thread { client.stop() }.apply { start() }.join()
+            null
+        }
+        // either answer is right for the wait; what matters is that the arm is not dropped
+        val out = client.move(azimuthDeg = 120.0)
+        assertTrue(out.toString(), out is MoveOutcome.Done || out == MoveOutcome.Stopped)
+        assertTrue(rig.motors)
+    }
+
+    @Test
+    fun afterAStopTheMotorsAreNotSwitchedOnWhileTheTaskStillRuns() {
+        // the firmware cannot abort a move: with the motors cut it steps on until its timeout,
+        // and motors on would let the arm drive on to the old target
+        rig.movePolls = -1
+        assertEquals(MoveOutcome.TimedOut(byRig = false), client.move(azimuthDeg = 10.0, timeoutMs = 500))
+        client.stop()
+        assertFalse(rig.motors)
+        val e = failsWith(Kind.REFUSED) { client.setMotors(true) }
+        assertTrue(e.message!!, e.message!!.contains("still running"))
+        assertFalse(rig.motors)
+        assertEquals(0, rig.count("""POST /motors {"enabled":true}"""))
+
+        // the firmware's own timeout ends the task
+        rig.runnerStatus = "timeout"
+        client.setMotors(true)
+        assertTrue(rig.motors)
     }
 
     @Test
@@ -241,14 +349,13 @@ class RigClientTest {
         rig.laser = true
         rig.light = "neutral"
         rig.motors = true
-        rig.spinning = true
+        rig.spinningAz = true
         assertEquals(emptyList<String>(), client.safeOff())
         assertFalse(rig.laser)
         assertEquals("off", rig.light)
-        assertFalse(rig.spinning)
+        assertFalse(rig.spinningAz)
         // holding the arm is not motion: the motors stay on
         assertTrue(rig.motors)
-        assertEquals("""POST /laser {"enabled":false}""", rig.requests.first())
     }
 
     @Test
@@ -273,11 +380,59 @@ class RigClientTest {
         assertEquals(1, failed.size)
         assertTrue(failed[0], failed[0].startsWith("laser off") && failed[0].contains("output fault"))
         assertEquals("off", rig.light)
-        assertEquals(1, rig.count("POST /spin/stop"))
 
         // an unreachable rig: all three are reported, none throws
         rig.close()
-        assertEquals(listOf("laser off", "stop", "light off"), client.safeOff().map { it.substringBefore(':') })
+        assertEquals(listOf("stop", "laser off", "light off"), client.safeOff().map { it.substringBefore(':') })
+    }
+
+    @Test
+    fun afterLeavingNothingIsSwitchedOnUntilResumed() {
+        assertEquals(emptyList<String>(), client.safeOff())
+        rig.requests.clear()
+        failsWith(Kind.REFUSED) { client.setLaser(true) }
+        failsWith(Kind.REFUSED) { client.setLight(RigLight.CROSS) }
+        failsWith(Kind.REFUSED) { client.setMotors(true) }
+        failsWith(Kind.REFUSED) { client.move(azimuthDeg = 10.0) }
+        failsWith(Kind.REFUSED) { client.applyElevationZero(ZeroPlan(344.668, 343.705, -25.863, -24.9)) }
+        assertTrue(rig.requests.toString(), rig.requests.isEmpty())
+        assertEquals(344.668, rig.elZeroRawDeg, 0.0)
+
+        // switching off is never refused
+        client.setLaser(false)
+        client.setLight(RigLight.OFF)
+        client.setMotors(false)
+        assertEquals(3, rig.requests.size)
+
+        client.resume()
+        client.setLaser(true)
+        assertTrue(rig.laser)
+    }
+
+    @Test
+    fun aLaserOnStillOnItsWayDoesNotOutliveLeaving() {
+        // "Laser on" tapped, Home pressed before the rig answered
+        val onItsWay = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        rig.intercept = { _, path, body ->
+            if (path == "/laser" && body.contains("true")) {
+                onItsWay.countDown()
+                release.await()
+            }
+            null
+        }
+        val on = Thread { client.setLaser(true) }.apply { start() }
+        onItsWay.await()
+        var failed: List<String>? = null
+        val off = Thread { failed = client.safeOff() }.apply { start() }
+        // the switch-off must wait for the switch-on; time for it to overtake if it could
+        Thread.sleep(300)
+        assertEquals(0, rig.count("""POST /laser {"enabled":false}"""))
+        release.countDown()
+        on.join()
+        off.join()
+        assertEquals(emptyList<String>(), failed)
+        assertFalse(rig.laser)
     }
 
     @Test
@@ -317,7 +472,7 @@ class RigClientTest {
             assertEquals(-24.9 - before, plan.changeDeg, 1e-3)
             assertEquals(344.668, plan.oldZeroRawDeg, 1e-9)
             // planning writes nothing
-            assertEquals(listOf("GET /state", "GET /test/encoder"), rig.requests)
+            assertEquals(listOf("GET /test/encoder", "GET /state", "GET /test/encoder"), rig.requests)
             assertEquals(344.668, rig.elZeroRawDeg, 0.0)
 
             val after = client.applyElevationZero(plan)
@@ -332,9 +487,9 @@ class RigClientTest {
 
     @Test
     fun theZeroIsNotPlannedWhileMovingOrWithoutWhatItNeeds() {
-        rig.spinning = true
+        rig.spinningEl = true
         failsWith(Kind.REFUSED) { client.planElevationZero(0.0) }
-        rig.spinning = false
+        rig.spinningEl = false
 
         rig.movePolls = -1
         assertEquals(MoveOutcome.TimedOut(byRig = false), client.move(azimuthDeg = 10.0, timeoutMs = 500))

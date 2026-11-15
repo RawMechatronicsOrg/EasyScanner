@@ -31,9 +31,25 @@ data class ElevationLimits(val minDeg: Double, val maxDeg: Double) {
     fun contains(deg: Double) = deg >= minDeg && deg <= maxDeg
     fun clamp(deg: Double) = deg.coerceIn(minDeg, maxDeg)
 
+    /**
+     * Where a jog of [stepDeg] (signed) from [currentDeg] goes: the step, cut
+     * short at the end of the travel, or null when there is nowhere to go
+     * that way. A jog never moves against its direction and never further
+     * than its step, so a reading outside the travel (an arm whose zero is
+     * not set reads anything) is only ever stepped towards the travel, not
+     * thrown to its far end.
+     */
+    fun jog(currentDeg: Double, stepDeg: Double): Double? {
+        val target = clamp(currentDeg + stepDeg)
+        val way = (target - currentDeg) * Math.signum(stepDeg)
+        return if (way >= JOG_MIN_DEG && way <= Math.abs(stepDeg) + 1e-9) target else null
+    }
+
     companion object {
         /** `CONFIG_ORBITER_EL_MIN_DEG` / `_MAX_DEG` of the v2 mechanics, for firmware that does not report them. */
         val DEFAULT = ElevationLimits(-25.0, 90.0)
+        /** Less than this is not worth a move: the encoder resolves 0.088°. */
+        const val JOG_MIN_DEG = 0.05
     }
 }
 
@@ -68,8 +84,11 @@ data class RigState(
     /** The firmware's one task slot: the latest `/move`, jog or motor calibration. */
     data class Runner(val id: Long, val kind: String, val status: String)
 
+    /** The firmware is stepping an axis towards a target: a move, a jog, a motor calibration. Only cutting the motors halts it. */
+    val taskRunning get() = state == "moving" || runner?.status == "running" || motorCalActive
+
     /** Something is turning an axis, or about to. */
-    val moving get() = state != "idle" || spinningAz || spinningEl || runner?.status == "running" || motorCalActive
+    val moving get() = state != "idle" || spinningAz || spinningEl || taskRunning
 
     companion object {
         fun parse(json: String): RigState = reading("/state") {
@@ -155,7 +174,10 @@ object RigBody {
 
     fun enabled(on: Boolean) = "{\"enabled\":$on}"
     fun light(mode: RigLight) = "{\"mode\":\"${mode.wire}\"}"
-    const val STOP_SPINS = "{\"axis\":\"both\"}"
+    fun stopSpin(az: Boolean, el: Boolean): String {
+        require(az || el) { "no axis spins" }
+        return "{\"axis\":\"${if (az && el) "both" else if (az) "az" else "el"}\"}"
+    }
     fun elevationZero(rawDeg: Double) = "{\"axis\":\"el\",\"mode\":\"explicit\",\"el_raw_deg\":${deg(rawDeg)}}"
 
     private fun deg(v: Double) = String.format(Locale.ROOT, "%.3f", v)
@@ -210,7 +232,8 @@ object RigAddress {
         val octets = h.split('.')
         if (octets.size == 4 && octets.all { o -> o.isNotEmpty() && o.length <= 3 && o.all { it in '0'..'9' } }) {
             val (a, b) = octets.map { it.toInt() }
-            if (octets.any { it.toInt() > 255 }) return false
+            // a leading zero is octal to some resolvers: 010.x would then not be the 10.x it looks like
+            if (octets.any { it.toInt() > 255 || (it.length > 1 && it[0] == '0') }) return false
             return a == 10 || a == 127 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 169 && b == 254)
         }
         val label = Regex("[a-z0-9]([a-z0-9-]*[a-z0-9])?")

@@ -15,6 +15,9 @@ import java.util.concurrent.CopyOnWriteArrayList
  * that answers the routes the app uses the way the firmware does
  * (`firmware/main/http_handlers.c`, `motion.c`), over a model of the rig's
  * state. No real rig is ever involved.
+ *
+ * It also keeps the firmware's sharp edges, as [violations]: things a client
+ * can send that the real rig answers with `200` and then misbehaves on.
  */
 class FakeRig : Closeable {
     class Response(val code: Int, val body: String)
@@ -25,6 +28,9 @@ class FakeRig : Closeable {
     /** Every request, as `METHOD /path body`. */
     val requests = CopyOnWriteArrayList<String>()
 
+    /** What the real firmware would have done wrong on a request it accepted. Must stay empty. */
+    val violations = CopyOnWriteArrayList<String>()
+
     // the rig: values of the bench rig's /state on 2026-11-15
     @Volatile var azDeg = 48.655
     @Volatile var elRawDeg = 318.805
@@ -33,7 +39,8 @@ class FakeRig : Closeable {
     @Volatile var motors = false
     @Volatile var light = "off"
     @Volatile var laser = false
-    @Volatile var spinning = false
+    @Volatile var spinningAz = false
+    @Volatile var spinningEl = false
     @Volatile var encoderOk = true
     @Volatile var runnerId = 0L
     @Volatile var runnerKind = "unknown"
@@ -45,12 +52,21 @@ class FakeRig : Closeable {
     @Volatile var moveEnds = "done"
     /** Answer `409` to `/move`. */
     @Volatile var busy = false
+    /**
+     * State reads after a `202` that still show the task before: `motion_runner_submit` hands
+     * out the id at once, the runner task writes its snapshot when it gets to run.
+     */
+    @Volatile var snapshotLag = 0
     /** Leave the fields newer firmware added out of `/state`. */
     @Volatile var oldFirmware = false
     /** Seen before the model: a non-null answer replaces it; may also block or close the rig. */
     @Volatile var intercept: ((method: String, path: String, body: String) -> Response?)? = null
 
     private var pollsLeft = 0
+    private var lagLeft = 0
+    private var shownId = 0L
+    private var shownKind = "unknown"
+    private var shownStatus = "idle"
     private var target: Pair<Double?, Double?> = null to null
 
     /** `el_user_from_raw` of the firmware. */
@@ -134,14 +150,19 @@ class FakeRig : Closeable {
             else """{"status":"ok","device":"Orbiter","chip":"ESP32-D0WD-V3","revision":301,"cores":2,"mac":"d4:e9:f4:88:f3:e8","free_heap_bytes":214320,"uptime_ms":83400,"idf_version":"v6.0.1","api_version":1,"board":"wired","wifi_mode":"station","capabilities":{"lights":{"modes":["off","cross","parallel","neutral"]},"laser":true,"ota":true,"wifi_config":true,"elevation":{"min_deg":-25,"max_deg":90}}}"""
         )
         "GET /state" -> {
-            if (runnerStatus == "running" && pollsLeft >= 0 && --pollsLeft <= 0) {
+            if (lagLeft > 0) {
+                lagLeft--
+                Response(200, stateJson(lagging = true))
+            } else if (runnerStatus == "running" && pollsLeft >= 0 && --pollsLeft <= 0) {
                 runnerStatus = moveEnds
                 if (moveEnds == "done") {
                     target.first?.let { azDeg = ((it % 360.0) + 360.0) % 360.0 }
                     target.second?.let { elRawDeg = elZeroRawDeg + elSign * it }
                 }
+                Response(200, stateJson())
+            } else {
+                Response(200, stateJson())
             }
-            Response(200, stateJson())
         }
         "GET /test/encoder" -> Response(
             200,
@@ -157,6 +178,10 @@ class FakeRig : Closeable {
                 el != null && !(el >= -25.0 && el <= 90.0) -> error400("elevation_deg out of range -25..+90")
                 busy || runnerStatus == "running" -> Response(409, """{"status":"busy"}""")
                 else -> {
+                    shownId = runnerId
+                    shownKind = runnerKind
+                    shownStatus = runnerStatus
+                    lagLeft = snapshotLag
                     runnerId += 1
                     runnerKind = "move"
                     runnerStatus = "running"
@@ -167,8 +192,13 @@ class FakeRig : Closeable {
                 }
             }
         }
-        "POST /motors" -> flag(body)?.let { motors = it; Response(200, """{"status":"ok","enabled":$it}""") }
-            ?: error400("enabled required")
+        "POST /motors" -> flag(body)?.let {
+            // motion_set_motors only drives the ENABLE pin; motion_move keeps stepping until it
+            // settles or times out, so drivers switched back on carry a halted move on
+            if (it && !motors && runnerStatus == "running") violations += "motors enabled while a halted task still runs: the arm drives on to its old target"
+            motors = it
+            Response(200, """{"status":"ok","enabled":$it}""")
+        } ?: error400("enabled required")
         "POST /laser" -> flag(body)?.let { laser = it; Response(200, """{"status":"ok","enabled":$it}""") }
             ?: error400("enabled must be true or false")
         "POST /light" -> {
@@ -178,10 +208,21 @@ class FakeRig : Closeable {
                 Response(200, """{"status":"ok","mode":"$mode"}""")
             } else error400("mode must be off, cross, parallel or neutral")
         }
-        "POST /spin/stop" -> if (body.contains("\"axis\":\"both\"")) {
-            spinning = false
-            Response(200, """{"status":"ok"}""")
-        } else error400("axis must be az, el or both")
+        "POST /spin/stop" -> {
+            val axis = Regex("\"axis\":\"([a-z]+)\"").find(body)?.groupValues?.get(1)
+            if (axis !in listOf("az", "el", "both")) {
+                error400("axis must be az, el or both")
+            } else {
+                if (axis != "el") spinningAz = false
+                if (axis != "az") spinningEl = false
+                // motion_spin_stop: with no axis spinning (any more) it gives s_move_mutex, whoever
+                // holds it. During a /move that is the runner task: a FreeRTOS assert, a reboot.
+                if (!spinningAz && !spinningEl && runnerStatus == "running") {
+                    violations += "/spin/stop while a task runs: the firmware gives a mutex the runner task holds"
+                }
+                Response(200, """{"status":"ok"}""")
+            }
+        }
         "POST /calibrate" -> {
             val raw = number(body, "el_raw_deg")
             if (!body.contains("\"axis\":\"el\"") || !body.contains("\"mode\":\"explicit\"") || raw == null) {
@@ -194,16 +235,18 @@ class FakeRig : Closeable {
         else -> Response(404, "Nothing matches the given URI")
     }
 
-    private fun stateJson(): String {
-        val moving = runnerStatus == "running"
-        val state = if (moving) "moving" else if (spinning) "spinning" else "idle"
-        val head = """{"state":"$state","motors_enabled":$motors,"light":"$light","laser":$laser,"spinning_az":$spinning,"spinning_el":false,""" +
+    private fun stateJson(lagging: Boolean = false): String {
+        val id = if (lagging) shownId else runnerId
+        val kind = if (lagging) shownKind else runnerKind
+        val status = if (lagging) shownStatus else runnerStatus
+        val state = if (status == "running") "moving" else if (spinningAz || spinningEl) "spinning" else "idle"
+        val head = """{"state":"$state","motors_enabled":$motors,"light":"$light","laser":$laser,"spinning_az":$spinningAz,"spinning_el":$spinningEl,""" +
             """"azimuth":{"angle_deg":${f(azDeg)}},"elevation":{"angle_deg":${f(elevationDeg)}},"""
         return if (oldFirmware) {
             head + """"calibration":{"az_zero_raw_deg":13.623,"el_zero_raw_deg":${f(elZeroRawDeg)}}}"""
         } else {
             head + """"calibration":{"az_zero_raw_deg":13.623,"el_zero_raw_deg":${f(elZeroRawDeg)},"el_sign":$elSign},""" +
-                """"runner":{"id":$runnerId,"kind":"$runnerKind","status":"$runnerStatus","result":{}},""" +
+                """"runner":{"id":$id,"kind":"$kind","status":"$status","result":{}},""" +
                 """"motor_cal":{"active":false,"az":{"valid":false,"steps_per_deg":0.0000,"max_speed_dps":0.00,"dir_sign":1},"el":{"valid":false,"steps_per_deg":0.0000,"max_speed_dps":0.00,"dir_sign":1}}}"""
         }
     }

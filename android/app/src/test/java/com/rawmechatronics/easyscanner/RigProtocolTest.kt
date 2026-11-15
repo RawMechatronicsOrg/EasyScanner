@@ -128,7 +128,9 @@ class RigProtocolTest {
         assertEquals("""{"azimuth_deg":359.900,"timeout_ms":15000}""", RigBody.move(359.9, null, 15000))
         assertEquals("""{"enabled":true}""", RigBody.enabled(true))
         assertEquals("""{"mode":"parallel"}""", RigBody.light(RigLight.PARALLEL))
-        assertEquals("""{"axis":"both"}""", RigBody.STOP_SPINS)
+        assertEquals("""{"axis":"both"}""", RigBody.stopSpin(az = true, el = true))
+        assertEquals("""{"axis":"az"}""", RigBody.stopSpin(az = true, el = false))
+        assertEquals("""{"axis":"el"}""", RigBody.stopSpin(az = false, el = true))
         assertEquals("""{"axis":"el","mode":"explicit","el_raw_deg":343.708}""", RigBody.elevationZero(343.7081))
     }
 
@@ -146,6 +148,39 @@ class RigProtocolTest {
     }
 
     @Test
+    fun aJogIsItsStepCutShortAtTheEndOfTheTravel() {
+        val l = ElevationLimits.DEFAULT
+        assertEquals(15.0, l.jog(10.0, 5.0)!!, 1e-9)
+        assertEquals(-5.0, l.jog(10.0, -15.0)!!, 1e-9)
+        // cut short at the ends
+        assertEquals(90.0, l.jog(88.0, 5.0)!!, 1e-9)
+        assertEquals(-25.0, l.jog(-24.0, -1.0)!!, 1e-9)
+        // at the end there is nowhere to go
+        assertNull(l.jog(90.0, 1.0))
+        assertNull(l.jog(-25.0, -15.0))
+        assertNull(l.jog(89.98, 5.0))
+    }
+
+    @Test
+    fun aJogNeverGoesAgainstItsDirectionOrFurtherThanItsStep() {
+        val l = ElevationLimits.DEFAULT
+        // the bench rig read −25.863° on 2026-11-15, just outside the travel
+        assertEquals(-20.863, l.jog(-25.863, 5.0)!!, 1e-9)
+        assertEquals(-24.863, l.jog(-25.863, 1.0)!!, 1e-9)
+        assertNull("half a degree up would not reach the travel", l.jog(-25.863, 0.5))
+        assertNull("down would move the arm up to −25", l.jog(-25.863, -5.0))
+        // a rig whose zero is not set reads anything: no jog may become a throw to the far end
+        assertNull("up would move 80° down", l.jog(170.0, 5.0))
+        assertNull("5° down would move 80°", l.jog(170.0, -5.0))
+        assertNull("1° down would move 145° up", l.jog(-170.0, -1.0))
+        assertNull("15° up would move 145°", l.jog(-170.0, 15.0))
+        // close enough that the step reaches the travel: allowed, and it is the step
+        assertEquals(88.0, l.jog(93.0, -5.0)!!, 1e-9)
+        assertEquals(-25.0, l.jog(-30.0, 5.0)!!, 1e-9)
+        assertNull(l.jog(Double.NaN, 5.0))
+    }
+
+    @Test
     fun onlyLocalAddressesAreRigs() {
         assertEquals("http://192.168.1.42", RigAddress.baseUrl("192.168.1.42"))
         assertEquals("http://192.168.4.1", RigAddress.baseUrl(" http://192.168.4.1/ "))
@@ -158,6 +193,7 @@ class RigProtocolTest {
             "", "8.8.8.8", "172.32.0.1", "192.169.1.1", "example.com", "orbiter.local.example.com",
             "https://192.168.1.42", "192.168.1.42/state", "192.168.1.42:0", "192.168.1.42:99999",
             "192.168.1", "192.168.1.256", "user@192.168.1.42", "-.local", "a b.local", ".local",
+            "010.8.8.8", "192.168.01.42",
         )) {
             assertNull(no, RigAddress.baseUrl(no))
         }

@@ -16,6 +16,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.widget.Button
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.preference.PreferenceManager
 import com.google.android.material.button.MaterialButton
@@ -44,8 +45,10 @@ import kotlin.math.abs
  */
 class RigActivity : AppCompatActivity(), SensorEventListener {
     /** The rig being talked to. [verified] once `/health` showed an Orbiter rig there: only then is anything sent to it. */
-    private class Rig(val name: String, val address: String, val client: RigClient) {
+    private class Rig(val name: String, val address: String, val network: Network?, val client: RigClient) {
         @Volatile var verified = false
+        /** Switch-offs on leaving that have not finished yet. */
+        var leaving = 0
         var about = ""
         var failure: String? = null
     }
@@ -67,6 +70,9 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
     private var busy = false
     private var found: List<FoundRig> = emptyList()
     private var listed: List<FoundRig>? = null
+    /** Addresses that did not turn out to be a rig since the screen came up; the search does not try them again by itself. */
+    private val failedAddresses = HashSet<String>()
+    private var shown = false
     /** Why the search is not running, and why the address from Settings was not used. */
     private var searchError: String? = null
     private var addressError: String? = null
@@ -115,14 +121,16 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
         b.elUp.setOnClickListener { jogElevation(+1) }
         b.motorsButton.setOnClickListener {
             val on = state?.motorsEnabled != true
-            command(getString(if (on) R.string.rig_do_motors_on else R.string.rig_do_motors_off)) { it.setMotors(on); null }
+            command(getString(if (on) R.string.rig_do_motors_on else R.string.rig_do_motors_off), evenWhenBusy = !on) { it.setMotors(on); null }
         }
         for ((button, mode) in lightButtons()) {
-            button.setOnClickListener { command(getString(R.string.rig_do_light, mode.wire)) { it.setLight(mode); null } }
+            button.setOnClickListener {
+                command(getString(R.string.rig_do_light, mode.wire), evenWhenBusy = mode == RigLight.OFF) { it.setLight(mode); null }
+            }
         }
         b.laserButton.setOnClickListener {
             val on = state?.laser != true
-            command(getString(if (on) R.string.rig_do_laser_on else R.string.rig_do_laser_off)) { it.setLaser(on); null }
+            command(getString(if (on) R.string.rig_do_laser_on else R.string.rig_do_laser_off), evenWhenBusy = !on) { it.setLaser(on); null }
         }
         b.levelButton.setOnClickListener { planLevel() }
         b.stopButton.setOnClickListener { stop() }
@@ -137,8 +145,12 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
         mountPitchDeg = (p.getString("rig_mount_pitch_deg", "0")?.trim()?.replace(',', '.')?.toDoubleOrNull() ?: 0.0)
             .coerceIn(-MAX_MOUNT_PITCH_DEG, MAX_MOUNT_PITCH_DEG)
 
+        shown = true
         leftReport?.let { b.message.text = it }
         leftReport = null
+        failedAddresses.clear()
+        // while a switch-off from leaving is still running, it resumes the client when it is through
+        rig?.let { if (it.leaving == 0) it.client.resume() }
 
         watchWifi()
         gravitySensor?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
@@ -163,6 +175,7 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onStop() {
         super.onStop()
+        shown = false
         poller?.shutdownNow()
         poller = null
         discovery.stop()
@@ -176,15 +189,30 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
         rig?.let { leave(it) }
     }
 
-    /** Laser off, motion stopped, light off — when the screen is left, and when another rig is taken. */
+    /**
+     * Motion stopped, laser off, light off — when the screen is left, and when
+     * another rig is taken. A failure is said at once, in a toast that
+     * outlives the screen: after Back there is no screen to come back to.
+     */
     private fun leave(r: Rig) {
         if (!r.verified) return
+        val app = applicationContext
+        // from this line on the client switches nothing on, whatever command is still on its way
+        r.client.leave()
+        r.leaving++
         // not on the command thread: a move may be holding it, and this must not wait
         Thread({
             val failed = r.client.safeOff()
             main.post {
-                leftReport = if (failed.isEmpty()) getString(R.string.rig_left_ok)
+                r.leaving--
+                if (shown && rig === r && r.leaving == 0) r.client.resume()
+                val report = if (failed.isEmpty()) getString(R.string.rig_left_ok)
                 else getString(R.string.rig_left_failed, failed.joinToString("; "))
+                if (failed.isNotEmpty()) Toast.makeText(app, report, Toast.LENGTH_LONG).show()
+                // on the screen when it is this rig's again; kept for the return when it is not shown now
+                if (rig === r) {
+                    if (shown) b.message.text = report else leftReport = report
+                }
             }
         }, "rig-off").start()
     }
@@ -204,6 +232,12 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
     private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             wifi = network
+            // A rig is tied to the Wi-Fi network it was verified on. On another one the same
+            // address may be another device: it is asked who it is again before anything is sent.
+            main.post {
+                val r = rig
+                if (shown && r != null && r.network != network) connect(r.name, r.address)
+            }
         }
 
         override fun onLost(network: Network) {
@@ -214,7 +248,8 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
     /**
      * Keeps [wifi] at the Wi-Fi network. The rig's own access point has no
      * internet; Android then keeps mobile data as the default network and
-     * would send the requests there.
+     * would send the requests there. A rig's requests stay on the network it
+     * was verified on ([Rig.network]); when that network goes they fail.
      */
     private fun watchWifi() {
         @Suppress("DEPRECATION") // the callback below reports the same, but only after the first request may have gone out
@@ -239,7 +274,8 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
             render()
             return
         }
-        val r = Rig(name, address, RigClient(url, open = { u -> wifi?.openConnection(u) ?: u.openConnection() }))
+        val network = wifi
+        val r = Rig(name, address, network, RigClient(url, open = { u -> network?.openConnection(u) ?: u.openConnection() }))
         rig = r
         state = null
         online = false
@@ -263,6 +299,7 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
                 main.post {
                     if (rig !== r) return@post
                     r.failure = e.message
+                    failedAddresses += r.address
                     connectToFound()
                     render()
                 }
@@ -274,7 +311,7 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
     private fun connectToFound() {
         val current = rig
         if (current != null && current.failure == null) return
-        val next = found.filter { it.address != current?.address }.let { rigs -> rigs.firstOrNull { it.name == lastName } ?: rigs.firstOrNull() }
+        val next = found.filter { it.address !in failedAddresses }.let { rigs -> rigs.firstOrNull { it.name == lastName } ?: rigs.firstOrNull() }
             ?: return
         connect(next.name, next.address)
     }
@@ -301,27 +338,33 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
 
     // ── commands ────────────────────────────────────────────────────────────
 
-    /** Runs [action] against the rig off the main thread; its text, or "done", becomes the message. */
-    private fun command(what: String, action: (RigClient) -> String?) {
+    /**
+     * Runs [action] against the rig off the main thread; its text, or "done",
+     * becomes the message. One command at a time — except a switch-off
+     * ([evenWhenBusy]), which gets a thread of its own like Stop.
+     */
+    private fun command(what: String, evenWhenBusy: Boolean = false, action: (RigClient) -> String?) {
         val r = rig?.takeIf { it.verified }
-        if (r == null || busy) return
-        busy = true
+        if (r == null || (busy && !evenWhenBusy)) return
+        val counted = !busy
+        if (counted) busy = true
         b.message.text = getString(R.string.rig_doing, what)
         render()
-        commands.execute {
+        val work = Runnable {
             val result = try {
                 action(r.client)
             } catch (e: RigException) {
                 e.message
             }
             main.post {
-                busy = false
+                if (counted) busy = false
                 if (rig === r) {
                     b.message.text = if (result == null) getString(R.string.rig_done, what) else getString(R.string.rig_failed, what, result)
                 }
                 render()
             }
         }
+        if (counted) commands.execute(work) else Thread(work, "rig-off-now").start()
     }
 
     private fun stepDeg() = when (b.jogStep.checkedRadioButtonId) {
@@ -339,10 +382,10 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
     private fun jogElevation(direction: Int) {
         val s = state ?: return
         val limits = rig?.client?.limits ?: return
-        // an arm outside the travel (a zero not yet set) is brought to its nearest end
-        val target = limits.clamp(s.elevationDeg + direction * stepDeg())
-        if (abs(target - s.elevationDeg) < 0.05) {
-            b.message.text = getString(R.string.rig_at_limit, limits.minDeg, limits.maxDeg)
+        val target = limits.jog(s.elevationDeg, direction * stepDeg())
+        if (target == null) {
+            b.message.text = if (limits.contains(s.elevationDeg)) getString(R.string.rig_at_limit, limits.minDeg, limits.maxDeg)
+            else getString(R.string.rig_outside_travel, s.elevationDeg, limits.minDeg, limits.maxDeg)
             return
         }
         command(getString(R.string.rig_do_el, target)) { describe(it.move(elevationDeg = target)) }
@@ -513,18 +556,20 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
         val ready = live && !busy
         val still = ready && s?.moving == false
         for (v in listOf(b.azMinus, b.azPlus, b.elDown, b.elUp)) v.isEnabled = still
-        b.motorsButton.isEnabled = ready
+        // off is always possible, also during a command; on not while the rig runs a task:
+        // a move halted by cutting the motors would carry on
+        b.motorsButton.isEnabled = live && if (s?.motorsEnabled == true) true else !busy && s?.taskRunning == false
         b.motorsButton.text = getString(if (s?.motorsEnabled == true) R.string.rig_motors_on else R.string.rig_motors_off)
         tint(b.motorsButton, if (s?.motorsEnabled == true) COLOR_ACTIVE else null)
 
         for ((button, mode) in lightButtons()) {
-            button.isEnabled = ready && s?.light != null
+            button.isEnabled = (if (mode == RigLight.OFF) live else ready) && s?.light != null
             tint(button, if (s?.light == mode.wire && mode != RigLight.OFF) COLOR_LIGHT else if (s?.light == mode.wire) COLOR_ACTIVE else null)
         }
 
         // the last word from the rig stands, also when it stopped answering: a laser last seen on is shown on
         val laserOn = s?.laser == true
-        b.laserButton.isEnabled = ready && s?.laser != null
+        b.laserButton.isEnabled = (if (laserOn) live else ready) && s?.laser != null
         b.laserButton.text = getString(if (laserOn) R.string.rig_laser_on else R.string.rig_laser_off)
         tint(b.laserButton, if (laserOn) COLOR_LASER else null)
         b.laserBanner.visibility = if (laserOn) View.VISIBLE else View.GONE

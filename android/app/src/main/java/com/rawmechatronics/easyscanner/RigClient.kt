@@ -7,6 +7,8 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLConnection
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /** How a [RigClient.move] ended. A lost connection is not an outcome: it throws. */
 sealed class MoveOutcome {
@@ -41,6 +43,11 @@ data class ZeroPlan(
  * [move]). All commands are absolute — a target angle, a state — so sending
  * one twice does no harm.
  *
+ * Everything that switches something on or starts motion goes through one
+ * lock and is refused once [safeOff] has begun, until [resume]: a command
+ * still on its way when the screen is left can then not land after the
+ * switch-off.
+ *
  * The platform's `HttpURLConnection` is the whole transport: a handful of
  * small JSON requests to one host needs no connection pool, interceptors or
  * HTTP/2. Each request closes its connection: the rig's server has a dozen
@@ -64,6 +71,25 @@ class RigClient(
         private set
 
     private val stops = AtomicInteger()
+    /** Held by a command that switches something on or starts a move, and by [safeOff]'s switch-offs. */
+    private val switching = ReentrantLock()
+    @Volatile private var left = false
+
+    /** Under [switching]; refuses once the rig was left. */
+    private inline fun <T> switchingOn(block: () -> T): T = switching.withLock {
+        if (left) throw RigException(Kind.REFUSED, "the rig is being switched off because its screen was left; try again in a moment")
+        block()
+    }
+
+    /** From now on nothing is switched on and no move is started, until [resume]. [safeOff] begins with it. */
+    fun leave() {
+        left = true
+    }
+
+    /** Commands are accepted again. Not while a [safeOff] is still running: it would be undone by it. */
+    fun resume() {
+        left = false
+    }
 
     /** Checks that an Orbiter rig with an API this app knows answers at [baseUrl]. */
     fun health(): RigHealth {
@@ -78,16 +104,39 @@ class RigClient(
 
     fun state(): RigState = RigState.parse(expect200(request("GET", "/state")))
 
+    /**
+     * Motors off always goes through. Motors on is refused while the rig runs
+     * a task: a move that [stop] halted by cutting the drivers keeps stepping
+     * inside the firmware until its timeout, and enabling the drivers then
+     * would let it carry on to its old target.
+     */
     fun setMotors(on: Boolean) {
-        expect200(request("POST", "/motors", RigBody.enabled(on)))
+        if (!on) {
+            expect200(request("POST", "/motors", RigBody.enabled(false)))
+            return
+        }
+        switchingOn {
+            if (state().taskRunning) {
+                throw RigException(Kind.REFUSED, "the rig is still running a task (a stopped move runs on until its timeout); try again in a few seconds")
+            }
+            expect200(request("POST", "/motors", RigBody.enabled(true)))
+        }
     }
 
     fun setLight(mode: RigLight) {
-        expect200(request("POST", "/light", RigBody.light(mode)))
+        if (mode == RigLight.OFF) {
+            expect200(request("POST", "/light", RigBody.light(mode)))
+        } else {
+            switchingOn { expect200(request("POST", "/light", RigBody.light(mode))) }
+        }
     }
 
     fun setLaser(on: Boolean) {
-        expect200(request("POST", "/laser", RigBody.enabled(on)))
+        if (!on) {
+            expect200(request("POST", "/laser", RigBody.enabled(false)))
+        } else {
+            switchingOn { expect200(request("POST", "/laser", RigBody.enabled(true))) }
+        }
     }
 
     /**
@@ -105,7 +154,7 @@ class RigClient(
         if (elevationDeg != null && !limits.contains(elevationDeg)) return MoveOutcome.OutOfRange(elevationDeg, limits)
 
         val stopsBefore = stops.get()
-        val accepted = request("POST", "/move", RigBody.move(azimuthDeg, elevationDeg, timeoutMs))
+        val accepted = switchingOn { request("POST", "/move", RigBody.move(azimuthDeg, elevationDeg, timeoutMs)) }
         if (accepted.code == 409) return MoveOutcome.Busy
         if (accepted.code != 202) throw refused(accepted)
         val task = parseTaskId(accepted.body)
@@ -113,8 +162,10 @@ class RigClient(
         val deadline = nanoTime() + (timeoutMs + MOVE_GRACE_MS) * 1_000_000L
         var lost = 0
         while (true) {
+            // checked before the first wait as well: the stop may have come during the POST
+            if (stops.get() != stopsBefore) return stopped(task)
             sleep(MOVE_POLL_MS)
-            if (stops.get() != stopsBefore) return MoveOutcome.Stopped
+            if (stops.get() != stopsBefore) return stopped(task)
             val s = try {
                 state()
             } catch (e: RigException) {
@@ -139,23 +190,71 @@ class RigClient(
     }
 
     /**
-     * Stops whatever turns. Spins stop on `POST /spin/stop`. The firmware has
-     * no way to abort a `/move` (or a jog, or a motor calibration) that is
-     * already running, so those are halted the only way there is: the motor
-     * drivers are switched off, which leaves the axes free until the motors
-     * are enabled again. With nothing moving the motors are left as they are.
+     * A stop came while this move waited. The stop itself may have looked at
+     * the rig before the task was there to see — before the POST arrived, or
+     * in the moment between the `202` and the runner showing the task — and
+     * found nothing to halt. The move knows its task was accepted, so it cuts
+     * the motors itself unless the rig shows that very task finished.
      */
-    fun stop() {
-        stops.incrementAndGet()
-        expect200(request("POST", "/spin/stop", RigBody.STOP_SPINS))
-        if (state().moving) setMotors(false)
+    private fun stopped(task: Long): MoveOutcome {
+        val runner = try {
+            state().runner
+        } catch (e: RigException) {
+            null
+        }
+        val over = runner != null && runner.id == task && runner.status != "running"
+        if (!over) setMotors(false)
+        return MoveOutcome.Stopped
     }
 
     /**
-     * Leaving the rig alone: laser off, motion stopped, light off. Each step
-     * is tried even when another fails; returns what could not be done.
+     * Stops whatever turns, and ends a [move] that is waiting.
+     *
+     * A spinning axis stops on `POST /spin/stop`, sent for that axis only and
+     * never with nothing spinning: the firmware's handler then releases the
+     * motion mutex whoever holds it, and during a `/move` that is the runner
+     * task — an assert in FreeRTOS, a reboot of the rig.
+     *
+     * The firmware has no way to abort a `/move`, a jog or a motor
+     * calibration that is already running, so those are halted the only way
+     * there is: the motor drivers are switched off, which leaves the axes free
+     * until the motors are enabled again. The same when the state cannot be
+     * read: what cannot be shown to stand still is halted. With nothing
+     * moving the motors are left as they are, so an arm that is held stays held.
+     */
+    fun stop() {
+        stops.incrementAndGet()
+        halt()
+    }
+
+    private fun halt() {
+        val s = try {
+            state()
+        } catch (e: RigException) {
+            setMotors(false)
+            return
+        }
+        var failure: RigException? = null
+        if (s.spinningAz || s.spinningEl) {
+            try {
+                expect200(request("POST", "/spin/stop", RigBody.stopSpin(s.spinningAz, s.spinningEl)))
+            } catch (e: RigException) {
+                failure = e
+            }
+        }
+        // a spin that would not stop is halted like a move
+        if (s.taskRunning || failure != null) setMotors(false)
+        failure?.let { throw it }
+    }
+
+    /**
+     * Leaving the rig alone: motion stopped, laser off, light off, and
+     * nothing switched on any more until [resume]. Each step is tried even
+     * when another fails; returns what could not be done. The switch-offs wait
+     * for a switch-on that is still on its way, so they land after it.
      */
     fun safeOff(): List<String> {
+        leave()
         val failed = ArrayList<String>()
         fun attempt(what: String, action: () -> Unit) {
             try {
@@ -164,9 +263,11 @@ class RigClient(
                 failed += "$what: ${e.message}"
             }
         }
-        attempt("laser off") { setLaser(false) }
         attempt("stop") { stop() }
-        attempt("light off") { setLight(RigLight.OFF) }
+        switching.withLock {
+            attempt("laser off") { setLaser(false) }
+            attempt("light off") { setLight(RigLight.OFF) }
+        }
         return failed
     }
 
@@ -177,11 +278,12 @@ class RigClient(
      * report what the calculation needs.
      */
     fun planElevationZero(targetElevationDeg: Double): ZeroPlan {
+        // `/state` repeats its last angle when the encoder read inside it fails, and says nothing:
+        // the encoder must answer right before and right after the state is taken
+        encoderMustAnswer()
         val s = state()
         if (s.moving) throw RigException(Kind.REFUSED, "the rig is moving")
-        if (!request("GET", "/test/encoder").let { RigEncoder.parse(expect200(it)).elevationOk }) {
-            throw RigException(Kind.REFUSED, "the elevation encoder does not answer; the rig's angle is not current")
-        }
+        encoderMustAnswer()
         val zero = s.elZeroRawDeg
         val sign = s.elSign
         if (zero == null || sign == null) {
@@ -195,9 +297,17 @@ class RigClient(
         )
     }
 
+    private fun encoderMustAnswer() {
+        if (!RigEncoder.parse(expect200(request("GET", "/test/encoder"))).elevationOk) {
+            throw RigException(Kind.REFUSED, "the elevation encoder does not answer; the rig's angle is not current")
+        }
+    }
+
     /** Writes [plan]'s zero to the rig (stored in its flash) and returns the state read back. */
     fun applyElevationZero(plan: ZeroPlan): RigState {
-        val stored = parseElevationZero(expect200(request("POST", "/calibrate", RigBody.elevationZero(plan.newZeroRawDeg))))
+        val stored = switchingOn {
+            parseElevationZero(expect200(request("POST", "/calibrate", RigBody.elevationZero(plan.newZeroRawDeg))))
+        }
         if (Math.abs(RigLevel.wrap180(stored - plan.newZeroRawDeg)) > 0.01) {
             throw RigException(Kind.BAD_REPLY, "the rig stored zero $stored°, not the ${plan.newZeroRawDeg}° it was sent")
         }
