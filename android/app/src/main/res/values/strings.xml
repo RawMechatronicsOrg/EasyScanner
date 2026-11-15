@@ -155,6 +155,7 @@
     <string name="act_upload_retry">Retry upload</string>
     <string name="act_upload_again">Upload again</string>
     <string name="host_bad_address">\"%1$s\" is not a host address: plain http only on the local network (like 192.168.1.10:8000), https anywhere.</string>
+    <string name="host_bad_token">A token is letters, digits and signs without spaces.</string>
     <string name="host_token_set">set</string>
     <string name="host_token_none">none</string>
     <string name="host_qr_none">No host address found in that picture. The code holds the address, like http://192.168.1.10:8000, or {\"host\": …, \"token\": …}.</string>

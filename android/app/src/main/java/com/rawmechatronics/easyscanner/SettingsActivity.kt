@@ -63,7 +63,12 @@ class SettingsActivity : AppCompatActivity() {
                 summaryProvider = Preference.SummaryProvider<EditTextPreference> {
                     getString(if (it.text.isNullOrBlank()) R.string.host_token_none else R.string.host_token_set)
                 }
-                setOnPreferenceChangeListener { _, _ -> uploadsChanged(); true }
+                setOnPreferenceChangeListener { _, value ->
+                    // what a header can carry; anything else could never be sent
+                    val ok = value.toString().trim().all { it.code in 0x21..0x7E }
+                    if (ok) uploadsChanged() else Toast.makeText(requireContext(), R.string.host_bad_token, Toast.LENGTH_LONG).show()
+                    ok
+                }
             }
             findPreference<Preference>("host_wifi_only")?.setOnPreferenceChangeListener { _, _ -> uploadsChanged(); true }
             findPreference<EditTextPreference>("node_port")?.setOnPreferenceChangeListener { _, value ->

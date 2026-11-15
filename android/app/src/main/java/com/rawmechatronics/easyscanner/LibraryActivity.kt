@@ -14,6 +14,8 @@ import com.rawmechatronics.easyscanner.databinding.ActivityLibraryBinding
 class LibraryActivity : AppCompatActivity() {
     private lateinit var b: ActivityLibraryBinding
     private var items: List<ScanLibrary.Item> = emptyList()
+    /** What is said about each session's upload, by its directory; read from its state file off the main thread. */
+    private var labels: Map<String, String?> = emptyMap()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,7 +35,21 @@ class LibraryActivity : AppCompatActivity() {
     }
 
     /** An upload moved on: the lines under the names are read again. */
-    private val uploadsChanged: () -> Unit = { adapter.notifyDataSetChanged() }
+    private val uploadsChanged: () -> Unit = {
+        val shown = items
+        val app = applicationContext
+        Thread {
+            val read = uploadLabels(app, shown)
+            runOnUiThread {
+                if (isFinishing || isDestroyed || shown !== items) return@runOnUiThread
+                labels = read
+                adapter.notifyDataSetChanged()
+            }
+        }.start()
+    }
+
+    private fun uploadLabels(app: android.content.Context, of: List<ScanLibrary.Item>): Map<String, String?> =
+        of.mapNotNull { it.dir }.associate { it.absolutePath to Uploads.label(app, it) }
 
     override fun onPause() {
         super.onPause()
@@ -44,11 +60,14 @@ class LibraryActivity : AppCompatActivity() {
         super.onResume()
         Uploads.addListener(uploadsChanged)
         val files = getExternalFilesDir(null) ?: return
+        val app = applicationContext
         Thread {
             val found = ScanLibrary.list(files)
+            val read = uploadLabels(app, found)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 items = found
+                labels = read
                 adapter.notifyDataSetChanged()
                 b.empty.visibility = if (found.isEmpty()) View.VISIBLE else View.GONE
             }
@@ -74,7 +93,7 @@ class LibraryActivity : AppCompatActivity() {
             )
             if (it.cloud != null) parts += it.points?.let { n -> getString(R.string.library_points, n) } ?: getString(R.string.library_cloud)
             if (it.photos.isNotEmpty()) parts += resources.getQuantityString(R.plurals.photos, it.photos.size, it.photos.size)
-            it.dir?.let { d -> Uploads.label(this@LibraryActivity, d) }?.let { parts += it }
+            it.dir?.let { d -> labels[d.absolutePath] }?.let { parts += it }
             v.findViewById<TextView>(android.R.id.text2).text = parts.joinToString(" · ")
             return v
         }

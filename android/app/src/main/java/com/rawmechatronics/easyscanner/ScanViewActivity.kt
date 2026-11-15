@@ -82,23 +82,35 @@ class ScanViewActivity : AppCompatActivity() {
     private var uploadDir: File? = null
     private val uploadsChanged: () -> Unit = { renderUpload() }
 
+    private var uploadRendering = 0
+
     /** The upload line: shown for a session a host could take (it has photographs), or one that was already taken up. */
     private fun renderUpload() {
         val dir = uploadDir
-        val state = dir?.let(UploadState::read)
-        val text = dir?.let { Uploads.label(this, it) }
-        val sendable = dir != null && File(dir, "session.json").isFile
-        b.uploadRow.visibility = if (text != null || (sendable && state == null)) View.VISIBLE else View.GONE
-        b.uploadInfo.text = text ?: getString(R.string.upload_no_host)
-        b.uploadButton.setText(
-            when (state?.phase) {
-                null -> R.string.act_upload
-                UploadState.Phase.DONE -> R.string.act_upload_again
-                else -> R.string.act_upload_retry
+        val app = applicationContext
+        val turn = ++uploadRendering
+        // the state is a file: read off the main thread
+        Thread {
+            val state = dir?.let(UploadState::read)
+            val text = dir?.let { Uploads.label(app, it) }
+            val sendable = dir != null && File(dir, "session.json").isFile
+            runOnUiThread {
+                if (isFinishing || isDestroyed || turn != uploadRendering) return@runOnUiThread
+                b.uploadRow.visibility = if (text != null || (sendable && state == null)) View.VISIBLE else View.GONE
+                b.uploadInfo.text = text ?: getString(R.string.upload_no_host)
+                b.uploadButton.setText(
+                    when (state?.phase) {
+                        null -> R.string.act_upload
+                        UploadState.Phase.DONE -> R.string.act_upload_again
+                        else -> R.string.act_upload_retry
+                    }
+                )
+                // Nothing to press while it is really on its way: being recorded here, or the uploader
+                // at it this moment. What a state file says of a run that died is not "on its way".
+                val busy = dir != null && (Uploads.isOpen(dir.name) || (Uploads.running && state?.phase == UploadState.Phase.UPLOADING))
+                b.uploadButton.isEnabled = sendable && !busy
             }
-        )
-        // nothing to press while it is on its way by itself
-        b.uploadButton.isEnabled = sendable && state?.phase !in setOf(UploadState.Phase.UPLOADING, UploadState.Phase.QUEUED, UploadState.Phase.OPEN)
+        }.start()
     }
 
     override fun onPause() {

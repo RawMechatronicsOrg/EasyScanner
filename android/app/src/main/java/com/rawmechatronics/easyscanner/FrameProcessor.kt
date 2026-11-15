@@ -123,10 +123,16 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
 
     private fun report(msg: String) = main.post { listener.onError(msg) }
 
-    fun release() {
+    /**
+     * The engine goes — after the frames and commands already waiting for
+     * it, which may still write files. [released] hears, on the main thread,
+     * when it is gone and nothing more is written.
+     */
+    fun release(released: (() -> Unit)? = null) {
         handler.post {
             if (handle != 0L) NativeLib.nativeDestroy(handle)
             handle = 0L
+            released?.let { main.post(it) }
         }
         thread.quitSafely()
     }

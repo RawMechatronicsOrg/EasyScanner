@@ -24,6 +24,13 @@ data class UploadState(
     /** The clouds as they were last put: name to "size:modified". A cloud is put again when it differs. */
     val clouds: Map<String, String> = emptyMap(),
     val finishedUtc: String = "",
+    /**
+     * Passes in a row in which the host answered and a file of this session
+     * still did not go through, with nothing new arriving. The network may
+     * have dropped — or the host does not take that file, which no number of
+     * tries will change.
+     */
+    val stalls: Int = 0,
 ) {
     enum class Phase {
         /** Asked for (a session from before the host was set, or a retry); not started. */
@@ -43,7 +50,7 @@ data class UploadState(
     fun toJson(): String = JSONObject()
         .put("host", host).put("phase", phase.name.lowercase())
         .put("sent", sent).put("total", total).put("reason", reason)
-        .put("clouds", JSONObject(clouds)).put("finished_utc", finishedUtc)
+        .put("clouds", JSONObject(clouds)).put("finished_utc", finishedUtc).put("stalls", stalls)
         .toString(1)
 
     companion object {
@@ -58,6 +65,7 @@ data class UploadState(
                 sent = o.optInt("sent"), total = o.optInt("total"), reason = o.optString("reason", ""),
                 clouds = clouds.keys().asSequence().associateWith { clouds.getString(it) },
                 finishedUtc = o.optString("finished_utc", ""),
+                stalls = o.optInt("stalls"),
             )
         } catch (_: JSONException) {
             null
@@ -72,13 +80,21 @@ data class UploadState(
             null
         }
 
-        /** Through a temporary file: a reader finds the old state or the new one. */
+        /**
+         * Through a temporary file: a reader finds the old state or the new
+         * one. The file has a name of its own — the uploader and a request by
+         * hand may write at the same moment.
+         */
         fun write(dir: File, state: UploadState) {
-            val tmp = File(dir, "$FILE.tmp")
-            tmp.writeText(state.toJson())
-            if (!tmp.renameTo(File(dir, FILE))) {
-                File(dir, FILE).delete()
-                tmp.renameTo(File(dir, FILE))
+            val tmp = File(dir, "$FILE.${System.nanoTime()}.tmp")
+            try {
+                tmp.writeText(state.toJson())
+                if (!tmp.renameTo(File(dir, FILE))) {
+                    File(dir, FILE).delete()
+                    tmp.renameTo(File(dir, FILE))
+                }
+            } finally {
+                tmp.delete()
             }
         }
     }
@@ -110,8 +126,10 @@ class SessionUpload(private val host: HostClient) {
     /**
      * [closed]: the scan is over and the directory will not change any more.
      * [clouds]: the clouds as last put ([UploadState.clouds]). [progress]
-     * hears the photographs on the host of those on the phone as they go;
-     * [stop] is asked between files.
+     * hears the photographs on the host of those on the phone as they go,
+     * [cloudsPut] the clouds as put each time one went through — so that a
+     * pass that fails later does not put them again; [stop] is asked between
+     * files.
      *
      * Throws [HostException]; what was sent before it stays sent.
      */
@@ -121,6 +139,7 @@ class SessionUpload(private val host: HostClient) {
         clouds: Map<String, String> = emptyMap(),
         progress: (sent: Int, total: Int) -> Unit = { _, _ -> },
         stop: () -> Boolean = { false },
+        cloudsPut: (Map<String, String>) -> Unit = {},
     ): Result {
         // The core writes session.json with the first photograph; a scan without photographs has none
         // and is nothing a host takes. It is written in one go but not atomically: half of one waits.
@@ -178,6 +197,7 @@ class SessionUpload(private val host: HostClient) {
             if (stop()) return Result.Stopped(sent, rows.size, put)
             host.putCloud(id, name, ply)
             put[name] = mark
+            cloudsPut(LinkedHashMap(put))
         }
 
         if (!closed) return Result.Open(rows.size, put)

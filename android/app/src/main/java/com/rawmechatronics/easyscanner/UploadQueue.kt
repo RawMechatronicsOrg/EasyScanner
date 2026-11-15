@@ -37,7 +37,7 @@ class UploadQueue(
     /** [stop] is asked between files; [changed] hears each session whose state was written. */
     fun run(stop: () -> Boolean = { false }, changed: (File) -> Unit = {}): Outcome {
         var sealed = 0
-        var unread = false
+        var later = false
         val sessions = (root.listFiles() ?: emptyArray()).filter { it.isDirectory }.sortedBy { it.name }
         for (dir in sessions) {
             if (stop()) return Outcome(retryLater = true, sealed)
@@ -59,15 +59,20 @@ class UploadQueue(
 
             val closed = !isOpen(dir.name)
             var last = state
+            // the host has answered for this session in this pass: it is there
+            var reached = false
             try {
                 val result = SessionUpload(client).sync(
                     dir, closed, state.clouds,
                     progress = { sent, total ->
+                        reached = true
                         last = last.copy(phase = Phase.UPLOADING, sent = sent, total = total, reason = "")
                         write(last)
                     },
                     // a session discarded in the middle of its upload is dropped at the next file
                     stop = { stop() || isDiscarded(dir.name) },
+                    // remembered at once: a pass that fails after a cloud went through does not put it again
+                    cloudsPut = { last = last.copy(clouds = it) },
                 )
                 when (result) {
                     is SessionUpload.Result.Done -> {
@@ -87,10 +92,24 @@ class UploadQueue(
                 }
             } catch (e: HostException) {
                 when (e.kind) {
-                    // the host or the way to it: the same for every session, so the pass ends here
                     HostException.Kind.RETRY, HostException.Kind.NO_SESSION -> {
-                        write(last.copy(phase = Phase.WAITING, reason = e.message.orEmpty()))
-                        return Outcome(retryLater = true, sealed)
+                        if (!reached) {
+                            // the host or the way to it: the same for every session, so the pass ends here
+                            write(last.copy(phase = Phase.WAITING, reason = e.message.orEmpty()))
+                            return Outcome(retryLater = true, sealed)
+                        }
+                        // The host answered, and then a file did not go through. The network may have
+                        // dropped — the next session will tell — or the host does not take that file
+                        // and closes the connection on it. That holds up this session, not the others;
+                        // and when nothing new arrives pass after pass, it is not the network.
+                        val arrived = last.sent > state.sent || last.clouds != state.clouds
+                        val stalls = if (arrived) 0 else state.stalls + 1
+                        if (stalls >= MAX_STALLS) {
+                            write(last.copy(phase = Phase.FAILED, stalls = 0, reason = "the host answers, but a file of this scan did not go through $stalls times in a row (${e.message})"))
+                        } else {
+                            write(last.copy(phase = Phase.WAITING, stalls = stalls, reason = e.message.orEmpty()))
+                            later = true
+                        }
                     }
                     // nothing passes until the token in Settings is right; changing it starts a pass
                     HostException.Kind.UNAUTHORIZED -> {
@@ -105,10 +124,10 @@ class UploadQueue(
                 // a file of the session could not be read: the scan may be writing it, or it was
                 // discarded. It holds up this session only; one that is still there is tried again.
                 write(last.copy(phase = Phase.WAITING, reason = "a file of this scan could not be read (${e.message})"))
-                if (dir.isDirectory) unread = true
+                if (dir.isDirectory) later = true
             }
         }
-        return Outcome(retryLater = unread, sealed)
+        return Outcome(retryLater = later, sealed)
     }
 
     private fun wanted(dir: File, state: UploadState?): Boolean = when {
@@ -119,6 +138,9 @@ class UploadQueue(
     }
 
     companion object {
+        /** So many passes with the host answering and nothing new of a session arriving, and it waits for a retry by hand. */
+        const val MAX_STALLS = 5
+
         /** Asks for [dir] to be uploaded to [hostUrl], whatever became of it before: a retry, or a session from before the host was set. */
         fun request(dir: File, hostUrl: String) {
             val had = UploadState.read(dir)

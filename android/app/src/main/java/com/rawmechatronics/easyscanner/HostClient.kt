@@ -24,15 +24,19 @@ import java.util.Locale
 /** Why a call to the host did not store what it carried. What to do next follows from [kind]. */
 class HostException(val kind: Kind, message: String, val httpCode: Int = 0, cause: Throwable? = null) : Exception(message, cause) {
     enum class Kind {
-        /** No answer, a broken connection, or a fault on the host (`5xx`): the same request later may work. */
+        /**
+         * No answer, a broken connection, a fault on the host (`5xx`), `408`,
+         * `429`, or an answer that is not the API's at all (the sign-in page
+         * of a network): the same request later may work.
+         */
         RETRY,
-        /** `401`: the token is missing or wrong. Nothing will work until the setting changes. */
+        /** `401`, `403`: the token is missing, wrong or not allowed. Nothing will work until the setting changes. */
         UNAUTHORIZED,
         /** `404`: the host has no session with this id. */
         NO_SESSION,
         /** `409`: the host holds something else under this name, or the session is sealed. Not to be retried unchanged. */
         CONFLICT,
-        /** `400`, `411`, `413`, `415`, or an answer that is not the API's: the request itself is wrong. */
+        /** `400`, `411`, `413`, `415` and the like: the request itself is wrong. */
         REJECTED,
     }
 
@@ -75,7 +79,9 @@ data class HostStatus(
                 sealedPhotos = o.optJSONObject("finish")?.takeIf { it.has("photos") }?.getInt("photos"),
             )
         } catch (e: JSONException) {
-            throw HostException(Kind.REJECTED, "the host's session status is not what this app expects (${e.message})", cause = e)
+            // a `200` that is not the API's: something else answers at this address for now — the
+            // sign-in page of a network, a proxy. Nothing of the session is wrong; it waits.
+            throw HostException(Kind.RETRY, "what answers at the host's address is not the host API (${e.message})", cause = e)
         }
     }
 }
@@ -227,6 +233,10 @@ class HostClient(
     private fun request(
         method: String, path: String, contentType: String? = null, length: Long = 0, write: ((OutputStream) -> Unit)? = null,
     ): Reply {
+        // a header carries printable ASCII; anything else would be refused by the platform with an exception of its own
+        if (token.any { it.code !in 0x21..0x7E }) {
+            throw HostException(Kind.UNAUTHORIZED, "the token holds characters that cannot be sent (only printable ASCII, no spaces)")
+        }
         var conn: HttpURLConnection? = null
         val reply = try {
             conn = open(URL(baseUrl + path)) as HttpURLConnection
@@ -265,7 +275,8 @@ class HostClient(
             ""
         }.ifEmpty { "HTTP ${reply.code}" }
         throw when (reply.code) {
-            401 -> HostException(Kind.UNAUTHORIZED, "the host refused the token ($detail)", 401)
+            401, 403 -> HostException(Kind.UNAUTHORIZED, "the host refused the token ($detail)", reply.code)
+            408, 429 -> HostException(Kind.RETRY, "the host is busy: $detail", reply.code)
             404 -> HostException(Kind.NO_SESSION, "the host has no such session ($detail)", 404)
             409 -> HostException(Kind.CONFLICT, "the host holds something else: $detail", 409)
             in 500..599 -> HostException(Kind.RETRY, "the host failed: $detail", reply.code)

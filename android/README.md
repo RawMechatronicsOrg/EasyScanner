@@ -311,8 +311,9 @@ detection engine into this mode's loop.
   10 s.
 - **The code.** `CaptureNode.kt` (the contract), `NodeHttp.kt` (a small
   HTTP/1.1 server with keep-alive; the platform has none) and
-  `StillPairing.kt` have no Android classes and are tested on the JVM over real HTTP with the request
-  sequences the server sends: a shot from exposure to fetch to delete, a
+  `StillPairing.kt` have no Android classes and are tested on the JVM, the
+  first two over real HTTP with the request sequences the server sends: a
+  shot from exposure to fetch to delete, a
   fetch before the file is there, the checksum, a lock that fails, two shots
   at once, a phone that is not ready or not locked, a shot that fails, a
   retried id, a camera that settles a moment late, a preview that has no
@@ -355,7 +356,10 @@ low-priority thread, never on the scan's.
   phone's camera app and reads the code in it with OpenCV, which the app
   carries anyway — no scanner library and no Play services. The code holds
   the address (`http://192.168.1.10:8000`), or the address and the token as
-  `{"host": "…", "token": "…"}`.
+  `{"host": "…", "token": "…"}`. Nothing is set before the address was shown
+  and confirmed: a code is easy to put in front of a camera. A token is one
+  host's — a code for another host without a token clears the one that was
+  set. A token is printable ASCII without spaces, what a header can carry.
 - **What is sent, and when.** A session goes to the host as it grows: the
   session (`session.json`, written with the first photograph), each
   photograph with its row as soon as the core has named it, the cloud
@@ -371,14 +375,26 @@ low-priority thread, never on the scan's.
   uploaded twice — not after a dropped connection, a lost answer, the app
   being closed, or days later. What the host refuses for good (another
   session under the same id, a sealed session the phone has more
-  photographs for, a bad file) is marked failed and not retried by itself;
-  a host that is down or a network that is gone is waited out.
+  photographs for, a bad file) is marked failed and not retried by itself.
+  What passes is waited out: a host that is down or busy (`5xx`, `408`,
+  `429`), a network that is gone, a sign-in page answering in the host's
+  place. A token that is refused (`401`, `403`) waits for the setting.
+- **One session never holds up the others.** When the host does not answer
+  at all the pass ends — it would be the same for every session. When it
+  answered and then a file did not go through, only that session waits and
+  the next one is tried. A session of which nothing new arrives in five
+  passes in a row, with the host answering each time, is marked failed: a
+  host that closes the connection on a file too large for it looks exactly
+  like that, and no number of tries would change it.
 - **In the background.** The work is a `JobScheduler` job
   (`UploadJobService`, the platform's own; no dependency). It runs with the
   app closed, waits for the network the settings ask for — one without
   internet counts, the host may be on the LAN — and comes back with a
-  growing delay after a failure. Android may stop a job after some minutes;
-  it stops between two files and is rescheduled. The job is not kept across
+  growing delay after a failure. A host at a plain-HTTP address is on the
+  local network: it is reached over the Wi-Fi (or a cable) also when that
+  has no internet and the phone's default network is the mobile one.
+  Android may stop a job after some minutes; it stops between two files and
+  is rescheduled, and one pass runs at a time. The job is not kept across
   a restart of the phone (that would need the boot permission): the next
   start of the app picks the uploads up again.
 - **In Scans.** Each session shows where it stands: not uploaded, upload
@@ -393,7 +409,8 @@ low-priority thread, never on the scan's.
   down about each) have no Android classes and are tested against
   `FakeHost`, a host on the loopback interface with the real one's rules:
   the whole way, a break at every request, a lost answer, a stop, conflicts,
-  a refused token, a host that is down. `Uploads.kt` is the Android side:
+  a refused token, a host that is down or busy, a sign-in page, a file that
+  never goes through, a cloud not sent twice. `Uploads.kt` is the Android side:
   settings, the job, and what `MainActivity` tells it — a session opened, a
   photograph added, the clouds written, the session closed by the core.
 

@@ -112,7 +112,28 @@ class UploadQueueTest {
     }
 
     @Test
-    fun aHostThatIsDownHoldsThePassAndIsTriedAgain() {
+    fun aHostThatIsUnwellHoldsThePassAndIsTriedAgain() {
+        session("20261115-101500", 3)
+        session("20261115-111500", 1)
+        host.failWith = 503
+        val out = queue().run()
+        assertTrue(out.retryLater)
+        val s = state("20261115-101500")!!
+        assertEquals(Phase.WAITING, s.phase)
+        assertTrue(s.reason, s.reason.contains("the host failed"))
+        // the pass ended there: the host is the same for the next session
+        assertNull(state("20261115-111500"))
+
+        // later, the host well again
+        host.failWith = 0
+        val again = queue().run()
+        assertFalse(again.retryLater)
+        assertEquals(2, again.sealed)
+        assertEquals("", state("20261115-101500")!!.reason)
+    }
+
+    @Test
+    fun aConnectionThatBreaksOnAFileHoldsUpThatSessionOnly() {
         session("20261115-101500", 3)
         session("20261115-111500", 1)
         host.breakAt = 4 // status, create, photo 1, photo 2 <- the connection breaks
@@ -123,18 +144,138 @@ class UploadQueueTest {
         assertEquals(1, s.sent)
         assertEquals(3, s.total)
         assertTrue(s.reason, s.reason.contains("cannot reach the host"))
-        // the pass ended there: the host is the same for the next session
-        assertNull(state("20261115-111500"))
+        // a photograph arrived in this pass: the session is moving
+        assertEquals(0, s.stalls)
+        // the host had answered: the next session is tried, and goes through
+        assertEquals(Phase.DONE, state("20261115-111500")!!.phase)
+        assertEquals(1, out.sealed)
 
-        // later, the host back: from what it holds
+        // the next pass: from what the host holds
         host.breakAt = 0
         host.requests.clear()
         val again = queue().run()
         assertFalse(again.retryLater)
-        assertEquals(2, again.sealed)
+        assertEquals(1, again.sealed)
         assertEquals(2, host.count("POST /host/sessions/20261115-101500/photos"))
         assertEquals(Phase.DONE, state("20261115-101500")!!.phase)
         assertEquals("", state("20261115-101500")!!.reason)
+    }
+
+    @Test
+    fun aFileTheHostWillNotTakeFailsItsSessionAfterSomePassesAndNeverHoldsUpTheRest() {
+        val bad = "20261115-101500"
+        session(bad, 2)
+        session("20261115-111500", 1)
+        // the host closes the connection on this session's photographs — too large for it — every time
+        host.breakOn = "POST /host/sessions/$bad/photos"
+        for (pass in 1 until UploadQueue.MAX_STALLS) {
+            val out = queue().run()
+            assertTrue("pass $pass", out.retryLater)
+            val s = state(bad)!!
+            assertEquals("pass $pass", Phase.WAITING, s.phase)
+            assertEquals(pass, s.stalls)
+            // sorted before the other, and yet the other is not kept waiting
+            assertEquals(Phase.DONE, state("20261115-111500")!!.phase)
+        }
+        val last = queue().run()
+        assertFalse(last.retryLater)
+        val s = state(bad)!!
+        assertEquals(Phase.FAILED, s.phase)
+        assertTrue(s.reason, s.reason.contains("did not go through"))
+
+        // not tried again by itself
+        host.requests.clear()
+        queue().run()
+        assertTrue(host.requests.isEmpty())
+
+        // asked again by hand, with the cause gone
+        host.breakOn = null
+        UploadQueue.request(File(root, bad), host.baseUrl)
+        assertEquals(1, queue().run().sealed)
+        assertEquals(Phase.DONE, state(bad)!!.phase)
+        assertEquals(0, state(bad)!!.stalls)
+    }
+
+    @Test
+    fun aCloudThatWentThroughIsNotPutAgainAfterALaterFailure() {
+        val id = "20261115-101500"
+        session(id, 1)
+        host.breakAt = 5 // status, create, photo, cloud, finish <- the connection breaks
+        assertTrue(queue().run().retryLater)
+        assertEquals(Phase.WAITING, state(id)!!.phase)
+        assertEquals(1, host.count("PUT /host/sessions/$id/clouds/laser.ply"))
+        host.breakAt = 0
+        assertEquals(1, queue().run().sealed)
+        // the same cloud, already on the host: not sent a second time
+        assertEquals(1, host.count("PUT /host/sessions/$id/clouds/laser.ply"))
+    }
+
+    @Test
+    fun whatPassesWaitsAndIsNotTakenForARefusal() {
+        val id = "20261115-101500"
+        session(id, 1)
+        // the host is busy
+        host.failWith = 429
+        assertTrue(queue().run().retryLater)
+        assertEquals(Phase.WAITING, state(id)!!.phase)
+        // the token is not allowed: waits for the setting
+        host.failWith = 403
+        assertFalse(queue().run().retryLater)
+        assertEquals(Phase.WAITING, state(id)!!.phase)
+        assertTrue(state(id)!!.reason, state(id)!!.reason.contains("token"))
+        // the network's sign-in page answers in the host's place, with a 200
+        host.failWith = 0
+        host.signInPage = true
+        assertTrue(queue().run().retryLater)
+        assertEquals(Phase.WAITING, state(id)!!.phase)
+        assertTrue(state(id)!!.reason, state(id)!!.reason.contains("not the host API"))
+        assertTrue(host.sessions.isEmpty())
+        // signed in: the session goes through
+        host.signInPage = false
+        assertEquals(1, queue().run().sealed)
+    }
+
+    @Test
+    fun aTokenNoHeaderCanCarryIsSaidAndNothingIsSent() {
+        val id = "20261115-101500"
+        session(id, 1)
+        val out = queue(token = "ключ").run()
+        assertFalse(out.retryLater)
+        assertEquals(Phase.WAITING, state(id)!!.phase)
+        assertTrue(state(id)!!.reason, state(id)!!.reason.contains("token"))
+        assertTrue(host.requests.isEmpty())
+    }
+
+    @Test
+    fun twoWritersOfAStateLeaveOneWholeStateAndNoScraps() {
+        // the uploader and a request by hand, at the same moment
+        val dir = session("20261115-101500", 1)
+        val failures = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val writers = (1..2).map { t ->
+            Thread {
+                try {
+                    repeat(200) { UploadState.write(dir, UploadState(host.baseUrl, Phase.UPLOADING, sent = it, total = 200 + t)) }
+                } catch (e: Throwable) {
+                    failures += e
+                }
+            }
+        }
+        writers.forEach { it.start() }
+        writers.forEach { it.join() }
+        assertTrue(failures.toString(), failures.isEmpty())
+        val s = UploadState.read(dir)!!
+        assertEquals(199, s.sent)
+        assertTrue(dir.list()!!.none { it.endsWith(".tmp") })
+    }
+
+    @Test
+    fun eachWriteOfAStateGoesThroughAFileOfItsOwn() {
+        // whatever stands under one fixed temporary name — another writer's file, a scrap of a run
+        // that died — is not in a writer's way
+        val dir = session("20261115-101500", 1)
+        File(dir, UploadState.FILE + ".tmp").mkdir()
+        UploadState.write(dir, UploadState(host.baseUrl, Phase.QUEUED))
+        assertEquals(Phase.QUEUED, UploadState.read(dir)!!.phase)
     }
 
     @Test
