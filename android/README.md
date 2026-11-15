@@ -227,6 +227,19 @@ its camera. Settings → Orbiter rig → **Camera for the Orbiter server** →
 server (Orbiter UI → Machine config → Connections → camera URL), for example
 `http://192.168.1.23:8080`; the port is Settings → *Camera port*.
 
+**Which camera.** The mode's screen names the camera the server gets, in
+words — *Main camera (id 0) · 4080×3060 · autofocus*, *Ultra-wide camera
+(id 2) · 4000×3000 · fixed focus* — and a tap on that line, with the mode
+off, chooses another. The lens is named by its angle of view (the focal
+length as on a 35 mm frame: under 20 mm ultra-wide, over 40 mm tele); a
+camera of several lenses that the phone switches between is its main one.
+Unless one was chosen it is the main rear camera — or, should that one have
+no manual exposure, the first camera that can be locked. The choice is the
+mode's own (`node_camera_id`): Settings → Camera → *Back camera* is the
+camera of the app's own scans and is not used here. `/capabilities` says
+the same of the open camera: `camera_id`, `lens` (`main`, `ultra_wide`,
+`tele`, `unknown`), `equivalent_focal_mm`, `focus_fixed`, `still_size`.
+
 The phone answers as a **capture node**: the HTTP contract of the owner's
 CameraStreamer app (`docs/CAPTURE_API.md` there) as the server's
 `camera_io.py`, `camera_stream.py` and `phone_sensor.py` use it, so the server
@@ -236,7 +249,7 @@ plus `"vendor": "easyscanner"` and the app's version.
 
 | route | what |
 |-------|------|
-| `GET /status`, `GET /capabilities` | state (`ready`), mode (`locked` / `metering`), whether the camera is settled on its profile, the profile and its fingerprint, shot counts, battery and storage; the camera's `sensor_orientation` |
+| `GET /status`, `GET /capabilities` | state (`ready`), mode (`locked` / `metering`), whether the camera is settled on its profile, the profile and its fingerprint, shot counts, battery and storage; the camera's `sensor_orientation`, which lens it is (`lens`, `focus_fixed`) and what it can be set to |
 | `POST /lock`, `/profile`, `/unlock` | meter focus, exposure and white balance once and freeze them; patch the profile (`exposure_ns`, `iso`, `focus_diopters`, `torch`); back to auto |
 | `POST /shots` `{id, meta, wait}` | one full-resolution still on the locked profile; answers when the exposure is over (`wait: "exposed"`), so the rig may move on; a known id is never shot twice |
 | `GET /shots/{id}.jpg?wait_ms=` | the JPEG once it is written, with `X-Shot-Sha256` |
@@ -292,7 +305,12 @@ detection engine into this mode's loop.
   (closest focus 0 dpt: many ultra-wides) is locked by construction: no
   autofocus run, `focus_fixed: true` and `focus_diopters: 0` in the profile
   and in `/capabilities`, a `/profile` without a focus (one sent all the
-  same sets nothing), and no still held against its focus.
+  same sets nothing), and no still held against its focus. Refused are a
+  camera without manual exposure and one that focuses by itself but takes
+  no distance by hand. A lock meters for at least 0.8 s on frames of its
+  own before it takes the exposure for settled: a camera calls itself
+  converged on where it stood until it has seen the new light (the torch
+  just lit).
   The white balance is kept as the gains that were measured and set by hand
   from then on (`wb_mode: "manual"`, `wb_gains` in the profile and in its
   fingerprint), so an unlock and a lock on the saved profile give the same

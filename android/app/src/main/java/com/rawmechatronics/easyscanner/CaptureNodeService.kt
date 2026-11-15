@@ -8,7 +8,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.hardware.camera2.CameraManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -122,9 +121,12 @@ class CaptureNodeService : Service() {
 
         val prefs = PreferenceManager.getDefaultSharedPreferences(this)
         port = prefs.getString("node_port", null)?.trim()?.toIntOrNull()?.takeIf { it in 1024..65535 } ?: CaptureNode.DEFAULT_PORT
-        val mgr = getSystemService(CameraManager::class.java)
-        val backs = CameraInfo.backCameraIds(mgr)
-        val id = prefs.getString("camera_id", null)?.takeIf { it in backs } ?: backs.firstOrNull()
+        // the camera chosen on the mode's screen, else the main rear one — not the one the app's own scans use
+        val id = try {
+            NodeCameras.chosen(this)?.id
+        } catch (e: Exception) {
+            null
+        }
         if (id == null) {
             problem = getString(R.string.no_camera)
         } else {

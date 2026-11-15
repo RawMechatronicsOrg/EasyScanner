@@ -134,6 +134,17 @@
     <string name="node_unsettled">not settled</string>
     <string name="node_profile">%1$.1f ms · ISO %2$d · focus %3$.2f dpt · torch %4$s</string>
     <string name="node_hint">In the Orbiter UI: Machine config → Connections → camera URL = the address above. Lock the camera (here or in the server\'s camera panel) before a scan.</string>
+    <string name="node_profile_fixed">%1$.1f ms · ISO %2$d · focus fixed · torch %3$s</string>
+    <string name="node_camera">Camera: %1$s</string>
+    <string name="node_choose_camera">Camera for the server</string>
+    <string name="node_lens_main">Main camera</string>
+    <string name="node_lens_ultra_wide">Ultra-wide camera</string>
+    <string name="node_lens_tele">Tele camera</string>
+    <string name="node_lens_unknown">Camera</string>
+    <string name="node_lens_id">%1$s (id %2$s)</string>
+    <string name="node_focus_fixed">fixed focus</string>
+    <string name="node_focus_auto">autofocus</string>
+    <string name="node_lens_no_manual">no manual exposure: cannot be locked</string>
     <string name="node_lock">Lock focus + exposure</string>
     <string name="node_unlock">Unlock</string>
     <string name="node_locking">Metering and locking…</string>

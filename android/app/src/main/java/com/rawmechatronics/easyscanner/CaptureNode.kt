@@ -94,11 +94,16 @@ class NodeControls(
     val focusMinDiopters: Float,
     val isoRange: IntRange? = null,
     val exposureRangeNs: LongRange? = null,
+    /** The lens does not move. A camera that gives no closest focus may focus by itself all the same: then this is false. */
+    val focusFixed: Boolean = focusMinDiopters <= 0f,
 ) {
-    val focusFixed: Boolean get() = focusMinDiopters <= 0f
-
     /** Why this camera cannot be locked on a profile; null when it can. */
-    fun refusal(): String? = if (manualSensor) null else "camera $cameraId has no manual exposure control"
+    fun refusal(): String? = when {
+        !manualSensor -> "camera $cameraId has no manual exposure control"
+        // it focuses by itself and takes no distance by hand: nothing would hold its lens between stills
+        !focusFixed && focusMinDiopters <= 0f -> "camera $cameraId has autofocus but no manual focus control"
+        else -> null
+    }
 
     /** Where the lens stands: as the camera reports it; a lens that does not move stands at 0, whatever is reported. */
     fun focus(reported: Float?): Float? = if (focusFixed) 0f else reported
@@ -117,6 +122,9 @@ class NodeControls(
     ): NodeProfile {
         val at = focus(focusReported) ?: throw NodeCameraException("the camera reports no focus distance")
         if (hint.has("iso") && hint.has("exposure_ns")) throw NodeCameraException("give iso or exposure_ns, not both")
+        for (key in listOf("iso", "exposure_ns")) {
+            if (hint.has(key) && hint.optLong(key, 0) <= 0) throw NodeCameraException("$key must be a positive number")
+        }
         var e = exposureNs
         var i = iso
         if (hint.has("iso")) {
@@ -156,6 +164,60 @@ class NodeControls(
 
     companion object {
         val PROFILE_KEYS = setOf("exposure_ns", "iso", "focus_diopters", "torch")
+    }
+}
+
+/**
+ * One back camera of the phone, as the mode's screen and `/capabilities`
+ * name it: which lens it is, in words, by its angle of view.
+ */
+data class NodeLens(
+    val id: String,
+    /** The focal length as it would be on a 35 mm frame; null when the camera does not say enough to tell. */
+    val equivalentFocalMm: Double?,
+    val stillSize: Pair<Int, Int>?,
+    val focusFixed: Boolean,
+    val manualSensor: Boolean,
+    /** Several lenses behind one camera, which the phone switches between: it opens on its main one. */
+    val logical: Boolean = false,
+) {
+    /** `main`, `ultra_wide` or `tele`; `unknown` for a camera that does not say. */
+    val kind: String
+        get() = when {
+            logical -> "main"
+            equivalentFocalMm == null -> "unknown"
+            equivalentFocalMm < ULTRA_WIDE_BELOW_MM -> "ultra_wide"
+            equivalentFocalMm > TELE_ABOVE_MM -> "tele"
+            else -> "main"
+        }
+
+    companion object {
+        /** A phone's main camera is 22–28 mm; its ultra-wide 12–18 mm; its tele 48 mm and up. */
+        const val ULTRA_WIDE_BELOW_MM = 20.0
+        const val TELE_ABOVE_MM = 40.0
+        /** The diagonal of the 35 mm frame, mm. */
+        private const val FULL_FRAME_DIAGONAL_MM = 43.2666
+
+        fun equivalentFocalMm(focalMm: Float?, sensorWidthMm: Float?, sensorHeightMm: Float?): Double? {
+            if (focalMm == null || sensorWidthMm == null || sensorHeightMm == null) return null
+            val diagonal = Math.hypot(sensorWidthMm.toDouble(), sensorHeightMm.toDouble())
+            if (focalMm <= 0f || diagonal <= 0.0) return null
+            return focalMm * FULL_FRAME_DIAGONAL_MM / diagonal
+        }
+
+        /**
+         * The camera the mode uses when none was chosen: the main rear camera.
+         * One that cannot be locked is of no use to the server, so a main
+         * camera without manual exposure gives way to one that has it.
+         */
+        fun default(lenses: List<NodeLens>): NodeLens? =
+            lenses.firstOrNull { it.kind == "main" && it.manualSensor }
+                ?: lenses.firstOrNull { it.manualSensor }
+                ?: lenses.firstOrNull { it.kind == "main" }
+                ?: lenses.firstOrNull()
+
+        /** The chosen camera while the phone still has it, else the default. */
+        fun choose(saved: String?, lenses: List<NodeLens>): NodeLens? = lenses.firstOrNull { it.id == saved } ?: default(lenses)
     }
 }
 

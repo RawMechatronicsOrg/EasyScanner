@@ -51,14 +51,59 @@ import kotlin.math.abs
  * Camera callbacks run on this class's own thread; [lock], [profile] and
  * [shoot] are called from the node's request threads and wait for it.
  */
+/** The phone's back cameras, for the choice of the one the server gets. */
+object NodeCameras {
+    /** The setting the choice is kept in; the app's own scans have theirs (`camera_id`). */
+    const val PREF = "node_camera_id"
+
+    fun lens(c: CameraCharacteristics, info: CameraInfo): NodeLens {
+        val sensor = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+        // a camera of several lenses lists the focal lengths of all of them: no one angle of view to name it by
+        val logical = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA in caps
+        val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull().takeIf { !logical }
+        return NodeLens(
+            info.id, NodeLens.equivalentFocalMm(focal, sensor?.width, sensor?.height),
+            info.stillSizes.firstOrNull()?.let { it.width to it.height }, focusFixed(c), info.manualSensor, logical,
+        )
+    }
+
+    /**
+     * The lens does not move: its closest focus is given as 0. A camera that
+     * gives none is taken by whether it has an autofocus at all.
+     */
+    fun focusFixed(c: CameraCharacteristics): Boolean {
+        val closest = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)
+        if (closest != null) return closest <= 0f
+        return (c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)).all { it == CameraMetadata.CONTROL_AF_MODE_OFF }
+    }
+
+    /** Every back camera the system describes, in its own order. */
+    fun lenses(mgr: CameraManager): List<NodeLens> = CameraInfo.backCameraIds(mgr).mapNotNull { id ->
+        try {
+            lens(mgr.getCameraCharacteristics(id), CameraInfo.query(mgr, id, 30, 0))
+        } catch (e: Exception) {
+            // switched off by a policy, or of a shape the app cannot stream: not one to choose
+            null
+        }
+    }
+
+    /** The camera the mode uses: the one chosen on its screen, else the main rear camera. */
+    fun chosen(context: Context): NodeLens? {
+        val saved = androidx.preference.PreferenceManager.getDefaultSharedPreferences(context).getString(PREF, null)
+        return NodeLens.choose(saved, lenses(context.getSystemService(CameraManager::class.java)))
+    }
+}
+
 class Camera2Node(private val context: Context, private val cameraId: String) : NodeCamera, SensorEventListener {
     private val mgr = context.getSystemService(CameraManager::class.java)
     private val chars = mgr.getCameraCharacteristics(cameraId)
     private val info = CameraInfo.query(mgr, cameraId, 30, 0)
+    private val lens = NodeCameras.lens(chars, info)
     /** What a lock sets by hand on this camera, and what it leaves alone. */
     private val controls = NodeControls(
         cameraId, info.manualSensor, info.maxDiopters,
-        info.isoRange?.let { it.lower..it.upper }, info.exposureRangeNs?.let { it.lower..it.upper },
+        info.isoRange?.let { it.lower..it.upper }, info.exposureRangeNs?.let { it.lower..it.upper }, lens.focusFixed,
     )
 
     /** The preview stream: the smallest size of the sensor's aspect that is at least [PREVIEW_WIDTH] wide. */
@@ -450,6 +495,9 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         .put("vendor", CaptureNode.VENDOR)
         .put("sensor_orientation", info.sensorOrientation)
         .put("lens_facing", "back")
+        // which of the phone's cameras this is, in words: the mode's screen names it the same
+        .put("lens", lens.kind)
+        .put("equivalent_focal_mm", lens.equivalentFocalMm?.let { Math.round(it * 10) / 10.0 } ?: JSONObject.NULL)
         .put("manual_sensor", info.manualSensor)
         .put("still_size", stillSize?.let { JSONArray(listOf(it.width, it.height)) } ?: JSONObject.NULL)
         .put("analysis_size", JSONArray(listOf(analysisSize.width, analysisSize.height)))
@@ -502,6 +550,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             runCatching { onCamera { repeat() } }
             throw NodeCameraException("the camera could not meter: ${e.message}")
         }
+        val meteringSince = System.nanoTime()
         val balanceBefore = wb
         fun restore(why: String): Nothing {
             profile = before.first
@@ -518,11 +567,13 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             if (!focused) restore("autofocus did not finish within $AF_WAIT_MS ms")
         }
         // exposure and white balance are given a moment to converge, on frames of the metering itself (the
-        // ones before it were exposed otherwise); a scene that never does is locked as it is
+        // ones before it were exposed otherwise) and not on its very first: a camera says "converged" of
+        // where it stood until it has seen the new light — the torch just lit, the exposure just let go.
+        // A scene that never converges is locked as it is.
         await(AE_WAIT_MS) {
             val ae = it.get(CaptureResult.CONTROL_AE_STATE)
             val awb = it.get(CaptureResult.CONTROL_AWB_STATE)
-            it.request.tag === metering &&
+            it.request.tag === metering && System.nanoTime() - meteringSince >= AE_MIN_MS * 1_000_000L &&
                 (ae == CameraMetadata.CONTROL_AE_STATE_CONVERGED || ae == CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED) &&
                 awb == CameraMetadata.CONTROL_AWB_STATE_CONVERGED
         }
@@ -539,8 +590,8 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
                 if (balance != null) "manual" else "auto_locked", before.first?.torch ?: false,
                 balance?.first?.let { listOf(it.red, it.greenEven, it.greenOdd, it.blue) } ?: emptyList(),
             )
-        } catch (e: NodeCameraException) {
-            restore(e.message.orEmpty())
+        } catch (e: Exception) {
+            restore(e.message ?: "the camera's metering cannot be used")
         }
         wb = balance
         apply(p) { restore(it) }
@@ -815,6 +866,8 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         const val JPEG_QUALITY = 95
         const val AF_WAIT_MS = 4000L
         const val AE_WAIT_MS = 3000L
+        /** The least a lock meters for before it takes the exposure for settled. */
+        const val AE_MIN_MS = 800L
         const val SETTLE_WAIT_MS = 3000L
         const val REOPEN_DELAY_MS = 1000L
         const val MAX_REOPEN_DELAY_MS = 30_000L

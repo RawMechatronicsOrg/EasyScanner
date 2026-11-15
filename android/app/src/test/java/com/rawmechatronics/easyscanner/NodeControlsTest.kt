@@ -53,6 +53,11 @@ class NodeControlsTest {
         assertEquals("camera 3 has no manual exposure control", NodeControls("3", manualSensor = false, focusMinDiopters = 10f).refusal())
         assertEquals("camera 3 has no manual exposure control", NodeControls("3", manualSensor = false, focusMinDiopters = 0f).refusal())
         assertNull(main.refusal())
+        // a camera that focuses by itself and takes no distance by hand: nothing would hold its lens
+        assertEquals(
+            "camera 4 has autofocus but no manual focus control",
+            NodeControls("4", manualSensor = true, focusMinDiopters = 0f, focusFixed = false).refusal(),
+        )
     }
 
     @Test
@@ -86,6 +91,14 @@ class NodeControlsTest {
             "give iso or exposure_ns, not both",
             refused { wide.metered(10_000_000, 400, null, JSONObject().put("iso", 100).put("exposure_ns", 1), "manual", false) },
         )
+        // a camera that gives no ranges clamps nothing: a hint of nothing is still refused, not divided by
+        val open = NodeControls("0", manualSensor = true, focusMinDiopters = 0f)
+        assertEquals("iso must be a positive number", refused { open.metered(10_000_000, 400, null, JSONObject().put("iso", 0), "manual", false) })
+        assertEquals(
+            "exposure_ns must be a positive number",
+            refused { open.metered(10_000_000, 400, null, JSONObject().put("exposure_ns", -5), "manual", false) },
+        )
+        assertEquals("iso must be a positive number", refused { open.metered(10_000_000, 400, null, JSONObject().put("iso", "high"), "manual", false) })
     }
 
     @Test
@@ -133,6 +146,62 @@ class NodeControlsTest {
         // no closer than the lens goes
         assertEquals(10f, main.patched(p, JSONObject().put("focus_diopters", 25.0)).focusDiopters)
         assertEquals(3.0f, main.patched(p, JSONObject().put("iso", 200)).focusDiopters)
+    }
+
+    // ── which camera ────────────────────────────────────────────────────────
+
+    /** A phone with three back cameras, the way a Galaxy S24 lists them: main, ultra-wide (a lens that does not move), tele. */
+    private val wideLens = NodeLens("2", NodeLens.equivalentFocalMm(2.2f, 4.6f, 3.45f), 4000 to 3000, focusFixed = true, manualSensor = true)
+    private val mainLens = NodeLens("0", NodeLens.equivalentFocalMm(6.3f, 8.16f, 6.12f), 4080 to 3060, focusFixed = false, manualSensor = true)
+    private val teleLens = NodeLens("3", NodeLens.equivalentFocalMm(7.0f, 3.7f, 2.77f), 3648 to 2736, focusFixed = false, manualSensor = true)
+
+    @Test
+    fun aCameraIsNamedByItsAngleOfView() {
+        assertEquals(26.7, mainLens.equivalentFocalMm!!, 0.1)
+        assertEquals("main", mainLens.kind)
+        assertEquals("ultra_wide", wideLens.kind)
+        assertEquals("tele", teleLens.kind)
+        // the edges: 20 mm and 40 mm are still the main camera
+        assertEquals("main", NodeLens("0", 20.0, null, false, true).kind)
+        assertEquals("ultra_wide", NodeLens("0", 19.9, null, false, true).kind)
+        assertEquals("main", NodeLens("0", 40.0, null, false, true).kind)
+        assertEquals("tele", NodeLens("0", 40.1, null, false, true).kind)
+        // a camera that does not say its lens or its sensor is not guessed at
+        assertNull(NodeLens.equivalentFocalMm(null, 8f, 6f))
+        assertNull(NodeLens.equivalentFocalMm(6.3f, null, 6f))
+        assertNull(NodeLens.equivalentFocalMm(6.3f, 0f, 0f))
+        assertEquals("unknown", NodeLens("5", null, null, false, true).kind)
+        // several lenses behind one camera: it opens on its main one, whatever focal lengths it lists
+        assertEquals("main", NodeLens("0", null, null, false, true, logical = true).kind)
+        assertEquals("main", NodeLens("0", 13.0, null, false, true, logical = true).kind)
+    }
+
+    @Test
+    fun theMainRearCameraIsUsedUnlessAnotherWasChosen() {
+        // whatever the order the phone lists them in
+        for (lenses in listOf(listOf(mainLens, wideLens, teleLens), listOf(wideLens, teleLens, mainLens))) {
+            assertEquals(mainLens, NodeLens.choose(null, lenses))
+            // a choice made on the mode's screen holds
+            assertEquals(wideLens, NodeLens.choose("2", lenses))
+            assertEquals(teleLens, NodeLens.choose("3", lenses))
+            // a camera the phone no longer has is not one
+            assertEquals(mainLens, NodeLens.choose("7", lenses))
+        }
+        assertNull(NodeLens.choose(null, emptyList()))
+        assertNull(NodeLens.choose("0", emptyList()))
+    }
+
+    @Test
+    fun aMainCameraThatCannotBeLockedGivesWayToOneThatCan() {
+        val plain = mainLens.copy(manualSensor = false)
+        assertEquals(wideLens, NodeLens.default(listOf(plain, wideLens)))
+        // with none that can be locked it is the main one all the same, and the screen says what it lacks
+        assertEquals(plain, NodeLens.default(listOf(wideLens.copy(manualSensor = false), plain)))
+        // cameras that do not say what they are: the first that can be locked, else the first
+        val a = NodeLens("0", null, null, false, false)
+        val b = NodeLens("1", null, null, false, true)
+        assertEquals(b, NodeLens.default(listOf(a, b)))
+        assertEquals(a, NodeLens.default(listOf(a)))
     }
 
     @Test
