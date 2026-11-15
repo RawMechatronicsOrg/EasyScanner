@@ -42,6 +42,10 @@ object Uploads {
 
     /** Sessions being recorded in this process, by directory name: sent as they grow, not sealed. */
     private val open = ConcurrentHashMap.newKeySet<String>()
+    /** Sessions being deleted: not the uploader's any more, though their files are still there. */
+    private val discarded = ConcurrentHashMap.newKeySet<String>()
+    /** The phone is the Orbiter server's camera: nothing is uploaded meanwhile. */
+    @Volatile var paused = false
     @Volatile internal var running = false
     /** Something changed while a job was running: it makes another pass before it ends. */
     @Volatile internal var dirty = false
@@ -78,21 +82,47 @@ object Uploads {
         kick(context)
     }
 
-    /** The session came to nothing: never opened, or discarded. */
+    /** The session is being thrown away: its files are going, and nothing more of it is sent. */
+    fun discarding(dir: File) {
+        discarded += dir.name
+    }
+
+    /** The session came to nothing: never opened, or discarded and gone. */
     fun forgotten(dir: File) {
         open -= dir.name
+        discarded -= dir.name
     }
 
     fun isOpen(name: String) = name in open
 
-    /** Something may be there to send: a photograph, a cloud, a closed session, a changed setting, the app starting. Cheap, and safe to call often. */
-    fun kick(context: Context) {
+    /** A scan session of the app's own is open. */
+    fun anyOpen() = open.isNotEmpty()
+
+    /**
+     * Something may be there to send: a photograph, a cloud, a closed session,
+     * the app starting. Cheap, safe to call often, and it never throws — the
+     * scan calls it. A job that is already waiting (for the network, or out
+     * its delay after a failure) is left to wait unless [now]: a changed
+     * setting or a request by hand starts afresh.
+     */
+    fun kick(context: Context, now: Boolean = false) {
+        try {
+            schedule(context, now)
+        } catch (e: RuntimeException) {
+            // the scheduler is not there (the system is shutting down): the next kick tries again
+        }
+    }
+
+    private fun schedule(context: Context, now: Boolean) {
+        if (paused) return
         val st = settings(context)
         if (st.host == null) return
         if (running) {
             dirty = true
             return
         }
+        val scheduler = context.getSystemService(JobScheduler::class.java)
+        if (!now && scheduler.getPendingJob(JOB_ID) != null) return
         // any network the host can be reached on, or Wi-Fi only; one without internet counts — the host may be on the LAN
         val network = NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         if (st.wifiOnly) network.addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -100,15 +130,20 @@ object Uploads {
             .setRequiredNetwork(network.build())
             .setBackoffCriteria(30_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
             .build()
-        context.getSystemService(JobScheduler::class.java).schedule(job)
+        scheduler.schedule(job)
     }
 
     /** Asks for [dir] to be sent — a retry, or a session from before the host was set. False when no host is set. */
     fun request(context: Context, dir: File): Boolean {
         val host = settings(context).host ?: return false
-        UploadQueue.request(dir, host)
+        try {
+            UploadQueue.request(dir, host)
+        } catch (e: java.io.IOException) {
+            // the session is gone, or the storage is: nothing to ask for
+            return true
+        }
         changed()
-        kick(context)
+        kick(context, now = true)
         return true
     }
 
@@ -131,7 +166,9 @@ object Uploads {
         val host = st.host ?: return false
         val root = File(context.getExternalFilesDir(null) ?: return false, "sessions")
         val client = HostClient(host, st.token, open = { url -> network?.openConnection(url) ?: url.openConnection() })
-        return UploadQueue(root, host, client, st.sinceMs, ::isOpen).run(stop) { changed() }.retryLater
+        if (paused) return false
+        return UploadQueue(root, host, client, st.sinceMs, ::isOpen) { it in discarded }
+            .run({ stop() || paused }) { changed() }.retryLater
     }
 
     /** What the gallery says about a session's upload, or null when there is nothing to say (no host, nothing to send). */

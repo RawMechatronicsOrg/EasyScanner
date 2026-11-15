@@ -58,9 +58,12 @@ data class HostStatus(
     companion object {
         fun parse(json: String): HostStatus = try {
             val o = JSONObject(json)
+            // `photos` lists objects with a `file`; `missing` lists the file names themselves
             fun files(key: String): Set<String> {
                 val a = o.optJSONArray(key) ?: JSONArray()
-                return (0 until a.length()).mapTo(LinkedHashSet()) { a.getJSONObject(it).getString("file") }
+                return (0 until a.length()).mapTo(LinkedHashSet()) { i ->
+                    a.optJSONObject(i)?.getString("file") ?: a.getString(i)
+                }
             }
             val clouds = o.optJSONObject("clouds") ?: JSONObject()
             val missing = files("missing")

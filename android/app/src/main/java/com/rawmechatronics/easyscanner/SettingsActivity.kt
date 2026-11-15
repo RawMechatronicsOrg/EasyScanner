@@ -66,6 +66,9 @@ class SettingsActivity : AppCompatActivity() {
                 setOnPreferenceChangeListener { _, _ -> uploadsChanged(); true }
             }
             findPreference<Preference>("host_wifi_only")?.setOnPreferenceChangeListener { _, _ -> uploadsChanged(); true }
+            findPreference<EditTextPreference>("node_port")?.setOnPreferenceChangeListener { _, value ->
+                value.toString().trim().toIntOrNull()?.let { it in 1024..65535 } == true
+            }
             findPreference<Preference>("host_scan_qr")?.setOnPreferenceClickListener {
                 if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startQr()
                 else askCamera.launch(Manifest.permission.CAMERA)
@@ -76,7 +79,7 @@ class SettingsActivity : AppCompatActivity() {
         /** The new value is stored after the listener returns: the uploader looks once it is. */
         private fun uploadsChanged() {
             val app = requireContext().applicationContext
-            view?.post { Uploads.kick(app) }
+            view?.post { Uploads.kick(app, now = true) }
         }
 
         private fun startQr() {
@@ -110,10 +113,10 @@ class SettingsActivity : AppCompatActivity() {
                         val k = QR_LONG_SIDE.toDouble() / long
                         Imgproc.resize(full, it, Size(full.cols() * k, full.rows() * k), 0.0, 0.0, Imgproc.INTER_AREA)
                     } else full
-                    val text = QRCodeDetector().detectAndDecode(gray)
-                    file.delete()
-                    HostAddress.fromQr(text)
+                    HostAddress.fromQr(QRCodeDetector().detectAndDecode(gray))
                 }
+                // the picture has served, whether or not it held a code
+                file.delete()
                 view?.post {
                     if (!isAdded) return@post
                     val found = result.getOrNull()
@@ -124,13 +127,20 @@ class SettingsActivity : AppCompatActivity() {
                         found == null -> Toast.makeText(ctx, R.string.host_qr_none, Toast.LENGTH_LONG).show()
                         else -> {
                             val (host, token) = found
-                            findPreference<EditTextPreference>("host_address")?.text = host
-                            if (token.isNotEmpty()) findPreference<EditTextPreference>("host_token")?.text = token
-                            Toast.makeText(
-                                ctx, getString(R.string.host_qr_set, host, if (token.isEmpty()) "" else getString(R.string.host_qr_with_token)),
-                                Toast.LENGTH_LONG,
-                            ).show()
-                            Uploads.kick(ctx)
+                            // asked first, with the address in sight: a code is easy to put in front of a camera
+                            androidx.appcompat.app.AlertDialog.Builder(requireContext())
+                                .setTitle(R.string.host_qr_title)
+                                .setMessage(getString(R.string.host_qr_confirm, host, getString(if (token.isEmpty()) R.string.host_qr_no_token else R.string.host_qr_with_token)))
+                                .setNegativeButton(android.R.string.cancel, null)
+                                .setPositiveButton(android.R.string.ok) { _, _ ->
+                                    val address = findPreference<EditTextPreference>("host_address")
+                                    val was = HostAddress.baseUrl(address?.text.orEmpty())
+                                    address?.text = host
+                                    // a token is one host's: it is never carried over to another
+                                    if (token.isNotEmpty() || was != host) findPreference<EditTextPreference>("host_token")?.text = token
+                                    Uploads.kick(ctx, now = true)
+                                }
+                                .show()
                         }
                     }
                 }

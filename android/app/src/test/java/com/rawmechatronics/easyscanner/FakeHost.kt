@@ -171,6 +171,8 @@ class FakeHost(private val token: String = "") : Closeable {
                 }
                 val sealed = s.sealedWith
                 when {
+                    // session_store.finish: a row without its file is not sealed
+                    s.rows.keys.any { it !in s.jpegs } -> error(409, "a photograph listed has no file")
                     n != null && n != s.rows.size -> error(409, "the phone states $n photographs, the host holds ${s.rows.size}")
                     sealed != null && n != null && n != sealed -> error(409, "finished with $sealed photographs")
                     else -> {
@@ -267,7 +269,8 @@ class FakeHost(private val token: String = "") : Closeable {
             photos.put(JSONObject().put("file", file).put("side", r.getString("side")).put("n", r.getInt("n")).put("size", s.jpegs[file]?.size))
         }
         val missing = JSONArray()
-        for (file in s.rows.keys) if (file !in s.jpegs) missing.put(JSONObject().put("file", file).put("size", JSONObject.NULL))
+        // session_store.status: "missing" is a list of the file names
+        for (file in s.rows.keys) if (file !in s.jpegs) missing.put(file)
         return JSONObject()
             .put("session_id", id).put("finished", s.sealedWith != null)
             .put("finish", if (s.sealedWith != null) finishedJson(id, s) else JSONObject.NULL)

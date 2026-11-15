@@ -19,6 +19,20 @@
                 android:targetPackage="com.rawmechatronics.easyscanner"
                 android:targetClass="com.rawmechatronics.easyscanner.RigActivity" />
         </Preference>
+        <Preference
+            android:key="node_open"
+            android:title="Camera for the Orbiter server"
+            android:summary="The server drives the rig; this phone, on the arm, is its camera: stills on request, the preview and the tilt, over Wi-Fi">
+            <intent
+                android:targetPackage="com.rawmechatronics.easyscanner"
+                android:targetClass="com.rawmechatronics.easyscanner.CaptureNodeActivity" />
+        </Preference>
+        <EditTextPreference
+            android:key="node_port"
+            android:title="Camera port (for the server)"
+            android:dialogMessage="The port the phone listens on as the server's camera, 1024 to 65535. The camera URL to enter in the server is http://, the phone&apos;s address, a colon and this port."
+            android:defaultValue="8080"
+            app:useSimpleSummaryProvider="true" />
         <EditTextPreference
             android:key="rig_address"
             android:title="Rig address (when it is not found by itself)"

@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="14dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/node_intro"
+        android:textColor="#B0FAFAFA"
+        android:textSize="13sp" />
+
+    <!-- what to type into the server: large, it is read from across the bench -->
+    <TextView
+        android:id="@+id/nodeAddress"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:fontFamily="monospace"
+        android:textColor="#FAFAFA"
+        android:textIsSelectable="true"
+        android:textSize="22sp" />
+
+    <TextView
+        android:id="@+id/nodeState"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:textColor="#FAFAFA"
+        android:textSize="14sp" />
+
+    <TextView
+        android:id="@+id/nodeMessage"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:textColor="#FDE68A"
+        android:textSize="14sp" />
+
+    <ImageView
+        android:id="@+id/nodePreview"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="8dp"
+        android:layout_weight="1"
+        android:contentDescription="@string/node_preview"
+        android:scaleType="fitCenter" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/nodeLock"
+            style="@style/RigButton"
+            android:text="@string/node_lock" />
+
+        <Button
+            android:id="@+id/nodeUnlock"
+            style="@style/RigButton"
+            android:layout_marginStart="8dp"
+            android:text="@string/node_unlock" />
+    </LinearLayout>
+
+    <Button
+        android:id="@+id/nodeToggle"
+        android:layout_width="match_parent"
+        android:layout_height="64dp"
+        android:textSize="18sp" />
+</LinearLayout>

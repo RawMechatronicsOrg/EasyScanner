@@ -180,15 +180,21 @@ class RigClient(
         return h
     }
 
-    /** Whether the rig has restarted since [since] was noted; null when it cannot be told. */
+    /**
+     * Whether the rig has restarted since [since] was noted; null when it
+     * cannot be told. Reading it also notes the rig's start as of now
+     * ([bootNs]), for the moves to come.
+     */
     private fun restartedSince(since: Long?): Boolean? {
-        if (since == null) return false // firmware without uptime: nothing to compare
         val uptime = try {
             RigHealth.parse(expect200(request("GET", "/health"))).uptimeMs
         } catch (e: RigException) {
             null
-        } ?: return null
-        return Math.abs((nanoTime() - uptime * 1_000_000L) - since) > BOOT_SLACK_NS
+        } ?: return if (since == null) false else null
+        val boot = nanoTime() - uptime * 1_000_000L
+        bootNs = boot
+        // firmware without uptime, or a move from before it was known: nothing to compare
+        return since != null && Math.abs(boot - since) > BOOT_SLACK_NS
     }
 
     fun state(): RigState = RigState.parse(expect200(request("GET", "/state")))
@@ -264,6 +270,9 @@ class RigClient(
                 val slot = state().runner
                     ?: throw RigException(Kind.BAD_REPLY, "this rig's firmware does not report its task runner; a move cannot be followed, so none is started")
                 if (stops.get() != since) return MoveOutcome.Stopped
+                // when the rig started, as of now: a restart since the last look would otherwise
+                // make this very move look like one from before it
+                if (bootNs != null) restartedSince(null)
                 before = slot
                 request("POST", "/move", RigBody.move(azimuthDeg, elevationDeg, timeoutMs))
             }
@@ -467,8 +476,8 @@ class RigClient(
             if (runner != null && runner.id > mine.task) return false
             sleep(HALT_POLL_MS)
         }
-        // not to be seen now; should it show after all, leaving still knows it as this client's
-        own = mine
+        // Not to be seen: it is not taken for this client's unseen. A task that takes that number
+        // later may be anybody's, and leaving must not stop it on a guess.
         return false
     }
 

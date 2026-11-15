@@ -32,8 +32,10 @@ replace it.
 ```
 android/
   app/                    Android app (Kotlin): Camera2, resolution governor, overlay, UI,
-                          the Orbiter rig client (Rig*.kt), the upload of sessions to a host
-                          (HostClient.kt, SessionUpload.kt, UploadQueue.kt, Uploads.kt)
+                          the Orbiter rig client (Rig*.kt), the camera for the Orbiter server
+                          (CaptureNode.kt, NodeHttp.kt, Camera2Node.kt, CaptureNodeService.kt),
+                          the upload of sessions to a host (HostClient.kt, SessionUpload.kt,
+                          UploadQueue.kt, Uploads.kt)
   core/                   Rust workspace
     algo/                 pure Rust, host-testable: laser detector, geometry, plane fit,
                           stripe reconstruction, volume ROI, overlay geometry, focus,
@@ -214,6 +216,81 @@ object fill ≥ 25 % of the frame from 150–500 mm; `views.SelectParams`), so
 scan with the laser and take photos in the same session. Changing the board
 or the camera, re-calibrating the camera, or (expert mode) leaving Scan mode
 closes the session, its files kept.
+
+## Camera for the Orbiter server
+
+The other way round from [rig mode](#rig-mode-the-phone-drives-an-orbiter-rig):
+the Orbiter server on a computer drives the rig, and the phone on the arm is
+its camera. Settings → Orbiter rig → **Camera for the Orbiter server** →
+*Start serving the camera*. The screen then shows the address to enter in the
+server (Orbiter UI → Machine config → Connections → camera URL), for example
+`http://192.168.1.23:8080`; the port is Settings → *Camera port*.
+
+The phone answers as a **capture node**: the HTTP contract of the owner's
+CameraStreamer app (`docs/CAPTURE_API.md` there) as the server's
+`camera_io.py`, `camera_stream.py` and `phone_sensor.py` use it, so the server
+needs no change and does not know it is EasyScanner. `GET /status` says
+`"app": "camerastreamer"` — what the server recognises a capture node by —
+plus `"vendor": "easyscanner"` and the app's version.
+
+| route | what |
+|-------|------|
+| `GET /status`, `GET /capabilities` | state (`ready`), mode (`locked` / `metering`), whether the camera is settled on its profile, the profile and its fingerprint, shot counts, battery and storage; the camera's `sensor_orientation` |
+| `POST /lock`, `/profile`, `/unlock` | meter focus, exposure and white balance once and freeze them; patch the profile (`exposure_ns`, `iso`, `focus_diopters`, `torch`); back to auto |
+| `POST /shots` `{id, meta, wait}` | one full-resolution still on the locked profile; answers when the exposure is over (`wait: "exposed"`), so the rig may move on; a known id is never shot twice |
+| `GET /shots/{id}.jpg?wait_ms=` | the JPEG once it is written, with `X-Shot-Sha256` |
+| `GET /shots/{id}`, `DELETE /shots/{id}`, `GET /shots` | the shot's record — state, the frame as the sensor reported it (`exposure_ns`, `iso`, `focus_diopters`, `sensor_timestamp_ns`), `verified` and `deviations` against the profile; free the phone's copy; what it still holds |
+| `GET /video` | the preview, MJPEG, sensor-native like the stills, about 640 wide at up to 10 fps |
+| `GET /sensors.json` | tilt: the rotation vector and the accelerometer in IP Webcam's layout |
+
+Stills are held in the app's cache until the server deletes them, and all of
+them are dropped when the mode stops. A shot record also carries, under
+`easyscanner`, the camera intrinsics the app holds — when it was calibrated
+with this camera at the focus the still was shot at; the server ignores it
+today. The board pose at the exposure is not added: it would put the whole
+detection engine into this mode's loop.
+
+- **A foreground service** (`CaptureNodeService`) with a notification that
+  shows the address and has a Stop action. It holds the camera, a wake lock
+  and the Wi-Fi lock; the screen stays on while the mode's screen is shown.
+  Permissions it adds: `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CAMERA`,
+  `POST_NOTIFICATIONS` (asked on Android 13+; refused, the service still
+  runs) and `WAKE_LOCK`.
+- **Only on the local network, only while on.** It listens on the Wi-Fi
+  interface's own address, not on every interface, and nothing listens when
+  the mode is off. There is no token: the server's client sends no
+  credentials, so a token would only lock the server out. Who is on that
+  Wi-Fi can use the camera while the mode is on.
+- **One master at a time.** The mode is switched on and off on its own
+  screen and nowhere else. It does not start while a scan of the app's own
+  is open; while it runs, the scan screen and the rig screen send the user
+  back to it, the phone sends nothing to the rig, and no session is
+  uploaded.
+- **Lock before a scan.** The server refuses to scan on a camera that is
+  not locked. *Lock focus + exposure* on the phone, or Lock in the server's
+  camera panel, meters once and freezes exposure time, sensitivity, focus
+  distance and white balance. It needs a camera with manual sensor control.
+- **The code.** `CaptureNode.kt` (the contract) and `NodeHttp.kt` (a small
+  HTTP/1.1 server with keep-alive; the platform has none) have no Android
+  classes and are tested on the JVM over real HTTP with the request
+  sequences the server sends: a shot from exposure to fetch to delete, a
+  fetch before the file is there, the checksum, a lock that fails, two shots
+  at once, a phone that is not ready or not locked, a shot that fails, a
+  retried id. `Camera2Node.kt` is the camera, `CaptureNodeService.kt` the
+  service.
+
+Where this differs from CameraStreamer: routes the server does not use are
+not there (`/photo.jpg`, `/preview.jpg`, `/cameras`, `/settings`,
+`/focus/sweep`, the H.264 stream); a shot goes from `queued` to `exposed`
+without an `exposing` state; a lock that does not settle is an error (`503`)
+rather than `200` with `"settled": false`; the profile has the five fields the
+server reads, and its white balance is frozen where the metering left it.
+
+Not run on a phone or against the server. The server's tilt display assumes
+the lens at right angles to the arm (`el = lens_pitch + 90` in its
+`phone_sensor.py`), while rig mode's levelling assumes the camera looking
+along the arm: on the rig, one of the two is 90° off — which one depends on
+how the phone is clamped.
 
 ## Uploading sessions to a host
 
@@ -548,7 +625,7 @@ into `preBuild`:
 
 ```
 gradlew assembleDebug        # or assembleRelease (signed with the debug key)
-gradlew testDebugUnitTest    # Kotlin tests: governor, wizard, PLY reader, rig client, levelling, uploads
+gradlew testDebugUnitTest    # Kotlin tests: governor, wizard, PLY reader, rig client, levelling, uploads, capture node
 cd core && cargo test -p scan-algo   # Rust algorithm tests (host)
 ```
 

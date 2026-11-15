@@ -118,6 +118,29 @@
     <string name="photo">Scan photo</string>
     <string name="photo_counter">%1$d / %2$d  %3$s</string>
 
+    <!-- camera for the server: the capture node -->
+    <string name="node_title">Camera for the server</string>
+    <string name="node_intro">The Orbiter server drives the rig and uses this phone as its camera. While this is on, the app\'s own scan and its rig control stand still, and nothing is uploaded. The phone listens on its Wi-Fi address only; there is no password — who is on this network can use the camera.</string>
+    <string name="node_off">Off</string>
+    <string name="node_start">Start serving the camera</string>
+    <string name="node_stop">Stop</string>
+    <string name="node_starting">Starting…</string>
+    <string name="node_serving">Serving the camera at %1$s</string>
+    <string name="node_no_wifi">Not on Wi-Fi: the camera is served on the Wi-Fi network only.</string>
+    <string name="node_port_busy">Port %1$d cannot be used (%2$s). Change it in Settings → Camera port.</string>
+    <string name="node_scan_open">A scan is still open on this phone. Finish or discard it first.</string>
+    <string name="node_camera_state">Camera %1$s · %2$s · %3$s</string>
+    <string name="node_settled">settled</string>
+    <string name="node_unsettled">not settled</string>
+    <string name="node_profile">%1$.1f ms · ISO %2$d · focus %3$.2f dpt · torch %4$s</string>
+    <string name="node_hint">In the Orbiter UI: Machine config → Connections → camera URL = the address above. Lock the camera (here or in the server\'s camera panel) before a scan.</string>
+    <string name="node_lock">Lock focus + exposure</string>
+    <string name="node_unlock">Unlock</string>
+    <string name="node_locking">Metering and locking…</string>
+    <string name="node_unlocking">Unlocking…</string>
+    <string name="node_preview">The camera preview, as the server sees it</string>
+    <string name="node_active">This phone is serving as the Orbiter server\'s camera. Stop that first.</string>
+
     <!-- sending sessions to a host -->
     <string name="upload_none">not uploaded</string>
     <string name="upload_queued">upload queued</string>
@@ -134,8 +157,10 @@
     <string name="host_token_set">set</string>
     <string name="host_token_none">none</string>
     <string name="host_qr_none">No host address found in that picture. The code holds the address, like http://192.168.1.10:8000, or {\"host\": …, \"token\": …}.</string>
-    <string name="host_qr_set">Host set to %1$s%2$s</string>
-    <string name="host_qr_with_token">, with its token</string>
+    <string name="host_qr_title">Use this host?</string>
+    <string name="host_qr_confirm">The code names the host\n\n%1$s\n\n%2$s. Scan sessions will be sent there.</string>
+    <string name="host_qr_with_token">It carries a token, which replaces the one in Settings</string>
+    <string name="host_qr_no_token">It carries no token; a token set for another host is cleared</string>
     <string name="host_qr_failed">The picture could not be taken or read: %1$s</string>
 
     <!-- the Orbiter rig, driven by hand -->

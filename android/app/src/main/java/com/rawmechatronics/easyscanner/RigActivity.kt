@@ -1,6 +1,7 @@
 package com.rawmechatronics.easyscanner
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -160,6 +161,12 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onStart() {
         super.onStart()
+        // one master at a time: while the phone is the server's camera, the server drives the rig
+        if (CaptureNodeService.active) {
+            Toast.makeText(this, R.string.node_active, Toast.LENGTH_LONG).show()
+            startActivity(Intent(this, CaptureNodeActivity::class.java))
+            finish()
+        }
         val p = PreferenceManager.getDefaultSharedPreferences(this)
         manualAddress = p.getString("rig_address", "")?.trim().orEmpty()
         lastName = p.getString(KEY_LAST_NAME, null)
@@ -286,6 +293,8 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun connect(name: String, address: String) {
+        // while the phone is the server's camera the server is the rig's master: nothing is sent from here
+        if (CaptureNodeService.active) return
         val url = RigAddress.baseUrl(address)
         val current = rig
         // The rig in use, asked again who it is after a change of network, stays in use until

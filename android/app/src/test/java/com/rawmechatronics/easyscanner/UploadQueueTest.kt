@@ -15,9 +15,12 @@ class UploadQueueTest {
     private val host = FakeHost()
     private val root: File = Files.createTempDirectory("easyscanner-queue").toFile()
     private val open = HashSet<String>()
+    private val discarded = HashSet<String>()
 
-    private fun queue(h: FakeHost = host, token: String = "", since: Long = 0L) =
-        UploadQueue(root, h.baseUrl, HostClient(h.baseUrl, token, connectTimeoutMs = 2000, readTimeoutMs = 2000), since) { it in open }
+    private fun queue(h: FakeHost = host, token: String = "", since: Long = 0L) = UploadQueue(
+        root, h.baseUrl, HostClient(h.baseUrl, token, connectTimeoutMs = 2000, readTimeoutMs = 2000), since,
+        isOpen = { it in open }, isDiscarded = { it in discarded },
+    )
 
     @After
     fun tearDown() {
@@ -243,14 +246,35 @@ class UploadQueueTest {
     }
 
     @Test
-    fun aDiscardedSessionDoesNotBreakThePass() {
+    fun aDiscardedSessionIsNeitherSentOnNorSealed() {
+        // Discard during the scan: the session is taken from the uploader first, then its files go
         val id = "20261115-101500"
-        val dir = session(id, 3)
+        val dir = session(id, 4)
+        open += id
         session("20261115-111500", 1)
-        // discarded while its second photograph is on its way
-        val out = queue().run(changed = { if (it.name == id && state(id)?.sent == 1) dir.deleteRecursively() })
+        val out = queue().run(changed = {
+            if (it.name == id && state(id)?.sent == 1) {
+                discarded += id
+                open -= id
+                dir.deleteRecursively()
+            }
+        })
         assertFalse(dir.exists())
+        // what had gone out stays on the host, unsealed; nothing more follows
+        assertNull(host.sessions.getValue(id).sealedWith)
+        assertTrue(host.count("POST /host/sessions/$id/photos") <= 2)
+        assertEquals(0, host.count("POST /host/sessions/$id/finish"))
+        // and the next session is not held up
         assertEquals(Phase.DONE, state("20261115-111500")!!.phase)
-        assertTrue(out.sealed >= 1)
+        assertEquals(1, out.sealed)
+
+        // a discarded session whose files are still there is not looked at, and gets no state file back
+        val other = session("20261115-121500", 2)
+        discarded += "20261115-121500"
+        host.requests.clear()
+        queue().run()
+        assertTrue(host.requests.isEmpty())
+        assertNull(UploadState.read(other))
     }
+
 }

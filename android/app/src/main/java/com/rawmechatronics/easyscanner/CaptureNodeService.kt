@@ -1,0 +1,222 @@
+package com.rawmechatronics.easyscanner
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.hardware.camera2.CameraManager
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.preference.PreferenceManager
+import java.io.File
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.InetAddress
+
+/**
+ * "Camera for the server": while this service runs, the phone answers the
+ * Orbiter server as a capture node ([CaptureNode]) — the server drives the
+ * rig and asks the phone for stills. A foreground service with a visible
+ * notification, because it holds the camera and listens on the network for
+ * as long as it is on, also with the screen elsewhere.
+ *
+ * It listens on the Wi-Fi interface's own address and nowhere else, and only
+ * while the mode is on. The server's client sends no credentials, so there is
+ * no token: who can reach the phone on that network can use its camera. It
+ * needs no rig connection, and nothing is uploaded anywhere in this mode: the
+ * app's own scan, the phone-led rig control and the upload of sessions stand
+ * still while it runs ([active]).
+ */
+class CaptureNodeService : Service() {
+    /** What the screen shows; read on the main thread. */
+    @Volatile var address: String? = null
+        private set
+    @Volatile var port = CaptureNode.DEFAULT_PORT
+        private set
+    /** Why the node is not listening, when it is not. */
+    @Volatile var problem: String? = null
+        private set
+    @Volatile var camera: Camera2Node? = null
+        private set
+
+    private var node: CaptureNode? = null
+    private var server: NodeHttpServer? = null
+    private var wake: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var connectivity: ConnectivityManager
+    private var started = false
+
+    private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) {
+            main.post { listenOn(ipv4(link)) }
+        }
+
+        override fun onLost(network: Network) {
+            main.post { listenOn(null) }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (started) return START_NOT_STICKY
+        started = true
+        try {
+            val notice = notification(getString(R.string.node_starting))
+            // the camera type exists from Android 11 on; Android 10 knows no type for it
+            if (Build.VERSION.SDK_INT >= 30) startForeground(NOTIFICATION_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
+            else startForeground(NOTIFICATION_ID, notice)
+        } catch (e: RuntimeException) {
+            // no camera permission, or started from the background: the mode cannot run
+            problem = e.message
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        instance = this
+        // nothing else of the app touches the camera or the network meanwhile
+        Uploads.paused = true
+
+        val prefs = PreferenceManager.getDefaultSharedPreferences(this)
+        port = prefs.getString("node_port", null)?.trim()?.toIntOrNull()?.takeIf { it in 1024..65535 } ?: CaptureNode.DEFAULT_PORT
+        val mgr = getSystemService(CameraManager::class.java)
+        val backs = CameraInfo.backCameraIds(mgr)
+        val id = prefs.getString("camera_id", null)?.takeIf { it in backs } ?: backs.firstOrNull()
+        if (id == null) {
+            problem = getString(R.string.no_camera)
+        } else {
+            val cam = Camera2Node(this, id)
+            camera = cam
+            val version = try {
+                packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+            } catch (e: Exception) {
+                "?"
+            }
+            node = CaptureNode(cam, File(cacheDir, "node-shots"), version)
+            cam.open()
+        }
+
+        wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "easyscanner:capture-node")
+            // released when the mode stops; the limit is for a service that dies without getting there
+            .apply { acquire(WAKE_LIMIT_MS) }
+        wifiLock = applicationContext.getSystemService(WifiManager::class.java)
+            .createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "easyscanner:capture-node").apply { acquire() }
+
+        connectivity = getSystemService(ConnectivityManager::class.java)
+        val wifi = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+        connectivity.registerNetworkCallback(wifi, wifiCallback)
+        if (address == null && problem == null) problem = getString(R.string.node_no_wifi)
+        return START_NOT_STICKY
+    }
+
+    /** (Re)starts the listener on [ip], the Wi-Fi interface's address; with null it stops listening. */
+    private fun listenOn(ip: InetAddress?) {
+        val n = node ?: return
+        if (ip?.hostAddress == address && server != null) return
+        server?.close()
+        server = null
+        address = null
+        if (ip == null) {
+            problem = getString(R.string.node_no_wifi)
+        } else {
+            try {
+                server = NodeHttpServer(ip, port) { n.handle(it) }
+                address = ip.hostAddress
+                problem = null
+            } catch (e: IOException) {
+                problem = getString(R.string.node_port_busy, port, e.message ?: "")
+            }
+        }
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(statusLine()))
+    }
+
+    private fun ipv4(link: LinkProperties): InetAddress? =
+        link.linkAddresses.map { it.address }.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
+
+    fun statusLine(): String = address?.let { getString(R.string.node_serving, "http://$it:$port") } ?: (problem ?: getString(R.string.node_starting))
+
+    private fun notification(text: String): Notification {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.node_title), NotificationManager.IMPORTANCE_LOW))
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, CaptureNodeActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, CaptureNodeService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setContentTitle(getString(R.string.node_title))
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setOngoing(true)
+            .setContentIntent(open)
+            .addAction(0, getString(R.string.node_stop), stop)
+            .build()
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        if (started) {
+            try {
+                connectivity.unregisterNetworkCallback(wifiCallback)
+            } catch (_: RuntimeException) {
+            }
+        }
+        // the listener first: no request reaches a camera that is closing
+        server?.close()
+        server = null
+        node?.close()
+        node = null
+        camera?.close()
+        camera = null
+        address = null
+        wake?.let { if (it.isHeld) it.release() }
+        wifiLock?.let { if (it.isHeld) it.release() }
+        if (started) {
+            Uploads.paused = false
+            Uploads.kick(applicationContext)
+        }
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val CHANNEL = "capture_node"
+        private const val NOTIFICATION_ID = 7201
+        private const val ACTION_STOP = "com.rawmechatronics.easyscanner.NODE_STOP"
+        private const val WAKE_LIMIT_MS = 12 * 60 * 60 * 1000L
+
+        /** The running service, or null: the mode is on exactly while this is set. */
+        @Volatile var instance: CaptureNodeService? = null
+            private set
+
+        /** The phone is the server's camera right now: the app's own camera use and rig control stand still. */
+        val active get() = instance != null
+
+        fun start(context: Context) = ContextCompat.startForegroundService(context, Intent(context, CaptureNodeService::class.java))
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, CaptureNodeService::class.java))
+        }
+    }
+}

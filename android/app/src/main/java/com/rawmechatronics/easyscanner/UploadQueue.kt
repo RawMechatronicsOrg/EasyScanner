@@ -24,6 +24,8 @@ class UploadQueue(
     private val client: HostClient,
     private val autoSinceMs: Long,
     private val isOpen: (String) -> Boolean,
+    /** A session being discarded: its directory is still there, and it is not touched. */
+    private val isDiscarded: (String) -> Boolean = { false },
 ) {
     class Outcome(
         /** Something was held up by what passes — the host down, the network gone: run again later. */
@@ -39,13 +41,14 @@ class UploadQueue(
         val sessions = (root.listFiles() ?: emptyArray()).filter { it.isDirectory }.sortedBy { it.name }
         for (dir in sessions) {
             if (stop()) return Outcome(retryLater = true, sealed)
+            if (isDiscarded(dir.name)) continue
             val before = UploadState.read(dir)
             if (!wanted(dir, before)) continue
             // a session that was going to another host starts over at this one; the phone's files are the same
             val state = if (before == null || before.host != hostUrl) UploadState(hostUrl, Phase.QUEUED) else before
             fun write(next: UploadState) {
-                // a session discarded meanwhile has no directory to write into
-                if (!dir.isDirectory) return
+                // a session discarded meanwhile has no directory to write into, or is losing it
+                if (!dir.isDirectory || isDiscarded(dir.name)) return
                 try {
                     UploadState.write(dir, next)
                     changed(dir)
@@ -63,7 +66,8 @@ class UploadQueue(
                         last = last.copy(phase = Phase.UPLOADING, sent = sent, total = total, reason = "")
                         write(last)
                     },
-                    stop = stop,
+                    // a session discarded in the middle of its upload is dropped at the next file
+                    stop = { stop() || isDiscarded(dir.name) },
                 )
                 when (result) {
                     is SessionUpload.Result.Done -> {
@@ -72,6 +76,7 @@ class UploadQueue(
                     }
                     is SessionUpload.Result.Open -> write(UploadState(hostUrl, Phase.OPEN, result.photos, result.photos, clouds = result.clouds))
                     is SessionUpload.Result.Stopped -> {
+                        if (isDiscarded(dir.name)) continue
                         write(UploadState(hostUrl, Phase.UPLOADING, result.sent, result.total, clouds = result.clouds))
                         return Outcome(retryLater = true, sealed)
                     }

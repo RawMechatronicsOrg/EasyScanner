@@ -31,5 +31,7 @@ object ScanLibrary {
         (File(dir, "photos").listFiles { f -> f.name.endsWith(".jpg") && !f.name.startsWith(".") } ?: emptyArray())
             .sortedBy { it.name }
 
-    private fun newest(dir: File): Long = dir.walkTopDown().filter { it.isFile }.maxOfOrNull { it.lastModified() } ?: dir.lastModified()
+    /** When the scan last changed; the dot-files the app keeps next to it (export marker, upload state) are not the scan. */
+    private fun newest(dir: File): Long =
+        dir.walkTopDown().filter { it.isFile && !it.name.startsWith(".") }.maxOfOrNull { it.lastModified() } ?: dir.lastModified()
 }

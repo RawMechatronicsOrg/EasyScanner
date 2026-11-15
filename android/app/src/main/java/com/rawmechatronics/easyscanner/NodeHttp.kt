@@ -1,0 +1,247 @@
+package com.rawmechatronics.easyscanner
+
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.URLDecoder
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+/*
+ * A small HTTP/1.1 server for the capture node: the phone answering the
+ * Orbiter server's requests for stills, status and a preview. The platform
+ * has an HTTP client and no HTTP server, and what is needed here is little:
+ * a request line, headers, a body with a length, JSON and JPEG answers, one
+ * endless multipart stream. Connections are kept alive — the server's client
+ * holds one open, and a new one costs a Wi-Fi round trip on the scan's
+ * critical path. No Android classes: it runs in JVM tests.
+ */
+
+/** One request as the handler sees it. */
+class NodeRequest(
+    val method: String,
+    /** The path without the query, percent-decoded. */
+    val path: String,
+    val query: Map<String, String>,
+    /** Header names in lower case. */
+    val headers: Map<String, String>,
+    val body: ByteArray,
+) {
+    fun text(): String = String(body, Charsets.UTF_8)
+}
+
+/** What a handler answers. */
+sealed class NodeResponse {
+    /** A whole answer with a known length. */
+    class Bytes(
+        val status: Int,
+        val contentType: String,
+        val body: ByteArray,
+        val headers: Map<String, String> = emptyMap(),
+    ) : NodeResponse()
+
+    /**
+     * An answer without an end (the preview): [write] is handed the raw
+     * stream after the header and runs until the client goes away, which it
+     * learns by an [IOException] from the stream, or until [open] says no.
+     */
+    class Stream(val contentType: String, val write: (out: OutputStream, open: () -> Boolean) -> Unit) : NodeResponse()
+
+    companion object {
+        fun json(status: Int, json: String, headers: Map<String, String> = emptyMap()) =
+            Bytes(status, "application/json", json.toByteArray(Charsets.UTF_8), headers)
+    }
+}
+
+/**
+ * Listens on [address] — one interface, not all of them — and hands every
+ * request to [handler], each connection on a thread of its own. A handler
+ * that throws answers 500 with the message as `{"error": …}`; it never takes
+ * the server down.
+ */
+class NodeHttpServer(
+    address: InetAddress,
+    port: Int,
+    private val handler: (NodeRequest) -> NodeResponse,
+) : Closeable {
+    private val server = ServerSocket(port, 16, address)
+    private val connections = ConcurrentHashMap.newKeySet<Socket>()
+    @Volatile private var open = true
+
+    val port: Int get() = server.localPort
+
+    init {
+        Thread({
+            while (open) {
+                val socket = try {
+                    server.accept()
+                } catch (_: SocketException) {
+                    break
+                } catch (_: IOException) {
+                    continue
+                }
+                connections += socket
+                Thread({ serve(socket) }, "node-http-connection").apply { isDaemon = true }.start()
+            }
+        }, "node-http").apply { isDaemon = true }.start()
+    }
+
+    /** Stops listening and drops every connection, also a preview stream in full flow. */
+    override fun close() {
+        open = false
+        try {
+            server.close()
+        } catch (_: IOException) {
+        }
+        for (s in connections) {
+            try {
+                s.close()
+            } catch (_: IOException) {
+            }
+        }
+        connections.clear()
+    }
+
+    private fun serve(socket: Socket) {
+        try {
+            socket.tcpNoDelay = true
+            // an idle kept-alive connection is closed after this long; a request in progress is not cut by it
+            socket.soTimeout = IDLE_TIMEOUT_MS
+            val input = BufferedInputStream(socket.getInputStream())
+            val output = socket.getOutputStream()
+            while (open) {
+                val request = try {
+                    read(input) ?: break
+                } catch (e: BadRequest) {
+                    writeBytes(output, NodeResponse.json(400, errorJson(e.message ?: "bad request")), keepAlive = false)
+                    break
+                }
+                val response = try {
+                    handler(request)
+                } catch (e: Exception) {
+                    NodeResponse.json(500, errorJson(e.message ?: e.javaClass.simpleName))
+                }
+                val keepAlive = request.headers["connection"]?.lowercase(Locale.ROOT) != "close"
+                when (response) {
+                    is NodeResponse.Bytes -> writeBytes(output, response, keepAlive)
+                    is NodeResponse.Stream -> {
+                        output.write(
+                            ("HTTP/1.1 200 OK\r\nContent-Type: ${response.contentType}\r\nCache-Control: no-store\r\n" +
+                                "Connection: close\r\n\r\n").toByteArray(Charsets.US_ASCII)
+                        )
+                        output.flush()
+                        socket.soTimeout = 0
+                        response.write(output) { open && !socket.isClosed }
+                        break
+                    }
+                }
+                if (!keepAlive) break
+            }
+        } catch (_: SocketTimeoutException) {
+            // idle: the client opens another when it has something to say
+        } catch (_: IOException) {
+            // the client went away
+        } finally {
+            connections -= socket
+            try {
+                socket.close()
+            } catch (_: IOException) {
+            }
+        }
+    }
+
+    private class BadRequest(message: String) : Exception(message)
+
+    /** The next request on the connection, or null when the client closed it. */
+    private fun read(input: InputStream): NodeRequest? {
+        val head = readHead(input) ?: return null
+        val lines = head.split("\r\n")
+        val first = lines[0].split(' ')
+        if (first.size < 2) throw BadRequest("malformed request line")
+        val headers = HashMap<String, String>()
+        for (line in lines.drop(1)) {
+            val colon = line.indexOf(':')
+            if (colon > 0) headers[line.substring(0, colon).trim().lowercase(Locale.ROOT)] = line.substring(colon + 1).trim()
+        }
+        if (headers["transfer-encoding"] != null) throw BadRequest("a body needs a Content-Length")
+        val length = headers["content-length"]?.toIntOrNull() ?: 0
+        if (length < 0 || length > MAX_BODY) throw BadRequest("body too large")
+        val body = ByteArray(length)
+        var got = 0
+        while (got < length) {
+            val n = input.read(body, got, length - got)
+            if (n < 0) return null
+            got += n
+        }
+        val target = first[1]
+        val rawPath = target.substringBefore('?')
+        val query = HashMap<String, String>()
+        if ('?' in target) {
+            for (pair in target.substringAfter('?').split('&')) {
+                if (pair.isEmpty()) continue
+                query[decode(pair.substringBefore('='))] = decode(pair.substringAfter('=', ""))
+            }
+        }
+        return NodeRequest(first[0].uppercase(Locale.ROOT), decode(rawPath), query, headers, body)
+    }
+
+    private fun decode(s: String): String = try {
+        URLDecoder.decode(s, "UTF-8")
+    } catch (_: IllegalArgumentException) {
+        throw BadRequest("malformed percent-encoding")
+    }
+
+    /** The request head up to the blank line, or null at the end of the stream. */
+    private fun readHead(input: InputStream): String? {
+        val buf = ByteArrayOutputStream(512)
+        var tail = 0
+        while (true) {
+            val c = input.read()
+            if (c < 0) return null
+            buf.write(c)
+            if (buf.size() > MAX_HEAD) throw BadRequest("request head too large")
+            tail = (tail shl 8) or c
+            if (tail == 0x0D0A0D0A) return String(buf.toByteArray(), 0, buf.size() - 4, Charsets.ISO_8859_1)
+        }
+    }
+
+    private fun writeBytes(output: OutputStream, r: NodeResponse.Bytes, keepAlive: Boolean) {
+        val head = StringBuilder("HTTP/1.1 ${r.status} ${reason(r.status)}\r\n")
+        head.append("Content-Type: ${r.contentType}\r\nContent-Length: ${r.body.size}\r\n")
+        for ((k, v) in r.headers) head.append("$k: $v\r\n")
+        head.append(if (keepAlive) "Connection: keep-alive\r\n\r\n" else "Connection: close\r\n\r\n")
+        output.write(head.toString().toByteArray(Charsets.ISO_8859_1))
+        output.write(r.body)
+        output.flush()
+    }
+
+    companion object {
+        const val IDLE_TIMEOUT_MS = 30_000
+        const val MAX_HEAD = 16 * 1024
+        /** Bodies are small JSON objects. */
+        const val MAX_BODY = 256 * 1024
+
+        fun errorJson(message: String): String = "{\"error\":" + org.json.JSONObject.quote(message) + "}"
+
+        private fun reason(status: Int) = when (status) {
+            200 -> "OK"
+            201 -> "Created"
+            400 -> "Bad Request"
+            404 -> "Not Found"
+            405 -> "Method Not Allowed"
+            409 -> "Conflict"
+            500 -> "Internal Server Error"
+            503 -> "Service Unavailable"
+            504 -> "Gateway Timeout"
+            else -> "Status"
+        }
+    }
+}

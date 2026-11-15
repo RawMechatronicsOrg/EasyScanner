@@ -167,6 +167,12 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     override fun onResume() {
         super.onResume()
+        // the phone is the Orbiter server's camera right now: the camera is not this screen's to open
+        if (CaptureNodeService.active) {
+            Toast.makeText(this, R.string.node_active, Toast.LENGTH_LONG).show()
+            startActivity(Intent(this, CaptureNodeActivity::class.java))
+            return
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             askCamera.launch(Manifest.permission.CAMERA)
         } else {
@@ -185,6 +191,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     override fun onDestroy() {
+        // the engine goes with this screen: a session it had open gets nothing more, and is closed for the uploader
+        photoDir?.let { Uploads.closed(this, it) }
         camera.quit()
         processor.release()
         super.onDestroy()
@@ -192,7 +200,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     /** (Re)read the settings and (re)open the camera with them. */
     private fun startCamera() {
-        if (cameraStarted || !b.texture.isAvailable || !hasCameraPermission()) return
+        if (cameraStarted || !b.texture.isAvailable || !hasCameraPermission() || CaptureNodeService.active) return
         cameraStarted = true
         val st = AppSettings.load(this)
         settings = st
@@ -389,8 +397,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             endPhotos()
             // its files are kept: hand them to Download right away rather than at the next start
             dir?.let {
-                Uploads.closed(this, it)
                 exportClosed(it)
+                Uploads.closed(this, it)
             }
         }
         if (newCalib != calibActive || newPlane != planeActive || newScan != scanOn) {
@@ -827,9 +835,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun finishScan() {
         val dir = photoDir ?: return
         processor.command(Cmd.PHOTOS_STOP) {
+            exportSession(dir)
             // the core has written the session's last files: only now is it closed for the uploader
             Uploads.closed(this, dir)
-            exportSession(dir)
         }
         endPhotos()
         copied = null
@@ -848,8 +856,12 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 processor.command(Cmd.CLOUD_CLEAR)
                 processor.command(Cmd.PHOTOS_STOP) {
                     dir?.let {
-                        Uploads.forgotten(it)
-                        Thread { it.deleteRecursively() }.start()
+                        // out of the uploader's hands before its files go, and until they are gone
+                        Uploads.discarding(it)
+                        Thread {
+                            it.deleteRecursively()
+                            Uploads.forgotten(it)
+                        }.start()
                     }
                 }
                 endPhotos()

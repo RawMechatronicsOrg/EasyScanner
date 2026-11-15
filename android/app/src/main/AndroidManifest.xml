@@ -17,10 +17,21 @@
       CHANGE_WIFI_MULTICAST_STATE  the multicast lock without which Android 12 and older do not
                                    deliver mDNS answers to NsdManager.
       All three are granted at install; none shows a prompt.
+
+      "Camera for the server" (CaptureNodeService) holds the camera and listens on the Wi-Fi
+      interface while it is switched on, also with the screen elsewhere:
+      FOREGROUND_SERVICE, FOREGROUND_SERVICE_CAMERA   a foreground service that uses the camera
+      POST_NOTIFICATIONS           its notification (Android 13+ asks the user; refused, the
+                                   service still runs and is listed among the active apps)
+      WAKE_LOCK                    the processor and the Wi-Fi radio stay awake while it serves
     -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <uses-feature android:name="android.hardware.camera.any" android:required="true" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
@@ -57,6 +68,20 @@
             android:parentActivityName=".SettingsActivity"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.EasyScanner.Settings" />
+
+        <activity
+            android:name=".CaptureNodeActivity"
+            android:exported="false"
+            android:label="@string/node_title"
+            android:parentActivityName=".SettingsActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.EasyScanner.Settings" />
+
+        <!-- "camera for the server": the capture node; started and stopped from its screen only -->
+        <service
+            android:name=".CaptureNodeService"
+            android:exported="false"
+            android:foregroundServiceType="camera" />
 
         <!-- the background upload of scan sessions; only the system's JobScheduler may bind it -->
         <service
