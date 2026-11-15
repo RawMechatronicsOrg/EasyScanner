@@ -10,6 +10,29 @@
             android:defaultValue="false" />
     </PreferenceCategory>
 
+    <PreferenceCategory android:title="Orbiter rig">
+        <Preference
+            android:key="rig_open"
+            android:title="Rig control"
+            android:summary="Find an Orbiter rig on this network and drive it by hand: motion, lights, laser, and levelling the arm from the phone's tilt">
+            <intent
+                android:targetPackage="com.rawmechatronics.easyscanner"
+                android:targetClass="com.rawmechatronics.easyscanner.RigActivity" />
+        </Preference>
+        <EditTextPreference
+            android:key="rig_address"
+            android:title="Rig address (when it is not found by itself)"
+            android:dialogMessage="The rig's address on this network, like 192.168.1.42 — or 192.168.4.1 on the rig's own access point. Empty: search only."
+            android:defaultValue=""
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            android:key="rig_mount_pitch_deg"
+            android:title="Camera pitch in the clamp (degrees)"
+            android:dialogMessage="How far the clamp tips the camera below the direction the arm points; negative when it tips it up. It is taken off the phone's angle when levelling the arm."
+            android:defaultValue="0"
+            app:useSimpleSummaryProvider="true" />
+    </PreferenceCategory>
+
     <PreferenceCategory android:title="Performance">
         <ListPreference
             android:key="target_fps"

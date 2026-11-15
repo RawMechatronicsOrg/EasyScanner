@@ -117,4 +117,91 @@
     <string name="cloud_points_thinned">%1$,d points, showing %2$,d</string>
     <string name="photo">Scan photo</string>
     <string name="photo_counter">%1$d / %2$d  %3$s</string>
+
+    <!-- the Orbiter rig, driven by hand -->
+    <string name="rig">Orbiter rig</string>
+    <string name="rig_searching">Searching for a rig on this network…</string>
+    <string name="rig_search_failed">The search for a rig could not start (%1$s). Set the rig\'s address in Settings.</string>
+    <string name="rig_connecting">Connecting to %1$s at %2$s…</string>
+    <string name="rig_connect_failed">%1$s at %2$s: %3$s\nStill searching…</string>
+    <string name="rig_connected">Connected: %1$s at %2$s%3$s</string>
+    <string name="rig_lost">No answer from %1$s at %2$s: %3$s\nTrying again…</string>
+    <string name="rig_bad_address">\"%1$s\" is not an address on the local network (like 192.168.1.42).</string>
+    <string name="rig_found">%1$s · %2$s</string>
+    <string name="rig_manual">Address from Settings</string>
+    <string name="rig_remembered">Last rig</string>
+    <string name="rig_none">No rig connected.</string>
+
+    <string name="rig_position">Azimuth   %1$7.2f°\nElevation %2$+7.2f°</string>
+    <string name="rig_position_none">Azimuth      —\nElevation    —</string>
+    <string name="rig_flags">%1$s · motors %2$s · light %3$s · laser %4$s</string>
+    <string name="rig_on">on</string>
+    <string name="rig_off">off</string>
+    <string name="rig_unknown">?</string>
+
+    <string name="rig_section_move">Move</string>
+    <string name="rig_step">Step</string>
+    <string name="rig_step_1">1°</string>
+    <string name="rig_step_5">5°</string>
+    <string name="rig_step_15">15°</string>
+    <string name="rig_az_minus">◀ Azimuth −</string>
+    <string name="rig_az_plus">Azimuth + ▶</string>
+    <string name="rig_el_down">▼ Arm down</string>
+    <string name="rig_el_up">Arm up ▲</string>
+    <string name="rig_motors_on">Motors are on (holding) · switch off</string>
+    <string name="rig_motors_off">Motors are off (axes free) · switch on</string>
+    <string name="rig_section_light">Light and laser</string>
+    <string name="rig_light_off">Off</string>
+    <string name="rig_light_cross">Cross</string>
+    <string name="rig_light_parallel">Parallel</string>
+    <string name="rig_light_neutral">Neutral</string>
+    <string name="rig_laser_on">LASER IS ON · switch off</string>
+    <string name="rig_laser_off">Laser is off · switch on</string>
+    <string name="rig_laser_banner">LASER ON</string>
+    <string name="rig_stop">STOP</string>
+
+    <string name="rig_doing">%1$s…</string>
+    <string name="rig_done">%1$s: done.</string>
+    <string name="rig_failed">%1$s: %2$s</string>
+    <string name="rig_do_az">Azimuth to %1$.1f°</string>
+    <string name="rig_do_el">Arm to %1$+.1f°</string>
+    <string name="rig_do_motors_on">Motors on</string>
+    <string name="rig_do_motors_off">Motors off</string>
+    <string name="rig_do_light">Light %1$s</string>
+    <string name="rig_do_laser_on">Laser on</string>
+    <string name="rig_do_laser_off">Laser off</string>
+    <string name="rig_at_limit">The arm is at the end of its travel (%1$+.0f° … %2$+.0f°).</string>
+    <string name="rig_move_done">arrived at azimuth %1$.2f°, elevation %2$+.2f°.</string>
+    <string name="rig_move_failed">the move failed — %1$s.</string>
+    <string name="rig_move_timeout_rig">the rig did not get there in time and gave up.</string>
+    <string name="rig_move_timeout_app">the rig never reported the end of the move.</string>
+    <string name="rig_move_busy">the rig is busy with another task. Nothing was started.</string>
+    <string name="rig_move_stopped">stopped.</string>
+    <string name="rig_move_out_of_range">%1$+.1f° is outside the arm\'s travel (%2$+.0f° … %3$+.0f°). Nothing was sent.</string>
+    <string name="rig_stopping">Stopping…</string>
+    <string name="rig_stopped">Stopped. If a move was running, the motors were switched off to halt it: the axes are free.</string>
+    <string name="rig_stop_failed">STOP DID NOT REACH THE RIG: %1$s</string>
+
+    <string name="rig_section_level">Level the arm from this phone</string>
+    <string name="rig_level_info">Phone      %1$s  %2$s\nArm        %3$s  (camera pitch %4$+.1f°)\nRig        %5$s\nRig − arm  %6$s</string>
+    <string name="rig_angle">%1$+7.2f°</string>
+    <string name="rig_no_angle">      —</string>
+    <string name="rig_tilt_steady">steady</string>
+    <string name="rig_tilt_moving">hold still</string>
+    <string name="rig_tilt_waiting">measuring…</string>
+    <string name="rig_tilt_none">no gravity sensor</string>
+    <string name="rig_level">Set the rig\'s elevation zero from the phone</string>
+    <string name="rig_level_note">The phone, clamped to the arm with its camera looking along it, measures the arm\'s angle from gravity. The arm does not move: only the rig\'s stored zero changes, so that the rig reads what the phone measures.</string>
+    <string name="rig_level_hold_still">The phone is not steady: let the arm come to rest for two seconds.</string>
+    <string name="rig_level_reading">Reading the rig</string>
+    <string name="rig_level_title">Change the rig\'s elevation zero?</string>
+    <string name="rig_level_confirm">The rig reads %1$+.2f°; the phone measures the arm at %2$+.2f°.\n\nThe encoder zero goes from %3$.3f° to %4$.3f°, and the rig\'s elevation reading changes by %5$+.2f°. The arm does not move.\n\nThis overwrites the calibration stored on the rig.</string>
+    <string name="rig_level_write">Write the zero</string>
+    <string name="rig_level_writing">Writing the elevation zero</string>
+    <string name="rig_level_changed">the phone or the rig moved since you were asked. Nothing was written; try again.</string>
+    <string name="rig_level_done">zero is now %1$.3f°. The rig reads %2$+.2f°, the phone %3$+.2f°: %4$+.2f° apart.</string>
+
+    <string name="rig_exit_note">Leaving this screen — or the app going to the background, or the screen switching off — switches the laser and the light off and stops motion. Motors that are holding the arm stay on; a move that is still running is halted by switching the motors off.</string>
+    <string name="rig_left_ok">While you were away: the laser and the light were switched off and motion was stopped.</string>
+    <string name="rig_left_failed">WHILE YOU WERE AWAY THE RIG COULD NOT BE SWITCHED OFF — %1$s</string>
 </resources>

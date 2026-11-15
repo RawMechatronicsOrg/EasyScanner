@@ -1,0 +1,219 @@
+package com.rawmechatronics.easyscanner
+
+import org.json.JSONException
+import org.json.JSONObject
+import java.util.Locale
+
+/*
+ * The Orbiter rig's HTTP API as this app uses it (Orbiter `docs/API.md`,
+ * `firmware/main/http_handlers.c`): the replies it reads and the bodies it
+ * sends. Nothing here touches Android or the network, so it runs in JVM tests.
+ */
+
+/** Why a request to the rig did not do what was asked. */
+class RigException(val kind: Kind, message: String, val httpCode: Int = 0, cause: Throwable? = null) :
+    Exception(message, cause) {
+    enum class Kind {
+        /** No connection: wrong address, rig off, another network. */
+        UNREACHABLE,
+        /** Connected, but no answer in time. */
+        TIMEOUT,
+        /** The rig answered with an error status (409 busy, 400 bad request, …). */
+        REFUSED,
+        /** An answer this app cannot read, or one that is not from an Orbiter rig. */
+        BAD_REPLY,
+    }
+}
+
+/** The elevation travel `POST /move` enforces. */
+data class ElevationLimits(val minDeg: Double, val maxDeg: Double) {
+    /** Written as "inside" so NaN is outside. */
+    fun contains(deg: Double) = deg >= minDeg && deg <= maxDeg
+    fun clamp(deg: Double) = deg.coerceIn(minDeg, maxDeg)
+
+    companion object {
+        /** `CONFIG_ORBITER_EL_MIN_DEG` / `_MAX_DEG` of the v2 mechanics, for firmware that does not report them. */
+        val DEFAULT = ElevationLimits(-25.0, 90.0)
+    }
+}
+
+/** The flash LEDs; the rig lights one at a time. */
+enum class RigLight(val wire: String) {
+    OFF("off"), CROSS("cross"), PARALLEL("parallel"), NEUTRAL("neutral");
+
+    companion object {
+        fun of(wire: String?) = entries.firstOrNull { it.wire == wire }
+    }
+}
+
+/** `GET /state`. Fields newer firmware added are null when the rig does not send them. */
+data class RigState(
+    /** `idle`, `moving`, `spinning` or `error`. */
+    val state: String,
+    val motorsEnabled: Boolean,
+    val light: String?,
+    val laser: Boolean?,
+    val spinningAz: Boolean,
+    val spinningEl: Boolean,
+    /** User space: raw encoder minus the zero. Azimuth in [0, 360), elevation signed, + = arm up. */
+    val azimuthDeg: Double,
+    val elevationDeg: Double,
+    val elZeroRawDeg: Double?,
+    /** +1: the elevation grows with the raw reading, -1: against it. */
+    val elSign: Int?,
+    val runner: Runner?,
+    /** A motor calibration run is turning an axis. */
+    val motorCalActive: Boolean,
+) {
+    /** The firmware's one task slot: the latest `/move`, jog or motor calibration. */
+    data class Runner(val id: Long, val kind: String, val status: String)
+
+    /** Something is turning an axis, or about to. */
+    val moving get() = state != "idle" || spinningAz || spinningEl || runner?.status == "running" || motorCalActive
+
+    companion object {
+        fun parse(json: String): RigState = reading("/state") {
+            val o = JSONObject(json)
+            val cal = o.optJSONObject("calibration")
+            val sign = cal?.takeIf { it.has("el_sign") }?.getInt("el_sign")
+            if (sign != null && sign != 1 && sign != -1) throw JSONException("el_sign $sign")
+            RigState(
+                state = o.getString("state"),
+                motorsEnabled = o.getBoolean("motors_enabled"),
+                light = if (o.has("light")) o.getString("light") else null,
+                laser = if (o.has("laser")) o.getBoolean("laser") else null,
+                spinningAz = o.optBoolean("spinning_az", false),
+                spinningEl = o.optBoolean("spinning_el", false),
+                azimuthDeg = o.getJSONObject("azimuth").finite("angle_deg"),
+                elevationDeg = o.getJSONObject("elevation").finite("angle_deg"),
+                elZeroRawDeg = cal?.takeIf { it.has("el_zero_raw_deg") }?.finite("el_zero_raw_deg"),
+                elSign = sign,
+                runner = o.optJSONObject("runner")?.let {
+                    Runner(it.getLong("id"), it.optString("kind", "unknown"), it.getString("status"))
+                },
+                motorCalActive = o.optJSONObject("motor_cal")?.optBoolean("active", false) ?: false,
+            )
+        }
+    }
+}
+
+/** `GET /health`: who answers, and — from firmware with `api_version` — what it has. */
+data class RigHealth(
+    val device: String,
+    val apiVersion: Int?,
+    val board: String?,
+    val wifiMode: String?,
+    val elevation: ElevationLimits?,
+) {
+    companion object {
+        fun parse(json: String): RigHealth = reading("/health") {
+            val o = JSONObject(json)
+            val el = o.optJSONObject("capabilities")?.optJSONObject("elevation")
+            RigHealth(
+                device = o.getString("device"),
+                apiVersion = if (o.has("api_version")) o.getInt("api_version") else null,
+                board = if (o.has("board")) o.getString("board") else null,
+                wifiMode = if (o.has("wifi_mode")) o.getString("wifi_mode") else null,
+                elevation = el?.let {
+                    val lim = ElevationLimits(it.finite("min_deg"), it.finite("max_deg"))
+                    if (lim.minDeg >= lim.maxDeg) throw JSONException("elevation limits $lim")
+                    lim
+                },
+            )
+        }
+    }
+}
+
+/** The elevation part of `GET /test/encoder`. */
+data class RigEncoder(
+    /** False when the sensor did not answer: `/state` then repeats the last good angle. */
+    val elevationOk: Boolean,
+    /** The sensor's own reading, before the motor-calibration correction the firmware applies. */
+    val elevationRawDeg: Double?,
+) {
+    companion object {
+        fun parse(json: String): RigEncoder = reading("/test/encoder") {
+            val el = JSONObject(json).getJSONObject("elevation")
+            RigEncoder(el.getBoolean("ok"), if (el.has("angle_deg")) el.finite("angle_deg") else null)
+        }
+    }
+}
+
+/**
+ * Request bodies. The firmware finds a value by searching for `"key":` — no
+ * space before the colon — and reads numbers with `sscanf("%f")`, so the
+ * bodies are written compact and the numbers in plain decimal.
+ */
+object RigBody {
+    fun move(azimuthDeg: Double?, elevationDeg: Double?, timeoutMs: Int): String {
+        val parts = ArrayList<String>(3)
+        if (azimuthDeg != null) parts += "\"azimuth_deg\":${deg(azimuthDeg)}"
+        if (elevationDeg != null) parts += "\"elevation_deg\":${deg(elevationDeg)}"
+        parts += "\"timeout_ms\":$timeoutMs"
+        return parts.joinToString(",", "{", "}")
+    }
+
+    fun enabled(on: Boolean) = "{\"enabled\":$on}"
+    fun light(mode: RigLight) = "{\"mode\":\"${mode.wire}\"}"
+    const val STOP_SPINS = "{\"axis\":\"both\"}"
+    fun elevationZero(rawDeg: Double) = "{\"axis\":\"el\",\"mode\":\"explicit\",\"el_raw_deg\":${deg(rawDeg)}}"
+
+    private fun deg(v: Double) = String.format(Locale.ROOT, "%.3f", v)
+}
+
+/** The `task_id` of a `202` from `POST /move`. */
+internal fun parseTaskId(json: String): Long = reading("/move") { JSONObject(json).getLong("task_id") }
+
+/** The `el_zero_raw_deg` of a `200` from `POST /calibrate`. */
+internal fun parseElevationZero(json: String): Double = reading("/calibrate") { JSONObject(json).finite("el_zero_raw_deg") }
+
+/** The `message` of an error reply, or null. */
+internal fun parseMessage(json: String): String? =
+    try { JSONObject(json).optString("message", "").ifEmpty { null } } catch (_: JSONException) { null }
+
+private fun JSONObject.finite(key: String): Double {
+    val v = getDouble(key)
+    if (v.isNaN() || v.isInfinite()) throw JSONException("$key is not a number")
+    return v
+}
+
+private inline fun <T> reading(what: String, block: () -> T): T =
+    try {
+        block()
+    } catch (e: JSONException) {
+        throw RigException(RigException.Kind.BAD_REPLY, "the rig's $what reply is not what this app expects (${e.message})", cause = e)
+    }
+
+/**
+ * Where a rig may be: an address on the local network only. The rig speaks
+ * plain HTTP, and the platform's cleartext switch cannot be limited to
+ * private address ranges (`res/xml/network_security_config.xml`), so the limit
+ * is kept here: an IPv4 literal in a private, link-local or loopback range, or
+ * an mDNS name (`*.local`). Anything else — a public address, an internet host
+ * name, `https://` — is not a rig.
+ */
+object RigAddress {
+    /** `http://host[:port]` for [text] as typed or discovered, or null. */
+    fun baseUrl(text: String): String? {
+        var s = text.trim()
+        if (s.startsWith("http://", ignoreCase = true)) s = s.substring(7)
+        s = s.trimEnd('/')
+        if (s.isEmpty() || s.any { it == '/' || it == '@' || it == '?' || it == '#' || it.isWhitespace() }) return null
+        val host = s.substringBefore(':')
+        val port = if (':' in s) (s.substringAfter(':').toIntOrNull()?.takeIf { it in 1..65535 } ?: return null) else 80
+        if (!isLocal(host)) return null
+        return if (port == 80) "http://$host" else "http://$host:$port"
+    }
+
+    fun isLocal(host: String): Boolean {
+        val h = host.lowercase(Locale.ROOT)
+        val octets = h.split('.')
+        if (octets.size == 4 && octets.all { o -> o.isNotEmpty() && o.length <= 3 && o.all { it in '0'..'9' } }) {
+            val (a, b) = octets.map { it.toInt() }
+            if (octets.any { it.toInt() > 255 }) return false
+            return a == 10 || a == 127 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 169 && b == 254)
+        }
+        val label = Regex("[a-z0-9]([a-z0-9-]*[a-z0-9])?")
+        return h == "localhost" || (h.endsWith(".local") && h.removeSuffix(".local").split('.').all { label.matches(it) })
+    }
+}

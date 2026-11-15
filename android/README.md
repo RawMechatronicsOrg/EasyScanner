@@ -31,7 +31,8 @@ replace it.
 
 ```
 android/
-  app/                    Android app (Kotlin): Camera2, resolution governor, overlay, UI
+  app/                    Android app (Kotlin): Camera2, resolution governor, overlay, UI,
+                          and the Orbiter rig client (Rig*.kt)
   core/                   Rust workspace
     algo/                 pure Rust, host-testable: laser detector, geometry, plane fit,
                           stripe reconstruction, volume ROI, overlay geometry, focus,
@@ -213,6 +214,138 @@ scan with the laser and take photos in the same session. Changing the board
 or the camera, re-calibrating the camera, or (expert mode) leaving Scan mode
 closes the session, its files kept.
 
+## Rig mode: the phone drives an Orbiter rig
+
+Settings → Orbiter rig → **Rig control** opens a screen that finds an
+[Orbiter](https://github.com/RawMechatronicsOrg/Orbiter) rig on the local
+network and drives it by hand over the rig's own HTTP API, with no computer
+in between: live azimuth and elevation, jog buttons (1°, 5° or 15° a press),
+motors on and off, the three flash LEDs (cross-polarised, parallel-polarised,
+neutral; one at a time), the line laser, a Stop button that is always on
+screen, and levelling the arm from the phone's tilt. It is the first step of
+the phone becoming the rig's camera head and master; the guided scan and the
+four expert modes do not know it exists. There is no automatic capture plan
+yet.
+
+**Finding the rig.** The firmware advertises the mDNS service
+`_orbiter._tcp`; the screen searches for it with Android's `NsdManager`
+(`RigDiscovery.kt`) and connects to what it finds — first to the address
+typed in Settings → *Rig address* when there is one, then to the rig of last
+time, then to whatever the search shows; other rigs in view are listed to
+tap. Before anything is sent, `GET /health` must show an Orbiter rig with an
+API version the app knows. Rigs whose firmware predates `api_version` and
+`capabilities` work: the elevation travel then defaults to −25…+90°.
+
+**Permissions**, all granted at install, none with a prompt:
+
+| permission | why |
+|------------|-----|
+| `INTERNET` | Any socket at all: HTTP to the rig, and `NsdManager`'s search. While the app targets API 36 it also covers local-network access; targeting API 37 will need `ACCESS_LOCAL_NETWORK`, a runtime permission. |
+| `ACCESS_NETWORK_STATE` | To send the requests over the Wi-Fi network by name. On the rig's own access point there is no internet, and Android would otherwise route them to mobile data. |
+| `CHANGE_WIFI_MULTICAST_STATE` | The multicast lock without which Android 12 and older do not hand mDNS answers to `NsdManager`. |
+
+The rig has no TLS, so cleartext HTTP is permitted
+(`res/xml/network_security_config.xml`). Android can limit cleartext to named
+hosts but not to private address ranges, and the rig's address comes from
+DHCP, so the limit is kept in code: the app's one HTTP client, `RigClient`,
+only gets addresses that `RigAddress` accepts — private, link-local and
+loopback IPv4, and `*.local` names. The client is the platform's
+`HttpURLConnection`, with no added dependency: a few small JSON requests to
+one host need nothing more. Each request closes its connection, so a
+connection the rig's small server already dropped is never reused.
+
+**The client** (`RigClient.kt`, `RigProtocol.kt`; no Android classes) is what
+the capture plan will reuse: read the state; move to an azimuth and elevation
+and return when the move is really over; motors, light, laser; stop. A move
+is followed through `runner` in `GET /state` by the `task_id` the `202`
+named, and ends as done, failed, timed out (the rig's verdict, or the app's
+own clock when the rig never reports an end), busy (`409`, nothing started),
+stopped, or out of range (elevation outside the travel is never sent). A rig
+that drops off the network during a move is an error, not an outcome: it may
+still be moving. Errors say which of four things happened: unreachable,
+timeout, refused (with the rig's own message), bad reply.
+
+### Levelling the arm from the phone
+
+The rig's elevation zero used to be set with a spirit level on the arm. The
+phone on the arm knows where down is, so it can do it: with the phone in its
+clamp, camera looking along the arm at the platform, the screen shows the
+arm's elevation as the phone measures it next to the rig's encoder reading
+and their difference, and **Set the rig's elevation zero from the phone**
+rewrites the encoder zero so that the two agree. The arm does not move.
+
+- *Geometry.* Orbiter defines elevation 0° as the arm horizontal and +90° as
+  the arm vertical with the camera looking straight down (its
+  `docs/ARCHITECTURE.md`). So the arm's elevation is the angle of the
+  camera's optical axis **below** the horizontal. The gravity sensor reports
+  the upward direction in the phone's frame; the back camera looks along
+  the phone's −z; the elevation is `atan2(g_z, |g_xy|)` — +90° lying flat
+  with the screen up, 0° upright. A turn about the optical axis (portrait or
+  landscape in the clamp) changes nothing.
+- *The zero.* The firmware reports `wrap180(el_sign · (raw − zero))`
+  (`el_user_from_raw`), so the new zero is `zero + el_sign · (reading −
+  target)`, wrapped to [0°, 360°), sent as `POST /calibrate
+  {"axis":"el","mode":"explicit","el_raw_deg":…}`. It is computed from
+  `GET /state` alone: `raw` there is the encoder angle after the firmware's
+  motor-calibration correction, the frame the zero lives in, while
+  `GET /test/encoder` gives the uncorrected sensor angle. `/test/encoder` is
+  read only to see that the sensor answers at all — when it does not,
+  `/state` repeats the last good angle.
+- *Measuring.* The gravity sensor (the accelerometer where there is none),
+  averaged as a vector over the last 1.5 s, and used only while the phone is
+  still: samples within 0.3° RMS of their mean, the two halves of the window
+  within 0.1° of each other, the mean as long as gravity (`TiltAverager`).
+- *Refusals.* Not while anything moves or spins, not while the phone is not
+  steady, not when the elevation encoder does not answer, not when the
+  firmware does not report `el_sign`. It asks before writing, showing the old
+  and the new zero, and works the zero out again at the moment of writing: if
+  the phone or the rig moved since the question, nothing is written. After
+  writing it reads the state back and shows what difference is left.
+- *Settings → Camera pitch in the clamp*: how many degrees the clamp tips the
+  camera below the direction the arm points (default 0; its nominal value
+  comes from the clamp's CAD model, a machine calibration will refine it). It
+  is taken off the phone's angle.
+- *Expected accuracy.* The average is quiet — about 0.01° of noise — and
+  repeats to about 0.1°. What limits it is the accelerometer's own zero
+  offset, which no averaging removes: a few tenths of a degree on a phone
+  whose sensor was trimmed at the factory, up to 1–2° on one that was not,
+  and not the same at every tilt, so the pitch setting can absorb it at one
+  elevation only. To see what a phone does: flat on a level table, screen up,
+  it should show +90°. For comparison, the encoder resolves 0.088° and a
+  `/move` arrives within ±1°. Other limits: the measurement is against
+  gravity, so a rig standing on a slope gets a zero that is level to the
+  world, not to its own base (as with a spirit level); and gravity says
+  nothing about azimuth.
+
+### Safety
+
+- **Leaving switches things off.** When the screen stops being shown — back,
+  home, another app, the screen switching off — and when another rig is
+  taken, the app switches the laser off, stops motion, and switches the light
+  off, each step tried even when another fails; on return it says whether
+  that worked. The screen says so. A process that crashes or a phone that
+  runs out of battery cannot do this, and the firmware has no watchdog for a
+  client that went away.
+- **Stop** has its own thread and never waits for a running command. Spins
+  stop with `POST /spin/stop`. The firmware has no way to abort a `/move`
+  that is already running, so a move is halted the only way there is: the
+  motor drivers are switched off (`POST /motors`), which leaves both axes
+  free — an arm with a phone on it can then sink. With nothing moving, Stop
+  and leaving the screen leave the motors as they are, so an arm that is
+  being held stays held.
+- **The laser is never on unseen**: while the rig reports it on, a red bar
+  across the top says so and the button is red — also when the rig has
+  stopped answering, from its last word.
+- A move switches the motors on by itself (the firmware does). Jog targets
+  are absolute angles worked out from the last state, and every command is a
+  state or a target, so one sent twice does no harm.
+- The tests never talk to a rig: `FakeRig` is a small HTTP server on the
+  loopback interface that answers like the firmware.
+
+Not checked on hardware yet: nothing here has been run against a real rig or
+on a real phone. The first run should go in this order — state only; lights;
+levelling with the arm clear; one small move.
+
 ## Toolchain
 
 Built on Windows; the same steps work on Linux/macOS.
@@ -240,7 +373,7 @@ into `preBuild`:
 
 ```
 gradlew assembleDebug        # or assembleRelease (signed with the debug key)
-gradlew testDebugUnitTest    # Kotlin governor tests
+gradlew testDebugUnitTest    # Kotlin tests: governor, wizard, PLY reader, rig client and levelling
 cd core && cargo test -p scan-algo   # Rust algorithm tests (host)
 ```
 
