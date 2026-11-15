@@ -55,6 +55,11 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     private val mgr = context.getSystemService(CameraManager::class.java)
     private val chars = mgr.getCameraCharacteristics(cameraId)
     private val info = CameraInfo.query(mgr, cameraId, 30, 0)
+    /** What a lock sets by hand on this camera, and what it leaves alone. */
+    private val controls = NodeControls(
+        cameraId, info.manualSensor, info.maxDiopters,
+        info.isoRange?.let { it.lower..it.upper }, info.exposureRangeNs?.let { it.lower..it.upper },
+    )
 
     /** The preview stream: the smallest size of the sensor's aspect that is at least [PREVIEW_WIDTH] wide. */
     private val analysisSize: Size = info.analysisSizes.filter { it.width >= PREVIEW_WIDTH }.minByOrNull { it.width }
@@ -298,8 +303,12 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
 
     // ── requests ────────────────────────────────────────────────────────────
 
-    /** What both the repeating request and a still carry: the mode's focus, exposure and white balance. */
-    private fun configure(b: CaptureRequest.Builder, autoFocus: Boolean = false) {
+    /**
+     * What both the repeating request and a still carry: the mode's focus,
+     * exposure and white balance. [forLock] marks the requests a lock meters
+     * with: one autofocus run, in the light the profile will be shot in.
+     */
+    private fun configure(b: CaptureRequest.Builder, forLock: Boolean = false) {
         b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
         if (info.hasOisOff) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
         if (info.hasStabilizationOff) b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
@@ -311,7 +320,8 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, p.exposureNs)
             b.set(CaptureRequest.SENSOR_SENSITIVITY, p.iso)
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
-            b.set(CaptureRequest.LENS_FOCUS_DISTANCE, p.focusDiopters)
+            // a lens that does not move has no distance to be set to
+            if (!p.focusFixed) b.set(CaptureRequest.LENS_FOCUS_DISTANCE, p.focusDiopters)
             val balance = wb
             if (balance != null) {
                 // the white balance the lock measured, set by hand: the same after an unlock and a re-lock
@@ -329,13 +339,15 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
             b.set(
                 CaptureRequest.CONTROL_AF_MODE,
-                if (autoFocus) CameraMetadata.CONTROL_AF_MODE_AUTO else CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
+                if (controls.focusFixed) CameraMetadata.CONTROL_AF_MODE_OFF
+                else if (forLock) CameraMetadata.CONTROL_AF_MODE_AUTO
+                else CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
             )
             b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
             b.set(CaptureRequest.CONTROL_AWB_LOCK, false)
-            // a lock meters in the light it will be shot in, the torch as the profile has it — its requests
-            // are the ones with an autofocus run; unlocked, and after a lock that failed, the torch is off
-            val lit = p?.torch == true && autoFocus
+            // a lock meters in the light it will be shot in, the torch as the profile has it;
+            // unlocked, and after a lock that failed, the torch is off
+            val lit = p?.torch == true && forLock
             b.set(CaptureRequest.FLASH_MODE, if (lit) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF)
         }
     }
@@ -347,14 +359,19 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         }
     }
 
-    /** (Re)starts the repeating preview request with the current mode; on the camera thread. False when it could not. */
-    private fun repeat(autoFocus: Boolean = false): Boolean {
+    /**
+     * (Re)starts the repeating preview request with the current mode; on the
+     * camera thread. False when it could not. A lock gives its requests a
+     * [tag], to tell their frames from the ones still on their way.
+     */
+    private fun repeat(forLock: Boolean = false, tag: Any? = null): Boolean {
         val d = device ?: return false
         val s = session ?: return false
         return try {
             val b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
             b.addTarget(yuv.surface)
-            configure(b, autoFocus)
+            configure(b, forLock)
+            if (tag != null) b.setTag(tag)
             s.setRepeatingRequest(b.build(), onRepeating, handler)
             true
         } catch (e: CameraAccessException) {
@@ -420,8 +437,11 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         // the same tolerances a still is verified with: a camera rounds what it is asked for to its own steps
         if (!NodeProfile.near(p.exposureNs.toDouble(), frame.exposureNs?.toDouble(), NodeProfile.EXPOSURE_TOLERANCE, 0.0)) out += "exposure"
         if (!NodeProfile.near(p.iso.toDouble(), frame.iso?.toDouble(), NodeProfile.ISO_TOLERANCE, 1.0)) out += "iso"
-        if (!NodeProfile.near(p.focusDiopters.toDouble(), frame.focusDiopters?.toDouble(), NodeProfile.FOCUS_TOLERANCE, NodeProfile.FOCUS_SLACK_DIOPTERS)) out += "focus"
-        if (r.get(CaptureResult.LENS_STATE) == CameraMetadata.LENS_STATE_MOVING) out += "lens moving"
+        // a lens that does not move is where it is: nothing to wait for
+        if (!p.focusFixed) {
+            if (!NodeProfile.near(p.focusDiopters.toDouble(), frame.focusDiopters?.toDouble(), NodeProfile.FOCUS_TOLERANCE, NodeProfile.FOCUS_SLACK_DIOPTERS)) out += "focus"
+            if (r.get(CaptureResult.LENS_STATE) == CameraMetadata.LENS_STATE_MOVING) out += "lens moving"
+        }
         return out
     }
 
@@ -437,10 +457,11 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         .put("iso_range", info.isoRange?.let { JSONArray(listOf(it.lower, it.upper)) } ?: JSONObject.NULL)
         .put("exposure_range_ns", info.exposureRangeNs?.let { JSONArray(listOf(it.lower, it.upper)) } ?: JSONObject.NULL)
         .put("focus_min_diopters", info.maxDiopters.toDouble())
+        .put("focus_fixed", controls.focusFixed)
 
     private fun requireManual() {
         if (state != "ready") throw NodeCameraException("camera is $state" + (lastError?.let { ": $it" } ?: ""))
-        if (!info.manualSensor || !info.manualFocus) throw NodeCameraException("camera $cameraId has no manual exposure and focus control")
+        controls.refusal()?.let { throw NodeCameraException(it) }
     }
 
     private inline fun <T> control(name: String, block: () -> T): T {
@@ -459,17 +480,21 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         requireManual()
         val before = profile to mode
         val lossesBefore = losses
-        // meter: auto exposure and white balance, one autofocus run
+        // meter: auto exposure and white balance, and one autofocus run where there is a lens to move
         mode = "metering"
+        val metering = Any()
         try {
             onCamera {
-                repeat(autoFocus = true)
+                repeat(forLock = true, tag = metering)
                 val d = device ?: throw NodeCameraException("camera is closed")
-                val b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-                b.addTarget(yuv.surface)
-                configure(b, autoFocus = true)
-                b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
-                session?.capture(b.build(), onRepeating, handler)
+                if (!controls.focusFixed) {
+                    val b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                    b.addTarget(yuv.surface)
+                    configure(b, forLock = true)
+                    b.setTag(metering)
+                    b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                    session?.capture(b.build(), onRepeating, handler)
+                }
             }
         } catch (e: Exception) {
             // whatever the camera threw: back to where it was, and said in the node's words
@@ -485,54 +510,45 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             runCatching { onCamera { repeat() } }
             throw NodeCameraException(why)
         }
-        val focused = await(AF_WAIT_MS) {
-            val af = it.get(CaptureResult.CONTROL_AF_STATE)
-            af == CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED || af == CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED
+        if (!controls.focusFixed) {
+            val focused = await(AF_WAIT_MS) {
+                val af = it.get(CaptureResult.CONTROL_AF_STATE)
+                af == CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED || af == CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED
+            }
+            if (!focused) restore("autofocus did not finish within $AF_WAIT_MS ms")
         }
-        if (!focused) restore("autofocus did not finish within $AF_WAIT_MS ms")
-        // exposure and white balance are given a moment to converge; a scene that never does is locked as it is
+        // exposure and white balance are given a moment to converge, on frames of the metering itself (the
+        // ones before it were exposed otherwise); a scene that never does is locked as it is
         await(AE_WAIT_MS) {
             val ae = it.get(CaptureResult.CONTROL_AE_STATE)
             val awb = it.get(CaptureResult.CONTROL_AWB_STATE)
-            (ae == CameraMetadata.CONTROL_AE_STATE_CONVERGED || ae == CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED) &&
+            it.request.tag === metering &&
+                (ae == CameraMetadata.CONTROL_AE_STATE_CONVERGED || ae == CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED) &&
                 awb == CameraMetadata.CONTROL_AWB_STATE_CONVERGED
         }
-        val r = latest ?: restore("the camera reports no frame")
-        var exposure = r.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: restore("the camera reports no exposure time")
-        var iso = r.get(CaptureResult.SENSOR_SENSITIVITY) ?: restore("the camera reports no sensitivity")
-        val focus = r.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: restore("the camera reports no focus distance")
-        // one of the two may be fixed beforehand; the other follows so that the picture is as bright
-        if (hint.has("iso") && hint.has("exposure_ns")) restore("give iso or exposure_ns, not both")
-        if (hint.has("iso")) {
-            val want = clampIso(hint.optInt("iso", iso))
-            exposure = clampExposure(exposure * iso / want)
-            iso = want
-        } else if (hint.has("exposure_ns")) {
-            val want = clampExposure(hint.optLong("exposure_ns", exposure))
-            iso = clampIso((exposure * iso / want).toInt())
-            exposure = want
-        }
+        val r = latest?.takeIf { it.request.tag === metering } ?: restore("the camera reports no frame")
+        val exposure = r.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: restore("the camera reports no exposure time")
+        val iso = r.get(CaptureResult.SENSOR_SENSITIVITY) ?: restore("the camera reports no sensitivity")
         // the white balance as measured, to be set by hand from now on where the camera takes it
         val gains = r.get(CaptureResult.COLOR_CORRECTION_GAINS)
         val transform = r.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)
-        wb = if (manualWb && gains != null && transform != null) gains to transform else null
-        val balance = wb?.first?.let { listOf(it.red, it.greenEven, it.greenOdd, it.blue) } ?: emptyList()
-        apply(NodeProfile(exposure, iso, focus, if (wb != null) "manual" else "auto_locked", before.first?.torch ?: false, balance)) { restore(it) }
+        val balance = if (manualWb && gains != null && transform != null) gains to transform else null
+        val p = try {
+            controls.metered(
+                exposure, iso, r.get(CaptureResult.LENS_FOCUS_DISTANCE), hint,
+                if (balance != null) "manual" else "auto_locked", before.first?.torch ?: false,
+                balance?.first?.let { listOf(it.red, it.greenEven, it.greenOdd, it.blue) } ?: emptyList(),
+            )
+        } catch (e: NodeCameraException) {
+            restore(e.message.orEmpty())
+        }
+        wb = balance
+        apply(p) { restore(it) }
     }
 
     override fun profile(patch: JSONObject): NodeProfile = control("profile change") {
         requireManual()
-        val unknown = patch.keys().asSequence().filter { it !in PROFILE_KEYS }.toList()
-        if (unknown.isNotEmpty()) throw NodeCameraException("unknown profile keys: $unknown")
-        val base = profile
-            ?: if (patch.has("exposure_ns") && patch.has("iso") && patch.has("focus_diopters")) NodeProfile(0, 0, 0f, "auto_locked", false)
-            else throw NodeCameraException("no profile yet: send exposure_ns, iso and focus_diopters, or POST /lock")
-        val next = base.copy(
-            exposureNs = clampExposure(patch.optLong("exposure_ns", base.exposureNs)),
-            iso = clampIso(patch.optInt("iso", base.iso)),
-            focusDiopters = patch.optDouble("focus_diopters", base.focusDiopters.toDouble()).toFloat().coerceIn(0f, info.maxDiopters),
-            torch = patch.optBoolean("torch", base.torch),
-        )
+        val next = controls.patched(profile, patch)
         val before = profile to mode
         val lossesBefore = losses
         apply(next) { why ->
@@ -567,9 +583,6 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         }
         return p
     }
-
-    private fun clampIso(v: Int) = info.isoRange?.let { v.coerceIn(it.lower, it.upper) } ?: v
-    private fun clampExposure(v: Long) = info.exposureRangeNs?.let { v.coerceIn(it.lower, it.upper) } ?: v
 
     override fun unlock() = control("unlock") {
         mode = "metering"
@@ -607,7 +620,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
                                 sensorTimestampNs = timestampNs,
                                 exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
                                 iso = result.get(CaptureResult.SENSOR_SENSITIVITY),
-                                focusDiopters = result.get(CaptureResult.LENS_FOCUS_DISTANCE),
+                                focusDiopters = controls.focus(result.get(CaptureResult.LENS_FOCUS_DISTANCE)),
                                 physicalCameraId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID),
                             )
                         )
@@ -808,6 +821,5 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         const val JPEG_WAIT_MS = 10_000L
         /** The intrinsics hold at the focus they were taken at, within this many diopters. */
         const val INTRINSICS_FOCUS_TOLERANCE = 0.1
-        val PROFILE_KEYS = setOf("exposure_ns", "iso", "focus_diopters", "torch")
     }
 }

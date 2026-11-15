@@ -287,7 +287,12 @@ detection engine into this mode's loop.
 - **Lock before a scan.** The server refuses to scan on a camera that is
   not locked. *Lock focus + exposure* on the phone, or Lock in the server's
   camera panel, meters once and freezes exposure time, sensitivity, focus
-  distance and white balance. It needs a camera with manual sensor control.
+  distance and white balance. It needs a camera with manual sensor control
+  — of the exposure; nothing else is asked of it. A lens that does not move
+  (closest focus 0 dpt: many ultra-wides) is locked by construction: no
+  autofocus run, `focus_fixed: true` and `focus_diopters: 0` in the profile
+  and in `/capabilities`, a `/profile` without a focus (one sent all the
+  same sets nothing), and no still held against its focus.
   The white balance is kept as the gains that were measured and set by hand
   from then on (`wb_mode: "manual"`, `wb_gains` in the profile and in its
   fingerprint), so an unlock and a lock on the saved profile give the same

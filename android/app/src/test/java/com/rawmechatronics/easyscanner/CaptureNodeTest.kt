@@ -40,6 +40,8 @@ class CaptureNodeTest {
         @Volatile var automatic = true
         /** What the sensor reports instead of the profile's exposure. */
         @Volatile var actualExposureNs: Long? = null
+        /** What the sensor reports for the focus instead of the profile's. */
+        @Volatile var actualFocus: Float? = null
         @Volatile var failNext: String? = null
         val shots = CopyOnWriteArrayList<Triple<(NodeFrame) -> Unit, (ByteArray, Int, Int) -> Unit, (String) -> Unit>>()
         @Volatile var taken = 0
@@ -97,7 +99,7 @@ class CaptureNodeTest {
 
         fun frameOf(n: Int): NodeFrame {
             val p = profile!!
-            return NodeFrame(1_000_000_000L * (n + 1), actualExposureNs ?: p.exposureNs, p.iso, p.focusDiopters, null)
+            return NodeFrame(1_000_000_000L * (n + 1), actualExposureNs ?: p.exposureNs, p.iso, actualFocus ?: p.focusDiopters, null)
         }
 
         fun jpegOf(n: Int) = byteArrayOf(0xFF.toByte(), 0xD8.toByte()) + "still-$n".toByteArray() + ByteArray(3000) { (it * 7 + n).toByte() } +
@@ -442,6 +444,32 @@ class CaptureNodeTest {
     }
 
     // ── lock, profile, unlock ───────────────────────────────────────────────
+
+    @Test
+    fun aLensThatDoesNotMoveIsInTheProfileAndNoStillIsHeldAgainstIt() {
+        // the Galaxy S24's ultra-wide: manual exposure, a lens with no focus to set
+        val wide = NodeControls("2", manualSensor = true, focusMinDiopters = 0f, isoRange = 48..3200, exposureRangeNs = 60_000L..100_000_000L)
+        camera.profile = wide.metered(8_000_000, 200, null, JSONObject(), "manual", false, listOf(2.0f, 1.0f, 1.0f, 1.6f))
+        val p = call("GET", "/status").json.getJSONObject("profile")
+        assertTrue(p.getBoolean("focus_fixed"))
+        assertEquals(0.0, p.getDouble("focus_diopters"), 0.0)
+        // whatever number the camera gives for such a lens, the still is the profile's
+        camera.actualFocus = 0.37f
+        assertEquals(201, trigger("fixed-1").code)
+        assertEquals(200, fetch("fixed-1").code)
+        val record = call("GET", "/shots/fixed-1").json
+        assertTrue(record.getBoolean("verified"))
+        assertEquals(0, record.getJSONArray("deviations").length())
+
+        // a lens that moves and stands elsewhere is a deviation, as before
+        camera.profile = NodeProfile(8_000_000, 200, 2.5f, "manual", false)
+        camera.actualFocus = 3.5f
+        assertEquals(201, trigger("moved-1").code)
+        assertEquals(200, fetch("moved-1").code)
+        val moved = call("GET", "/shots/moved-1").json
+        assertFalse(moved.getBoolean("verified"))
+        assertEquals("focus_diopters 2.500 -> 3.500", moved.getJSONArray("deviations").getString(0))
+    }
 
     @Test
     fun lockProfileAndUnlockGoThroughToTheCamera() {

@@ -46,6 +46,8 @@ data class NodeProfile(
     val torch: Boolean,
     /** The white balance gains (R, G even, G odd, B) of a `manual` profile. */
     val wbGains: List<Float> = emptyList(),
+    /** The lens does not move: [focusDiopters] is 0 and says nothing, and no still is held against it. */
+    val focusFixed: Boolean = false,
 ) {
     /** The same for the same settings: the server keeps it with each capture to tell profiles apart. */
     val fingerprint: String
@@ -57,6 +59,7 @@ data class NodeProfile(
 
     fun toJson(): JSONObject = JSONObject()
         .put("exposure_ns", exposureNs).put("iso", iso).put("focus_diopters", focusDiopters.toDouble())
+        .put("focus_fixed", focusFixed)
         .put("wb_mode", wbMode).put("wb_gains", if (wbGains.isEmpty()) JSONObject.NULL else JSONArray(wbGains.map { it.toDouble() }))
         .put("torch", torch)
 
@@ -74,6 +77,85 @@ data class NodeProfile(
         /** [actual] is [want] within [relative] of it, or within [slack]; an [actual] the camera did not report passes. */
         fun near(want: Double, actual: Double?, relative: Double, slack: Double): Boolean =
             actual == null || Math.abs(actual - want) <= Math.max(Math.abs(want) * relative, slack)
+    }
+}
+
+/**
+ * What of a camera a lock sets by hand, as its capabilities say. Only the
+ * exposure has to be settable. A lens whose closest focus is 0 diopters does
+ * not move: it is locked by construction — nothing to focus, nothing to hold —
+ * and its profile says so (`focus_fixed`, with `focus_diopters` 0).
+ */
+class NodeControls(
+    val cameraId: String,
+    /** The exposure time and the sensitivity can be set (`manual_sensor`). */
+    val manualSensor: Boolean,
+    /** The closest focus, diopters (`focus_min_diopters`): 0 for a lens that does not move. */
+    val focusMinDiopters: Float,
+    val isoRange: IntRange? = null,
+    val exposureRangeNs: LongRange? = null,
+) {
+    val focusFixed: Boolean get() = focusMinDiopters <= 0f
+
+    /** Why this camera cannot be locked on a profile; null when it can. */
+    fun refusal(): String? = if (manualSensor) null else "camera $cameraId has no manual exposure control"
+
+    /** Where the lens stands: as the camera reports it; a lens that does not move stands at 0, whatever is reported. */
+    fun focus(reported: Float?): Float? = if (focusFixed) 0f else reported
+
+    fun clampIso(v: Int): Int = isoRange?.let { v.coerceIn(it.first, it.last) } ?: v
+    fun clampExposure(v: Long): Long = exposureRangeNs?.let { v.coerceIn(it.first, it.last) } ?: v
+
+    /**
+     * The profile a lock freezes: what the metering came to. The [hint] may
+     * fix the sensitivity or the exposure time beforehand; the other follows
+     * so that the picture is as bright.
+     */
+    fun metered(
+        exposureNs: Long, iso: Int, focusReported: Float?, hint: JSONObject,
+        wbMode: String, torch: Boolean, wbGains: List<Float> = emptyList(),
+    ): NodeProfile {
+        val at = focus(focusReported) ?: throw NodeCameraException("the camera reports no focus distance")
+        if (hint.has("iso") && hint.has("exposure_ns")) throw NodeCameraException("give iso or exposure_ns, not both")
+        var e = exposureNs
+        var i = iso
+        if (hint.has("iso")) {
+            val want = clampIso(hint.optInt("iso", i))
+            e = clampExposure(e * i / want)
+            i = want
+        } else if (hint.has("exposure_ns")) {
+            val want = clampExposure(hint.optLong("exposure_ns", e))
+            i = clampIso((e * i / want).toInt())
+            e = want
+        }
+        return NodeProfile(e, i, at, wbMode, torch, wbGains, focusFixed)
+    }
+
+    /**
+     * The profile [patch] makes of [base] (`exposure_ns`, `iso`,
+     * `focus_diopters`, `torch`), within what the camera can do. Without a
+     * profile to start from the patch has to carry all of it — for a lens that
+     * does not move that is the exposure and the sensitivity, and a focus sent
+     * all the same is taken for what it is: nothing to set.
+     */
+    fun patched(base: NodeProfile?, patch: JSONObject): NodeProfile {
+        val unknown = patch.keys().asSequence().filter { it !in PROFILE_KEYS }.toList()
+        if (unknown.isNotEmpty()) throw NodeCameraException("unknown profile keys: $unknown")
+        val whole = patch.has("exposure_ns") && patch.has("iso") && (focusFixed || patch.has("focus_diopters"))
+        val from = base
+            ?: if (whole) NodeProfile(0, 0, 0f, "auto_locked", false)
+            else throw NodeCameraException("no profile yet: send exposure_ns" + (if (focusFixed) " and iso" else ", iso and focus_diopters") + ", or POST /lock")
+        return from.copy(
+            exposureNs = clampExposure(patch.optLong("exposure_ns", from.exposureNs)),
+            iso = clampIso(patch.optInt("iso", from.iso)),
+            focusDiopters = if (focusFixed) 0f else patch.optDouble("focus_diopters", from.focusDiopters.toDouble()).toFloat().coerceIn(0f, focusMinDiopters),
+            torch = patch.optBoolean("torch", from.torch),
+            focusFixed = focusFixed,
+        )
+    }
+
+    companion object {
+        val PROFILE_KEYS = setOf("exposure_ns", "iso", "focus_diopters", "torch")
     }
 }
 
@@ -586,7 +668,8 @@ class CaptureNode(
             if (!NodeProfile.near(profile.iso.toDouble(), frame.iso?.toDouble(), NodeProfile.ISO_TOLERANCE, 1.0)) {
                 out += "iso ${profile.iso} -> ${frame.iso}"
             }
-            if (!NodeProfile.near(
+            // a lens that does not move cannot be anywhere else, whatever number its camera gives for it
+            if (!profile.focusFixed && !NodeProfile.near(
                     profile.focusDiopters.toDouble(), frame.focusDiopters?.toDouble(), NodeProfile.FOCUS_TOLERANCE, NodeProfile.FOCUS_SLACK_DIOPTERS,
                 )
             ) {
