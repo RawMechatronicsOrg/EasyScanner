@@ -95,20 +95,29 @@ class UploadQueue(
             } catch (e: HostException) {
                 when (e.kind) {
                     HostException.Kind.RETRY, HostException.Kind.NO_SESSION -> {
-                        // What the host itself says — unwell, busy, the session gone under the pass —
-                        // and a host that says nothing at all are the same for every session: the pass
-                        // ends, and time will tell. Only a connection that broke on a file while the
-                        // host answers before it and after it is that session's own trouble: the host
-                        // does not take that file and closes the connection on it.
-                        val itsOwn = reached && e.httpCode == 0 && client.answers()
-                        if (!itsOwn) {
+                        // A host that does not answer for a session at all is the same for every
+                        // session: the pass ends, and time will tell.
+                        if (!reached) {
                             write(last.copy(phase = Phase.WAITING, reason = e.message.orEmpty()))
                             return Outcome(retryLater = true, sealed)
                         }
-                        // It holds up this session, not the others. A weak network looks the same for
-                        // a while; when nothing new arrives pass after pass, it is not the network.
+                        // It answered, and then something of this session did not go through. Whatever
+                        // that was, it holds up this session and never the ones after it: each of them
+                        // is asked for in its turn, and the pass comes back later.
+                        //
+                        // Whether to give the session up is another question. What the host says (it is
+                        // unwell, busy, cannot store) and an answer that takes too long pass with time,
+                        // however long. A connection that broke on a file, with the host answering
+                        // before it and after it, is what a host looks like that does not take that
+                        // file — and no number of tries changes that.
+                        val broke = e.httpCode == 0 && e.cause !is java.net.SocketTimeoutException
+                        if (broke && !client.answers()) {
+                            // nothing answers any more: the way to the host is gone, for every session
+                            write(last.copy(phase = Phase.WAITING, reason = e.message.orEmpty()))
+                            return Outcome(retryLater = true, sealed)
+                        }
                         val arrived = last.sent > heldAtFirst || last.clouds != state.clouds
-                        val stalls = if (arrived) 0 else state.stalls + 1
+                        val stalls = if (arrived) 0 else if (broke) state.stalls + 1 else state.stalls
                         if (stalls >= MAX_STALLS) {
                             write(last.copy(phase = Phase.FAILED, stalls = 0, reason = "the host answers, but a file of this scan did not go through $stalls times in a row (${e.message})"))
                         } else {

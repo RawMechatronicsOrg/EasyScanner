@@ -45,6 +45,10 @@ class FakeHost(private val token: String = "") : Closeable {
     @Volatile var breakOn: List<String> = emptyList()
     /** Answer this status to everything that is not a GET: the host cannot store anything just now. */
     @Volatile var failWritesWith = 0
+    /** Answer the status to every request whose `METHOD /path` starts with the text. */
+    @Volatile var failOn: Pair<String, Int>? = null
+    /** Take this long to answer every request whose `METHOD /path` starts with the text. */
+    @Volatile var slowOn: Pair<String, Long>? = null
     /** Something else answers at this address: the sign-in page of a network, with a `200`. */
     @Volatile var signInPage = false
 
@@ -82,9 +86,11 @@ class FakeHost(private val token: String = "") : Closeable {
                 requests.size
             }
             if (number == breakAt || breakOn.any { "$method $path".startsWith(it) }) return
+            slowOn?.let { (prefix, ms) -> if ("$method $path".startsWith(prefix)) Thread.sleep(ms) }
             val reply = synchronized(this) {
                 when {
                     signInPage -> Reply(200, "<html><body>Sign in to this network</body></html>")
+                    failOn?.let { "$method $path".startsWith(it.first) } == true -> Reply(failOn!!.second, """{"detail":"the host fails on this"}""")
                     failWritesWith != 0 && method != "GET" -> Reply(failWritesWith, """{"detail":"the host cannot store this now"}""")
                     failWith != 0 -> Reply(failWith, """{"detail":"the host is unwell"}""")
                     token.isNotEmpty() && header("authorization") != "Bearer $token" -> Reply(401, """{"detail":"missing or wrong bearer token"}""")

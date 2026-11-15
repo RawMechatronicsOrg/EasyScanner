@@ -379,16 +379,23 @@ low-priority thread, never on the scan's.
   What passes is waited out: a host that is down or busy (`5xx`, `408`,
   `429`), a network that is gone, a sign-in page answering in the host's
   place. A token that is refused (`401`, `403`) waits for the setting.
-- **One session never holds up the others.** What the host itself says —
-  unwell, busy, its disk full — and a host that says nothing are the same
-  for every session: the pass ends and comes back later, and no session is
-  given up for it. Only a connection that broke on a file while the host
-  answers before it and after it (it is asked once more) is that session's
-  own trouble: that session waits and the next one is tried. A session of
-  which nothing new arrives in five such passes in a row is marked failed —
-  a host that closes the connection on a file too large for it looks
-  exactly like that, and no number of tries would change it. A scan that is
-  closed is tried at once, also while the job is waiting out a delay.
+- **One session never holds up the others.** A pass ends early only when
+  the host does not answer at all — before a session's first question, or
+  when it is asked once more after a connection broke: that is the same for
+  every session. Once it has answered for a session, whatever then does not
+  go through holds up that session alone; the next one is asked for in its
+  turn, and the pass comes back later.
+- **What is given up, and what never is.** What the host says of itself —
+  unwell, busy, its disk full — and an answer that takes too long pass with
+  time: such a session waits, however often. Only a connection that broke
+  on a file while the host answers before it and after it counts against a
+  session; with nothing new arriving in five such passes in a row it is
+  marked failed and waits for *Retry upload*. That is what a host looks
+  like that closes the connection on a file too large for it, and no number
+  of tries would change it. A scan that is closed is tried at once, also
+  while the job is waiting out a delay. While a session is in such trouble
+  the job comes back by its delay: a scan still being recorded is followed
+  less closely meanwhile, and goes at once when it is closed.
 - **In the background.** The work is a `JobScheduler` job
   (`UploadJobService`, the platform's own; no dependency). It runs with the
   app closed, waits for the network the settings ask for — one without
@@ -396,7 +403,8 @@ low-priority thread, never on the scan's.
   growing delay after a failure. A host at a plain-HTTP address is on the
   local network: it is reached over the Wi-Fi (or a cable) also when that
   has no internet and the phone's default network is the mobile one; a VPN
-  the job was given is left alone.
+  the job was given is used only when it has a route of its own to the
+  host's address.
   Android may stop a job after some minutes; it stops between two files and
   is rescheduled, and one pass runs at a time. The job is not kept across
   a restart of the phone (that would need the boot permission): the next
@@ -413,9 +421,10 @@ low-priority thread, never on the scan's.
   down about each) have no Android classes and are tested against
   `FakeHost`, a host on the loopback interface with the real one's rules:
   the whole way, a break at every request, a lost answer, a stop, conflicts,
-  a refused token, a host that is down, busy or cannot store, a sign-in
-  page, a file that never goes through, a network that goes away in the
-  middle of a file, a cloud not sent twice. `Uploads.kt` is the Android side:
+  a refused token, a host that is down, busy, slow or cannot store, a
+  session it keeps failing on, a sign-in page, a file that never goes
+  through, a network that goes away in the middle of a file, a cloud not
+  sent twice. `Uploads.kt` is the Android side:
   settings, the job, and what `MainActivity` tells it — a session opened, a
   photograph added, the clouds written, the session closed by the core.
 

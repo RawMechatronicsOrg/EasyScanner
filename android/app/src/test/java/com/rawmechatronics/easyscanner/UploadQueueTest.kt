@@ -218,10 +218,63 @@ class UploadQueueTest {
                 assertEquals("$code", 0, state("20261115-101500")!!.stalls)
             }
         }
-        // the same for every session: the pass ended at the first, each time
-        assertNull(state("20261115-111500"))
+        // the other session was asked for in its turn and refused as well: it waits, it is not given up
+        assertEquals(Phase.WAITING, state("20261115-111500")!!.phase)
         host.failWritesWith = 0
         assertEquals(2, queue().run().sealed)
+    }
+
+    @Test
+    fun aSessionTheHostKeepsFailingOnNeverKeepsTheOthersWaiting() {
+        val bad = "20261115-101500"
+        session(bad, 2)
+        session("20261115-111500", 1)
+        // the host fails on this session's photographs every time — a fault of its own, with an answer
+        host.failOn = "POST /host/sessions/$bad/photos" to 500
+        val first = queue().run()
+        assertTrue(first.retryLater)
+        // sorted before the other, and the other goes through in the same pass
+        assertEquals(1, first.sealed)
+        assertEquals(Phase.DONE, state("20261115-111500")!!.phase)
+        // what the host says passes with time: the session waits, however often, and is not given up
+        repeat(UploadQueue.MAX_STALLS + 2) {
+            assertTrue(queue().run().retryLater)
+            assertEquals(Phase.WAITING, state(bad)!!.phase)
+            assertEquals(0, state(bad)!!.stalls)
+        }
+        // a scan recorded later does not wait behind it either
+        session("20261115-121500", 1)
+        assertEquals(1, queue().run().sealed)
+        host.failOn = null
+        assertEquals(1, queue().run().sealed)
+        assertEquals(Phase.DONE, state(bad)!!.phase)
+    }
+
+    @Test
+    fun aHostThatIsSlowToAnswerIsNotTakenForOneThatRefuses() {
+        val slow = "20261115-101500"
+        session(slow, 1)
+        session("20261115-111500", 1)
+        // the host takes longer over sealing this session than the phone waits, every time
+        host.slowOn = "POST /host/sessions/$slow/finish" to 900L
+        val impatient = UploadQueue(
+            root, host.baseUrl, HostClient(host.baseUrl, "", connectTimeoutMs = 2000, readTimeoutMs = 300), 0L,
+            isOpen = { it in open }, isDiscarded = { it in discarded },
+        )
+        repeat(UploadQueue.MAX_STALLS + 1) {
+            assertTrue(impatient.run().retryLater)
+            val s = state(slow)!!
+            // waiting, and not counted towards giving it up
+            assertEquals(Phase.WAITING, s.phase)
+            assertEquals(0, s.stalls)
+            assertEquals(Phase.DONE, state("20261115-111500")!!.phase)
+        }
+        host.slowOn = null
+        // what the host holds is still what counts: nothing is sent twice now
+        host.requests.clear()
+        assertEquals(1, queue().run().sealed)
+        assertEquals(0, host.count("POST /host/sessions/$slow/photos"))
+        assertEquals(Phase.DONE, state(slow)!!.phase)
     }
 
     @Test

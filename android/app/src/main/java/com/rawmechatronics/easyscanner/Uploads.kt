@@ -65,6 +65,8 @@ object Uploads {
 
     /** Something changed while a job was running: it makes another pass before it ends. */
     @Volatile internal var dirty = false
+    /** A scan was closed while a job was running: it is tried right after, whatever that run came to. */
+    @Volatile internal var urgent = false
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
     private val main = Handler(Looper.getMainLooper())
 
@@ -96,7 +98,8 @@ object Uploads {
     fun closed(context: Context, dir: File) {
         open -= dir.name
         // at once, also when a job is waiting out its delay after a failure: a scan that is over
-        // is worth one try, and does not wait behind another session's trouble
+        // is worth one try
+        if (running) urgent = true
         kick(context, now = true)
     }
 
@@ -202,20 +205,17 @@ object Uploads {
         return try {
             val cm = context.getSystemService(ConnectivityManager::class.java)
             fun has(n: Network, vararg transports: Int) = cm.getNetworkCapabilities(n)?.let { c -> transports.any { c.hasTransport(it) } } == true
-            // a tunnel is left alone: a private address may well lie behind it
-            if (job != null && has(job, NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_ETHERNET, NetworkCapabilities.TRANSPORT_VPN)) {
-                return job
-            }
-            val local = cm.allNetworks.filter { has(it, NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_ETHERNET) }
-            // of several, the one the host's address is on; a name cannot be placed without asking, so the first
+            if (job != null && has(job, NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_ETHERNET)) return job
             val name = java.net.URL(host).host
+            // a name cannot be placed on a network without asking; an address can
             val address = if (name.all { it.isDigit() || it == '.' }) java.net.InetAddress.getByName(name) else null
-            val onLink = address?.let { a ->
-                local.firstOrNull { n ->
-                    cm.getLinkProperties(n)?.routes?.any { r -> !r.isDefaultRoute && r.matches(a) } == true
-                }
-            }
-            onLink ?: local.firstOrNull() ?: job
+            fun leadsThere(n: Network) = address != null &&
+                cm.getLinkProperties(n)?.routes?.any { r -> !r.isDefaultRoute && r.matches(address) } == true
+            // a tunnel with a route of its own to that address is where the host is; one that only takes everything is not
+            if (job != null && has(job, NetworkCapabilities.TRANSPORT_VPN) && leadsThere(job)) return job
+            val local = cm.allNetworks.filter { has(it, NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_ETHERNET) }
+            // of several, the one the host's address is on
+            local.firstOrNull { leadsThere(it) } ?: local.firstOrNull() ?: job
         } catch (e: RuntimeException) {
             job
         }
@@ -271,8 +271,12 @@ class UploadJobService : JobService() {
                 Uploads.runEnded()
             }
             jobFinished(params, again)
-            // a kick that fell between the last look and the end
-            if (Uploads.dirty && !again) Uploads.kick(applicationContext)
+            val urgent = Uploads.urgent
+            Uploads.urgent = false
+            // a scan closed meanwhile is tried now, also when this run ended in a delay;
+            // else a kick that fell between the last look and the end
+            if (urgent) Uploads.kick(applicationContext, now = true)
+            else if (Uploads.dirty && !again) Uploads.kick(applicationContext)
         }, "upload").start()
         return true
     }
