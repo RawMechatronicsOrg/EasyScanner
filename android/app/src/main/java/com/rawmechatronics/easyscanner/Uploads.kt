@@ -95,7 +95,9 @@ object Uploads {
     /** The core has closed the session and written its last files. */
     fun closed(context: Context, dir: File) {
         open -= dir.name
-        kick(context)
+        // at once, also when a job is waiting out its delay after a failure: a scan that is over
+        // is worth one try, and does not wait behind another session's trouble
+        kick(context, now = true)
     }
 
     /** The session is being thrown away: its files are going, and nothing more of it is sent. */
@@ -199,10 +201,21 @@ object Uploads {
         if (!host.startsWith("http://")) return job
         return try {
             val cm = context.getSystemService(ConnectivityManager::class.java)
-            fun local(n: Network) = cm.getNetworkCapabilities(n)?.let {
-                it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-            } == true
-            if (job != null && local(job)) job else cm.allNetworks.firstOrNull { local(it) } ?: job
+            fun has(n: Network, vararg transports: Int) = cm.getNetworkCapabilities(n)?.let { c -> transports.any { c.hasTransport(it) } } == true
+            // a tunnel is left alone: a private address may well lie behind it
+            if (job != null && has(job, NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_ETHERNET, NetworkCapabilities.TRANSPORT_VPN)) {
+                return job
+            }
+            val local = cm.allNetworks.filter { has(it, NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_ETHERNET) }
+            // of several, the one the host's address is on; a name cannot be placed without asking, so the first
+            val name = java.net.URL(host).host
+            val address = if (name.all { it.isDigit() || it == '.' }) java.net.InetAddress.getByName(name) else null
+            val onLink = address?.let { a ->
+                local.firstOrNull { n ->
+                    cm.getLinkProperties(n)?.routes?.any { r -> !r.isDefaultRoute && r.matches(a) } == true
+                }
+            }
+            onLink ?: local.firstOrNull() ?: job
         } catch (e: RuntimeException) {
             job
         }

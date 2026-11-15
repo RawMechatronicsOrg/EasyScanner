@@ -86,7 +86,7 @@ data class UploadState(
          * hand may write at the same moment.
          */
         fun write(dir: File, state: UploadState) {
-            val tmp = File(dir, "$FILE.${System.nanoTime()}.tmp")
+            val tmp = File.createTempFile(FILE, ".tmp", dir)
             try {
                 tmp.writeText(state.toJson())
                 if (!tmp.renameTo(File(dir, FILE))) {

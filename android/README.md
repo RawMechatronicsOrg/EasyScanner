@@ -379,20 +379,24 @@ low-priority thread, never on the scan's.
   What passes is waited out: a host that is down or busy (`5xx`, `408`,
   `429`), a network that is gone, a sign-in page answering in the host's
   place. A token that is refused (`401`, `403`) waits for the setting.
-- **One session never holds up the others.** When the host does not answer
-  at all the pass ends — it would be the same for every session. When it
-  answered and then a file did not go through, only that session waits and
-  the next one is tried. A session of which nothing new arrives in five
-  passes in a row, with the host answering each time, is marked failed: a
-  host that closes the connection on a file too large for it looks exactly
-  like that, and no number of tries would change it.
+- **One session never holds up the others.** What the host itself says —
+  unwell, busy, its disk full — and a host that says nothing are the same
+  for every session: the pass ends and comes back later, and no session is
+  given up for it. Only a connection that broke on a file while the host
+  answers before it and after it (it is asked once more) is that session's
+  own trouble: that session waits and the next one is tried. A session of
+  which nothing new arrives in five such passes in a row is marked failed —
+  a host that closes the connection on a file too large for it looks
+  exactly like that, and no number of tries would change it. A scan that is
+  closed is tried at once, also while the job is waiting out a delay.
 - **In the background.** The work is a `JobScheduler` job
   (`UploadJobService`, the platform's own; no dependency). It runs with the
   app closed, waits for the network the settings ask for — one without
   internet counts, the host may be on the LAN — and comes back with a
   growing delay after a failure. A host at a plain-HTTP address is on the
   local network: it is reached over the Wi-Fi (or a cable) also when that
-  has no internet and the phone's default network is the mobile one.
+  has no internet and the phone's default network is the mobile one; a VPN
+  the job was given is left alone.
   Android may stop a job after some minutes; it stops between two files and
   is rescheduled, and one pass runs at a time. The job is not kept across
   a restart of the phone (that would need the boot permission): the next
@@ -409,8 +413,9 @@ low-priority thread, never on the scan's.
   down about each) have no Android classes and are tested against
   `FakeHost`, a host on the loopback interface with the real one's rules:
   the whole way, a break at every request, a lost answer, a stop, conflicts,
-  a refused token, a host that is down or busy, a sign-in page, a file that
-  never goes through, a cloud not sent twice. `Uploads.kt` is the Android side:
+  a refused token, a host that is down, busy or cannot store, a sign-in
+  page, a file that never goes through, a network that goes away in the
+  middle of a file, a cloud not sent twice. `Uploads.kt` is the Android side:
   settings, the job, and what `MainActivity` tells it — a session opened, a
   photograph added, the clouds written, the session closed by the core.
 

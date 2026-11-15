@@ -35,13 +35,16 @@ class LibraryActivity : AppCompatActivity() {
     }
 
     /** An upload moved on: the lines under the names are read again. */
+    private var labelsTurn = 0
     private val uploadsChanged: () -> Unit = {
         val shown = items
         val app = applicationContext
+        val turn = ++labelsTurn
         Thread {
             val read = uploadLabels(app, shown)
             runOnUiThread {
-                if (isFinishing || isDestroyed || shown !== items) return@runOnUiThread
+                // a read that was overtaken by a later one says nothing any more
+                if (isFinishing || isDestroyed || shown !== items || turn != labelsTurn) return@runOnUiThread
                 labels = read
                 adapter.notifyDataSetChanged()
             }
@@ -68,6 +71,7 @@ class LibraryActivity : AppCompatActivity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 items = found
                 labels = read
+                labelsTurn++
                 adapter.notifyDataSetChanged()
                 b.empty.visibility = if (found.isEmpty()) View.VISIBLE else View.GONE
             }

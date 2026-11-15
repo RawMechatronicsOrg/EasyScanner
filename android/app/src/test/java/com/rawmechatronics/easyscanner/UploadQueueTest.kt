@@ -167,7 +167,7 @@ class UploadQueueTest {
         session(bad, 2)
         session("20261115-111500", 1)
         // the host closes the connection on this session's photographs — too large for it — every time
-        host.breakOn = "POST /host/sessions/$bad/photos"
+        host.breakOn = listOf("POST /host/sessions/$bad/photos")
         for (pass in 1 until UploadQueue.MAX_STALLS) {
             val out = queue().run()
             assertTrue("pass $pass", out.retryLater)
@@ -189,11 +189,58 @@ class UploadQueueTest {
         assertTrue(host.requests.isEmpty())
 
         // asked again by hand, with the cause gone
-        host.breakOn = null
+        host.breakOn = emptyList()
         UploadQueue.request(File(root, bad), host.baseUrl)
         assertEquals(1, queue().run().sealed)
         assertEquals(Phase.DONE, state(bad)!!.phase)
         assertEquals(0, state(bad)!!.stalls)
+    }
+
+    @Test
+    fun aHostThatCannotStoreJustNowIsWaitedOutAndFailsNoSession() {
+        // the host has the session and two of its photographs, from while the scan was open
+        val id = "20261115-101500"
+        session(id, 2)
+        open += id
+        queue().run()
+        assertEquals(Phase.OPEN, state(id)!!.phase)
+        addPhoto(id, 3)
+        open -= id
+        session("20261115-111500", 1)
+        // now its disk is full, or it is busy: it answers what it holds and refuses every write
+        for (code in listOf(507, 429, 503)) {
+            host.failWritesWith = code
+            // far more passes than it takes to give a session up
+            repeat(UploadQueue.MAX_STALLS + 2) {
+                val out = queue().run()
+                assertTrue("$code", out.retryLater)
+                assertEquals("$code", Phase.WAITING, state("20261115-101500")!!.phase)
+                assertEquals("$code", 0, state("20261115-101500")!!.stalls)
+            }
+        }
+        // the same for every session: the pass ended at the first, each time
+        assertNull(state("20261115-111500"))
+        host.failWritesWith = 0
+        assertEquals(2, queue().run().sealed)
+    }
+
+    @Test
+    fun aNetworkThatWentAwayInTheMiddleOfAFileIsNotHeldAgainstTheSession() {
+        val id = "20261115-101500"
+        session(id, 2)
+        session("20261115-111500", 1)
+        // the connection breaks on a photograph, and nothing answers afterwards either
+        host.breakOn = listOf("POST /host/sessions/$id/photos", "GET /host/sessions/-")
+        repeat(UploadQueue.MAX_STALLS + 2) {
+            val out = queue().run()
+            assertTrue(out.retryLater)
+            assertEquals(Phase.WAITING, state(id)!!.phase)
+            assertEquals(0, state(id)!!.stalls)
+        }
+        // nothing answering is the same for every session: the next one was not tried
+        assertNull(state("20261115-111500"))
+        host.breakOn = emptyList()
+        assertEquals(2, queue().run().sealed)
     }
 
     @Test
@@ -263,8 +310,9 @@ class UploadQueueTest {
         writers.forEach { it.start() }
         writers.forEach { it.join() }
         assertTrue(failures.toString(), failures.isEmpty())
+        // one of the writers' states, whole (which of them was last is not the point)
         val s = UploadState.read(dir)!!
-        assertEquals(199, s.sent)
+        assertTrue(s.toString(), s.total in 201..202)
         assertTrue(dir.list()!!.none { it.endsWith(".tmp") })
     }
 

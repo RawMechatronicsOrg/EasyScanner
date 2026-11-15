@@ -140,6 +140,11 @@ class SettingsActivity : AppCompatActivity() {
                                 .setMessage(getString(R.string.host_qr_confirm, host, getString(if (token.isEmpty()) R.string.host_qr_no_token else R.string.host_qr_with_token)))
                                 .setNegativeButton(android.R.string.cancel, null)
                                 .setPositiveButton(android.R.string.ok) { _, _ ->
+                                    // the same rule as for a token typed in
+                                    if (!token.all { it.code in 0x21..0x7E }) {
+                                        Toast.makeText(ctx, R.string.host_bad_token, Toast.LENGTH_LONG).show()
+                                        return@setPositiveButton
+                                    }
                                     val address = findPreference<EditTextPreference>("host_address")
                                     val was = HostAddress.baseUrl(address?.text.orEmpty())
                                     address?.text = host

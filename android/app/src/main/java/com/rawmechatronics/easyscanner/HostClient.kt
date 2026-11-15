@@ -158,6 +158,18 @@ class HostClient(
     private val connectTimeoutMs: Int = 5000,
     private val readTimeoutMs: Int = 30000,
 ) {
+    /**
+     * Whether anything answers at the host's address right now. Any HTTP
+     * answer counts, also a refusal: the question is whether the way there is
+     * open, after a connection broke.
+     */
+    fun answers(): Boolean = try {
+        request("GET", "/host/sessions/-")
+        true
+    } catch (e: HostException) {
+        e.httpCode != 0
+    }
+
     /** What the host holds of [sessionId]; [Kind.NO_SESSION] when it was never created there. */
     fun status(sessionId: String): HostStatus = HostStatus.parse(request("GET", "/host/sessions/$sessionId").body)
 

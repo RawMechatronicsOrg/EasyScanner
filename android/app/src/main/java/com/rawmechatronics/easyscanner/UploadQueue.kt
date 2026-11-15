@@ -59,12 +59,14 @@ class UploadQueue(
 
             val closed = !isOpen(dir.name)
             var last = state
-            // the host has answered for this session in this pass: it is there
+            // the host has answered for this session in this pass, and held so many of its photographs then
             var reached = false
+            var heldAtFirst = 0
             try {
                 val result = SessionUpload(client).sync(
                     dir, closed, state.clouds,
                     progress = { sent, total ->
+                        if (!reached) heldAtFirst = sent
                         reached = true
                         last = last.copy(phase = Phase.UPLOADING, sent = sent, total = total, reason = "")
                         write(last)
@@ -82,7 +84,7 @@ class UploadQueue(
                     is SessionUpload.Result.Open -> write(UploadState(hostUrl, Phase.OPEN, result.photos, result.photos, clouds = result.clouds))
                     is SessionUpload.Result.Stopped -> {
                         if (isDiscarded(dir.name)) continue
-                        write(UploadState(hostUrl, Phase.UPLOADING, result.sent, result.total, clouds = result.clouds))
+                        write(UploadState(hostUrl, Phase.UPLOADING, result.sent, result.total, clouds = result.clouds, stalls = state.stalls))
                         return Outcome(retryLater = true, sealed)
                     }
                     is SessionUpload.Result.Empty -> {
@@ -93,16 +95,19 @@ class UploadQueue(
             } catch (e: HostException) {
                 when (e.kind) {
                     HostException.Kind.RETRY, HostException.Kind.NO_SESSION -> {
-                        if (!reached) {
-                            // the host or the way to it: the same for every session, so the pass ends here
+                        // What the host itself says — unwell, busy, the session gone under the pass —
+                        // and a host that says nothing at all are the same for every session: the pass
+                        // ends, and time will tell. Only a connection that broke on a file while the
+                        // host answers before it and after it is that session's own trouble: the host
+                        // does not take that file and closes the connection on it.
+                        val itsOwn = reached && e.httpCode == 0 && client.answers()
+                        if (!itsOwn) {
                             write(last.copy(phase = Phase.WAITING, reason = e.message.orEmpty()))
                             return Outcome(retryLater = true, sealed)
                         }
-                        // The host answered, and then a file did not go through. The network may have
-                        // dropped — the next session will tell — or the host does not take that file
-                        // and closes the connection on it. That holds up this session, not the others;
-                        // and when nothing new arrives pass after pass, it is not the network.
-                        val arrived = last.sent > state.sent || last.clouds != state.clouds
+                        // It holds up this session, not the others. A weak network looks the same for
+                        // a while; when nothing new arrives pass after pass, it is not the network.
+                        val arrived = last.sent > heldAtFirst || last.clouds != state.clouds
                         val stalls = if (arrived) 0 else state.stalls + 1
                         if (stalls >= MAX_STALLS) {
                             write(last.copy(phase = Phase.FAILED, stalls = 0, reason = "the host answers, but a file of this scan did not go through $stalls times in a row (${e.message})"))
