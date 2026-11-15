@@ -17,10 +17,12 @@ import java.util.concurrent.CountDownLatch
  * (`firmware/main/http_handlers.c`, `motion.c`, `motion_runner.c`), over a
  * model of the rig's state. No real rig is ever involved.
  *
- * It also keeps the firmware's sharp edges: a move starts a moment after its
- * `202` and switches the motors on when it does; and, as [violations], the
- * things a client can send that the real rig answers with `200` and then
- * misbehaves on.
+ * It also keeps the firmware's sharp edges. A move starts a moment after its
+ * `202`: the state shows the task before until the runner picks the new one
+ * up, then shows it "running", and only after that are the motors switched
+ * on — undoing whatever cut them earlier. A move makes its way only with the
+ * motors on. And, as [violations], the things a client can send that the
+ * real rig answers with `200` and then misbehaves on.
  *
  * [control] turns on what newer firmware adds: the control lease
  * (`/control/claim`, `/control/release`, the owner header) and the universal
@@ -71,9 +73,9 @@ class FakeRig : Closeable {
     @Volatile var control = false
     /** `capabilities.stop` is advertised but the route answers 404. */
     @Volatile var stopRouteMissing = false
-    /** The status a task gets from `/stop`. */
-    @Volatile var stoppedStatus = "stopped"
-    /** Accept the `/move`, then never answer it. */
+    /** The status a task gets from `/stop` (`MR_STATUS_CANCELLED`). */
+    @Volatile var stoppedStatus = "cancelled"
+    /** Handle the `/move` — accept it, or refuse it as busy or held — then never answer it. */
     @Volatile var loseMoveReply = false
     /** Seen before the model: a non-null answer replaces it; may also block or close the rig. */
     @Volatile var intercept: ((method: String, path: String, body: String) -> Response?)? = null
@@ -89,6 +91,10 @@ class FakeRig : Closeable {
 
     private var pollsLeft = 0
     private var lagLeft = 0
+    /** `motion_move` has switched the drivers on for the task in the slot. */
+    private var started = true
+    /** `/stop` came while the task was still queued: the runner will not even start it. */
+    private var cancelQueued = false
     private var shownId = 0L
     private var shownKind = "unknown"
     private var shownStatus = "idle"
@@ -146,7 +152,26 @@ class FakeRig : Closeable {
         runnerStatus = "running"
         pollsLeft = -1
         lagLeft = 0
+        started = true
+        cancelQueued = false
         motors = true
+    }
+
+    /** The rig restarts: its tasks count from 1 again, and everything is off. */
+    @Synchronized
+    fun reboot() {
+        runnerId = 0
+        runnerKind = "unknown"
+        runnerStatus = "idle"
+        lagLeft = 0
+        started = true
+        cancelQueued = false
+        motors = false
+        laser = false
+        light = "off"
+        spinningAz = false
+        spinningEl = false
+        leaseOwner = null
     }
 
     private fun expireLease() {
@@ -212,11 +237,6 @@ class FakeRig : Closeable {
         return out
     }
 
-    /** The move the runner was handed starts: the snapshot shows it, and `motion_move` enables the drivers. */
-    private fun startTask() {
-        motors = true
-    }
-
     private fun answer(method: String, path: String, body: String, owner: String?): Response {
         expireLease()
         val route = "$method $path"
@@ -230,18 +250,35 @@ class FakeRig : Closeable {
             "GET /health" -> Response(200, healthJson())
             "GET /state" -> {
                 if (lagLeft > 0) {
-                    val shown = stateJson(lagging = true)
-                    if (--lagLeft == 0) startTask()
-                    Response(200, shown)
-                } else if (runnerStatus == "running" && pollsLeft >= 0 && --pollsLeft <= 0) {
-                    runnerStatus = moveEnds
-                    if (moveEnds == "done") {
-                        target.first?.let { azDeg = ((it % 360.0) + 360.0) % 360.0 }
-                        target.second?.let { elRawDeg = elZeroRawDeg + elSign * it }
-                    }
-                    Response(200, stateJson())
+                    // the runner task has not picked the new task up: the snapshot is the one before
+                    lagLeft--
+                    Response(200, stateJson(lagging = true))
                 } else {
-                    Response(200, stateJson())
+                    // The runner writes "running" into its snapshot first; motion_move switches the
+                    // drivers on a moment later. So the first state that shows the task shows the
+                    // motors as they were, and a cut made before this moment is undone by the start.
+                    val motorsShown = motors
+                    if (runnerStatus == "running") {
+                        if (cancelQueued) {
+                            // stopped while still queued: the runner does not even enable
+                            cancelQueued = false
+                            runnerStatus = stoppedStatus
+                        } else {
+                            if (!started) {
+                                started = true
+                                motors = true
+                            }
+                            // a move makes its way only with the drivers on
+                            if (motors && pollsLeft >= 0 && --pollsLeft <= 0) {
+                                runnerStatus = moveEnds
+                                if (moveEnds == "done") {
+                                    target.first?.let { azDeg = ((it % 360.0) + 360.0) % 360.0 }
+                                    target.second?.let { elRawDeg = elZeroRawDeg + elSign * it }
+                                }
+                            }
+                        }
+                    }
+                    Response(200, stateJson(motorsShown = motorsShown))
                 }
             }
             "GET /test/encoder" -> Response(
@@ -267,7 +304,8 @@ class FakeRig : Closeable {
                         runnerStatus = "running"
                         pollsLeft = movePolls
                         target = az to el
-                        if (lagLeft == 0) startTask()
+                        started = false
+                        cancelQueued = false // a stop request belongs to the task it was sent for
                         Response(202, """{"status":"accepted","task_id":$runnerId,"kind":"move"}""")
                     }
                 }
@@ -306,9 +344,11 @@ class FakeRig : Closeable {
             "POST /stop" -> if (!control || stopRouteMissing) notFound() else {
                 spinningAz = false
                 spinningEl = false
-                // A task the runner has not started yet is not there to abort: whether the real
-                // /stop catches it is not in its contract, so here it does not.
-                if (runnerStatus == "running" && lagLeft == 0) runnerStatus = stoppedStatus
+                // motion_runner_cancel: a task in flight ends as cancelled, the drivers as they were;
+                // one still queued is marked, and the runner drops it when it picks it up
+                if (runnerStatus == "running") {
+                    if (lagLeft > 0) cancelQueued = true else runnerStatus = stoppedStatus
+                }
                 Response(200, """{"status":"ok"}""")
             }
             "POST /calibrate" -> {
@@ -337,8 +377,11 @@ class FakeRig : Closeable {
                     }
                 }
             }
-            "POST /control/release" -> if (!control) notFound() else {
-                if (holder != null && holder == text(body, "owner")) leaseOwner = null
+            "POST /control/release" -> if (!control) notFound() else if (holder != null && holder != text(body, "owner")) {
+                // handler_control_release: 200 when the caller held it or nobody did, 409 when someone else does
+                Response(409, """{"status":"held","owner":"$holder","label":"$leaseLabel","expires_in_s":${(leaseUntilS - nowS).toInt()}}""")
+            } else {
+                leaseOwner = null
                 Response(200, """{"status":"ok"}""")
             }
             else -> notFound()
@@ -362,12 +405,12 @@ class FakeRig : Closeable {
         }
     }
 
-    private fun stateJson(lagging: Boolean = false): String {
+    private fun stateJson(lagging: Boolean = false, motorsShown: Boolean = motors): String {
         val id = if (lagging) shownId else runnerId
         val kind = if (lagging) shownKind else runnerKind
         val status = if (lagging) shownStatus else runnerStatus
         val state = if (status == "running") "moving" else if (spinningAz || spinningEl) "spinning" else "idle"
-        val head = """{"state":"$state","motors_enabled":$motors,"light":"$light","laser":$laser,"spinning_az":$spinningAz,"spinning_el":$spinningEl,""" +
+        val head = """{"state":"$state","motors_enabled":$motorsShown,"light":"$light","laser":$laser,"spinning_az":$spinningAz,"spinning_el":$spinningEl,""" +
             """"azimuth":{"angle_deg":${f(azDeg)}},"elevation":{"angle_deg":${f(elevationDeg)}},"""
         if (oldFirmware) return head + """"calibration":{"az_zero_raw_deg":13.623,"el_zero_raw_deg":${f(elZeroRawDeg)}}}"""
         val holder = leaseOwner

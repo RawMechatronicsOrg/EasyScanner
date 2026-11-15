@@ -23,6 +23,8 @@ import androidx.preference.PreferenceManager
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.rawmechatronics.easyscanner.databinding.ActivityRigBinding
+import java.net.URL
+import java.net.URLConnection
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -50,7 +52,7 @@ import kotlin.math.abs
  */
 class RigActivity : AppCompatActivity(), SensorEventListener {
     /** The rig being talked to. [verified] once `/health` showed an Orbiter rig there: only then is anything sent to it. */
-    private class Rig(val name: String, val address: String, val network: Network?, val client: RigClient) {
+    private class Rig(val name: String, val address: String, var network: Network?, val client: RigClient) {
         @Volatile var verified = false
         /** Switch-offs on leaving that have not finished yet. */
         var leaving = 0
@@ -298,10 +300,10 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
             return
         }
         val network = wifi
-        val r = Rig(
-            name, address, network,
-            RigClient(url, open = { u -> network?.openConnection(u) ?: u.openConnection() }, owner = ownerId, label = ownerLabel),
-        )
+        val over: (URL) -> URLConnection = { u -> network?.openConnection(u) ?: u.openConnection() }
+        // the one asked who it is; for the rig in use it is only a probe, and the rig's own
+        // client — which knows the move it started and a lease it holds — moves over afterwards
+        val r = Rig(name, address, network, RigClient(url, open = over, owner = ownerId, label = ownerLabel))
         candidate = r
         if (!again) {
             rig = r
@@ -317,14 +319,22 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
                 main.post {
                     if (candidate !== r) return@post
                     candidate = null
-                    r.verified = true
-                    r.about = listOfNotNull(h.firmware?.let { "firmware $it" }, h.apiVersion?.let { "API $it" }, h.board, h.wifiMode)
+                    val about = listOfNotNull(h.firmware?.let { "firmware $it" }, h.apiVersion?.let { "API $it" }, h.board, h.wifiMode)
                         .joinToString(", ").let { if (it.isEmpty()) "" else " ($it)" }
-                    rig = r
+                    if (again && rig === current) {
+                        // the same rig on the new network: its client carries on there
+                        current.client.rebind(over)
+                        current.network = network
+                        current.about = about
+                    } else {
+                        r.verified = true
+                        r.about = about
+                        rig = r
+                        PreferenceManager.getDefaultSharedPreferences(this).edit()
+                            .putString(KEY_LAST_NAME, name).putString(KEY_LAST_ADDRESS, address).apply()
+                    }
                     state = s
                     online = true
-                    PreferenceManager.getDefaultSharedPreferences(this).edit()
-                        .putString(KEY_LAST_NAME, name).putString(KEY_LAST_ADDRESS, address).apply()
                     render()
                 }
             } catch (e: RigException) {
@@ -332,7 +342,7 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
                     if (candidate !== r) return@post
                     candidate = null
                     // what no longer answers as the rig it was is not used any more
-                    if (again && rig === current) current?.let { leave(it) }
+                    if (again && rig === current) leave(current)
                     r.failure = e.message
                     rig = r
                     state = null
@@ -426,7 +436,9 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
     private fun jogAzimuth(direction: Int) {
         val s = state ?: return
         val target = RigLevel.wrap360(s.azimuthDeg + direction * stepDeg())
-        command(getString(R.string.rig_do_az, target)) { describe(it.move(azimuthDeg = target)) }
+        // read now, at the tap: a Stop pressed before the move is sent stops it too
+        val mark = rig?.client?.stopMark() ?: return
+        command(getString(R.string.rig_do_az, target)) { describe(it.move(azimuthDeg = target, since = mark)) }
     }
 
     private fun jogElevation(direction: Int) {
@@ -438,7 +450,8 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
             else getString(R.string.rig_outside_travel, s.elevationDeg, limits.minDeg, limits.maxDeg)
             return
         }
-        command(getString(R.string.rig_do_el, target)) { describe(it.move(elevationDeg = target)) }
+        val mark = rig?.client?.stopMark() ?: return
+        command(getString(R.string.rig_do_el, target)) { describe(it.move(elevationDeg = target, since = mark)) }
     }
 
     private fun describe(out: MoveOutcome): String = when (out) {
@@ -459,8 +472,8 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
         b.message.text = getString(R.string.rig_stopping)
         Thread({
             val text = try {
-                r.client.stop()
-                getString(if (r.client.hasStop) R.string.rig_stopped else R.string.rig_stopped_cut)
+                // what it says follows what was done: the rig's own stop holds the axes, the old way may free them
+                getString(if (r.client.stop()) R.string.rig_stopped else R.string.rig_stopped_cut)
             } catch (e: RigException) {
                 getString(R.string.rig_stop_failed, e.message)
             }

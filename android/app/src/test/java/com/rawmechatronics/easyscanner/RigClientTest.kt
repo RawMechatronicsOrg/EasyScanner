@@ -227,6 +227,37 @@ class RigClientTest {
     }
 
     @Test
+    fun aLostRefusalDoesNotHaltTheMoveOfAnotherClient() {
+        // the browser's move is running; the phone's /move was answered "busy", and the answer got lost.
+        // The running move is not the task right after the one seen before: it is not the phone's.
+        for (newer in listOf(false, true)) {
+            if (newer) newFirmware()
+            val c = client(readTimeoutMs = 300)
+            if (newer) c.health()
+            rig.startForeignMove()
+            rig.loseMoveReply = true
+            rig.requests.clear()
+            val e = failsWith(Kind.TIMEOUT) { c.move(azimuthDeg = 200.0) }
+            assertFalse(e.message!!, e.message!!.contains("halted"))
+            assertEquals("running", rig.runnerStatus)
+            assertTrue(rig.motors)
+            assertEquals(0, rig.count("POST /motors"))
+            assertEquals(0, rig.count("POST /stop"))
+            rig.loseMoveReply = false
+            rig.runnerStatus = "done"
+        }
+    }
+
+    @Test
+    fun aStopPressedBetweenTheTapAndTheMoveBeingSentStopsIt() {
+        // the mark is read when the jog is tapped; the move runs later, on the command thread
+        val mark = client.stopMark()
+        client.stop()
+        assertEquals(MoveOutcome.Stopped, client.move(azimuthDeg = 10.0, since = mark))
+        assertEquals(0, rig.count("POST /move"))
+    }
+
+    @Test
     fun elevationOutsideTheTravelIsNotSent() {
         for (el in listOf(-25.5, 90.01, 180.0, Double.NaN)) {
             val out = client.move(elevationDeg = el)
@@ -302,7 +333,7 @@ class RigClientTest {
     fun stopHaltsAMoveAnotherClientStarted() {
         // Stop is for everything, whoever started it
         rig.startForeignMove()
-        client.stop()
+        assertFalse(client.stop())
         assertFalse(rig.motors)
         assertEquals(0, rig.count("POST /spin/stop"))
     }
@@ -396,8 +427,9 @@ class RigClientTest {
         rig.startForeignMove()
         client.stop()
         // one request: the firmware aborts the move and the spins and keeps the drivers holding
-        assertEquals(listOf("POST /stop {}"), rig.requests)
-        assertEquals("stopped", rig.runnerStatus)
+        assertTrue(client.stop())
+        assertEquals(listOf("POST /stop {}", "POST /stop {}"), rig.requests)
+        assertEquals("cancelled", rig.runnerStatus)
         assertFalse(rig.spinningAz)
         assertTrue(rig.motors)
     }
@@ -412,7 +444,7 @@ class RigClientTest {
             null
         }
         assertEquals(MoveOutcome.Stopped, client.move(elevationDeg = 40.0))
-        assertEquals("stopped", rig.runnerStatus)
+        assertEquals("cancelled", rig.runnerStatus)
         assertTrue(rig.motors)
         assertEquals(0, rig.count("POST /motors"))
     }
@@ -428,9 +460,25 @@ class RigClientTest {
             null
         }
         assertEquals(MoveOutcome.Stopped, client.move(azimuthDeg = 300.0))
-        assertEquals("stopped", rig.runnerStatus)
+        assertEquals("cancelled", rig.runnerStatus)
         assertTrue(rig.count("POST /stop") >= 2)
         assertEquals(0, rig.count("POST /motors"))
+    }
+
+    @Test
+    fun theRigsStopCatchesATaskThatIsStillQueued() {
+        // the firmware keeps a stop request for the task it was sent for: the runner does not even start it
+        newFirmware()
+        rig.movePolls = -1
+        rig.snapshotLag = 3
+        var polls = 0
+        rig.intercept = { _, path, _ ->
+            if (path == "/state" && ++polls == 2) meanwhile { client.stop() }
+            null
+        }
+        assertEquals(MoveOutcome.Stopped, client.move(azimuthDeg = 300.0))
+        assertEquals("cancelled", rig.runnerStatus)
+        assertFalse(rig.motors)
     }
 
     @Test
@@ -440,7 +488,7 @@ class RigClientTest {
         var polls = 0
         rig.intercept = { _, path, _ ->
             // the browser presses its stop
-            if (path == "/state" && ++polls == 3) rig.runnerStatus = "stopped"
+            if (path == "/state" && ++polls == 3) rig.runnerStatus = "cancelled"
             null
         }
         assertEquals(MoveOutcome.Stopped, client.move(azimuthDeg = 300.0))
@@ -452,7 +500,8 @@ class RigClientTest {
         newFirmware()
         rig.stopRouteMissing = true
         rig.startForeignMove()
-        client.stop()
+        // and says that the axes may be free, not that the rig holds them
+        assertFalse(client.stop())
         assertEquals(1, rig.count("POST /stop"))
         assertFalse(rig.motors)
     }
@@ -481,17 +530,97 @@ class RigClientTest {
         }
     }
 
+    /** A move of this client's that is still running, its wait having ended on a rig that stopped answering. */
+    private fun ownMoveLeftRunning() {
+        rig.movePolls = -1
+        var polls = 0
+        rig.intercept = { _, path, _ -> if (path == "/state" && ++polls in 3..6) FakeRig.Response(200, "garbage") else null }
+        failsWith(Kind.BAD_REPLY) { client.move(azimuthDeg = 10.0) }
+        rig.intercept = null
+        assertEquals("running", rig.runnerStatus)
+        assertTrue(rig.motors)
+        rig.requests.clear()
+    }
+
     @Test
     fun leavingHaltsTheMoveThisClientStarted() {
         rig.laser = true
         rig.light = "cross"
-        rig.movePolls = -1
-        assertEquals(MoveOutcome.TimedOut(byRig = false), client.move(azimuthDeg = 10.0, timeoutMs = 500))
-        // the rig still runs the task, and it is this client's
+        ownMoveLeftRunning()
         assertEquals(emptyList<String>(), client.safeOff())
         assertFalse(rig.laser)
         assertEquals("off", rig.light)
         assertFalse(rig.motors)
+        // the laser and the light first: they do not wait for the halt
+        assertEquals(listOf("""POST /laser {"enabled":false}""", """POST /light {"mode":"off"}"""), rig.requests.take(2))
+    }
+
+    @Test
+    fun leavingWhileTheMoveIsStillBeingSentHaltsItToo() {
+        // the jog was tapped, Home was pressed before the rig answered the /move
+        for (newer in listOf(false, true)) {
+            if (newer) newFirmware()
+            rig.movePolls = -1
+            var failed: List<String>? = null
+            var leaving: Thread? = null
+            rig.intercept = { _, path, _ ->
+                if (path == "/move" && leaving == null) {
+                    leaving = Thread { failed = client.safeOff() }.apply { start() }
+                    // it has left; its switch-offs now wait for this request
+                    Thread.sleep(200)
+                }
+                null
+            }
+            assertEquals(MoveOutcome.Stopped, client.move(azimuthDeg = 10.0))
+            leaving!!.join()
+            assertEquals(emptyList<String>(), failed)
+            if (newer) assertEquals("cancelled", rig.runnerStatus) else assertFalse(rig.motors)
+            rig.intercept = null
+            client.resume()
+            rig.runnerStatus = "done"
+        }
+    }
+
+    @Test
+    fun aMoveOfThisClientsThatCanNoLongerBeRunningIsNotStoppedOnLeaving() {
+        // past the firmware's own timeout the task is over, whatever became of it:
+        // what runs in the slot now, under whatever number, is somebody else's
+        ownMoveLeftRunning()
+        nowNs += (RigClient.MOVE_TIMEOUT_MS + RigClient.MOVE_GRACE_MS) * 1_000_000L
+        assertEquals(emptyList<String>(), client.safeOff())
+        assertTrue(rig.motors)
+        assertEquals(0, rig.count("POST /motors"))
+        assertEquals(0, rig.count("GET /state"))
+    }
+
+    @Test
+    fun aRigThatRestartedIsNotStoppedOnLeavingForAMoveFromBefore() {
+        // the phone's move was task 6; the rig restarted and the browser's move is its task 1
+        rig.runnerId = 5
+        rig.runnerStatus = "done"
+        ownMoveLeftRunning()
+        rig.reboot()
+        rig.startForeignMove()
+        nowNs += 5_000_000_000L
+        rig.requests.clear()
+        assertEquals(emptyList<String>(), client.safeOff())
+        assertEquals("running", rig.runnerStatus)
+        assertTrue(rig.motors)
+        assertEquals(0, rig.count("POST /motors"))
+    }
+
+    @Test
+    fun onLeavingAMoveThatCannotBeSeenIsReportedNotStoppedBlind() {
+        // the state cannot be read: the task in the slot may be the browser's by now
+        newFirmware()
+        ownMoveLeftRunning()
+        rig.intercept = { _, path, _ -> if (path == "/state") FakeRig.Response(200, "garbage") else null }
+        val failed = client.safeOff()
+        assertEquals(1, failed.size)
+        assertTrue(failed[0], failed[0].startsWith("stop:"))
+        assertEquals(0, rig.count("POST /stop"))
+        assertEquals(0, rig.count("POST /motors"))
+        assertEquals("running", rig.runnerStatus)
     }
 
     @Test
@@ -506,7 +635,22 @@ class RigClientTest {
         }
         assertEquals(MoveOutcome.Stopped, client.move(azimuthDeg = 10.0))
         assertEquals(emptyList<String>(), failed)
-        assertEquals("stopped", rig.runnerStatus)
+        assertEquals("cancelled", rig.runnerStatus)
+    }
+
+    @Test
+    fun leavingDuringTheWaitWithARigThatCannotBeSeenStopsNothingBlind() {
+        // the wait ends because the screen was left, not because Stop was pressed:
+        // with the state unreadable, the task in the slot may not be this phone's any more
+        rig.movePolls = -1
+        var polls = 0
+        rig.intercept = { _, path, _ ->
+            if (path == "/state" && ++polls == 3) client.leave()
+            if (path == "/state" && polls >= 3) FakeRig.Response(200, "garbage") else null
+        }
+        assertEquals(MoveOutcome.Stopped, client.move(azimuthDeg = 10.0))
+        assertEquals(0, rig.count("POST /motors"))
+        assertTrue(rig.motors)
     }
 
     @Test
@@ -688,7 +832,7 @@ class RigClientTest {
         client.setLaser(false)
         client.setLight(RigLight.OFF)
         client.stop()
-        assertEquals("stopped", rig.runnerStatus)
+        assertEquals("cancelled", rig.runnerStatus)
         client.setMotors(false)
         assertFalse(rig.laser || rig.motors)
         assertEquals("off", rig.light)
@@ -777,6 +921,54 @@ class RigClientTest {
         assertEquals("browser-7", e.holder!!.owner)
         assertFalse(client.holdsLease)
         assertEquals("Orbiter UI", failsWith(Kind.HELD) { client.renew() }.holder!!.label)
+    }
+
+    @Test
+    fun givingBackALeaseAnotherHasTakenIsNoFailure() {
+        newFirmware()
+        client.claim()
+        rig.claimFor("browser-7", "Orbiter UI", 30)
+        // the phone has not noticed; the rig answers "held" to its release
+        client.release()
+        assertFalse(client.holdsLease)
+        assertEquals("browser-7", rig.leaseOwner)
+        // and leaving reports nothing
+        client.claim(force = true)
+        rig.claimFor("browser-7", "Orbiter UI", 30)
+        assertEquals(emptyList<String>(), client.safeOff())
+        assertEquals("browser-7", rig.leaseOwner)
+    }
+
+    @Test
+    fun aRenewalThatFailsForAnotherReasonLeavesTheLeaseWhereItIs() {
+        newFirmware()
+        client.claim(ttlS = 30)
+        rig.intercept = { _, path, _ -> if (path == "/control/claim") FakeRig.Response(500, """{"status":"error","message":"out of memory"}""") else null }
+        failsWith(Kind.REFUSED) { client.renew() }
+        rig.intercept = null
+        // the rig still holds it for the phone, and the phone still says so
+        assertTrue(client.holdsLease)
+        client.setLaser(true)
+        assertEquals("phone-1", rig.lastOwnerHeader)
+        assertTrue(rig.laser)
+    }
+
+    @Test
+    fun movingToAnotherNetworkKeepsTheLeaseAndTheMove() {
+        // the phone re-joined the Wi-Fi: the same client goes on over the new network
+        newFirmware()
+        client.claim()
+        ownMoveLeftRunning()
+        var over = 0
+        client.rebind { url -> over++; url.openConnection() }
+        assertTrue(client.holdsLease)
+        client.setLaser(true)
+        assertEquals("phone-1", rig.lastOwnerHeader)
+        assertTrue(over > 0)
+        // it still knows the move is its own, and gives the lease back
+        assertEquals(emptyList<String>(), client.safeOff())
+        assertEquals("cancelled", rig.runnerStatus)
+        assertNull(rig.leaseOwner)
     }
 
     @Test
