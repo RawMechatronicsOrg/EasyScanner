@@ -379,12 +379,12 @@ low-priority thread, never on the scan's.
   What passes is waited out: a host that is down or busy (`5xx`, `408`,
   `429`), a network that is gone, a sign-in page answering in the host's
   place. A token that is refused (`401`, `403`) waits for the setting.
-- **One session never holds up the others.** A pass ends early only when
-  the host does not answer at all — before a session's first question, or
-  when it is asked once more after a connection broke: that is the same for
-  every session. Once it has answered for a session, whatever then does not
-  go through holds up that session alone; the next one is asked for in its
-  turn, and the pass comes back later.
+- **One session never holds up the others.** A pass ends early for one
+  thing only: a host that does not answer at all, which is the same for
+  every session. When a request got no answer the host is asked once more,
+  for nothing in particular; silence again ends the pass. As long as the
+  host is there, whatever does not go through holds up that session alone —
+  the next one is asked for in its turn, and the pass comes back later.
 - **What is given up, and what never is.** What the host says of itself —
   unwell, busy, its disk full — and an answer that takes too long pass with
   time: such a session waits, however often. Only a connection that broke

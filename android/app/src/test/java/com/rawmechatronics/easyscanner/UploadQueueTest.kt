@@ -112,17 +112,19 @@ class UploadQueueTest {
     }
 
     @Test
-    fun aHostThatIsUnwellHoldsThePassAndIsTriedAgain() {
+    fun aHostThatIsUnwellIsWaitedOut() {
         session("20261115-101500", 3)
         session("20261115-111500", 1)
         host.failWith = 503
-        val out = queue().run()
-        assertTrue(out.retryLater)
-        val s = state("20261115-101500")!!
-        assertEquals(Phase.WAITING, s.phase)
-        assertTrue(s.reason, s.reason.contains("the host failed"))
-        // the pass ended there: the host is the same for the next session
-        assertNull(state("20261115-111500"))
+        repeat(UploadQueue.MAX_STALLS + 2) {
+            val out = queue().run()
+            assertTrue(out.retryLater)
+            for (id in listOf("20261115-101500", "20261115-111500")) {
+                val s = state(id)!!
+                assertEquals(Phase.WAITING, s.phase)
+                assertTrue(s.reason, s.reason.contains("the host failed"))
+            }
+        }
 
         // later, the host well again
         host.failWith = 0
@@ -130,6 +132,61 @@ class UploadQueueTest {
         assertFalse(again.retryLater)
         assertEquals(2, again.sealed)
         assertEquals("", state("20261115-101500")!!.reason)
+    }
+
+    @Test
+    fun aHostThatIsGoneEndsThePassAtTheFirstSession() {
+        session("20261115-101500", 3)
+        session("20261115-111500", 1)
+        host.close()
+        val out = queue().run()
+        assertTrue(out.retryLater)
+        val s = state("20261115-101500")!!
+        assertEquals(Phase.WAITING, s.phase)
+        assertTrue(s.reason, s.reason.contains("cannot reach the host"))
+        // nothing answers: the same for every session, so the next one was not tried
+        assertNull(state("20261115-111500"))
+    }
+
+    @Test
+    fun aSessionTheHostCannotEvenSayAnythingAboutNeverKeepsTheOthersWaiting() {
+        val bad = "20261115-101500"
+        session(bad, 2)
+        session("20261115-111500", 1)
+        // the host fails on the very first question about this session, every time
+        host.failOn = "GET /host/sessions/$bad" to 500
+        val first = queue().run()
+        assertTrue(first.retryLater)
+        assertEquals(1, first.sealed)
+        assertEquals(Phase.DONE, state("20261115-111500")!!.phase)
+        repeat(UploadQueue.MAX_STALLS + 2) {
+            assertTrue(queue().run().retryLater)
+            assertEquals(Phase.WAITING, state(bad)!!.phase)
+        }
+        // nor a scan recorded later
+        session("20261115-121500", 1)
+        assertEquals(1, queue().run().sealed)
+        host.failOn = null
+        assertEquals(1, queue().run().sealed)
+    }
+
+    @Test
+    fun aConnectionThatBreaksOnTheFirstQuestionIsNoFileTheHostRefuses() {
+        val bad = "20261115-101500"
+        session(bad, 2)
+        session("20261115-111500", 1)
+        // the host drops the connection on the question about this session, and answers everything else
+        host.breakOn = listOf("GET /host/sessions/$bad")
+        repeat(UploadQueue.MAX_STALLS + 2) {
+            assertTrue(queue().run().retryLater)
+            val s = state(bad)!!
+            // it waits; only a file that does not go through is counted towards giving a session up
+            assertEquals(Phase.WAITING, s.phase)
+            assertEquals(0, s.stalls)
+            assertEquals(Phase.DONE, state("20261115-111500")!!.phase)
+        }
+        host.breakOn = emptyList()
+        assertEquals(1, queue().run().sealed)
     }
 
     @Test
