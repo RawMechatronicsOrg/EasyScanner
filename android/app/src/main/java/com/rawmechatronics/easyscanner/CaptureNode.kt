@@ -380,8 +380,10 @@ class CaptureNode(
                         // written before it is announced: a shot that says "stored" has its file
                         val file = File(store, "${shot.id}.jpg")
                         var sha: String? = null
+                        var written = false
                         val failure = try {
                             if (closed) throw IOException("the node was stopped")
+                            written = true
                             file.writeBytes(jpeg)
                             sha = MessageDigest.getInstance("SHA-256").digest(jpeg).joinToString("") { "%02x".format(it) }
                             null
@@ -390,7 +392,8 @@ class CaptureNode(
                         }
                         lock.withLock {
                             if (failure != null || closed || shots[shot.id] !== shot) {
-                                file.delete()
+                                // only what this task wrote: the file of that name may by now be another node's
+                                if (written) file.delete()
                                 shot.error = failure ?: "deleted before it was stored"
                                 shot.state = FAILED
                             } else {

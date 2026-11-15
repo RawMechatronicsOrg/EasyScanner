@@ -33,7 +33,8 @@ replace it.
 android/
   app/                    Android app (Kotlin): Camera2, resolution governor, overlay, UI,
                           the Orbiter rig client (Rig*.kt), the camera for the Orbiter server
-                          (CaptureNode.kt, NodeHttp.kt, Camera2Node.kt, CaptureNodeService.kt),
+                          (CaptureNode.kt, NodeHttp.kt, StillPairing.kt, Camera2Node.kt,
+                          CaptureNodeService.kt),
                           the upload of sessions to a host (HostClient.kt, SessionUpload.kt,
                           UploadQueue.kt, Uploads.kt)
   core/                   Rust workspace
@@ -265,8 +266,10 @@ detection engine into this mode's loop.
   Wi-Fi can use the camera while the mode is on. What they can cost the
   phone is bounded: 32 connections at a time (the next is told `503`), a
   request that has begun must be whole within 10 s, bodies up to 256 KB.
-  The phone may change access points: the listener stays on its Wi-Fi
-  network while that one has an address and moves when it has not.
+  A preview whose viewer has stopped reading gives its connection back
+  when somebody new connects. The phone may change access points: the
+  listener stays on its Wi-Fi network while that one has an address and
+  moves when it has not.
 - **One master at a time.** The mode is switched on and off on its own
   screen and nowhere else. It does not start while a scan of the app's own
   is open; while it runs, the scan screen and the rig screen send the user
@@ -275,8 +278,12 @@ detection engine into this mode's loop.
   would take the camera from the server.
 - **A camera that is taken comes back.** Another app that opens the camera
   takes it from the mode: `/status` says `error`, and every still on its way
-  fails at once (the server asks again under the same id). When the camera
-  is free again the mode opens it again, on the profile it was locked on.
+  fails at once. When the camera is free again the mode opens it again, on
+  the profile it was locked on — a camera that fails again is tried at
+  growing intervals, up to 30 s. A camera whose white balance could only be
+  frozen (`auto_locked`, below) comes back unlocked: its white balance
+  cannot be put back without metering, so the server is told to lock again
+  (`409`) rather than left with a profile that looks the same and is not.
 - **Lock before a scan.** The server refuses to scan on a camera that is
   not locked. *Lock focus + exposure* on the phone, or Lock in the server's
   camera panel, meters once and freezes exposure time, sensitivity, focus
@@ -292,15 +299,26 @@ detection engine into this mode's loop.
   (or 5 %) of its focus — a camera rounds what it is asked for to its own
   steps. A shot asked for while the camera is still moving to its profile
   (the torch just switched) waits up to 3 s for it before answering `503`.
-- **The code.** `CaptureNode.kt` (the contract) and `NodeHttp.kt` (a small
-  HTTP/1.1 server with keep-alive; the platform has none) have no Android
-  classes and are tested on the JVM over real HTTP with the request
+  Unlocked, the torch is off.
+- **Never one pose's photograph under another's name.** A still's JPEG and
+  its result arrive on two paths; they are paired by the sensor timestamp
+  both carry (`StillPairing.kt`), whatever their order and however many
+  stills are on their way. On a camera that does not stamp its JPEGs they
+  are paired by order only where nothing can be confused — one still on
+  its way, one JPEG that arrived after it was asked for, no JPEG still owed
+  to a shot that gave up; otherwise the shot fails (`500`, `failed`), which
+  the server sees. A still the camera says nothing more about fails after
+  10 s.
+- **The code.** `CaptureNode.kt` (the contract), `NodeHttp.kt` (a small
+  HTTP/1.1 server with keep-alive; the platform has none) and
+  `StillPairing.kt` have no Android classes and are tested on the JVM over real HTTP with the request
   sequences the server sends: a shot from exposure to fetch to delete, a
   fetch before the file is there, the checksum, a lock that fails, two shots
   at once, a phone that is not ready or not locked, a shot that fails, a
   retried id, a camera that settles a moment late, a preview that has no
   new frames, `HEAD`, a malformed length, one connection too many, a request
-  sent a byte at a time. `Camera2Node.kt` is the camera,
+  sent a byte at a time, a preview nobody reads; and the pairing of JPEGs
+  to shots on its own. `Camera2Node.kt` is the camera,
   `CaptureNodeService.kt` the service; neither runs in a JVM test.
 
 Where this differs from CameraStreamer: routes the server does not use are

@@ -121,7 +121,7 @@ class CaptureNodeTest {
 
     private val camera = FakeCamera()
     private val store: File = Files.createTempDirectory("easyscanner-node").toFile()
-    private val node = CaptureNode(camera, store, version = "0.3.1", settleWaitMs = 400, previewStallMs = 300)
+    private val node = CaptureNode(camera, store, version = "0.3.1", settleWaitMs = 1500, previewStallMs = 300)
     private val server = NodeHttpServer(InetAddress.getLoopbackAddress(), 0) { node.handle(it) }
     private val base = "http://127.0.0.1:${server.port}"
 
@@ -639,13 +639,47 @@ class CaptureNodeTest {
                 var again = ""
                 val giveUp = System.nanoTime() + 5_000_000_000L
                 while (System.nanoTime() < giveUp) {
-                    again = raw(small.port, "GET /healthz HTTP/1.1\r\nHost: phone\r\nConnection: close\r\n\r\n")
+                    again = try {
+                        raw(small.port, "GET /healthz HTTP/1.1\r\nHost: phone\r\nConnection: close\r\n\r\n")
+                    } catch (e: java.io.IOException) {
+                        e.toString()
+                    }
                     if (again.startsWith("HTTP/1.1 200")) break
                     Thread.sleep(20)
                 }
                 assertTrue(again, again.startsWith("HTTP/1.1 200"))
             } finally {
                 held.forEach { it.close() }
+            }
+        }
+    }
+
+    @Test
+    fun aPreviewNobodyReadsGivesItsConnectionBack() {
+        NodeHttpServer(InetAddress.getLoopbackAddress(), 0, maxConnections = 1, streamWriteTimeoutMs = 300) { node.handle(it) }.use { one ->
+            Socket(InetAddress.getLoopbackAddress(), one.port).use { viewer ->
+                // asks for the preview and never reads a byte of it: the stream soon stands in a write
+                viewer.getOutputStream().write("GET /video HTTP/1.1\r\nHost: phone\r\n\r\n".toByteArray())
+                viewer.getOutputStream().flush()
+                val full = try {
+                    raw(one.port, "GET /healthz HTTP/1.1\r\nHost: phone\r\nConnection: close\r\n\r\n")
+                } catch (e: java.io.IOException) {
+                    e.toString()
+                }
+                // the one place is taken
+                assertFalse(full, full.startsWith("HTTP/1.1 200"))
+                var again = ""
+                val giveUp = System.nanoTime() + 8_000_000_000L
+                while (System.nanoTime() < giveUp) {
+                    again = try {
+                        raw(one.port, "GET /healthz HTTP/1.1\r\nHost: phone\r\nConnection: close\r\n\r\n")
+                    } catch (e: java.io.IOException) {
+                        e.toString()
+                    }
+                    if (again.startsWith("HTTP/1.1 200")) break
+                    Thread.sleep(50)
+                }
+                assertTrue(again, again.startsWith("HTTP/1.1 200"))
             }
         }
     }
@@ -658,7 +692,7 @@ class CaptureNodeTest {
                 val out = socket.getOutputStream()
                 val started = System.nanoTime()
                 var closedAfterMs = -1L
-                // a byte every 100 ms: each arrives within the read timeout, the request never ends
+                // a byte about every 200 ms: each arrives within the read timeout, the request never ends
                 for (c in "GET /status-that-never-ends-".repeat(4)) {
                     try {
                         out.write(c.code)

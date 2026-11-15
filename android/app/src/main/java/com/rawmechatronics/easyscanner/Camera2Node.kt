@@ -55,8 +55,6 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     private val mgr = context.getSystemService(CameraManager::class.java)
     private val chars = mgr.getCameraCharacteristics(cameraId)
     private val info = CameraInfo.query(mgr, cameraId, 30, 0)
-    private val thread = HandlerThread("node-camera").apply { start() }
-    private val handler = Handler(thread.looper)
 
     /** The preview stream: the smallest size of the sensor's aspect that is at least [PREVIEW_WIDTH] wide. */
     private val analysisSize: Size = info.analysisSizes.filter { it.width >= PREVIEW_WIDTH }.minByOrNull { it.width }
@@ -64,6 +62,9 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     private val stillSize: Size? = info.stillSizes.firstOrNull()
     private val yuv = ImageReader.newInstance(analysisSize.width, analysisSize.height, ImageFormat.YUV_420_888, 2)
     private val jpeg = stillSize?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.JPEG, 3) }
+    // started last of what can fail: a camera that cannot be set up leaves no thread behind
+    private val thread = HandlerThread("node-camera").apply { start() }
+    private val handler = Handler(thread.looper)
 
     @Volatile private var state = "opening"
     @Volatile private var lastError: String? = null
@@ -78,31 +79,24 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     private var session: CameraCaptureSession? = null
 
     private class Pending(val onJpeg: (ByteArray, Int, Int) -> Unit, val onFailed: (String) -> Unit) {
-        /** When it was handed to the camera, on the phone's clock. */
-        val submittedNs = System.nanoTime()
-        var timestampNs = 0L
+        /** It has its photograph or its failure: nothing more is said of it. */
         var done = false
     }
 
-    /** Every still handed to the camera that has not ended, oldest first; on the camera thread. */
-    private val inFlight = ArrayList<Pending>()
+    private class Jpeg(val bytes: ByteArray, val width: Int, val height: Int)
 
-    /** Those of them that were exposed and whose JPEG has not arrived, oldest first; on the camera thread. */
-    private val pending = ArrayList<Pending>()
+    /** The stills on their way and the JPEGs that are theirs; on the camera thread. */
+    private val pairing = StillPairing<Pending, Jpeg>(JPEG_WAIT_MS * 1_000_000L)
 
-    private class Jpeg(val timestampNs: Long, val bytes: ByteArray, val width: Int, val height: Int) {
-        val arrivedNs = System.nanoTime()
-    }
+    /** An open of the device is under way: its answer is still to come; on the camera thread. */
+    private var openPending = false
+    private var reopenDelayMs = REOPEN_DELAY_MS
+    private val reopen = Runnable { if (state == "error" && device == null) openDevice() }
 
     /** The white balance the lock froze, where the camera lets it be set by hand; with [profile]. */
     @Volatile private var wb: Pair<RggbChannelVector, ColorSpaceTransform>? = null
     private val manualWb = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
         ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING) == true
-
-    /** JPEGs that arrived before their still's result did, oldest first; on the camera thread. */
-    private val early = ArrayList<Jpeg>()
-    /** This camera's JPEGs carry their still's sensor timestamp (seen once, it holds). */
-    private var sameClock = false
 
     @Volatile private var previewJpeg: Pair<Long, ByteArray>? = null
     private var previewSeq = 0L
@@ -134,65 +128,101 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
 
     private val available = object : CameraManager.AvailabilityCallback() {
         override fun onCameraAvailable(id: String) {
-            // a moment later: a camera that fails as soon as it is opened is not opened in a tight circle
-            if (id == cameraId) handler.postDelayed({ if (state == "error" && device == null) openDevice() }, REOPEN_DELAY_MS)
+            if (id == cameraId && state == "error" && device == null) scheduleReopen()
         }
+    }
+
+    /**
+     * Tries the camera again a moment later, and a longer moment each time it
+     * fails: a camera that fails as soon as it is opened is not opened in a
+     * tight circle. On the camera thread.
+     */
+    private fun scheduleReopen() {
+        handler.removeCallbacks(reopen)
+        handler.postDelayed(reopen, reopenDelayMs)
+        reopenDelayMs = (reopenDelayMs * 2).coerceAtMost(MAX_REOPEN_DELAY_MS)
     }
 
     /** Opens the camera device, the first time and again after it was lost; on the camera thread. */
     @SuppressLint("MissingPermission")
     private fun openDevice() {
-        if (state == "closed" || device != null) return
+        if (state == "closed" || device != null || openPending) return
         state = "opening"
+        openPending = true
         try {
             mgr.openCamera(cameraId, object : CameraDevice.StateCallback() {
+                /** The open has its answer. True when the node was closed meanwhile: the device goes, and the thread with it. */
+                private fun answered(d: CameraDevice): Boolean {
+                    openPending = false
+                    if (state != "closed") return false
+                    d.close()
+                    shutdown()
+                    return true
+                }
+
                 override fun onOpened(d: CameraDevice) {
-                    if (state == "closed") {
-                        d.close()
-                        return
-                    }
+                    if (answered(d)) return
                     device = d
                     startSession(d)
                 }
 
                 override fun onDisconnected(d: CameraDevice) {
+                    if (answered(d)) return
                     d.close()
+                    // whoever took it gives it back: the availability callback opens it again then
                     lost("the camera was taken by another app")
                 }
 
                 override fun onError(d: CameraDevice, error: Int) {
+                    if (answered(d)) return
                     d.close()
                     lost("camera device error $error")
                 }
             }, handler)
         } catch (e: CameraAccessException) {
+            openPending = false
             fail("the camera cannot be opened: ${e.message}")
         } catch (e: SecurityException) {
+            openPending = false
             fail("no camera permission")
         } catch (e: IllegalArgumentException) {
+            openPending = false
             fail("camera $cameraId is not there")
         }
     }
 
-    /** The device is gone: every still on its way fails now, and the state says why until it is back. */
+    /**
+     * The device is gone: every still on its way fails now, and the state says
+     * why until it is back. What the camera reported before counts for nothing
+     * afterwards — the first frames of the new session say whether it is on
+     * its profile.
+     */
     private fun lost(why: String) {
         device = null
         session = null
+        latest = null
+        // A white balance that was only frozen where the metering left it cannot be put back
+        // without metering again: the profile would look the same and the colour would not be.
+        // So that lock is gone, and the server is told to lock again (409).
+        if (mode == "locked" && wb == null) mode = "metering"
         failInFlight(why)
         if (state != "closed") fail(why)
     }
 
     private fun failInFlight(why: String) {
-        val shots = ArrayList(inFlight)
-        inFlight.clear()
-        pending.clear()
-        early.clear()
-        for (p in shots) {
+        for (p in pairing.clear()) {
             if (!p.done) {
                 p.done = true
                 p.onFailed(why)
             }
         }
+    }
+
+    /** The readers and the thread go; nothing runs on it after this. On the camera thread. */
+    private fun shutdown() {
+        yuv.close()
+        jpeg?.close()
+        thread.quitSafely()
     }
 
     /** Closes the camera; stills on their way fail. */
@@ -201,6 +231,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         mgr.unregisterAvailabilityCallback(available)
         handler.post {
             state = "closed"
+            handler.removeCallbacks(reopen)
             failInFlight("the camera was closed")
             try {
                 session?.close()
@@ -209,9 +240,8 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             }
             session = null
             device = null
-            yuv.close()
-            jpeg?.close()
-            thread.quitSafely()
+            // an open that is still to be answered is answered on this thread: it closes what it opened, then the thread goes
+            if (!openPending) shutdown()
         }
         synchronized(results) { results.notifyAll() }
     }
@@ -228,18 +258,31 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             d.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, { handler.post(it) },
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) {
+                        if (device !== d) return
                         session = s
                         if (repeat()) {
                             lastError = null
                             state = "ready"
+                            reopenDelayMs = REOPEN_DELAY_MS
                         }
                     }
 
-                    override fun onConfigureFailed(s: CameraCaptureSession) = fail("the camera refused the stream configuration")
+                    override fun onConfigureFailed(s: CameraCaptureSession) = retry(d, "the camera refused the stream configuration")
                 }))
         } catch (e: CameraAccessException) {
-            fail("the camera session cannot be created: ${e.message}")
+            retry(d, "the camera session cannot be created: ${e.message}")
         }
+    }
+
+    /** The device is open and of no use: it is closed, and opened again a moment later. */
+    private fun retry(d: CameraDevice, why: String) {
+        if (device !== d) return
+        try {
+            d.close()
+        } catch (_: Exception) {
+        }
+        lost(why)
+        if (state != "closed") scheduleReopen()
     }
 
     // ── requests ────────────────────────────────────────────────────────────
@@ -279,8 +322,9 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             )
             b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
             b.set(CaptureRequest.CONTROL_AWB_LOCK, false)
-            // metered in the light it will be shot in: the torch as the profile has it
-            b.set(CaptureRequest.FLASH_MODE, if (p?.torch == true) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF)
+            // a lock meters in the light it will be shot in, the torch as the profile has it; unlocked, the torch is off
+            val lit = p?.torch == true && controlOp == "lock"
+            b.set(CaptureRequest.FLASH_MODE, if (lit) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF)
         }
     }
 
@@ -519,7 +563,10 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
                 return@post
             }
             val shot = Pending(onJpeg, onFailed)
-            inFlight += shot
+            pairing.submitted(shot, System.nanoTime())
+            // a still the camera says nothing more about, or whose JPEG never comes, must not wait for ever
+            val waitMs = JPEG_WAIT_MS + 2 * (profile?.exposureNs ?: 0L) / 1_000_000L
+            handler.postDelayed({ end(shot, "the camera delivered no photograph within $waitMs ms", imageMayCome = true) }, waitMs)
             try {
                 val b = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
                 b.addTarget(jpeg!!.surface)
@@ -529,30 +576,34 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
                 b.set(CaptureRequest.JPEG_QUALITY, JPEG_QUALITY.toByte())
                 s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
                     override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                        shot.timestampNs = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L
-                        pending += shot
+                        // a result that comes after the shot ended (the camera was lost, the node closed) says nothing
+                        if (shot.done) return
+                        val timestampNs = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L
                         onExposed(
                             NodeFrame(
-                                sensorTimestampNs = shot.timestampNs,
+                                sensorTimestampNs = timestampNs,
                                 exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
                                 iso = result.get(CaptureResult.SENSOR_SENSITIVITY),
                                 focusDiopters = result.get(CaptureResult.LENS_FOCUS_DISTANCE),
                                 physicalCameraId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID),
                             )
                         )
-                        pair()
-                        // a JPEG that never comes must not leave the shot waiting for ever
-                        handler.postDelayed({ end(shot, "the camera delivered no JPEG within $JPEG_WAIT_MS ms") }, JPEG_WAIT_MS)
+                        deliver(pairing.exposed(shot, timestampNs, System.nanoTime()))
                     }
 
                     override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-                        end(shot, "capture failed (reason ${failure.reason})")
+                        // the picture may have been taken all the same: its JPEG is then still to come, and is nobody's
+                        end(shot, "capture failed (reason ${failure.reason})", imageMayCome = failure.wasImageCaptured())
+                    }
+
+                    override fun onCaptureBufferLost(session: CameraCaptureSession, request: CaptureRequest, target: android.view.Surface, frame: Long) {
+                        end(shot, "the camera lost the photograph's buffer", imageMayCome = false)
                     }
                 }, handler)
             } catch (e: CameraAccessException) {
-                end(shot, "capture failed: ${e.message}")
+                end(shot, "capture failed: ${e.message}", imageMayCome = false)
             } catch (e: IllegalStateException) {
-                end(shot, "capture failed: the camera session is gone")
+                end(shot, "capture failed: the camera session is gone", imageMayCome = false)
             }
         }
     }
@@ -575,54 +626,25 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         } finally {
             image.close()
         }
-        early += Jpeg(ts, bytes, w, h)
-        // a camera cannot have more stills on their way than this; older ones belong to shots that gave up
-        while (early.size > 4) early.removeAt(0)
-        pair()
+        deliver(pairing.jpeg(Jpeg(bytes, w, h), ts, System.nanoTime()))
     }
 
-    /**
-     * Gives each JPEG to its shot: the one whose exposure carries the JPEG's
-     * timestamp. A JPEG may arrive before its still's result or after it, so
-     * this runs on both. A camera whose JPEGs carry another clock than its
-     * results delivers them in the order the stills were taken: oldest to
-     * oldest then.
-     */
-    private fun pair() {
-        val byTime = early.iterator()
-        while (byTime.hasNext()) {
-            val j = byTime.next()
-            val shot = pending.firstOrNull { it.timestampNs == j.timestampNs } ?: continue
-            byTime.remove()
-            sameClock = true
-            deliver(shot, j)
-        }
-        // Only on a camera that has never matched by time. Even there a JPEG is never given to a
-        // shot that was asked for after the JPEG arrived: that one is a late picture of a shot
-        // that gave up, and would put the pose before under this one's name.
-        while (!sameClock && early.isNotEmpty() && pending.isNotEmpty()) {
-            val j = early.removeAt(0)
-            if (j.arrivedNs >= pending[0].submittedNs) deliver(pending[0], j)
-        }
-    }
-
-    private fun deliver(shot: Pending, j: Jpeg) {
-        pending -= shot
-        inFlight -= shot
-        if (!shot.done) {
-            shot.done = true
-            shot.onJpeg(j.bytes, j.width, j.height)
+    /** Each shot that now has its JPEG ([StillPairing]) gets it; on the camera thread. */
+    private fun deliver(pairs: List<Pair<Pending, Jpeg>>) {
+        for ((shot, j) in pairs) {
+            if (!shot.done) {
+                shot.done = true
+                shot.onJpeg(j.bytes, j.width, j.height)
+            }
         }
     }
 
     /** The shot ends without a photograph; on the camera thread. */
-    private fun end(shot: Pending, why: String) {
-        pending -= shot
-        inFlight -= shot
-        if (!shot.done) {
-            shot.done = true
-            shot.onFailed(why)
-        }
+    private fun end(shot: Pending, why: String, imageMayCome: Boolean) {
+        if (shot.done) return
+        pairing.ended(shot, imageMayCome, System.nanoTime())
+        shot.done = true
+        shot.onFailed(why)
     }
 
     // ── preview ─────────────────────────────────────────────────────────────
@@ -757,6 +779,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         const val AE_WAIT_MS = 3000L
         const val SETTLE_WAIT_MS = 3000L
         const val REOPEN_DELAY_MS = 1000L
+        const val MAX_REOPEN_DELAY_MS = 30_000L
         const val JPEG_WAIT_MS = 10_000L
         /** The intrinsics hold at the focus they were taken at, within this many diopters. */
         const val INTRINSICS_FOCUS_TOLERANCE = 0.1

@@ -77,10 +77,14 @@ class NodeHttpServer(
     port: Int,
     private val maxConnections: Int = MAX_CONNECTIONS,
     private val requestTimeoutMs: Int = REQUEST_TIMEOUT_MS,
+    /** A preview whose viewer has taken nothing for this long is dropped when somebody new connects. */
+    private val streamWriteTimeoutMs: Int = STREAM_WRITE_TIMEOUT_MS,
     private val handler: (NodeRequest) -> NodeResponse,
 ) : Closeable {
     private val server = ServerSocket(port, 16, address)
     private val connections = ConcurrentHashMap.newKeySet<Socket>()
+    /** Since when each endless answer has been standing in a write, 0 while it is not; by its connection. */
+    private val writing = ConcurrentHashMap<Socket, java.util.concurrent.atomic.AtomicLong>()
     @Volatile private var open = true
 
     val port: Int get() = server.localPort
@@ -95,6 +99,7 @@ class NodeHttpServer(
                 } catch (_: IOException) {
                     continue
                 }
+                dropStalledStreams()
                 if (connections.size >= maxConnections) {
                     refuse(socket)
                     continue
@@ -130,15 +135,60 @@ class NodeHttpServer(
         connections.clear()
     }
 
-    /** One connection too many: told so in a line, and closed. On the listener's thread, so nothing is read from it. */
+    /**
+     * One connection too many: told so in a line, and closed. On the
+     * listener's thread. What the client sent is read away for a moment
+     * first: a socket closed over unread data is reset, and the reset can
+     * reach the client before the line does.
+     */
     private fun refuse(socket: Socket) {
         try {
             writeBytes(socket.getOutputStream(), NodeResponse.json(503, errorJson("too many connections")), keepAlive = false, body = true)
+            socket.shutdownOutput()
+            socket.soTimeout = REFUSE_DRAIN_MS
+            val input = socket.getInputStream()
+            val scrap = ByteArray(1024)
+            val giveUp = System.nanoTime() + REFUSE_DRAIN_MS * 1_000_000L
+            while (System.nanoTime() < giveUp && input.read(scrap) >= 0) Unit
         } catch (_: IOException) {
         } finally {
             try {
                 socket.close()
             } catch (_: IOException) {
+            }
+        }
+    }
+
+    /**
+     * A viewer that stopped reading leaves its stream standing in a write for
+     * ever, and its connection with it. Looked for whenever somebody new
+     * connects: that is when the room matters.
+     */
+    private fun dropStalledStreams() {
+        val now = System.nanoTime()
+        for ((socket, since) in writing) {
+            val t = since.get()
+            if (t != 0L && now - t > streamWriteTimeoutMs * 1_000_000L) {
+                try {
+                    socket.close()
+                } catch (_: IOException) {
+                }
+            }
+        }
+    }
+
+    /** Notes how long the write under way has been standing. */
+    private class Watched(private val out: OutputStream, private val since: java.util.concurrent.atomic.AtomicLong) : OutputStream() {
+        override fun write(b: Int) = timed { out.write(b) }
+        override fun write(b: ByteArray, off: Int, len: Int) = timed { out.write(b, off, len) }
+        override fun flush() = timed { out.flush() }
+
+        private inline fun timed(block: () -> Unit) {
+            since.set(System.nanoTime())
+            try {
+                block()
+            } finally {
+                since.set(0L)
             }
         }
     }
@@ -173,7 +223,9 @@ class NodeHttpServer(
                         output.flush()
                         if (!head) {
                             socket.soTimeout = 0
-                            response.write(output) { open && !socket.isClosed }
+                            val since = java.util.concurrent.atomic.AtomicLong(0L)
+                            writing[socket] = since
+                            response.write(Watched(output, since)) { open && !socket.isClosed }
                         }
                         break
                     }
@@ -186,6 +238,7 @@ class NodeHttpServer(
             // the client went away
         } finally {
             connections -= socket
+            writing -= socket
             try {
                 socket.close()
             } catch (_: IOException) {
@@ -200,7 +253,7 @@ class NodeHttpServer(
      * An idle kept-alive connection may wait [IDLE_TIMEOUT_MS] for its next
      * request; once the first byte is there, the whole request has
      * [requestTimeoutMs] — a client that sends a byte now and then holds a
-     * thread no longer than that.
+     * thread no longer than that and one more wait for a byte, twice it at most.
      */
     private fun read(socket: Socket, input: InputStream): NodeRequest? {
         socket.soTimeout = IDLE_TIMEOUT_MS
@@ -281,6 +334,9 @@ class NodeHttpServer(
         const val REQUEST_TIMEOUT_MS = 10_000
         /** The server holds a handful: its client's pool, a preview, the waits for stills. */
         const val MAX_CONNECTIONS = 32
+        /** How long a refused client's request is read away before its connection is closed. */
+        const val REFUSE_DRAIN_MS = 200
+        const val STREAM_WRITE_TIMEOUT_MS = 10_000
         const val MAX_HEAD = 16 * 1024
         /** Bodies are small JSON objects. */
         const val MAX_BODY = 256 * 1024
