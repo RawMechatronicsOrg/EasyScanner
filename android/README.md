@@ -253,6 +253,8 @@ detection engine into this mode's loop.
 - **A foreground service** (`CaptureNodeService`) with a notification that
   shows the address and has a Stop action. It holds the camera, a wake lock
   and the Wi-Fi lock; the screen stays on while the mode's screen is shown.
+  Leave that screen in front for a scan: with the screen off Android puts
+  the Wi-Fi back into power saving, and the answers get slow.
   Permissions it adds: `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CAMERA`,
   `POST_NOTIFICATIONS` (asked on Android 13+; refused, the service still
   runs) and `WAKE_LOCK`.
@@ -260,31 +262,55 @@ detection engine into this mode's loop.
   interface's own address, not on every interface, and nothing listens when
   the mode is off. There is no token: the server's client sends no
   credentials, so a token would only lock the server out. Who is on that
-  Wi-Fi can use the camera while the mode is on.
+  Wi-Fi can use the camera while the mode is on. What they can cost the
+  phone is bounded: 32 connections at a time (the next is told `503`), a
+  request that has begun must be whole within 10 s, bodies up to 256 KB.
+  The phone may change access points: the listener stays on its Wi-Fi
+  network while that one has an address and moves when it has not.
 - **One master at a time.** The mode is switched on and off on its own
   screen and nowhere else. It does not start while a scan of the app's own
   is open; while it runs, the scan screen and the rig screen send the user
   back to it, the phone sends nothing to the rig, and no session is
-  uploaded.
+  uploaded. The QR scan in Settings is refused meanwhile: the camera app
+  would take the camera from the server.
+- **A camera that is taken comes back.** Another app that opens the camera
+  takes it from the mode: `/status` says `error`, and every still on its way
+  fails at once (the server asks again under the same id). When the camera
+  is free again the mode opens it again, on the profile it was locked on.
 - **Lock before a scan.** The server refuses to scan on a camera that is
   not locked. *Lock focus + exposure* on the phone, or Lock in the server's
   camera panel, meters once and freezes exposure time, sensitivity, focus
   distance and white balance. It needs a camera with manual sensor control.
+  The white balance is kept as the gains that were measured and set by hand
+  from then on (`wb_mode: "manual"`, `wb_gains` in the profile and in its
+  fingerprint), so an unlock and a lock on the saved profile give the same
+  colour; a camera that does not take gains by hand has it frozen where the
+  metering left it (`auto_locked`). The lens's distortion correction is
+  switched off, as in the app's own scans: the stills have the geometry the
+  app's intrinsics describe. A still counts as shot on the profile
+  (`verified`) within 3 % of its exposure time and sensitivity and 0.1 dpt
+  (or 5 %) of its focus — a camera rounds what it is asked for to its own
+  steps. A shot asked for while the camera is still moving to its profile
+  (the torch just switched) waits up to 3 s for it before answering `503`.
 - **The code.** `CaptureNode.kt` (the contract) and `NodeHttp.kt` (a small
   HTTP/1.1 server with keep-alive; the platform has none) have no Android
   classes and are tested on the JVM over real HTTP with the request
   sequences the server sends: a shot from exposure to fetch to delete, a
   fetch before the file is there, the checksum, a lock that fails, two shots
   at once, a phone that is not ready or not locked, a shot that fails, a
-  retried id. `Camera2Node.kt` is the camera, `CaptureNodeService.kt` the
-  service.
+  retried id, a camera that settles a moment late, a preview that has no
+  new frames, `HEAD`, a malformed length, one connection too many, a request
+  sent a byte at a time. `Camera2Node.kt` is the camera,
+  `CaptureNodeService.kt` the service; neither runs in a JVM test.
 
 Where this differs from CameraStreamer: routes the server does not use are
 not there (`/photo.jpg`, `/preview.jpg`, `/cameras`, `/settings`,
 `/focus/sweep`, the H.264 stream); a shot goes from `queued` to `exposed`
 without an `exposing` state; a lock that does not settle is an error (`503`)
 rather than `200` with `"settled": false`; the profile has the five fields the
-server reads, and its white balance is frozen where the metering left it.
+server reads plus `wb_gains`; shot records do not outlive the mode — stop
+it during a scan and the stills the server has not fetched yet are gone
+(`404`, which the server takes as final).
 
 Not run on a phone or against the server. The server's tilt display assumes
 the lens at right angles to the arm (`el = lens_pitch + 90` in its

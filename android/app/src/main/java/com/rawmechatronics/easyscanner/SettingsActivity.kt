@@ -70,7 +70,9 @@ class SettingsActivity : AppCompatActivity() {
                 value.toString().trim().toIntOrNull()?.let { it in 1024..65535 } == true
             }
             findPreference<Preference>("host_scan_qr")?.setOnPreferenceClickListener {
-                if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startQr()
+                // the camera app would take the camera from the server in the middle of its scan
+                if (CaptureNodeService.active) Toast.makeText(requireContext(), R.string.node_active, Toast.LENGTH_LONG).show()
+                else if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startQr()
                 else askCamera.launch(Manifest.permission.CAMERA)
                 true
             }

@@ -66,10 +66,17 @@ sealed class NodeResponse {
  * request to [handler], each connection on a thread of its own. A handler
  * that throws answers 500 with the message as `{"error": …}`; it never takes
  * the server down.
+ *
+ * Whoever is on the network can connect, so what one of them can cost is
+ * bounded: at most [maxConnections] at a time (the next is told 503 and
+ * closed), a request that has begun must be whole within
+ * [requestTimeoutMs], and a body takes memory only as it arrives.
  */
 class NodeHttpServer(
     address: InetAddress,
     port: Int,
+    private val maxConnections: Int = MAX_CONNECTIONS,
+    private val requestTimeoutMs: Int = REQUEST_TIMEOUT_MS,
     private val handler: (NodeRequest) -> NodeResponse,
 ) : Closeable {
     private val server = ServerSocket(port, 16, address)
@@ -88,8 +95,21 @@ class NodeHttpServer(
                 } catch (_: IOException) {
                     continue
                 }
+                if (connections.size >= maxConnections) {
+                    refuse(socket)
+                    continue
+                }
                 connections += socket
-                Thread({ serve(socket) }, "node-http-connection").apply { isDaemon = true }.start()
+                try {
+                    Thread({ serve(socket) }, "node-http-connection").apply { isDaemon = true }.start()
+                } catch (_: Throwable) {
+                    // no thread to be had: this connection is dropped, the listener stays
+                    connections -= socket
+                    try {
+                        socket.close()
+                    } catch (_: IOException) {
+                    }
+                }
             }
         }, "node-http").apply { isDaemon = true }.start()
     }
@@ -110,36 +130,51 @@ class NodeHttpServer(
         connections.clear()
     }
 
+    /** One connection too many: told so in a line, and closed. On the listener's thread, so nothing is read from it. */
+    private fun refuse(socket: Socket) {
+        try {
+            writeBytes(socket.getOutputStream(), NodeResponse.json(503, errorJson("too many connections")), keepAlive = false, body = true)
+        } catch (_: IOException) {
+        } finally {
+            try {
+                socket.close()
+            } catch (_: IOException) {
+            }
+        }
+    }
+
     private fun serve(socket: Socket) {
         try {
             socket.tcpNoDelay = true
-            // an idle kept-alive connection is closed after this long; a request in progress is not cut by it
-            socket.soTimeout = IDLE_TIMEOUT_MS
             val input = BufferedInputStream(socket.getInputStream())
             val output = socket.getOutputStream()
             while (open) {
                 val request = try {
-                    read(input) ?: break
+                    read(socket, input) ?: break
                 } catch (e: BadRequest) {
-                    writeBytes(output, NodeResponse.json(400, errorJson(e.message ?: "bad request")), keepAlive = false)
+                    writeBytes(output, NodeResponse.json(400, errorJson(e.message ?: "bad request")), keepAlive = false, body = true)
                     break
                 }
+                // a HEAD is its GET without the body
+                val head = request.method == "HEAD"
                 val response = try {
-                    handler(request)
+                    handler(if (head) NodeRequest("GET", request.path, request.query, request.headers, request.body) else request)
                 } catch (e: Exception) {
                     NodeResponse.json(500, errorJson(e.message ?: e.javaClass.simpleName))
                 }
                 val keepAlive = request.headers["connection"]?.lowercase(Locale.ROOT) != "close"
                 when (response) {
-                    is NodeResponse.Bytes -> writeBytes(output, response, keepAlive)
+                    is NodeResponse.Bytes -> writeBytes(output, response, keepAlive, body = !head)
                     is NodeResponse.Stream -> {
                         output.write(
                             ("HTTP/1.1 200 OK\r\nContent-Type: ${response.contentType}\r\nCache-Control: no-store\r\n" +
                                 "Connection: close\r\n\r\n").toByteArray(Charsets.US_ASCII)
                         )
                         output.flush()
-                        socket.soTimeout = 0
-                        response.write(output) { open && !socket.isClosed }
+                        if (!head) {
+                            socket.soTimeout = 0
+                            response.write(output) { open && !socket.isClosed }
+                        }
                         break
                     }
                 }
@@ -160,9 +195,21 @@ class NodeHttpServer(
 
     private class BadRequest(message: String) : Exception(message)
 
-    /** The next request on the connection, or null when the client closed it. */
-    private fun read(input: InputStream): NodeRequest? {
-        val head = readHead(input) ?: return null
+    /**
+     * The next request on the connection, or null when the client closed it.
+     * An idle kept-alive connection may wait [IDLE_TIMEOUT_MS] for its next
+     * request; once the first byte is there, the whole request has
+     * [requestTimeoutMs] — a client that sends a byte now and then holds a
+     * thread no longer than that.
+     */
+    private fun read(socket: Socket, input: InputStream): NodeRequest? {
+        socket.soTimeout = IDLE_TIMEOUT_MS
+        input.mark(1)
+        if (input.read() < 0) return null
+        input.reset()
+        socket.soTimeout = requestTimeoutMs
+        val deadline = System.nanoTime() + requestTimeoutMs * 1_000_000L
+        val head = readHead(input, deadline) ?: return null
         val lines = head.split("\r\n")
         val first = lines[0].split(' ')
         if (first.size < 2) throw BadRequest("malformed request line")
@@ -172,15 +219,19 @@ class NodeHttpServer(
             if (colon > 0) headers[line.substring(0, colon).trim().lowercase(Locale.ROOT)] = line.substring(colon + 1).trim()
         }
         if (headers["transfer-encoding"] != null) throw BadRequest("a body needs a Content-Length")
-        val length = headers["content-length"]?.toIntOrNull() ?: 0
+        // a length that is not a number would leave the body to be read as the next request
+        val length = headers["content-length"]?.let { it.toIntOrNull() ?: throw BadRequest("malformed Content-Length") } ?: 0
         if (length < 0 || length > MAX_BODY) throw BadRequest("body too large")
-        val body = ByteArray(length)
-        var got = 0
-        while (got < length) {
-            val n = input.read(body, got, length - got)
+        // memory as the body arrives, not as it is announced
+        val collected = ByteArrayOutputStream(minOf(length, 8192))
+        val chunk = ByteArray(8192)
+        while (collected.size() < length) {
+            if (System.nanoTime() > deadline) throw SocketTimeoutException("request too slow")
+            val n = input.read(chunk, 0, minOf(chunk.size, length - collected.size()))
             if (n < 0) return null
-            got += n
+            collected.write(chunk, 0, n)
         }
+        val body = collected.toByteArray()
         val target = first[1]
         val rawPath = target.substringBefore('?')
         val query = HashMap<String, String>()
@@ -200,7 +251,7 @@ class NodeHttpServer(
     }
 
     /** The request head up to the blank line, or null at the end of the stream. */
-    private fun readHead(input: InputStream): String? {
+    private fun readHead(input: InputStream, deadline: Long): String? {
         val buf = ByteArrayOutputStream(512)
         var tail = 0
         while (true) {
@@ -208,23 +259,28 @@ class NodeHttpServer(
             if (c < 0) return null
             buf.write(c)
             if (buf.size() > MAX_HEAD) throw BadRequest("request head too large")
+            if (System.nanoTime() > deadline) throw SocketTimeoutException("request too slow")
             tail = (tail shl 8) or c
             if (tail == 0x0D0A0D0A) return String(buf.toByteArray(), 0, buf.size() - 4, Charsets.ISO_8859_1)
         }
     }
 
-    private fun writeBytes(output: OutputStream, r: NodeResponse.Bytes, keepAlive: Boolean) {
+    private fun writeBytes(output: OutputStream, r: NodeResponse.Bytes, keepAlive: Boolean, body: Boolean) {
         val head = StringBuilder("HTTP/1.1 ${r.status} ${reason(r.status)}\r\n")
         head.append("Content-Type: ${r.contentType}\r\nContent-Length: ${r.body.size}\r\n")
         for ((k, v) in r.headers) head.append("$k: $v\r\n")
         head.append(if (keepAlive) "Connection: keep-alive\r\n\r\n" else "Connection: close\r\n\r\n")
         output.write(head.toString().toByteArray(Charsets.ISO_8859_1))
-        output.write(r.body)
+        if (body) output.write(r.body)
         output.flush()
     }
 
     companion object {
         const val IDLE_TIMEOUT_MS = 30_000
+        /** A request that has begun is whole within this, or the connection is closed. */
+        const val REQUEST_TIMEOUT_MS = 10_000
+        /** The server holds a handful: its client's pool, a preview, the waits for stills. */
+        const val MAX_CONNECTIONS = 32
         const val MAX_HEAD = 16 * 1024
         /** Bodies are small JSON objects. */
         const val MAX_BODY = 256 * 1024
@@ -234,6 +290,7 @@ class NodeHttpServer(
         private fun reason(status: Int) = when (status) {
             200 -> "OK"
             201 -> "Created"
+            202 -> "Accepted"
             400 -> "Bad Request"
             404 -> "Not Found"
             405 -> "Method Not Allowed"
@@ -241,6 +298,7 @@ class NodeHttpServer(
             500 -> "Internal Server Error"
             503 -> "Service Unavailable"
             504 -> "Gateway Timeout"
+            507 -> "Insufficient Storage"
             else -> "Status"
         }
     }

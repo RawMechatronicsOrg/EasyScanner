@@ -44,6 +44,8 @@ class CaptureNodeTest {
         val shots = CopyOnWriteArrayList<Triple<(NodeFrame) -> Unit, (ByteArray, Int, Int) -> Unit, (String) -> Unit>>()
         @Volatile var taken = 0
         @Volatile var frames = 0L
+        /** The preview has no new frame: the camera was lost. */
+        @Volatile var frozen = false
 
         override fun state() = NodeCameraState(
             state, mode, settled = mode == "locked" && settled,
@@ -105,7 +107,7 @@ class CaptureNodeTest {
         fun deliver(n: Int) = shots[n].second(jpegOf(n), 4080, 3060)
 
         override fun preview(): Pair<Long, ByteArray>? {
-            val n = ++frames
+            val n = if (frozen) frames else ++frames
             return n to (byteArrayOf(0xFF.toByte(), 0xD8.toByte()) + "frame-$n".toByteArray() + byteArrayOf(0xFF.toByte(), 0xD9.toByte()))
         }
 
@@ -119,7 +121,7 @@ class CaptureNodeTest {
 
     private val camera = FakeCamera()
     private val store: File = Files.createTempDirectory("easyscanner-node").toFile()
-    private val node = CaptureNode(camera, store, version = "0.3.1")
+    private val node = CaptureNode(camera, store, version = "0.3.1", settleWaitMs = 400, previewStallMs = 300)
     private val server = NodeHttpServer(InetAddress.getLoopbackAddress(), 0) { node.handle(it) }
     private val base = "http://127.0.0.1:${server.port}"
 
@@ -230,6 +232,49 @@ class CaptureNodeTest {
         camera.settled = true
         assertEquals(201, trigger("s1").code)
         assertEquals(1, camera.taken)
+    }
+
+    @Test
+    fun aShotWaitsAMomentForACameraStillMovingToItsProfile() {
+        // right after /profile {"torch": …} the camera is not settled yet: the shot waits for it
+        // instead of costing the server one of its three attempts
+        camera.settled = false
+        Thread {
+            Thread.sleep(120)
+            camera.settled = true
+        }.start()
+        val shot = trigger("w1")
+        assertEquals(201, shot.code)
+        assertEquals(1, camera.taken)
+    }
+
+    @Test
+    fun theSensorsOwnStepsAreNotADeviation() {
+        // a camera rounds what it is asked for: 2.5 % off the exposure is the profile; 10 % is not
+        camera.actualExposureNs = 10_250_000
+        assertEquals(201, trigger("near").code)
+        assertEquals(200, fetch("near").code)
+        val near = call("GET", "/shots/near").json
+        assertTrue(near.toString(), near.getBoolean("verified"))
+        assertEquals(0, near.getJSONArray("deviations").length())
+
+        assertTrue(NodeProfile.near(100.0, 102.0, NodeProfile.ISO_TOLERANCE, 1.0))
+        assertFalse(NodeProfile.near(100.0, 110.0, NodeProfile.ISO_TOLERANCE, 1.0))
+        // the lens reports where it stands: a tenth of a dioptre is the same focus, half of one is not
+        assertTrue(NodeProfile.near(0.5, 0.58, NodeProfile.FOCUS_TOLERANCE, NodeProfile.FOCUS_SLACK_DIOPTERS))
+        assertFalse(NodeProfile.near(3.0, 3.5, NodeProfile.FOCUS_TOLERANCE, NodeProfile.FOCUS_SLACK_DIOPTERS))
+        // what the camera did not report is not held against the still
+        assertTrue(NodeProfile.near(100.0, null, 0.0, 0.0))
+    }
+
+    @Test
+    fun theWhiteBalanceIsPartOfTheProfile() {
+        val a = NodeProfile(10_000_000, 100, 3.0f, "manual", false, listOf(2.0f, 1.0f, 1.0f, 1.6f))
+        val b = a.copy(wbGains = listOf(1.7f, 1.0f, 1.0f, 2.1f))
+        assertFalse(a.fingerprint == b.fingerprint)
+        assertEquals(a.fingerprint, a.copy().fingerprint)
+        assertEquals(4, a.toJson().getJSONArray("wb_gains").length())
+        assertTrue(NodeProfile(10_000_000, 100, 3.0f, "auto_locked", false).toJson().isNull("wb_gains"))
     }
 
     // ── a shot ──────────────────────────────────────────────────────────────
@@ -470,6 +515,34 @@ class CaptureNodeTest {
     }
 
     @Test
+    fun aPreviewWithNoNewFramesSendsNoneTwiceAndEnds() {
+        // the camera was lost: the stream does not repeat its last frame, and does not wait on a viewer for ever
+        val c = URL("$base/video").openConnection() as HttpURLConnection
+        c.connectTimeout = 2000
+        c.readTimeout = 5000
+        assertEquals(200, c.responseCode)
+        val input = c.inputStream
+        val seen = ArrayList<String>()
+        val buf = java.io.ByteArrayOutputStream()
+        while (true) {
+            val b = input.read()
+            if (b < 0) break
+            buf.write(b)
+            val bytes = buf.toByteArray()
+            val n = bytes.size
+            if (n >= 2 && bytes[n - 2] == 0xFF.toByte() && bytes[n - 1] == 0xD9.toByte()) {
+                val text = String(bytes, Charsets.ISO_8859_1)
+                seen += text.substring(text.lastIndexOf("frame-"), text.length - 2)
+                buf.reset()
+                if (seen.size == 2) camera.frozen = true
+            }
+        }
+        assertTrue(seen.toString(), seen.size >= 2)
+        assertEquals(seen.toString(), seen.size, seen.distinct().size)
+        assertEquals(200, call("GET", "/status").code)
+    }
+
+    @Test
     fun theTiltFeedIsInTheLayoutTheServerReads() {
         // phone_sensor: data["rot_vector"]["data"][-1] == [ts, [qx, qy, qz, qw, accuracy]], else "accel"
         val s = call("GET", "/sensors.json").json
@@ -509,6 +582,100 @@ class CaptureNodeTest {
             assertTrue(jpeg.substringBefore("\r\n\r\n"), jpeg.contains("X-Shot-Sha256: "))
             val gone = exchange("DELETE /shots/k1 HTTP/1.1\r\nHost: phone\r\n\r\n")
             assertTrue(gone, gone.startsWith("HTTP/1.1 200"))
+        }
+    }
+
+    /** One request on a connection of its own, and everything the node answers until it closes it. */
+    private fun raw(port: Int, request: String): String = Socket(InetAddress.getLoopbackAddress(), port).use { socket ->
+        socket.soTimeout = 5000
+        socket.getOutputStream().apply {
+            write(request.toByteArray())
+            flush()
+        }
+        String(socket.getInputStream().readBytes(), Charsets.ISO_8859_1)
+    }
+
+    @Test
+    fun aHeadIsItsGetWithoutTheBody() {
+        val both = raw(
+            server.port,
+            "HEAD /status HTTP/1.1\r\nHost: phone\r\n\r\nGET /healthz HTTP/1.1\r\nHost: phone\r\nConnection: close\r\n\r\n",
+        )
+        assertTrue(both, both.startsWith("HTTP/1.1 200"))
+        val first = both.substringBefore("\r\n\r\n")
+        assertTrue(first, Regex("Content-Length: (\\d+)").find(first)!!.groupValues[1].toInt() > 100)
+        // no body: what follows the head is the next answer
+        val rest = both.substringAfter("\r\n\r\n")
+        assertTrue(rest, rest.startsWith("HTTP/1.1 200"))
+        assertTrue(rest, rest.endsWith("ok"))
+    }
+
+    @Test
+    fun aLengthThatIsNotANumberIsRefusedNotReadAsTheNextRequest() {
+        val answer = raw(server.port, "POST /shots HTTP/1.1\r\nHost: phone\r\nContent-Length: abc\r\n\r\nGET /status HTTP/1.1\r\n\r\n")
+        assertTrue(answer, answer.startsWith("HTTP/1.1 400"))
+        assertTrue(answer, answer.contains("Content-Length"))
+        assertFalse(answer, answer.contains("camerastreamer"))
+        assertEquals(0, camera.taken)
+    }
+
+    @Test
+    fun noMoreConnectionsThanTheNodeAllowsAndTheRestAreToldSo() {
+        NodeHttpServer(InetAddress.getLoopbackAddress(), 0, maxConnections = 2) { node.handle(it) }.use { small ->
+            val held = (1..2).map { Socket(InetAddress.getLoopbackAddress(), small.port) }
+            try {
+                // both are being served
+                for (s in held) {
+                    s.soTimeout = 5000
+                    s.getOutputStream().write("GET /healthz HTTP/1.1\r\nHost: phone\r\n\r\n".toByteArray())
+                    val head = StringBuilder()
+                    while (!head.endsWith("\r\n\r\nok")) head.append(s.getInputStream().read().toChar())
+                }
+                val third = raw(small.port, "GET /healthz HTTP/1.1\r\nHost: phone\r\n\r\n")
+                assertTrue(third, third.startsWith("HTTP/1.1 503"))
+                assertTrue(third, third.contains("too many connections"))
+                // one leaves: there is room again
+                held[0].close()
+                var again = ""
+                val giveUp = System.nanoTime() + 5_000_000_000L
+                while (System.nanoTime() < giveUp) {
+                    again = raw(small.port, "GET /healthz HTTP/1.1\r\nHost: phone\r\nConnection: close\r\n\r\n")
+                    if (again.startsWith("HTTP/1.1 200")) break
+                    Thread.sleep(20)
+                }
+                assertTrue(again, again.startsWith("HTTP/1.1 200"))
+            } finally {
+                held.forEach { it.close() }
+            }
+        }
+    }
+
+    @Test
+    fun aRequestSentAByteNowAndThenDoesNotHoldAConnection() {
+        NodeHttpServer(InetAddress.getLoopbackAddress(), 0, requestTimeoutMs = 300) { node.handle(it) }.use { quick ->
+            Socket(InetAddress.getLoopbackAddress(), quick.port).use { socket ->
+                socket.soTimeout = 200
+                val out = socket.getOutputStream()
+                val started = System.nanoTime()
+                var closedAfterMs = -1L
+                // a byte every 100 ms: each arrives within the read timeout, the request never ends
+                for (c in "GET /status-that-never-ends-".repeat(4)) {
+                    try {
+                        out.write(c.code)
+                        out.flush()
+                        if (socket.getInputStream().read() < 0) {
+                            closedAfterMs = (System.nanoTime() - started) / 1_000_000
+                            break
+                        }
+                    } catch (_: java.net.SocketTimeoutException) {
+                        // nothing to read yet: still open
+                    } catch (_: java.io.IOException) {
+                        closedAfterMs = (System.nanoTime() - started) / 1_000_000
+                        break
+                    }
+                }
+                assertTrue("closed after $closedAfterMs ms", closedAfterMs in 0..3000)
+            }
         }
     }
 

@@ -21,7 +21,9 @@ import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.ColorSpaceTransform
 import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
 import android.media.ImageReader
@@ -76,14 +78,26 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     private var session: CameraCaptureSession? = null
 
     private class Pending(val onJpeg: (ByteArray, Int, Int) -> Unit, val onFailed: (String) -> Unit) {
+        /** When it was handed to the camera, on the phone's clock. */
+        val submittedNs = System.nanoTime()
         var timestampNs = 0L
         var done = false
     }
 
-    /** Stills that were exposed and whose JPEG has not arrived, oldest first; on the camera thread. */
+    /** Every still handed to the camera that has not ended, oldest first; on the camera thread. */
+    private val inFlight = ArrayList<Pending>()
+
+    /** Those of them that were exposed and whose JPEG has not arrived, oldest first; on the camera thread. */
     private val pending = ArrayList<Pending>()
 
-    private class Jpeg(val timestampNs: Long, val bytes: ByteArray, val width: Int, val height: Int)
+    private class Jpeg(val timestampNs: Long, val bytes: ByteArray, val width: Int, val height: Int) {
+        val arrivedNs = System.nanoTime()
+    }
+
+    /** The white balance the lock froze, where the camera lets it be set by hand; with [profile]. */
+    @Volatile private var wb: Pair<RggbChannelVector, ColorSpaceTransform>? = null
+    private val manualWb = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+        ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING) == true
 
     /** JPEGs that arrived before their still's result did, oldest first; on the camera thread. */
     private val early = ArrayList<Jpeg>()
@@ -113,30 +127,70 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         }
         yuv.setOnImageAvailableListener({ onPreviewImage(it) }, handler)
         jpeg.setOnImageAvailableListener({ onStillImage(it) }, handler)
-        handler.post {
-            try {
-                mgr.openCamera(cameraId, object : CameraDevice.StateCallback() {
-                    override fun onOpened(d: CameraDevice) {
-                        device = d
-                        startSession(d)
-                    }
+        // another app that takes the camera gives it back sooner or later: it is opened again then
+        mgr.registerAvailabilityCallback(available, handler)
+        handler.post { openDevice() }
+    }
 
-                    override fun onDisconnected(d: CameraDevice) {
-                        d.close()
-                        device = null
-                        fail("the camera was taken by another app")
-                    }
+    private val available = object : CameraManager.AvailabilityCallback() {
+        override fun onCameraAvailable(id: String) {
+            // a moment later: a camera that fails as soon as it is opened is not opened in a tight circle
+            if (id == cameraId) handler.postDelayed({ if (state == "error" && device == null) openDevice() }, REOPEN_DELAY_MS)
+        }
+    }
 
-                    override fun onError(d: CameraDevice, error: Int) {
+    /** Opens the camera device, the first time and again after it was lost; on the camera thread. */
+    @SuppressLint("MissingPermission")
+    private fun openDevice() {
+        if (state == "closed" || device != null) return
+        state = "opening"
+        try {
+            mgr.openCamera(cameraId, object : CameraDevice.StateCallback() {
+                override fun onOpened(d: CameraDevice) {
+                    if (state == "closed") {
                         d.close()
-                        device = null
-                        fail("camera device error $error")
+                        return
                     }
-                }, handler)
-            } catch (e: CameraAccessException) {
-                fail("the camera cannot be opened: ${e.message}")
-            } catch (e: SecurityException) {
-                fail("no camera permission")
+                    device = d
+                    startSession(d)
+                }
+
+                override fun onDisconnected(d: CameraDevice) {
+                    d.close()
+                    lost("the camera was taken by another app")
+                }
+
+                override fun onError(d: CameraDevice, error: Int) {
+                    d.close()
+                    lost("camera device error $error")
+                }
+            }, handler)
+        } catch (e: CameraAccessException) {
+            fail("the camera cannot be opened: ${e.message}")
+        } catch (e: SecurityException) {
+            fail("no camera permission")
+        } catch (e: IllegalArgumentException) {
+            fail("camera $cameraId is not there")
+        }
+    }
+
+    /** The device is gone: every still on its way fails now, and the state says why until it is back. */
+    private fun lost(why: String) {
+        device = null
+        session = null
+        failInFlight(why)
+        if (state != "closed") fail(why)
+    }
+
+    private fun failInFlight(why: String) {
+        val shots = ArrayList(inFlight)
+        inFlight.clear()
+        pending.clear()
+        early.clear()
+        for (p in shots) {
+            if (!p.done) {
+                p.done = true
+                p.onFailed(why)
             }
         }
     }
@@ -144,10 +198,10 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     /** Closes the camera; stills on their way fail. */
     fun close() {
         sensors.unregisterListener(this)
+        mgr.unregisterAvailabilityCallback(available)
         handler.post {
             state = "closed"
-            for (p in pending) if (!p.done) p.onFailed("the camera was closed")
-            pending.clear()
+            failInFlight("the camera was closed")
             try {
                 session?.close()
                 device?.close()
@@ -195,6 +249,8 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
         if (info.hasOisOff) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
         if (info.hasStabilizationOff) b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+        // as the app's own camera has it: the stills keep the lens's geometry, which the intrinsics describe
+        if (info.hasDistortionOff) b.set(CaptureRequest.DISTORTION_CORRECTION_MODE, CameraMetadata.DISTORTION_CORRECTION_MODE_OFF)
         val p = profile
         if (mode == "locked" && p != null) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
@@ -202,9 +258,18 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             b.set(CaptureRequest.SENSOR_SENSITIVITY, p.iso)
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
             b.set(CaptureRequest.LENS_FOCUS_DISTANCE, p.focusDiopters)
-            // the white balance stays where the metering left it
-            b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
-            b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+            val balance = wb
+            if (balance != null) {
+                // the white balance the lock measured, set by hand: the same after an unlock and a re-lock
+                b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_OFF)
+                b.set(CaptureRequest.COLOR_CORRECTION_MODE, CameraMetadata.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
+                b.set(CaptureRequest.COLOR_CORRECTION_GAINS, balance.first)
+                b.set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, balance.second)
+            } else {
+                // a camera that does not take it by hand: frozen where the metering left it
+                b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
+                b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+            }
             b.set(CaptureRequest.FLASH_MODE, if (p.torch) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF)
         } else {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
@@ -214,7 +279,8 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             )
             b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
             b.set(CaptureRequest.CONTROL_AWB_LOCK, false)
-            b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
+            // metered in the light it will be shot in: the torch as the profile has it
+            b.set(CaptureRequest.FLASH_MODE, if (p?.torch == true) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF)
         }
     }
 
@@ -292,9 +358,13 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     private fun settleIssues(p: NodeProfile, r: TotalCaptureResult?): List<String> {
         if (r == null) return listOf("no frame yet")
         val out = ArrayList<String>()
-        r.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { if (abs(it - p.exposureNs) > p.exposureNs * 0.02) out += "exposure" }
-        r.get(CaptureResult.SENSOR_SENSITIVITY)?.let { if (it != p.iso) out += "iso" }
-        r.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { if (abs(it - p.focusDiopters) > 0.05f) out += "focus" }
+        val frame = NodeFrame(
+            0, r.get(CaptureResult.SENSOR_EXPOSURE_TIME), r.get(CaptureResult.SENSOR_SENSITIVITY), r.get(CaptureResult.LENS_FOCUS_DISTANCE),
+        )
+        // the same tolerances a still is verified with: a camera rounds what it is asked for to its own steps
+        if (!NodeProfile.near(p.exposureNs.toDouble(), frame.exposureNs?.toDouble(), NodeProfile.EXPOSURE_TOLERANCE, 0.0)) out += "exposure"
+        if (!NodeProfile.near(p.iso.toDouble(), frame.iso?.toDouble(), NodeProfile.ISO_TOLERANCE, 1.0)) out += "iso"
+        if (!NodeProfile.near(p.focusDiopters.toDouble(), frame.focusDiopters?.toDouble(), NodeProfile.FOCUS_TOLERANCE, NodeProfile.FOCUS_SLACK_DIOPTERS)) out += "focus"
         if (r.get(CaptureResult.LENS_STATE) == CameraMetadata.LENS_STATE_MOVING) out += "lens moving"
         return out
     }
@@ -334,18 +404,27 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         val before = profile to mode
         // meter: auto exposure and white balance, one autofocus run
         mode = "metering"
-        onCamera {
-            repeat(autoFocus = true)
-            val d = device ?: throw NodeCameraException("camera is closed")
-            val b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-            b.addTarget(yuv.surface)
-            configure(b, autoFocus = true)
-            b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
-            session?.capture(b.build(), onRepeating, handler)
+        try {
+            onCamera {
+                repeat(autoFocus = true)
+                val d = device ?: throw NodeCameraException("camera is closed")
+                val b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                b.addTarget(yuv.surface)
+                configure(b, autoFocus = true)
+                b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                session?.capture(b.build(), onRepeating, handler)
+            }
+        } catch (e: Exception) {
+            // whatever the camera threw: back to where it was, and said in the node's words
+            mode = before.second
+            runCatching { onCamera { repeat() } }
+            throw NodeCameraException("the camera could not meter: ${e.message}")
         }
+        val balanceBefore = wb
         fun restore(why: String): Nothing {
             profile = before.first
             mode = before.second
+            wb = balanceBefore
             runCatching { onCamera { repeat() } }
             throw NodeCameraException(why)
         }
@@ -376,7 +455,12 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             iso = clampIso((exposure * iso / want).toInt())
             exposure = want
         }
-        apply(NodeProfile(exposure, iso, focus, "auto_locked", before.first?.torch ?: false)) { restore(it) }
+        // the white balance as measured, to be set by hand from now on where the camera takes it
+        val gains = r.get(CaptureResult.COLOR_CORRECTION_GAINS)
+        val transform = r.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)
+        wb = if (manualWb && gains != null && transform != null) gains to transform else null
+        val balance = wb?.first?.let { listOf(it.red, it.greenEven, it.greenOdd, it.blue) } ?: emptyList()
+        apply(NodeProfile(exposure, iso, focus, if (wb != null) "manual" else "auto_locked", before.first?.torch ?: false, balance)) { restore(it) }
     }
 
     override fun profile(patch: JSONObject): NodeProfile = control("profile change") {
@@ -405,7 +489,12 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     private inline fun apply(p: NodeProfile, restore: (String) -> Nothing): NodeProfile {
         profile = p
         mode = "locked"
-        if (!onCamera { repeat() }) restore("camera is $state" + (lastError?.let { ": $it" } ?: ""))
+        val repeating = try {
+            onCamera { repeat() }
+        } catch (e: Exception) {
+            restore("the camera did not take the profile: ${e.message}")
+        }
+        if (!repeating) restore("camera is $state" + (lastError?.let { ": $it" } ?: ""))
         if (!await(SETTLE_WAIT_MS) { settleIssues(p, it).isEmpty() }) {
             restore("the camera did not settle on the profile within $SETTLE_WAIT_MS ms: " + settleIssues(p, latest).joinToString(", "))
         }
@@ -430,6 +519,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
                 return@post
             }
             val shot = Pending(onJpeg, onFailed)
+            inFlight += shot
             try {
                 val b = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
                 b.addTarget(jpeg!!.surface)
@@ -452,27 +542,17 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
                         )
                         pair()
                         // a JPEG that never comes must not leave the shot waiting for ever
-                        handler.postDelayed({
-                            if (!shot.done) {
-                                shot.done = true
-                                pending -= shot
-                                shot.onFailed("the camera delivered no JPEG within $JPEG_WAIT_MS ms")
-                            }
-                        }, JPEG_WAIT_MS)
+                        handler.postDelayed({ end(shot, "the camera delivered no JPEG within $JPEG_WAIT_MS ms") }, JPEG_WAIT_MS)
                     }
 
                     override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-                        if (!shot.done) {
-                            shot.done = true
-                            pending -= shot
-                            onFailed("capture failed (reason ${failure.reason})")
-                        }
+                        end(shot, "capture failed (reason ${failure.reason})")
                     }
                 }, handler)
             } catch (e: CameraAccessException) {
-                onFailed("capture failed: ${e.message}")
+                end(shot, "capture failed: ${e.message}")
             } catch (e: IllegalStateException) {
-                onFailed("capture failed: the camera session is gone")
+                end(shot, "capture failed: the camera session is gone")
             }
         }
     }
@@ -517,17 +597,31 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             sameClock = true
             deliver(shot, j)
         }
-        // only on a camera that has never matched by time: there, a JPEG without its shot is a late one of a shot that gave up
+        // Only on a camera that has never matched by time. Even there a JPEG is never given to a
+        // shot that was asked for after the JPEG arrived: that one is a late picture of a shot
+        // that gave up, and would put the pose before under this one's name.
         while (!sameClock && early.isNotEmpty() && pending.isNotEmpty()) {
-            deliver(pending[0], early.removeAt(0))
+            val j = early.removeAt(0)
+            if (j.arrivedNs >= pending[0].submittedNs) deliver(pending[0], j)
         }
     }
 
     private fun deliver(shot: Pending, j: Jpeg) {
         pending -= shot
+        inFlight -= shot
         if (!shot.done) {
             shot.done = true
             shot.onJpeg(j.bytes, j.width, j.height)
+        }
+    }
+
+    /** The shot ends without a photograph; on the camera thread. */
+    private fun end(shot: Pending, why: String) {
+        pending -= shot
+        inFlight -= shot
+        if (!shot.done) {
+            shot.done = true
+            shot.onFailed(why)
         }
     }
 
@@ -662,6 +756,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         const val AF_WAIT_MS = 4000L
         const val AE_WAIT_MS = 3000L
         const val SETTLE_WAIT_MS = 3000L
+        const val REOPEN_DELAY_MS = 1000L
         const val JPEG_WAIT_MS = 10_000L
         /** The intrinsics hold at the focus they were taken at, within this many diopters. */
         const val INTRINSICS_FOCUS_TOLERANCE = 0.1

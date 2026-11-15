@@ -62,14 +62,38 @@ class CaptureNodeService : Service() {
     private lateinit var connectivity: ConnectivityManager
     private var started = false
 
+    /** The Wi-Fi networks that are up and their addresses; on the main thread. */
+    private val links = LinkedHashMap<Network, InetAddress?>()
+    /** The one of them the listener is on. */
+    private var bound: Network? = null
+
     private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) {
-            main.post { listenOn(ipv4(link)) }
+            val ip = ipv4(link)
+            main.post {
+                links[network] = ip
+                choose()
+            }
         }
 
         override fun onLost(network: Network) {
-            main.post { listenOn(null) }
+            main.post {
+                links.remove(network)
+                choose()
+            }
         }
+    }
+
+    /**
+     * The listener stays on the network it is on for as long as that one has
+     * an address, and moves to another Wi-Fi network only when it has not: a
+     * phone that changes access points has the new network before it loses
+     * the old one, and the loss of the old one must not stop the listener.
+     */
+    private fun choose() {
+        val next = bound?.takeIf { links[it] != null } ?: links.entries.firstOrNull { it.value != null }?.key
+        bound = next
+        listenOn(next?.let { links[it] })
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -104,15 +128,23 @@ class CaptureNodeService : Service() {
         if (id == null) {
             problem = getString(R.string.no_camera)
         } else {
-            val cam = Camera2Node(this, id)
-            camera = cam
-            val version = try {
-                packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+            // a camera the system will not describe (switched off by a policy) is said, not crashed on
+            val cam = try {
+                Camera2Node(this, id)
             } catch (e: Exception) {
-                "?"
+                problem = getString(R.string.node_camera_failed, e.message ?: e.javaClass.simpleName)
+                null
             }
-            node = CaptureNode(cam, File(cacheDir, "node-shots"), version)
-            cam.open()
+            if (cam != null) {
+                camera = cam
+                val version = try {
+                    packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+                } catch (e: Exception) {
+                    "?"
+                }
+                node = CaptureNode(cam, File(cacheDir, "node-shots"), version)
+                cam.open()
+            }
         }
 
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "easyscanner:capture-node")

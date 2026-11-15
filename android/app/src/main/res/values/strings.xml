@@ -139,6 +139,7 @@
     <string name="node_locking">Metering and locking…</string>
     <string name="node_unlocking">Unlocking…</string>
     <string name="node_preview">The camera preview, as the server sees it</string>
+    <string name="node_camera_failed">The camera cannot be used: %1$s</string>
     <string name="node_active">This phone is serving as the Orbiter server\'s camera. Stop that first.</string>
 
     <!-- sending sessions to a host -->

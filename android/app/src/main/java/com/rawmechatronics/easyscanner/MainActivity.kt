@@ -191,10 +191,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     override fun onDestroy() {
-        // the engine goes with this screen: a session it had open gets nothing more, and is closed for the uploader
-        photoDir?.let { Uploads.closed(this, it) }
         camera.quit()
         processor.release()
+        // the engine went with this screen: only now does a session it had open get nothing more,
+        // and is closed for the uploader
+        photoDir?.let { Uploads.closed(this, it) }
         super.onDestroy()
     }
 

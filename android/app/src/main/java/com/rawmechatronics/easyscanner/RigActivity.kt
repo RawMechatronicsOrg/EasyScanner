@@ -159,6 +159,9 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
         ownerLabel = RigBody.safe("EasyScanner ${Build.MODEL}")
     }
 
+    /** [onStart] ran through: there is something for [onStop] to undo. */
+    private var screenStarted = false
+
     override fun onStart() {
         super.onStart()
         // one master at a time: while the phone is the server's camera, the server drives the rig
@@ -166,7 +169,10 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
             Toast.makeText(this, R.string.node_active, Toast.LENGTH_LONG).show()
             startActivity(Intent(this, CaptureNodeActivity::class.java))
             finish()
+            // nothing is searched, polled or sent: not a request reaches the rig the server is driving
+            return
         }
+        screenStarted = true
         val p = PreferenceManager.getDefaultSharedPreferences(this)
         manualAddress = p.getString("rig_address", "")?.trim().orEmpty()
         lastName = p.getString(KEY_LAST_NAME, null)
@@ -204,6 +210,9 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onStop() {
         super.onStop()
+        // sent away in onStart: nothing was started, and the rig is not told to stop
+        if (!screenStarted) return
+        screenStarted = false
         shown = false
         poller?.shutdownNow()
         poller = null

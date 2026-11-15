@@ -37,17 +37,44 @@ import kotlin.concurrent.withLock
  */
 
 /** A profile the camera is locked on: what every still is shot with. */
-data class NodeProfile(val exposureNs: Long, val iso: Int, val focusDiopters: Float, val wbMode: String, val torch: Boolean) {
+data class NodeProfile(
+    val exposureNs: Long,
+    val iso: Int,
+    val focusDiopters: Float,
+    /** `manual`: the gains in [wbGains] are set by hand; `auto_locked`: frozen where the metering left it. */
+    val wbMode: String,
+    val torch: Boolean,
+    /** The white balance gains (R, G even, G odd, B) of a `manual` profile. */
+    val wbGains: List<Float> = emptyList(),
+) {
     /** The same for the same settings: the server keeps it with each capture to tell profiles apart. */
     val fingerprint: String
         get() {
-            val text = String.format(Locale.ROOT, "%d/%d/%.3f/%s/%s", exposureNs, iso, focusDiopters, wbMode, torch)
+            val gains = wbGains.joinToString(",") { String.format(Locale.ROOT, "%.4f", it) }
+            val text = String.format(Locale.ROOT, "%d/%d/%.3f/%s/%s/%s", exposureNs, iso, focusDiopters, wbMode, torch, gains)
             return MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).take(6).joinToString("") { "%02x".format(it) }
         }
 
     fun toJson(): JSONObject = JSONObject()
         .put("exposure_ns", exposureNs).put("iso", iso).put("focus_diopters", focusDiopters.toDouble())
-        .put("wb_mode", wbMode).put("torch", torch)
+        .put("wb_mode", wbMode).put("wb_gains", if (wbGains.isEmpty()) JSONObject.NULL else JSONArray(wbGains.map { it.toDouble() }))
+        .put("torch", torch)
+
+    companion object {
+        /**
+         * How far the sensor may be off the profile and still be on it: a
+         * camera rounds an exposure and a sensitivity to its own steps and
+         * reports where its lens really stands.
+         */
+        const val EXPOSURE_TOLERANCE = 0.03
+        const val ISO_TOLERANCE = 0.03
+        const val FOCUS_TOLERANCE = 0.05
+        const val FOCUS_SLACK_DIOPTERS = 0.1
+
+        /** [actual] is [want] within [relative] of it, or within [slack]; an [actual] the camera did not report passes. */
+        fun near(want: Double, actual: Double?, relative: Double, slack: Double): Boolean =
+            actual == null || Math.abs(actual - want) <= Math.max(Math.abs(want) * relative, slack)
+    }
 }
 
 /** What the camera says of itself, for `/status`. */
@@ -138,6 +165,10 @@ class CaptureNode(
     private val store: File,
     private val version: String,
     private val nowMs: () -> Long = System::currentTimeMillis,
+    /** How long a shot waits for a camera that is still moving to its profile before it is refused. */
+    private val settleWaitMs: Long = 3000L,
+    /** A preview stream with no new frame for this long ends: its viewer asks again if it is still there. */
+    private val previewStallMs: Long = 5000L,
 ) {
     private class Shot(val id: String, val meta: Any?, val createdMs: Long, val profile: NodeProfile) {
         @Volatile var state = QUEUED
@@ -155,6 +186,8 @@ class CaptureNode(
 
     private val lock = ReentrantLock()
     private val changed = lock.newCondition()
+    /** Writes and hashes the stills: not on the camera's thread, and not under [lock]. */
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "node-store").apply { isDaemon = true } }
     private val shots = LinkedHashMap<String, Shot>()
     private var generated = 0
     @Volatile private var closed = false
@@ -168,11 +201,13 @@ class CaptureNode(
     /** Frees every still and ends every wait. */
     fun close() {
         closed = true
+        writer.shutdown()
         lock.withLock {
             for (s in shots.values) s.file?.delete()
             shots.clear()
             changed.signalAll()
         }
+        store.listFiles()?.forEach { it.delete() }
     }
 
     fun handle(request: NodeRequest): NodeResponse {
@@ -274,10 +309,23 @@ class CaptureNode(
         val known = lock.withLock { shots[id] }
         // a known id is never shot twice: asking again is asking how it went
         val shot = known ?: run {
-            val c = camera.state()
+            var c = camera.state()
             // nothing is recorded for a refusal: the same id may be sent again
             if (c.state != "ready") return error(503, "camera is ${c.state}" + (c.lastError?.let { ": $it" } ?: ""))
+            if (c.mode != "locked" || c.profile == null) return error(409, "no locked profile")
+            // a camera still moving to its profile (the torch just switched, the lens arriving) is
+            // waited for a moment; the server would otherwise spend its retries on it
+            val giveUp = System.nanoTime() + settleWaitMs * 1_000_000L
+            while (!c.settled && c.state == "ready" && c.mode == "locked" && System.nanoTime() < giveUp && !closed) {
+                try {
+                    Thread.sleep(SETTLE_POLL_MS)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                c = camera.state()
+            }
             val profile = c.profile
+            if (c.state != "ready") return error(503, "camera is ${c.state}" + (c.lastError?.let { ": $it" } ?: ""))
             if (c.mode != "locked" || profile == null) return error(409, "no locked profile")
             if (!c.settled) return error(503, "not settled: " + c.settleIssues.joinToString(", ").ifEmpty { "the camera is still moving to the profile" })
             val free = store.usableSpace
@@ -328,30 +376,44 @@ class CaptureNode(
                     }
                 },
                 onJpeg = { jpeg, width, height ->
-                    // written before it is announced: a shot that says "stored" has its file
-                    val file = File(store, "${shot.id}.jpg")
-                    val failure = try {
-                        if (closed) throw IOException("the node was stopped")
-                        file.writeBytes(jpeg)
-                        null
-                    } catch (e: IOException) {
-                        "the photograph could not be written: ${e.message}"
-                    }
-                    lock.withLock {
-                        if (failure != null || shots[shot.id] !== shot) {
-                            file.delete()
-                            shot.error = failure ?: "deleted before it was stored"
-                            shot.state = FAILED
-                        } else {
-                            shot.file = file
-                            shot.size = jpeg.size.toLong()
-                            shot.sha256 = MessageDigest.getInstance("SHA-256").digest(jpeg).joinToString("") { "%02x".format(it) }
-                            shot.width = width
-                            shot.height = height
-                            shot.storedMs = nowMs()
-                            shot.state = STORED
+                    val task = Runnable {
+                        // written before it is announced: a shot that says "stored" has its file
+                        val file = File(store, "${shot.id}.jpg")
+                        var sha: String? = null
+                        val failure = try {
+                            if (closed) throw IOException("the node was stopped")
+                            file.writeBytes(jpeg)
+                            sha = MessageDigest.getInstance("SHA-256").digest(jpeg).joinToString("") { "%02x".format(it) }
+                            null
+                        } catch (e: IOException) {
+                            "the photograph could not be written: ${e.message}"
                         }
-                        changed.signalAll()
+                        lock.withLock {
+                            if (failure != null || closed || shots[shot.id] !== shot) {
+                                file.delete()
+                                shot.error = failure ?: "deleted before it was stored"
+                                shot.state = FAILED
+                            } else {
+                                shot.file = file
+                                shot.size = jpeg.size.toLong()
+                                shot.sha256 = sha
+                                shot.width = width
+                                shot.height = height
+                                shot.storedMs = nowMs()
+                                shot.state = STORED
+                            }
+                            changed.signalAll()
+                        }
+                    }
+                    try {
+                        writer.execute(task)
+                    } catch (e: java.util.concurrent.RejectedExecutionException) {
+                        // the node was stopped while the still was on its way
+                        lock.withLock {
+                            shot.error = "the node was stopped"
+                            shot.state = FAILED
+                            changed.signalAll()
+                        }
                     }
                 },
                 onFailed = { why ->
@@ -460,9 +522,14 @@ class CaptureNode(
     /** The preview as MJPEG: each new frame as a part, until the client goes away or the node stops. */
     private fun video(out: OutputStream, open: () -> Boolean) {
         var last = -1L
+        var lastAt = System.nanoTime()
         while (open() && !closed) {
             val frame = camera.preview()
             if (frame == null || frame.first == last) {
+                // A viewer that left is only noticed by writing to it. With no frames to write —
+                // the camera lost — the stream ends instead of waiting on nobody; a viewer that is
+                // still there asks again.
+                if (System.nanoTime() - lastAt > previewStallMs * 1_000_000L) return
                 try {
                     Thread.sleep(PREVIEW_POLL_MS)
                 } catch (_: InterruptedException) {
@@ -471,6 +538,7 @@ class CaptureNode(
                 continue
             }
             last = frame.first
+            lastAt = System.nanoTime()
             out.write(("--$BOUNDARY\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.second.size}\r\n\r\n").toByteArray(Charsets.US_ASCII))
             out.write(frame.second)
             out.write("\r\n".toByteArray(Charsets.US_ASCII))
@@ -504,18 +572,22 @@ class CaptureNode(
         /** Stills that may wait for the camera at once. */
         const val MAX_QUEUED = 8
         private const val PREVIEW_POLL_MS = 20L
+        private const val SETTLE_POLL_MS = 50L
 
         /** Where the sensor says it did not shoot the profile; empty when it did. */
         fun deviations(profile: NodeProfile, frame: NodeFrame): List<String> {
             val out = ArrayList<String>()
-            frame.exposureNs?.let {
-                if (Math.abs(it - profile.exposureNs) > profile.exposureNs * 0.02) out += "exposure_ns ${profile.exposureNs} -> $it"
+            if (!NodeProfile.near(profile.exposureNs.toDouble(), frame.exposureNs?.toDouble(), NodeProfile.EXPOSURE_TOLERANCE, 0.0)) {
+                out += "exposure_ns ${profile.exposureNs} -> ${frame.exposureNs}"
             }
-            frame.iso?.let { if (it != profile.iso) out += "iso ${profile.iso} -> $it" }
-            frame.focusDiopters?.let {
-                if (Math.abs(it - profile.focusDiopters) > 0.05f) {
-                    out += String.format(Locale.ROOT, "focus_diopters %.3f -> %.3f", profile.focusDiopters, it)
-                }
+            if (!NodeProfile.near(profile.iso.toDouble(), frame.iso?.toDouble(), NodeProfile.ISO_TOLERANCE, 1.0)) {
+                out += "iso ${profile.iso} -> ${frame.iso}"
+            }
+            if (!NodeProfile.near(
+                    profile.focusDiopters.toDouble(), frame.focusDiopters?.toDouble(), NodeProfile.FOCUS_TOLERANCE, NodeProfile.FOCUS_SLACK_DIOPTERS,
+                )
+            ) {
+                out += String.format(Locale.ROOT, "focus_diopters %.3f -> %.3f", profile.focusDiopters, frame.focusDiopters)
             }
             return out
         }
