@@ -173,6 +173,9 @@ class NodeHttpServer(
                     socket.close()
                 } catch (_: IOException) {
                 }
+                // its place is free at once, for the one who is connecting now
+                connections -= socket
+                writing -= socket
             }
         }
     }

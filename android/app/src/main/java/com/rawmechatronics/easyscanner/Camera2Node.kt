@@ -86,12 +86,19 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     private class Jpeg(val bytes: ByteArray, val width: Int, val height: Int)
 
     /** The stills on their way and the JPEGs that are theirs; on the camera thread. */
-    private val pairing = StillPairing<Pending, Jpeg>(JPEG_WAIT_MS * 1_000_000L)
+    private val pairing = StillPairing<Pending, Jpeg>(3 * JPEG_WAIT_MS * 1_000_000L)
+
+    /** How often the device was lost: a lock or profile change that fails across a loss does not put back what the loss took. */
+    @Volatile private var losses = 0
 
     /** An open of the device is under way: its answer is still to come; on the camera thread. */
     private var openPending = false
     private var reopenDelayMs = REOPEN_DELAY_MS
-    private val reopen = Runnable { if (state == "error" && device == null) openDevice() }
+    private var reopenScheduled = false
+    private val reopen = Runnable {
+        reopenScheduled = false
+        if (state == "error" && device == null) openDevice()
+    }
 
     /** The white balance the lock froze, where the camera lets it be set by hand; with [profile]. */
     @Volatile private var wb: Pair<RggbChannelVector, ColorSpaceTransform>? = null
@@ -128,7 +135,8 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
 
     private val available = object : CameraManager.AvailabilityCallback() {
         override fun onCameraAvailable(id: String) {
-            if (id == cameraId && state == "error" && device == null) scheduleReopen()
+            // closing the device oneself makes it available too: one try is on its way already then
+            if (id == cameraId && state == "error" && device == null && !reopenScheduled) scheduleReopen()
         }
     }
 
@@ -139,6 +147,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
      */
     private fun scheduleReopen() {
         handler.removeCallbacks(reopen)
+        reopenScheduled = true
         handler.postDelayed(reopen, reopenDelayMs)
         reopenDelayMs = (reopenDelayMs * 2).coerceAtMost(MAX_REOPEN_DELAY_MS)
     }
@@ -201,6 +210,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         device = null
         session = null
         latest = null
+        losses++
         // A white balance that was only frozen where the metering left it cannot be put back
         // without metering again: the profile would look the same and the colour would not be.
         // So that lock is gone, and the server is told to lock again (409).
@@ -232,6 +242,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         handler.post {
             state = "closed"
             handler.removeCallbacks(reopen)
+            reopenScheduled = false
             failInFlight("the camera was closed")
             try {
                 session?.close()
@@ -322,8 +333,9 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             )
             b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
             b.set(CaptureRequest.CONTROL_AWB_LOCK, false)
-            // a lock meters in the light it will be shot in, the torch as the profile has it; unlocked, the torch is off
-            val lit = p?.torch == true && controlOp == "lock"
+            // a lock meters in the light it will be shot in, the torch as the profile has it — its requests
+            // are the ones with an autofocus run; unlocked, and after a lock that failed, the torch is off
+            val lit = p?.torch == true && autoFocus
             b.set(CaptureRequest.FLASH_MODE, if (lit) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF)
         }
     }
@@ -446,6 +458,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     override fun lock(hint: JSONObject): NodeProfile = control("lock") {
         requireManual()
         val before = profile to mode
+        val lossesBefore = losses
         // meter: auto exposure and white balance, one autofocus run
         mode = "metering"
         try {
@@ -460,15 +473,15 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             }
         } catch (e: Exception) {
             // whatever the camera threw: back to where it was, and said in the node's words
-            mode = before.second
+            mode = modeAsBefore(before.second, lossesBefore)
             runCatching { onCamera { repeat() } }
             throw NodeCameraException("the camera could not meter: ${e.message}")
         }
         val balanceBefore = wb
         fun restore(why: String): Nothing {
             profile = before.first
-            mode = before.second
             wb = balanceBefore
+            mode = modeAsBefore(before.second, lossesBefore)
             runCatching { onCamera { repeat() } }
             throw NodeCameraException(why)
         }
@@ -521,13 +534,23 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             torch = patch.optBoolean("torch", base.torch),
         )
         val before = profile to mode
+        val lossesBefore = losses
         apply(next) { why ->
             profile = before.first
-            mode = before.second
+            mode = modeAsBefore(before.second, lossesBefore)
             runCatching { onCamera { repeat() } }
             throw NodeCameraException(why)
         }
     }
+
+    /**
+     * The mode to go back to when a lock or a profile change failed. A lock
+     * whose white balance was only frozen does not survive the loss of the
+     * camera ([lost]); a change that failed because of that loss must not
+     * bring it back.
+     */
+    private fun modeAsBefore(mode: String, lossesBefore: Int) =
+        if (mode == "locked" && wb == null && losses != lossesBefore) "metering" else mode
 
     /** Makes [p] the profile and waits until the camera is on it. */
     private inline fun apply(p: NodeProfile, restore: (String) -> Nothing): NodeProfile {
@@ -555,7 +578,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     }
 
     override fun shoot(onExposed: (NodeFrame) -> Unit, onJpeg: (ByteArray, Int, Int) -> Unit, onFailed: (String) -> Unit) {
-        handler.post {
+        val posted = handler.post {
             val d = device
             val s = session
             if (d == null || s == null || state != "ready") {
@@ -606,6 +629,8 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
                 end(shot, "capture failed: the camera session is gone", imageMayCome = false)
             }
         }
+        // the camera's thread is gone (the node was closed): the shot still gets its answer
+        if (!posted) onFailed("camera is closed")
     }
 
     /** A still's JPEG arrived: it belongs to the shot whose exposure carries its timestamp. */
