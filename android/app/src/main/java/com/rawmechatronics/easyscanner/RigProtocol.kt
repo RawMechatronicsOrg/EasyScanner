@@ -160,6 +160,10 @@ data class RigHealth(
     val stop: Boolean = false,
     /** The firmware's version, where it reports one. */
     val firmware: String? = null,
+    /** The board's MAC address: which rig this is, whatever address it answers at. */
+    val mac: String? = null,
+    /** Milliseconds since the rig started: it goes back when the rig restarts, and its task numbers with it. */
+    val uptimeMs: Long? = null,
 ) {
     companion object {
         fun parse(json: String): RigHealth = reading("/health") {
@@ -182,6 +186,8 @@ data class RigHealth(
                 stop = has("stop"),
                 firmware = listOf("firmware_version", "fw_version", "version")
                     .firstOrNull { o.has(it) && !o.isNull(it) }?.let { o.get(it).toString() },
+                mac = if (o.has("mac") && !o.isNull("mac")) o.getString("mac") else null,
+                uptimeMs = if (o.has("uptime_ms") && !o.isNull("uptime_ms")) o.getLong("uptime_ms") else null,
             )
         }
     }

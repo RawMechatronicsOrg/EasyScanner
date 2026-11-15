@@ -13,8 +13,8 @@ import java.util.concurrent.CountDownLatch
 
 /** [RigClient] against [FakeRig] on the loopback interface; the client's clock is the test's. */
 class RigClientTest {
-    private val rig = FakeRig()
     private var nowNs = 0L
+    private val rig = FakeRig().also { it.clockMs = { nowNs / 1_000_000L } }
     private val client = client()
 
     private fun client(readTimeoutMs: Int = 2000) = RigClient(
@@ -120,8 +120,8 @@ class RigClientTest {
             ),
             rig.requests,
         )
-        // no lease: no owner header
-        assertNull(rig.lastOwnerHeader)
+        // the owner goes out with every request; without a lease it means nothing to the rig
+        assertEquals("phone-1", rig.lastOwnerHeader)
     }
 
     // ── move and wait ───────────────────────────────────────────────────────
@@ -246,6 +246,34 @@ class RigClientTest {
             rig.loseMoveReply = false
             rig.runnerStatus = "done"
         }
+    }
+
+    @Test
+    fun aMoveOfAnotherClientThatFollowsARefusedOneIsNotHalted() {
+        // The browser's capture runs move after move. Its move was running when the phone's was sent
+        // and refused as busy; the answer got lost; by the time the phone looks, the browser's next
+        // move is in the slot — under the very number the phone's would have had.
+        val c = client(readTimeoutMs = 300)
+        rig.startForeignMove()
+        rig.loseMoveReply = true
+        rig.intercept = { _, path, _ ->
+            if (path == "/move") {
+                rig.runnerStatus = "done"
+                rig.startForeignMove()
+                FakeRig.Response(409, """{"status":"busy"}""")
+            } else null
+        }
+        val e = failsWith(Kind.TIMEOUT) { c.move(azimuthDeg = 200.0) }
+        assertTrue(e.message!!, e.message!!.contains("press STOP"))
+        assertEquals(2L, rig.runnerId)
+        assertEquals("running", rig.runnerStatus)
+        assertTrue(rig.motors)
+        assertEquals(0, rig.count("POST /motors"))
+        // and leaving later does not take it for the phone's either
+        rig.intercept = null
+        rig.loseMoveReply = false
+        assertEquals(emptyList<String>(), c.safeOff())
+        assertTrue(rig.motors)
     }
 
     @Test
@@ -425,10 +453,9 @@ class RigClientTest {
         assertTrue(client.hasStop)
         rig.spinningAz = true
         rig.startForeignMove()
-        client.stop()
         // one request: the firmware aborts the move and the spins and keeps the drivers holding
         assertTrue(client.stop())
-        assertEquals(listOf("POST /stop {}", "POST /stop {}"), rig.requests)
+        assertEquals(listOf("POST /stop {}"), rig.requests)
         assertEquals("cancelled", rig.runnerStatus)
         assertFalse(rig.spinningAz)
         assertTrue(rig.motors)
@@ -561,20 +588,18 @@ class RigClientTest {
         for (newer in listOf(false, true)) {
             if (newer) newFirmware()
             rig.movePolls = -1
-            var failed: List<String>? = null
-            var leaving: Thread? = null
+            var done = false
             rig.intercept = { _, path, _ ->
-                if (path == "/move" && leaving == null) {
-                    leaving = Thread { failed = client.safeOff() }.apply { start() }
-                    // it has left; its switch-offs now wait for this request
-                    Thread.sleep(200)
+                // only the leaving itself, not the switch-off that follows it: the move must halt its own task
+                if (path == "/move" && !done) {
+                    done = true
+                    client.leave()
                 }
                 null
             }
             assertEquals(MoveOutcome.Stopped, client.move(azimuthDeg = 10.0))
-            leaving!!.join()
-            assertEquals(emptyList<String>(), failed)
             if (newer) assertEquals("cancelled", rig.runnerStatus) else assertFalse(rig.motors)
+            assertEquals(emptyList<String>(), client.safeOff())
             rig.intercept = null
             client.resume()
             rig.runnerStatus = "done"
@@ -607,6 +632,36 @@ class RigClientTest {
         assertEquals("running", rig.runnerStatus)
         assertTrue(rig.motors)
         assertEquals(0, rig.count("POST /motors"))
+    }
+
+    @Test
+    fun aRigThatRestartedAndCountsToTheSameNumberIsNotStoppedOnLeaving() {
+        // freshly started, the phone's jog is task 1; the rig resets; the browser's move is task 1 again
+        client.health()
+        ownMoveLeftRunning()
+        assertEquals(1L, rig.runnerId)
+        nowNs += 6_000_000_000L
+        rig.reboot()
+        rig.startForeignMove()
+        assertEquals(1L, rig.runnerId)
+        nowNs += 2_000_000_000L
+        rig.requests.clear()
+        assertEquals(emptyList<String>(), client.safeOff())
+        assertEquals("running", rig.runnerStatus)
+        assertTrue(rig.motors)
+        assertEquals(0, rig.count("POST /motors"))
+
+        // the same task on a rig that did not restart is still this phone's
+        val other = client()
+        other.health()
+        rig.runnerStatus = "done"
+        rig.movePolls = -1
+        var polls = 0
+        rig.intercept = { _, path, _ -> if (path == "/state" && ++polls in 3..6) FakeRig.Response(200, "garbage") else null }
+        failsWith(Kind.BAD_REPLY) { other.move(azimuthDeg = 10.0) }
+        rig.intercept = null
+        assertEquals(emptyList<String>(), other.safeOff())
+        assertFalse(rig.motors)
     }
 
     @Test
@@ -648,7 +703,9 @@ class RigClientTest {
             if (path == "/state" && ++polls == 3) client.leave()
             if (path == "/state" && polls >= 3) FakeRig.Response(200, "garbage") else null
         }
-        assertEquals(MoveOutcome.Stopped, client.move(azimuthDeg = 10.0))
+        // not "stopped": nothing was halted, and it says so
+        val out = client.move(azimuthDeg = 10.0)
+        assertTrue(out.toString(), out is MoveOutcome.Failed)
         assertEquals(0, rig.count("POST /motors"))
         assertTrue(rig.motors)
     }
@@ -879,9 +936,9 @@ class RigClientTest {
         assertFalse(client.holdsLease)
         assertNull(rig.leaseOwner)
         assertNull(client.state().control)
-        // the phone goes on by hand, without a lease and without its header
+        // the phone goes on by hand, without a lease
         client.setLaser(true)
-        assertNull(rig.lastOwnerHeader)
+        assertTrue(rig.laser)
         // until somebody else holds the rig
         rig.claimFor("browser-7", "Orbiter UI", 30)
         failsWith(Kind.HELD) { client.setLight(RigLight.CROSS) }
@@ -901,9 +958,9 @@ class RigClientTest {
         assertFalse(rig.laser)
         assertEquals("off", rig.light)
         assertNull(client.state().control)
-        // the client no longer claims to be the holder
+        // the rig is free again, and the phone drives it by hand
         client.setLaser(true)
-        assertNull(rig.lastOwnerHeader)
+        assertTrue(rig.laser)
         // renewing a lease that ran out claims it anew
         client.renew()
         assertEquals("phone-1", rig.leaseOwner)
@@ -993,7 +1050,7 @@ class RigClientTest {
         assertFalse(client.holdsLease)
         client.setLaser(true)
         assertTrue(rig.laser)
-        assertNull(rig.lastOwnerHeader)
+        assertEquals("phone-1", rig.lastOwnerHeader)
         assertNull(client.state().control)
 
         // firmware older than capabilities, and no /health read: the 404 says the same

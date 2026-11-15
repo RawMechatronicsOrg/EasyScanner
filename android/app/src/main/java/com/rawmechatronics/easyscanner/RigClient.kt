@@ -86,15 +86,20 @@ class RigClient(
     /** What `/health` said the rig has; null until [health] was read. */
     @Volatile private var features: RigHealth? = null
 
-    /** Counts stops and leavings: a [move] that waits ends when it changes. */
+    /** Counts stops: a [move] that waits ends when it changes, and halts whatever it cannot see. */
     private val stops = AtomicInteger()
+    /** Counts leavings: a [move] that waits ends then too, but halts only what is surely its own. */
+    private val leaves = AtomicInteger()
+    /** When the rig started, on this client's clock, as its `uptime_ms` last said; null on firmware without it. */
+    @Volatile private var bootNs: Long? = null
 
     /**
      * A move this client started and has not seen end. It is this client's
      * for as long as the rig could still be running it: past [deadlineNs] the
-     * firmware's own timeout has ended it.
+     * firmware's own timeout has ended it, and a rig that restarted since
+     * ([bootNs] no longer holds) numbers its tasks anew.
      */
-    private class Own(val task: Long, val acceptedNs: Long, val deadlineNs: Long)
+    private class Own(val task: Long, val acceptedNs: Long, val deadlineNs: Long, val bootNs: Long?)
 
     @Volatile private var own: Own? = null
 
@@ -154,7 +159,7 @@ class RigClient(
      */
     fun leave() {
         left = true
-        stops.incrementAndGet()
+        leaves.incrementAndGet()
     }
 
     /** Commands are accepted again. Not while a [safeOff] is still running: it would be undone by it. */
@@ -170,8 +175,20 @@ class RigClient(
             throw RigException(Kind.BAD_REPLY, "the rig speaks API version ${h.apiVersion}; this app knows $API_VERSION — update the app")
         }
         h.elevation?.let { limits = it }
+        h.uptimeMs?.let { bootNs = nanoTime() - it * 1_000_000L }
         features = h
         return h
+    }
+
+    /** Whether the rig has restarted since [since] was noted; null when it cannot be told. */
+    private fun restartedSince(since: Long?): Boolean? {
+        if (since == null) return false // firmware without uptime: nothing to compare
+        val uptime = try {
+            RigHealth.parse(expect200(request("GET", "/health"))).uptimeMs
+        } catch (e: RigException) {
+            null
+        } ?: return null
+        return Math.abs((nanoTime() - uptime * 1_000_000L) - since) > BOOT_SLACK_NS
     }
 
     fun state(): RigState = RigState.parse(expect200(request("GET", "/state")))
@@ -237,20 +254,28 @@ class RigClient(
         require(azimuthDeg == null || !(azimuthDeg.isNaN() || azimuthDeg.isInfinite())) { "azimuth $azimuthDeg" }
         if (elevationDeg != null && !limits.contains(elevationDeg)) return MoveOutcome.OutOfRange(elevationDeg, limits)
         if (left) throw RigException(Kind.REFUSED, "the rig is being switched off because its screen was left; try again in a moment")
-        // One look first. A move can only be followed through the runner: without it none is
-        // started. And the task in the slot now tells which one is ours should the answer get lost.
-        val before = state().runner
-            ?: throw RigException(Kind.BAD_REPLY, "this rig's firmware does not report its task runner; a move cannot be followed, so none is started")
-        if (stops.get() != since) return MoveOutcome.Stopped
-
+        val leftAt = leaves.get()
+        var before: RigState.Runner? = null
         val accepted = try {
-            switchingOn { request("POST", "/move", RigBody.move(azimuthDeg, elevationDeg, timeoutMs)) }
+            switchingOn {
+                // One look first, right before sending. A move can only be followed through the
+                // runner: without it none is started. And the task in the slot now tells which
+                // one is ours should the answer get lost.
+                val slot = state().runner
+                    ?: throw RigException(Kind.BAD_REPLY, "this rig's firmware does not report its task runner; a move cannot be followed, so none is started")
+                if (stops.get() != since) return MoveOutcome.Stopped
+                before = slot
+                request("POST", "/move", RigBody.move(azimuthDeg, elevationDeg, timeoutMs))
+            }
         } catch (e: RigException) {
-            if (!e.sent) throw e
-            val halted = haltLostMove(before.id, timeoutMs)
+            val slot = before
+            // not sent, or it was the look before it that failed: nothing was started
+            if (!e.sent || slot == null) throw e
+            val halted = haltLostMove(slot, timeoutMs)
             throw RigException(
                 e.kind,
-                "${e.message}; the rig may have started the move" + if (halted) " — it had, and the move was halted" else "",
+                "${e.message}; the rig may have started the move" +
+                    if (halted) " — it had, and the move was halted" else " — press STOP if the rig moves",
                 e.httpCode, cause = e, sent = true,
             )
         }
@@ -260,15 +285,17 @@ class RigClient(
             throw e
         }
         val now = nanoTime()
-        val mine = Own(parseTaskId(accepted.body), now, now + (timeoutMs + MOVE_GRACE_MS) * 1_000_000L)
+        val mine = Own(parseTaskId(accepted.body), now, now + (timeoutMs + MOVE_GRACE_MS) * 1_000_000L, bootNs)
         own = mine
 
         var lost = 0
         while (true) {
-            // checked before the first wait as well: the stop may have come while the move was sent
-            if (stops.get() != since) return stopped(mine)
+            // checked before the first wait as well: the stop, or the leaving, may have come while the move was sent
+            if (stops.get() != since) return stopped(mine, blind = true)
+            if (leaves.get() != leftAt) return stopped(mine, blind = false)
             sleep(MOVE_POLL_MS)
-            if (stops.get() != since) return stopped(mine)
+            if (stops.get() != since) return stopped(mine, blind = true)
+            if (leaves.get() != leftAt) return stopped(mine, blind = false)
             val s = try {
                 state()
             } catch (e: RigException) {
@@ -316,10 +343,10 @@ class RigClient(
      * the task — and found nothing to halt. The move knows its task was
      * accepted, so it halts that task itself.
      */
-    private fun stopped(mine: Own): MoveOutcome {
-        // Asked to stop everything, what cannot be seen is halted too; on leaving, only what is surely ours.
-        haltOwn(mine, blind = !left)
-        return MoveOutcome.Stopped
+    private fun stopped(mine: Own, blind: Boolean): MoveOutcome {
+        // Asked to stop everything ([blind]), what cannot be seen is halted too; on leaving, only what is surely ours.
+        if (haltOwn(mine, blind)) return MoveOutcome.Stopped
+        return MoveOutcome.Failed("the screen was left, and the rig does not show whether this move still runs")
     }
 
     /**
@@ -344,11 +371,15 @@ class RigClient(
     private fun haltOwn(mine: Own, blind: Boolean): Boolean {
         halting.withLock {
             var offReads = 0
+            var sameRig = false
+            val started = nanoTime()
             repeat(HALT_POLLS) {
                 if (nanoTime() - mine.deadlineNs >= 0) {
                     forget(mine)
                     return true
                 }
+                // on a rig that answers slowly or not at all, the looks are few: Stop is not kept waiting behind this
+                if (nanoTime() - started > HALT_BUDGET_NS) return@repeat
                 val s = try {
                     state()
                 } catch (e: RigException) {
@@ -365,6 +396,19 @@ class RigClient(
                     forget(mine)
                     return true
                 } else if (runner.id == mine.task) {
+                    // A rig that restarted counts its tasks from 1 again: the same number may be
+                    // another client's move by now. Its uptime tells.
+                    if (!sameRig) {
+                        when (restartedSince(mine.bootNs)) {
+                            true -> {
+                                forget(mine)
+                                return true
+                            }
+                            null -> if (!blind) return false
+                            false -> {}
+                        }
+                        sameRig = true
+                    }
                     val stoppedByRig = hasStop && postStop()
                     if (!stoppedByRig) {
                         if (s.motorsEnabled) {
@@ -394,28 +438,37 @@ class RigClient(
     /**
      * The answer to a `/move` was lost: the rig may have started it, and the
      * task id went with the answer. The firmware numbers its tasks one by
-     * one, so only the task right after [beforeId] — the one in the slot
-     * before the move was sent — can be ours; a running move under any other
-     * number is somebody else's and is not touched. Returns whether ours was
-     * found and halted.
+     * one, so only the task right after [before] — the one in the slot when
+     * the move was sent — can be ours, and only if the slot was free then; a
+     * running move under any other number is somebody else's and is not
+     * touched. Returns whether ours was found and halted.
+     *
+     * The firmware does not say who started a task. Two clients sending a
+     * move in the same instant, with this one's answer lost, cannot be told
+     * apart here; a client that needs to be sure holds the lease.
      */
-    private fun haltLostMove(beforeId: Long, timeoutMs: Int): Boolean {
+    private fun haltLostMove(before: RigState.Runner, timeoutMs: Int): Boolean {
+        // A task was running when the move was sent: the rig refused ours as busy, and the task
+        // seen next — another client's next move — is not ours either.
+        if (before.status == "running") return false
+        val now = nanoTime()
+        val mine = Own(before.id + 1, now, now + (timeoutMs + MOVE_GRACE_MS) * 1_000_000L, bootNs)
         repeat(LOST_MOVE_POLLS) {
             val runner = try {
                 state().runner
             } catch (e: RigException) {
                 null
             }
-            if (runner != null && runner.id == beforeId + 1 && runner.kind == "move") {
+            if (runner != null && runner.id == mine.task && runner.kind == "move") {
                 if (runner.status != "running") return false
-                val now = nanoTime()
-                val mine = Own(runner.id, now, now + (timeoutMs + MOVE_GRACE_MS) * 1_000_000L)
                 own = mine
                 return haltOwn(mine, blind = true)
             }
-            if (runner != null && runner.id > beforeId + 1) return false
+            if (runner != null && runner.id > mine.task) return false
             sleep(HALT_POLL_MS)
         }
+        // not to be seen now; should it show after all, leaving still knows it as this client's
+        own = mine
         return false
     }
 
@@ -457,7 +510,17 @@ class RigClient(
         stops.incrementAndGet()
         // the rig's own stop needs no look at the state first, and waits for nothing here
         if (hasStop && postStop()) return true
-        halting.withLock { haltWithoutStopRoute() }
+        // a halt in progress is waited for a moment only: doing it twice does no harm, waiting may
+        val locked = try {
+            halting.tryLock(OFF_WAIT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            false
+        }
+        try {
+            haltWithoutStopRoute()
+        } finally {
+            if (locked) halting.unlock()
+        }
         return false
     }
 
@@ -522,11 +585,25 @@ class RigClient(
                 failed += "$what: ${e.message}"
             }
         }
-        // first what cannot wait; a move this client is still waiting on halts itself meanwhile
-        switching.withLock {
+        // First what cannot wait; a move this client is still waiting on halts itself meanwhile.
+        // The offs go out after a moment at most, and once more when a switch-on that was still
+        // on its way has landed — the second time is what counts then.
+        val offs = {
+            failed.removeAll { it.startsWith("laser off") || it.startsWith("light off") }
             attempt("laser off") { setLaser(false) }
             attempt("light off") { setLight(RigLight.OFF) }
         }
+        val quick = try {
+            switching.tryLock(OFF_WAIT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            false
+        }
+        try {
+            offs()
+        } finally {
+            if (quick) switching.unlock()
+        }
+        if (!quick) switching.withLock { offs() }
         own?.let { mine ->
             attempt("stop") {
                 if (!haltOwn(mine, blind = false)) {
@@ -569,10 +646,15 @@ class RigClient(
     /** Gives the lease back. A rig that no longer knows it, or where another client has it by now, is not an error. */
     fun release() {
         require(owner.isNotEmpty()) { "no owner id" }
-        leaseHeld = false
+        // given up only once the rig has answered: a release that never arrived leaves it held
         val r = request("POST", "/control/release", RigBody.release(owner))
-        if (r.code == 200 || r.code == 404 || r.code == 405) return
-        if (refused(r).kind != Kind.HELD) throw refused(r)
+        if (r.code == 200 || r.code == 404 || r.code == 405) {
+            leaseHeld = false
+            return
+        }
+        val e = refused(r)
+        if (e.kind != Kind.HELD) throw e
+        leaseHeld = false
     }
 
     private fun noLease() = RigException(Kind.REFUSED, "this rig's firmware has no control lease")
@@ -651,8 +733,11 @@ class RigClient(
             conn.useCaches = false
             conn.setRequestProperty("Connection", "close")
             conn.setRequestProperty("Accept", "application/json")
-            // the rig lets state-changing requests through a held lease only from its holder
-            if (holdsLease) conn.setRequestProperty(OWNER_HEADER, owner)
+            // The rig lets state-changing requests through a held lease only from its holder.
+            // Sent always, not only while this client believes it holds the lease: a lease the
+            // rig still has for this install — a release that got lost, the app restarted —
+            // would otherwise lock the phone out of its own rig. Without a lease it means nothing.
+            if (owner.isNotEmpty()) conn.setRequestProperty(OWNER_HEADER, owner)
             val bytes = body?.toByteArray(Charsets.UTF_8)
             if (bytes != null) {
                 conn.doOutput = true
@@ -695,6 +780,10 @@ class RigClient(
         /** Looks at the rig, [HALT_POLL_MS] apart, while halting a task: for it to show up, and to stay halted. */
         const val HALT_POLLS = 25
         const val HALT_POLL_MS = 100L
+        /** And no longer than this in all, however slowly the rig answers. */
+        const val HALT_BUDGET_NS = 6_000_000_000L
+        /** How far two readings of the rig's start may differ and still be the same start. */
+        const val BOOT_SLACK_NS = 5_000_000_000L
         /** A task the runner has not shown this long after its `202` is not going to start. */
         const val START_WINDOW_NS = 2_000_000_000L
         /** Looks after a cut of the motors, to see that it held. */

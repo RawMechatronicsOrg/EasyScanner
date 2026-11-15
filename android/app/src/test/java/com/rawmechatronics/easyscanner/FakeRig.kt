@@ -88,6 +88,9 @@ class FakeRig : Closeable {
     @Volatile var nowS = 0.0
     /** `X-Orbiter-Owner` of the latest request, or null. */
     @Volatile var lastOwnerHeader: String? = null
+    /** The clock `uptime_ms` runs on, milliseconds: the test's, so that it agrees with the client's. */
+    @Volatile var clockMs: () -> Long = { 0L }
+    private var bootedAtMs = -83_400L
 
     private var pollsLeft = 0
     private var lagLeft = 0
@@ -160,6 +163,7 @@ class FakeRig : Closeable {
     /** The rig restarts: its tasks count from 1 again, and everything is off. */
     @Synchronized
     fun reboot() {
+        bootedAtMs = clockMs()
         runnerId = 0
         runnerKind = "unknown"
         runnerStatus = "idle"
@@ -396,7 +400,7 @@ class FakeRig : Closeable {
     }
 
     private fun healthJson(): String {
-        val head = """{"status":"ok","device":"Orbiter","chip":"ESP32-D0WD-V3","revision":301,"cores":2,"mac":"d4:e9:f4:88:f3:e8","free_heap_bytes":214320,"uptime_ms":83400,"idf_version":"v6.0.1""""
+        val head = """{"status":"ok","device":"Orbiter","chip":"ESP32-D0WD-V3","revision":301,"cores":2,"mac":"d4:e9:f4:88:f3:e8","free_heap_bytes":214320,"uptime_ms":${clockMs() - bootedAtMs},"idf_version":"v6.0.1""""
         val caps = """"lights":{"modes":["off","cross","parallel","neutral"]},"laser":true,"ota":true,"wifi_config":true,"elevation":{"min_deg":-25,"max_deg":90}"""
         return when {
             oldFirmware -> "$head}"

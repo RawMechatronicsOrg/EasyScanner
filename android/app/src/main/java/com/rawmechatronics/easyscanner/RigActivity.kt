@@ -54,6 +54,8 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
     /** The rig being talked to. [verified] once `/health` showed an Orbiter rig there: only then is anything sent to it. */
     private class Rig(val name: String, val address: String, var network: Network?, val client: RigClient) {
         @Volatile var verified = false
+        /** The board's MAC address: which rig this is, whatever answers at its address later. */
+        var mac: String? = null
         /** Switch-offs on leaving that have not finished yet. */
         var leaving = 0
         var about = ""
@@ -321,14 +323,26 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
                     candidate = null
                     val about = listOfNotNull(h.firmware?.let { "firmware $it" }, h.apiVersion?.let { "API $it" }, h.board, h.wifiMode)
                         .joinToString(", ").let { if (it.isEmpty()) "" else " ($it)" }
+                    var carriedOn = false
                     if (again && rig === current) {
-                        // the same rig on the new network: its client carries on there
-                        current.client.rebind(over)
-                        current.network = network
-                        current.about = about
-                    } else {
+                        if (current.mac == null || h.mac == null || current.mac == h.mac) {
+                            // the same rig on the new network: its client carries on there
+                            current.client.rebind(over)
+                            current.network = network
+                            current.about = about
+                            carriedOn = true
+                            // left meanwhile: the switch-offs went out over the network that is gone
+                            if (!shown) leave(current)
+                        } else {
+                            // another rig answers at this address now (two rigs on their own access
+                            // points share one): what is known of the first is not true of this one
+                            leave(current)
+                        }
+                    }
+                    if (!carriedOn) {
                         r.verified = true
                         r.about = about
+                        r.mac = h.mac
                         rig = r
                         PreferenceManager.getDefaultSharedPreferences(this).edit()
                             .putString(KEY_LAST_NAME, name).putString(KEY_LAST_ADDRESS, address).apply()
