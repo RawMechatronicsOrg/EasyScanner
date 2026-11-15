@@ -123,6 +123,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         settings = AppSettings.load(this)
 
         b.settingsButton.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
+        // uploads that were under way when the app was last closed carry on
+        Uploads.kick(this)
         b.libraryButton.setOnClickListener { startActivity(Intent(this, LibraryActivity::class.java)) }
         b.modes.check(R.id.modeView)
         b.modes.addOnButtonCheckedListener { _, id, checked ->
@@ -176,7 +178,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // the scan session stays open and carries on after the resume (unless the
         // settings change the board or the camera); its cloud goes to disk now,
         // in case the process does not come back
-        if (photoDir != null) processor.command(Cmd.CHECKPOINT)
+        if (photoDir != null) processor.command(Cmd.CHECKPOINT) { Uploads.kick(this) }
         camera.close()
         cameraStarted = false
         super.onPause()
@@ -291,7 +293,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         }
         val arg = JSONObject().put("file", file.absolutePath).put("ts", s.timestampNs)
             .put("w", s.width).put("h", s.height)
-        processor.command(Cmd.PHOTO_ADD, arg.toString())
+        // once the core has named the photograph and written its row, it can go to the host
+        processor.command(Cmd.PHOTO_ADD, arg.toString()) { Uploads.kick(this) }
     }
 
     /**
@@ -385,7 +388,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             val dir = photoDir
             endPhotos()
             // its files are kept: hand them to Download right away rather than at the next start
-            dir?.let { exportClosed(it) }
+            dir?.let {
+                Uploads.closed(this, it)
+                exportClosed(it)
+            }
         }
         if (newCalib != calibActive || newPlane != planeActive || newScan != scanOn) {
             calibActive = newCalib
@@ -820,7 +826,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     /** Close the session (the core stops the scan and writes its clouds) and copy it to Download. */
     private fun finishScan() {
         val dir = photoDir ?: return
-        processor.command(Cmd.PHOTOS_STOP) { exportSession(dir) }
+        processor.command(Cmd.PHOTOS_STOP) {
+            // the core has written the session's last files: only now is it closed for the uploader
+            Uploads.closed(this, dir)
+            exportSession(dir)
+        }
         endPhotos()
         copied = null
         exporting = dir
@@ -836,7 +846,12 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 val dir = photoDir
                 // cleared first, so closing the session writes no cloud just to delete it
                 processor.command(Cmd.CLOUD_CLEAR)
-                processor.command(Cmd.PHOTOS_STOP) { dir?.let { Thread { it.deleteRecursively() }.start() } }
+                processor.command(Cmd.PHOTOS_STOP) {
+                    dir?.let {
+                        Uploads.forgotten(it)
+                        Thread { it.deleteRecursively() }.start()
+                    }
+                }
                 endPhotos()
                 renderWizard()
             }
@@ -977,6 +992,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // the core refuses an existing directory: a second start within the same second gets a suffix
         val dir = generateSequence(1) { it + 1 }.map { File(root, if (it == 1) id else "$id-$it") }.first { !it.exists() }
         photoDir = dir
+        Uploads.opened(dir)
         val serial = ++photoSerial
         if (photos) camera.setStills(inf.stillSizes)
         val arg = JSONObject().put("dir", dir.absolutePath).put("session_id", dir.name)
@@ -988,6 +1004,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 if (photoSerial == serial && photoDir != null) onOpen()
             } else if (photoSerial == serial && photoDir != null) {
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                Uploads.forgotten(dir)
                 endPhotos()
             }
         }
@@ -995,7 +1012,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     private fun stopPhotos() {
+        val dir = photoDir
         processor.command(Cmd.PHOTOS_STOP) { msg ->
+            dir?.let { Uploads.closed(this, it) }
             renderStatus()
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         }

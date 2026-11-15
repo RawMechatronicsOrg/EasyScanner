@@ -28,6 +28,32 @@
             android:textSize="11sp" />
     </FrameLayout>
 
+    <LinearLayout
+        android:id="@+id/uploadRow"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/uploadInfo"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:textColor="#B0FAFAFA"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/uploadButton"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textAllCaps="false" />
+    </LinearLayout>
+
     <TextView
         android:id="@+id/photosTitle"
         android:layout_width="match_parent"

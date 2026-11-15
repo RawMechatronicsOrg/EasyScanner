@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The one file another app is handed: the picture of a host's QR code, in the app's cache. -->
+<paths>
+    <cache-path name="qr" path="qr/" />
+</paths>

@@ -1,0 +1,123 @@
+package com.rawmechatronics.easyscanner
+
+import com.rawmechatronics.easyscanner.UploadState.Phase
+import java.io.File
+import java.io.IOException
+
+/**
+ * One pass of the uploader over the sessions on the phone: which ones go to
+ * the host, in what order, and what is written down about each
+ * ([UploadState]). No Android classes: the job that runs it, the network it
+ * runs over and the settings come from outside.
+ *
+ * A session is taken up by itself when it was recorded since the host was
+ * set ([autoSinceMs]) — older ones wait to be asked for, so that naming a
+ * host does not send every scan ever made. Once taken up it is followed until
+ * the host has sealed it, across passes, processes and days.
+ *
+ * [isOpen] says whether a session is still being recorded in this process:
+ * an open one is sent as far as it has got and not sealed.
+ */
+class UploadQueue(
+    private val root: File,
+    private val hostUrl: String,
+    private val client: HostClient,
+    private val autoSinceMs: Long,
+    private val isOpen: (String) -> Boolean,
+) {
+    class Outcome(
+        /** Something was held up by what passes — the host down, the network gone: run again later. */
+        val retryLater: Boolean,
+        /** Sessions the host sealed in this pass. */
+        val sealed: Int,
+    )
+
+    /** [stop] is asked between files; [changed] hears each session whose state was written. */
+    fun run(stop: () -> Boolean = { false }, changed: (File) -> Unit = {}): Outcome {
+        var sealed = 0
+        var unread = false
+        val sessions = (root.listFiles() ?: emptyArray()).filter { it.isDirectory }.sortedBy { it.name }
+        for (dir in sessions) {
+            if (stop()) return Outcome(retryLater = true, sealed)
+            val before = UploadState.read(dir)
+            if (!wanted(dir, before)) continue
+            // a session that was going to another host starts over at this one; the phone's files are the same
+            val state = if (before == null || before.host != hostUrl) UploadState(hostUrl, Phase.QUEUED) else before
+            fun write(next: UploadState) {
+                // a session discarded meanwhile has no directory to write into
+                if (!dir.isDirectory) return
+                try {
+                    UploadState.write(dir, next)
+                    changed(dir)
+                } catch (_: IOException) {
+                    // the state is for showing; the host knows what it holds
+                }
+            }
+
+            val closed = !isOpen(dir.name)
+            var last = state
+            try {
+                val result = SessionUpload(client).sync(
+                    dir, closed, state.clouds,
+                    progress = { sent, total ->
+                        last = last.copy(phase = Phase.UPLOADING, sent = sent, total = total, reason = "")
+                        write(last)
+                    },
+                    stop = stop,
+                )
+                when (result) {
+                    is SessionUpload.Result.Done -> {
+                        write(UploadState(hostUrl, Phase.DONE, result.photos, result.photos, clouds = result.clouds, finishedUtc = result.finishedUtc))
+                        sealed++
+                    }
+                    is SessionUpload.Result.Open -> write(UploadState(hostUrl, Phase.OPEN, result.photos, result.photos, clouds = result.clouds))
+                    is SessionUpload.Result.Stopped -> {
+                        write(UploadState(hostUrl, Phase.UPLOADING, result.sent, result.total, clouds = result.clouds))
+                        return Outcome(retryLater = true, sealed)
+                    }
+                    is SessionUpload.Result.Empty -> {
+                        // asked for by hand and nothing to send: say why; taken up by itself: wait for a photograph
+                        if (closed && before != null) write(state.copy(phase = Phase.FAILED, reason = result.why))
+                    }
+                }
+            } catch (e: HostException) {
+                when (e.kind) {
+                    // the host or the way to it: the same for every session, so the pass ends here
+                    HostException.Kind.RETRY, HostException.Kind.NO_SESSION -> {
+                        write(last.copy(phase = Phase.WAITING, reason = e.message.orEmpty()))
+                        return Outcome(retryLater = true, sealed)
+                    }
+                    // nothing passes until the token in Settings is right; changing it starts a pass
+                    HostException.Kind.UNAUTHORIZED -> {
+                        write(last.copy(phase = Phase.WAITING, reason = e.message.orEmpty()))
+                        return Outcome(retryLater = false, sealed)
+                    }
+                    // this session and this host disagree: trying again will not change it
+                    HostException.Kind.CONFLICT, HostException.Kind.REJECTED ->
+                        write(last.copy(phase = Phase.FAILED, reason = e.message.orEmpty()))
+                }
+            } catch (e: IOException) {
+                // a file of the session could not be read: the scan may be writing it, or it was
+                // discarded. It holds up this session only; one that is still there is tried again.
+                write(last.copy(phase = Phase.WAITING, reason = "a file of this scan could not be read (${e.message})"))
+                if (dir.isDirectory) unread = true
+            }
+        }
+        return Outcome(retryLater = unread, sealed)
+    }
+
+    private fun wanted(dir: File, state: UploadState?): Boolean = when {
+        state == null -> File(dir, "session.json").let { it.isFile && it.lastModified() >= autoSinceMs }
+        // sealed, or refused for good: only asking for it again by hand takes it up
+        state.phase == Phase.DONE || state.phase == Phase.FAILED -> false
+        else -> true
+    }
+
+    companion object {
+        /** Asks for [dir] to be uploaded to [hostUrl], whatever became of it before: a retry, or a session from before the host was set. */
+        fun request(dir: File, hostUrl: String) {
+            val had = UploadState.read(dir)
+            UploadState.write(dir, UploadState(hostUrl, Phase.QUEUED, clouds = had?.takeIf { it.host == hostUrl }?.clouds ?: emptyMap()))
+        }
+    }
+}

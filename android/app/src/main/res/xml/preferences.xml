@@ -33,6 +33,28 @@
             app:useSimpleSummaryProvider="true" />
     </PreferenceCategory>
 
+    <PreferenceCategory android:title="Host">
+        <EditTextPreference
+            android:key="host_address"
+            android:title="Host address"
+            android:dialogMessage="Where scan sessions are sent in the background: the Orbiter server, like 192.168.1.10:8000 (port 8000 when none is given), or an https:// address. Empty: nothing is sent. Scans are always saved on the phone first."
+            android:defaultValue=""
+            app:useSimpleSummaryProvider="true" />
+        <Preference
+            android:key="host_scan_qr"
+            android:title="Read the address from a QR code"
+            android:summary="Take a picture of the code the host shows; it sets the address and, if the code has one, the token" />
+        <EditTextPreference
+            android:key="host_token"
+            android:title="Host token (if it asks for one)"
+            android:defaultValue="" />
+        <SwitchPreferenceCompat
+            android:key="host_wifi_only"
+            android:title="Upload on Wi-Fi only"
+            android:summary="Off: also over mobile data"
+            android:defaultValue="true" />
+    </PreferenceCategory>
+
     <PreferenceCategory android:title="Performance">
         <ListPreference
             android:key="target_fps"

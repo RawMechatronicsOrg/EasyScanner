@@ -4,13 +4,16 @@
     <uses-permission android:name="android.permission.CAMERA" />
 
     <!--
-      The Orbiter rig (RigActivity), and nothing else in the app, uses the network:
-      INTERNET                     any socket at all, here HTTP to the rig on the local network, and
-                                   NsdManager's mDNS search for it. Targeting API 36 it also covers
-                                   local-network access; targeting 37 will need ACCESS_LOCAL_NETWORK.
-      ACCESS_NETWORK_STATE         to find the Wi-Fi network and send the requests over it: on the
-                                   rig's own access point, which has no internet, Android would
-                                   otherwise route them to mobile data.
+      Two things in the app use the network: the Orbiter rig (RigActivity) and the upload of scan
+      sessions to a host (Uploads); the scan itself uses none.
+      INTERNET                     any socket at all: HTTP to the rig on the local network and
+                                   NsdManager's mDNS search for it; HTTP(S) to the host. Targeting
+                                   API 36 it also covers local-network access; targeting 37 will
+                                   need ACCESS_LOCAL_NETWORK.
+      ACCESS_NETWORK_STATE         to find the Wi-Fi network and send the rig's requests over it: on
+                                   the rig's own access point, which has no internet, Android would
+                                   otherwise route them to mobile data. Also for the upload job to
+                                   wait for a network (JobScheduler asks for it).
       CHANGE_WIFI_MULTICAST_STATE  the multicast lock without which Android 12 and older do not
                                    deliver mDNS answers to NsdManager.
       All three are granted at install; none shows a prompt.
@@ -54,6 +57,23 @@
             android:parentActivityName=".SettingsActivity"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.EasyScanner.Settings" />
+
+        <!-- the background upload of scan sessions; only the system's JobScheduler may bind it -->
+        <service
+            android:name=".UploadJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- hands the camera app a file for the picture of a host's QR code (Settings → Host) -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <activity
             android:name=".LibraryActivity"

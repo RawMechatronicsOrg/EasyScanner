@@ -118,6 +118,26 @@
     <string name="photo">Scan photo</string>
     <string name="photo_counter">%1$d / %2$d  %3$s</string>
 
+    <!-- sending sessions to a host -->
+    <string name="upload_none">not uploaded</string>
+    <string name="upload_queued">upload queued</string>
+    <string name="upload_progress">uploading %1$d of %2$d</string>
+    <string name="upload_open">uploaded %1$d so far</string>
+    <string name="upload_waiting">upload waiting (%1$d of %2$d): %3$s</string>
+    <string name="upload_done">uploaded (%1$d)</string>
+    <string name="upload_failed">upload failed: %1$s</string>
+    <string name="upload_no_host">No host is set: Settings → Host.</string>
+    <string name="act_upload">Upload</string>
+    <string name="act_upload_retry">Retry upload</string>
+    <string name="act_upload_again">Upload again</string>
+    <string name="host_bad_address">\"%1$s\" is not a host address: plain http only on the local network (like 192.168.1.10:8000), https anywhere.</string>
+    <string name="host_token_set">set</string>
+    <string name="host_token_none">none</string>
+    <string name="host_qr_none">No host address found in that picture. The code holds the address, like http://192.168.1.10:8000, or {\"host\": …, \"token\": …}.</string>
+    <string name="host_qr_set">Host set to %1$s%2$s</string>
+    <string name="host_qr_with_token">, with its token</string>
+    <string name="host_qr_failed">The picture could not be taken or read: %1$s</string>
+
     <!-- the Orbiter rig, driven by hand -->
     <string name="rig">Orbiter rig</string>
     <string name="rig_searching">Searching for a rig on this network…</string>
@@ -214,6 +234,6 @@
     <string name="rig_level_done">zero is now %1$.3f°. The rig reads %2$+.2f°, the phone %3$+.2f°: %4$+.2f° apart.</string>
 
     <string name="rig_exit_note">Leaving this screen — or the app going to the background, or the screen switching off — switches the laser and the light off and stops a move this phone started. Motion started from somewhere else, such as the browser on the Orbiter server, is left running: STOP is there for that. Motors that are holding the arm stay on.</string>
-    <string name="rig_left_ok">While you were away: the laser and the light were switched off, and a move this phone had started was stopped.</string>
+    <string name="rig_left_ok">While you were away: the laser and the light were switched off, and no move of this phone\'s was left running.</string>
     <string name="rig_left_failed">WHILE YOU WERE AWAY THE RIG COULD NOT BE SWITCHED OFF — %1$s</string>
 </resources>

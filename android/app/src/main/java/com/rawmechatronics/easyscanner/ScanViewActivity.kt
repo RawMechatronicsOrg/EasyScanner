@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.ImageView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.rawmechatronics.easyscanner.databinding.ActivityScanViewBinding
 import java.io.File
@@ -50,6 +51,14 @@ class ScanViewActivity : AppCompatActivity() {
             }.start()
         }
 
+        // where the session stands with the host, and a button to send it (again)
+        uploadDir = dir
+        b.uploadButton.setOnClickListener {
+            val d = uploadDir ?: return@setOnClickListener
+            if (!Uploads.request(this, d)) Toast.makeText(this, R.string.upload_no_host, Toast.LENGTH_LONG).show()
+        }
+        renderUpload()
+
         photos = dir?.let(ScanLibrary::photos) ?: emptyList()
         if (photos.isEmpty()) {
             b.photosTitle.visibility = View.GONE
@@ -70,13 +79,38 @@ class ScanViewActivity : AppCompatActivity() {
         }
     }
 
+    private var uploadDir: File? = null
+    private val uploadsChanged: () -> Unit = { renderUpload() }
+
+    /** The upload line: shown for a session a host could take (it has photographs), or one that was already taken up. */
+    private fun renderUpload() {
+        val dir = uploadDir
+        val state = dir?.let(UploadState::read)
+        val text = dir?.let { Uploads.label(this, it) }
+        val sendable = dir != null && File(dir, "session.json").isFile
+        b.uploadRow.visibility = if (text != null || (sendable && state == null)) View.VISIBLE else View.GONE
+        b.uploadInfo.text = text ?: getString(R.string.upload_no_host)
+        b.uploadButton.setText(
+            when (state?.phase) {
+                null -> R.string.act_upload
+                UploadState.Phase.DONE -> R.string.act_upload_again
+                else -> R.string.act_upload_retry
+            }
+        )
+        // nothing to press while it is on its way by itself
+        b.uploadButton.isEnabled = sendable && state?.phase !in setOf(UploadState.Phase.UPLOADING, UploadState.Phase.QUEUED, UploadState.Phase.OPEN)
+    }
+
     override fun onPause() {
         super.onPause()
+        Uploads.removeListener(uploadsChanged)
         b.cloud.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        Uploads.addListener(uploadsChanged)
+        renderUpload()
         b.cloud.onResume()
     }
 

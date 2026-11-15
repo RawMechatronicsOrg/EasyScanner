@@ -32,8 +32,17 @@ class LibraryActivity : AppCompatActivity() {
         }
     }
 
+    /** An upload moved on: the lines under the names are read again. */
+    private val uploadsChanged: () -> Unit = { adapter.notifyDataSetChanged() }
+
+    override fun onPause() {
+        super.onPause()
+        Uploads.removeListener(uploadsChanged)
+    }
+
     override fun onResume() {
         super.onResume()
+        Uploads.addListener(uploadsChanged)
         val files = getExternalFilesDir(null) ?: return
         Thread {
             val found = ScanLibrary.list(files)
@@ -65,6 +74,7 @@ class LibraryActivity : AppCompatActivity() {
             )
             if (it.cloud != null) parts += it.points?.let { n -> getString(R.string.library_points, n) } ?: getString(R.string.library_cloud)
             if (it.photos.isNotEmpty()) parts += resources.getQuantityString(R.plurals.photos, it.photos.size, it.photos.size)
+            it.dir?.let { d -> Uploads.label(this@LibraryActivity, d) }?.let { parts += it }
             v.findViewById<TextView>(android.R.id.text2).text = parts.joinToString(" · ")
             return v
         }

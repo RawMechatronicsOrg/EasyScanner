@@ -32,7 +32,8 @@ replace it.
 ```
 android/
   app/                    Android app (Kotlin): Camera2, resolution governor, overlay, UI,
-                          and the Orbiter rig client (Rig*.kt)
+                          the Orbiter rig client (Rig*.kt), the upload of sessions to a host
+                          (HostClient.kt, SessionUpload.kt, UploadQueue.kt, Uploads.kt)
   core/                   Rust workspace
     algo/                 pure Rust, host-testable: laser detector, geometry, plane fit,
                           stripe reconstruction, volume ROI, overlay geometry, focus,
@@ -214,6 +215,73 @@ scan with the laser and take photos in the same session. Changing the board
 or the camera, re-calibrating the camera, or (expert mode) leaving Scan mode
 closes the session, its files kept.
 
+## Uploading sessions to a host
+
+A host — the Orbiter server, later a service in front of a GPU farm — takes
+in the sessions the phone recorded
+([`docs/HOST_API.md`](https://github.com/RawMechatronicsOrg/Orbiter/blob/main/docs/HOST_API.md)
+in Orbiter). Storage on the phone comes first and nothing about saving a scan
+changed: a session is written, copied to Download and shown in Scans exactly
+as before, and the upload only reads what was saved. It runs on its own
+low-priority thread, never on the scan's.
+
+- **Settings → Host.** *Host address*: the Orbiter server, like
+  `192.168.1.10:8000` (port 8000 when none is given), or an `https://`
+  address; empty sends nothing. Plain HTTP is taken only for an address on
+  the local network — the token would otherwise cross the internet readable.
+  *Host token* when the host asks for one. *Upload on Wi-Fi only*, on by
+  default. *Read the address from a QR code* takes a picture with the
+  phone's camera app and reads the code in it with OpenCV, which the app
+  carries anyway — no scanner library and no Play services. The code holds
+  the address (`http://192.168.1.10:8000`), or the address and the token as
+  `{"host": "…", "token": "…"}`.
+- **What is sent, and when.** A session goes to the host as it grows: the
+  session (`session.json`, written with the first photograph), each
+  photograph with its row as soon as the core has named it, the cloud
+  snapshots (`laser.ply`, `scan.ply`) whenever they are written anew, and,
+  once the scan is closed, the finish with the number of photographs — the
+  host seals the session only if it holds exactly that many. A scan without
+  photographs has no `session.json` and is nothing a host takes.
+- **Which sessions.** The ones recorded since the host was set go by
+  themselves; older ones wait for *Upload* in the scan's view, so naming a
+  host does not send every scan ever made.
+- **Resuming.** Every pass starts by asking the host what it holds
+  (`GET /host/sessions/{id}`) and sends only what is missing, so nothing is
+  uploaded twice — not after a dropped connection, a lost answer, the app
+  being closed, or days later. What the host refuses for good (another
+  session under the same id, a sealed session the phone has more
+  photographs for, a bad file) is marked failed and not retried by itself;
+  a host that is down or a network that is gone is waited out.
+- **In the background.** The work is a `JobScheduler` job
+  (`UploadJobService`, the platform's own; no dependency). It runs with the
+  app closed, waits for the network the settings ask for — one without
+  internet counts, the host may be on the LAN — and comes back with a
+  growing delay after a failure. Android may stop a job after some minutes;
+  it stops between two files and is rescheduled. The job is not kept across
+  a restart of the phone (that would need the boot permission): the next
+  start of the app picks the uploads up again.
+- **In Scans.** Each session shows where it stands: not uploaded, upload
+  queued, uploading n of m, uploaded n so far (the scan is still open),
+  upload waiting with the reason, uploaded, or upload failed with the
+  reason. The scan's own view has the same line and a button: *Upload*,
+  *Retry upload*, *Upload again*. The state is kept next to the session in
+  `.upload.json`, a dot-file that neither the copy to Download nor the
+  upload takes along.
+- **The code.** `HostClient.kt` (the routes), `SessionUpload.kt` (one
+  session, one pass), `UploadQueue.kt` (which sessions, and what is written
+  down about each) have no Android classes and are tested against
+  `FakeHost`, a host on the loopback interface with the real one's rules:
+  the whole way, a break at every request, a lost answer, a stop, conflicts,
+  a refused token, a host that is down. `Uploads.kt` is the Android side:
+  settings, the job, and what `MainActivity` tells it — a session opened, a
+  photograph added, the clouds written, the session closed by the core.
+
+Not checked against the real Orbiter server, and not run on a phone. Limits:
+a scan that is discarded after some of it was sent stays on the host as an
+unfinished session (the host has no route to delete one); the stripe
+sidecars the desktop workbench writes do not exist on the phone and are not
+sent; reconstruction on the host is not part of its API yet.
+
 ## Rig mode: the phone drives an Orbiter rig
 
 Settings → Orbiter rig → **Rig control** opens a screen that finds an
@@ -241,16 +309,17 @@ API version the app knows. Rigs whose firmware predates `api_version` and
 
 | permission | why |
 |------------|-----|
-| `INTERNET` | Any socket at all: HTTP to the rig, and `NsdManager`'s search. While the app targets API 36 it also covers local-network access; targeting API 37 will need `ACCESS_LOCAL_NETWORK`, a runtime permission. |
-| `ACCESS_NETWORK_STATE` | To send the requests over the Wi-Fi network by name. On the rig's own access point there is no internet, and Android would otherwise route them to mobile data. |
+| `INTERNET` | Any socket at all: HTTP to the rig, `NsdManager`'s search, and the upload of sessions to a host. While the app targets API 36 it also covers local-network access; targeting API 37 will need `ACCESS_LOCAL_NETWORK`, a runtime permission. |
+| `ACCESS_NETWORK_STATE` | To send the requests over the Wi-Fi network by name. On the rig's own access point there is no internet, and Android would otherwise route them to mobile data. Also for the upload job to wait for a network. |
 | `CHANGE_WIFI_MULTICAST_STATE` | The multicast lock without which Android 12 and older do not hand mDNS answers to `NsdManager`. |
 
 The rig has no TLS, so cleartext HTTP is permitted
 (`res/xml/network_security_config.xml`). Android can limit cleartext to named
 hosts but not to private address ranges, and the rig's address comes from
-DHCP, so the limit is kept in code: the app's one HTTP client, `RigClient`,
-only gets addresses that `RigAddress` accepts — private, link-local and
-loopback IPv4, and `*.local` names. The client is the platform's
+DHCP, so the limit is kept in code: `RigClient` only gets addresses that
+`RigAddress` accepts — private, link-local and loopback IPv4, and `*.local`
+names — and the uploader's `HostClient` takes plain HTTP only for such an
+address and `https://` for any other. The client is the platform's
 `HttpURLConnection`, with no added dependency: a few small JSON requests to
 one host need nothing more. Each request closes its connection, so a
 connection the rig's small server already dropped is never reused.
@@ -344,9 +413,12 @@ either on a rig that predates them.
   and the lights off.
 - **In the client**, for the capture plan to come: `claim(ttlS, force)`,
   `renew()`, `release()`, `holdsLease`, with an owner id made once per
-  install (`es-xxxxxxxx`) and the label `EasyScanner <model>`; the header
-  `X-Orbiter-Owner` goes out with every request while the lease is held. A
-  refusal by a held rig is `RigException.Kind.HELD` and names the holder.
+  install (`es-xxxxxxxx`) and the label `EasyScanner <model>`. The header
+  `X-Orbiter-Owner` goes out with every request, lease or not: a lease the
+  rig still holds for this install — a release that got lost, the app
+  restarted — would otherwise lock the phone out of its own rig, and without
+  a lease the header means nothing. A refusal by a held rig is
+  `RigException.Kind.HELD` and names the holder.
 
 ### Safety
 
@@ -367,11 +439,13 @@ either on a rig that predates them.
 - **Which move is the phone's.** The task the rig named in its `202`, for as
   long as the rig could still be running it: past the move's timeout the
   firmware has ended it, and what runs then is somebody else's. A later task
-  in the rig's one slot is another client's; a slot that counts from a lower
-  number is a rig that restarted. On leaving, a move that cannot be seen —
-  the state unreadable — is reported and not stopped blind, because by then
-  it may not be the phone's. Stop, which the user asks for, halts what it
-  cannot see.
+  in the rig's one slot is another client's. A rig that restarted counts its
+  tasks from 1 again, so the same number may be somebody else's move: its
+  `uptime_ms` in `/health` is compared with what it was when the move was
+  taken. On leaving, a move that cannot be seen — the state unreadable — is
+  reported and not stopped blind, because by then it may not be the phone's;
+  the move then ends as failed, not as "stopped". Stop, which the user asks
+  for, halts what it cannot see.
 - **Stop** stops everything, whoever started it. It has its own thread and
   never waits for a running command; laser off, light off and motors off do
   not wait for one either.
@@ -400,9 +474,16 @@ either on a rig that predates them.
     saw it twice in a row with the motors off. A Stop pressed between the
     tap on a jog and the jog being sent stops it before it is sent. When the
     answer to the `/move` itself is lost on a weak network, the rig is asked
-    what it runs: only the task numbered right after the one it showed
-    before can be the phone's, and that one is halted before the error is
-    shown; a move under any other number is somebody else's and is left.
+    what it runs. Only the task numbered right after the one in the slot
+    when the move was sent can be the phone's, and only if the slot was free
+    then (a task running there means the phone's move was refused as busy):
+    that one is halted before the error is shown, and anything else is left,
+    with a note to press STOP should the rig move. The firmware does not say
+    who started a task: two clients sending a move in the same instant, with
+    the phone's answer lost, cannot be told apart — a client that must be
+    sure holds the lease.
+  - Stop never waits long behind a halt that leaving has under way: a
+    moment, and then it halts on its own; doing it twice does no harm.
 - **A jog is its step and no more.** An elevation jog is cut short at the
   end of the travel, never moves against its button and never further than
   its step. A rig whose zero is not set reads anything; from a reading far
@@ -415,9 +496,11 @@ either on a rig that predates them.
   showed an Orbiter rig, over the Wi-Fi network it was seen on. When the
   phone changes network the rig is asked who it is again before anything is
   sent there: the same address may be another device. Until the answer is
-  in, the rig as it was known stays in use, so Stop is never waiting; then
-  the same client carries on over the new network, with the move it started
-  and a lease it holds.
+  in, the rig as it was known stays in use, so Stop is never waiting. If the
+  board's MAC address is the same, the same client carries on over the new
+  network, with the move it started and a lease it holds; if another rig
+  answers there (two rigs on their own access points share one address), the
+  first is left and nothing known of it is carried over.
 - A move switches the motors on by itself (the firmware does). Jog targets
   are absolute angles worked out from the last state, and every command is a
   state or a target, so one sent twice does no harm. A move is not started
@@ -465,7 +548,7 @@ into `preBuild`:
 
 ```
 gradlew assembleDebug        # or assembleRelease (signed with the debug key)
-gradlew testDebugUnitTest    # Kotlin tests: governor, wizard, PLY reader, rig client and levelling
+gradlew testDebugUnitTest    # Kotlin tests: governor, wizard, PLY reader, rig client, levelling, uploads
 cd core && cargo test -p scan-algo   # Rust algorithm tests (host)
 ```
 
