@@ -114,6 +114,7 @@ class RigDiscovery(
                     resolving = false
                     val host = resolved?.let { ipv4(it) }
                     if (resolved != null && host != null) {
+                        retries.remove(info.serviceName)
                         found[resolved.serviceName] = FoundRig(resolved.serviceName, host, resolved.port)
                         onChange(found.values.toList())
                     }
@@ -123,11 +124,15 @@ class RigDiscovery(
                     val again = errorCode == NsdManager.FAILURE_ALREADY_ACTIVE &&
                         (retries.merge(info.serviceName, 1, Int::plus) ?: 1) <= RESOLVE_RETRIES
                     if (again) {
-                        unresolved.addLast(info)
-                        main.postDelayed({ if (search === owner) resolveNext() }, RESOLVE_RETRY_MS)
-                    } else {
-                        resolveNext()
+                        // back in the queue only when its wait is over, so nothing resolves it sooner
+                        main.postDelayed({
+                            if (search === owner) {
+                                unresolved.addLast(info)
+                                resolveNext()
+                            }
+                        }, RESOLVE_RETRY_MS)
                     }
+                    resolveNext()
                 }
             }
         })

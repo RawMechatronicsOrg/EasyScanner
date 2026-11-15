@@ -109,6 +109,55 @@ class RigProtocolTest {
     }
 
     @Test
+    fun readsWhoHoldsTheControlLease() {
+        fun withControl(control: String) = RigState.parse(today.dropLast(1) + ""","control":$control}""").control
+        assertNull(RigState.parse(today).control)
+        assertNull(withControl("""{"owner":null}"""))
+        assertEquals(
+            RigControl("srv-4f2a", "Orbiter UI", 17),
+            withControl("""{"owner":"srv-4f2a","label":"Orbiter UI","expires_in_s":17}"""),
+        )
+        // a holder without a label is called by its id
+        assertEquals("srv-4f2a", withControl("""{"owner":"srv-4f2a"}""")!!.name)
+        assertEquals("Orbiter UI", RigControl("srv-4f2a", "Orbiter UI", 17).name)
+
+        // the refusal of a held rig, and refusals that are something else
+        assertEquals(
+            RigControl("srv-4f2a", "Orbiter UI", 9),
+            parseHeld("""{"status":"held","owner":"srv-4f2a","label":"Orbiter UI","expires_in_s":9}"""),
+        )
+        assertNull(parseHeld("""{"status":"busy"}"""))
+        assertNull(parseHeld("This URI does not exist"))
+    }
+
+    @Test
+    fun readsTheNewerCapabilities() {
+        val h = RigHealth.parse(
+            """{"status":"ok","device":"Orbiter","firmware_version":"0.4.0","api_version":1,"capabilities":{"laser":true,"control_lease":true,"stop":true,"elevation":{"min_deg":-25,"max_deg":90}}}"""
+        )
+        assertTrue(h.controlLease)
+        assertTrue(h.stop)
+        assertEquals("0.4.0", h.firmware)
+        // absent, or switched off: not there
+        val older = RigHealth.parse("""{"status":"ok","device":"Orbiter","api_version":1,"capabilities":{"laser":true,"stop":false}}""")
+        assertFalse(older.controlLease)
+        assertFalse(older.stop)
+        assertNull(older.firmware)
+        val oldest = RigHealth.parse("""{"status":"ok","device":"Orbiter"}""")
+        assertFalse(oldest.controlLease || oldest.stop)
+    }
+
+    @Test
+    fun ownerAndLabelGoIntoBodiesAndHeadersAsTheyAre() {
+        assertEquals("""{"owner":"es-1a2b3c4d","label":"EasyScanner SM-S921B","ttl_s":15,"force":false}""", RigBody.claim("es-1a2b3c4d", "EasyScanner SM-S921B", 15, false))
+        assertEquals("""{"owner":"es-1a2b3c4d"}""", RigBody.release("es-1a2b3c4d"))
+        // nothing that would end the string early or break a header
+        assertEquals("EasyScanner Bob-s -Pixel-", RigBody.safe("EasyScanner Bob's \"Pixel\""))
+        assertEquals("a-b", RigBody.safe(" a\nb "))
+        assertEquals(31, RigBody.safe("EasyScanner " + "X".repeat(60)).length)
+    }
+
+    @Test
     fun readsTheElevationEncoder() {
         val ok = RigEncoder.parse(
             """{"azimuth":{"ok":true,"raw":553,"angle_deg":48.604,"lines":{"sda":1,"scl":1,"external_pullups":1}},"elevation":{"ok":true,"raw":3627,"angle_deg":318.779,"magnet_missing":0,"magnet_weak":0,"magnet_strong":0,"agc":128,"magnitude":2000,"lines":{"sda":1,"scl":1,"external_pullups":1}}}"""

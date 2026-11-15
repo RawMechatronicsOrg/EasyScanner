@@ -11,8 +11,16 @@ import java.util.Locale
  */
 
 /** Why a request to the rig did not do what was asked. */
-class RigException(val kind: Kind, message: String, val httpCode: Int = 0, cause: Throwable? = null) :
-    Exception(message, cause) {
+class RigException(
+    val kind: Kind,
+    message: String,
+    val httpCode: Int = 0,
+    cause: Throwable? = null,
+    /** With [Kind.HELD]: who holds the rig's control lease. */
+    val holder: RigControl? = null,
+    /** The request reached the rig, or may have: what it asked for may have happened although no answer came. */
+    val sent: Boolean = false,
+) : Exception(message, cause) {
     enum class Kind {
         /** No connection: wrong address, rig off, another network. */
         UNREACHABLE,
@@ -20,6 +28,8 @@ class RigException(val kind: Kind, message: String, val httpCode: Int = 0, cause
         TIMEOUT,
         /** The rig answered with an error status (409 busy, 400 bad request, …). */
         REFUSED,
+        /** Refused because another client holds the rig's control lease ([holder]). */
+        HELD,
         /** An answer this app cannot read, or one that is not from an Orbiter rig. */
         BAD_REPLY,
     }
@@ -53,6 +63,24 @@ data class ElevationLimits(val minDeg: Double, val maxDeg: Double) {
     }
 }
 
+/** A holder of the rig's control lease: `control` in `/state`, a `held` refusal, a granted claim. */
+data class RigControl(val owner: String, val label: String, val expiresInS: Int?) {
+    /** What to call it on the screen. */
+    val name get() = label.ifEmpty { owner }
+
+    companion object {
+        /** From an object with `owner` (not null), `label`, `expires_in_s`; null when it names no owner. */
+        internal fun of(o: JSONObject): RigControl? {
+            if (!o.has("owner") || o.isNull("owner")) return null
+            return RigControl(
+                owner = o.getString("owner"),
+                label = if (o.has("label") && !o.isNull("label")) o.getString("label") else "",
+                expiresInS = if (o.has("expires_in_s") && !o.isNull("expires_in_s")) o.getInt("expires_in_s") else null,
+            )
+        }
+    }
+}
+
 /** The flash LEDs; the rig lights one at a time. */
 enum class RigLight(val wire: String) {
     OFF("off"), CROSS("cross"), PARALLEL("parallel"), NEUTRAL("neutral");
@@ -80,6 +108,8 @@ data class RigState(
     val runner: Runner?,
     /** A motor calibration run is turning an axis. */
     val motorCalActive: Boolean,
+    /** Who holds the control lease; null when nobody does, and on firmware without a lease. */
+    val control: RigControl? = null,
 ) {
     /** The firmware's one task slot: the latest `/move`, jog or motor calibration. */
     data class Runner(val id: Long, val kind: String, val status: String)
@@ -111,6 +141,7 @@ data class RigState(
                     Runner(it.getLong("id"), it.optString("kind", "unknown"), it.getString("status"))
                 },
                 motorCalActive = o.optJSONObject("motor_cal")?.optBoolean("active", false) ?: false,
+                control = o.optJSONObject("control")?.let { RigControl.of(it) },
             )
         }
     }
@@ -123,11 +154,20 @@ data class RigHealth(
     val board: String?,
     val wifiMode: String?,
     val elevation: ElevationLimits?,
+    /** `capabilities.control_lease`: the rig has `/control/claim` and `/control/release`. */
+    val controlLease: Boolean = false,
+    /** `capabilities.stop`: the rig has the universal `POST /stop`. */
+    val stop: Boolean = false,
+    /** The firmware's version, where it reports one. */
+    val firmware: String? = null,
 ) {
     companion object {
         fun parse(json: String): RigHealth = reading("/health") {
             val o = JSONObject(json)
-            val el = o.optJSONObject("capabilities")?.optJSONObject("elevation")
+            val caps = o.optJSONObject("capabilities")
+            val el = caps?.optJSONObject("elevation")
+            // a capability is there when its key is, as true or as an object of details
+            fun has(key: String) = caps != null && caps.has(key) && !caps.isNull(key) && caps.opt(key) != false
             RigHealth(
                 device = o.getString("device"),
                 apiVersion = if (o.has("api_version")) o.getInt("api_version") else null,
@@ -138,6 +178,10 @@ data class RigHealth(
                     if (lim.minDeg >= lim.maxDeg) throw JSONException("elevation limits $lim")
                     lim
                 },
+                controlLease = has("control_lease"),
+                stop = has("stop"),
+                firmware = listOf("firmware_version", "fw_version", "version")
+                    .firstOrNull { o.has(it) && !o.isNull(it) }?.let { o.get(it).toString() },
             )
         }
     }
@@ -178,6 +222,24 @@ object RigBody {
         require(az || el) { "no axis spins" }
         return "{\"axis\":\"${if (az && el) "both" else if (az) "az" else "el"}\"}"
     }
+    /** A body for a route that takes none: the firmware's body reader refuses an empty one. */
+    const val EMPTY = "{}"
+
+    fun claim(owner: String, label: String, ttlS: Int, force: Boolean) =
+        "{\"owner\":\"${safe(owner)}\",\"label\":\"${safe(label)}\",\"ttl_s\":$ttlS,\"force\":$force}"
+
+    fun release(owner: String) = "{\"owner\":\"${safe(owner)}\"}"
+
+    /**
+     * [text] as it can go into a body and a header unescaped: letters,
+     * digits, space, dot, dash and underscore, anything else a dash, at most
+     * 31 characters. The firmware reads a string up to the next quote into a
+     * short buffer.
+     */
+    fun safe(text: String): String =
+        text.trim().map { if (it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in " ._-") it else '-' }
+            .joinToString("").take(31).trim()
+
     fun elevationZero(rawDeg: Double) = "{\"axis\":\"el\",\"mode\":\"explicit\",\"el_raw_deg\":${deg(rawDeg)}}"
 
     private fun deg(v: Double) = String.format(Locale.ROOT, "%.3f", v)
@@ -188,6 +250,19 @@ internal fun parseTaskId(json: String): Long = reading("/move") { JSONObject(jso
 
 /** The `el_zero_raw_deg` of a `200` from `POST /calibrate`. */
 internal fun parseElevationZero(json: String): Double = reading("/calibrate") { JSONObject(json).finite("el_zero_raw_deg") }
+
+/** A granted claim: the `200` of `POST /control/claim`. */
+internal fun parseControl(json: String): RigControl = reading("/control/claim") {
+    RigControl.of(JSONObject(json)) ?: throw JSONException("no owner")
+}
+
+/** The holder named by a `409` with `"status":"held"`, or null when the refusal is something else. */
+internal fun parseHeld(json: String): RigControl? = try {
+    val o = JSONObject(json)
+    if (o.optString("status", "") == "held") RigControl.of(o) ?: RigControl("", "another client", null) else null
+} catch (_: JSONException) {
+    null
+}
 
 /** The `message` of an error reply, or null. */
 internal fun parseMessage(json: String): String? =

@@ -60,6 +60,23 @@
                 android:textColor="#B0FAFAFA"
                 android:textSize="13sp" />
 
+            <!-- who holds the rig's control lease; hidden on a free rig -->
+            <TextView
+                android:id="@+id/controlInfo"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textColor="#FDE68A"
+                android:textSize="14sp"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/controlButton"
+                style="@style/RigButton"
+                android:layout_width="match_parent"
+                android:layout_weight="0"
+                android:visibility="gone" />
+
             <TextView
                 style="@style/RigSection"
                 android:text="@string/rig_section_move" />

@@ -222,10 +222,11 @@ network and drives it by hand over the rig's own HTTP API, with no computer
 in between: live azimuth and elevation, jog buttons (1°, 5° or 15° a press),
 motors on and off, the three flash LEDs (cross-polarised, parallel-polarised,
 neutral; one at a time), the line laser, a Stop button that is always on
-screen, and levelling the arm from the phone's tilt. It is the first step of
-the phone becoming the rig's camera head and master; the guided scan and the
-four expert modes do not know it exists. There is no automatic capture plan
-yet.
+screen, and levelling the arm from the phone's tilt. The rig can be driven
+from the Orbiter server's browser UI at the same time
+([Sharing the rig](#sharing-the-rig)). It is the first step of the phone
+becoming the rig's camera head and master; the guided scan and the four
+expert modes do not know it exists. There is no automatic capture plan yet.
 
 **Finding the rig.** The firmware advertises the mDNS service
 `_orbiter._tcp`; the screen searches for it with Android's `NsdManager`
@@ -260,10 +261,12 @@ and return when the move is really over; motors, light, laser; stop. A move
 is followed through `runner` in `GET /state` by the `task_id` the `202`
 named, and ends as done, failed, timed out (the rig's verdict, or the app's
 own clock when the rig never reports an end), busy (`409`, nothing started),
-stopped, or out of range (elevation outside the travel is never sent). A rig
+stopped (here, or by another client's stop), or out of range (elevation
+outside the travel is never sent). A rig
 that drops off the network during a move is an error, not an outcome: it may
-still be moving. Errors say which of four things happened: unreachable,
-timeout, refused (with the rig's own message), bad reply.
+still be moving. Errors say which of five things happened: unreachable,
+timeout, refused (with the rig's own message), held (another client has the
+control lease), bad reply.
 
 ### Levelling the arm from the phone
 
@@ -318,36 +321,73 @@ rewrites the encoder zero so that the two agree. The arm does not move.
   world, not to its own base (as with a spirit level); and gravity says
   nothing about azimuth.
 
+### Sharing the rig
+
+The rig can be driven from this screen and from the Orbiter server's browser
+UI at the same time. Newer firmware has a control lease and a universal stop
+for that; the app reads `capabilities` in `GET /health` and works without
+either on a rig that predates them.
+
+- **Who drives.** While somebody holds the lease (`control` in
+  `GET /state`), the screen says "Controlled by …" with the time left on the
+  lease. The rig then refuses what this phone sends — a move, motors on,
+  light or laser on, a new zero — and the app says that the holder is
+  driving, not that something failed. Reading, Stop, laser off, light off
+  and motors off always go through.
+- **Driving by hand claims nothing.** With no lease held, the phone and the
+  browser both drive. *Take over control* is an explicit step behind a
+  confirmation: a forced claim, after which the rig refuses the other side.
+  The phone then keeps the lease alive while the screen is shown (15 s,
+  renewed every 5 s) and gives it back with *Release control* or on leaving
+  the screen. If the lease runs out instead, the firmware switches the laser
+  and the lights off.
+- **In the client**, for the capture plan to come: `claim(ttlS, force)`,
+  `renew()`, `release()`, `holdsLease`, with an owner id made once per
+  install (`es-xxxxxxxx`) and the label `EasyScanner <model>`; the header
+  `X-Orbiter-Owner` goes out with every request while the lease is held. A
+  refusal by a held rig is `RigException.Kind.HELD` and names the holder.
+
 ### Safety
 
-- **Leaving switches things off.** When the screen stops being shown — back,
-  home, another app, the screen switching off — and when another rig is
-  taken, the app stops motion and switches the laser and the light off, each
-  step tried even when another fails. From that moment the client refuses to
-  switch anything on or start a move, and the switch-offs wait for a
-  switch-on that is still on its way, so a "laser on" tapped just before
-  cannot land after them. A failure is shown at once in a toast (after Back
-  there is no screen to return to) and on the screen on return. A process
-  that crashes or a phone that runs out of battery cannot do any of this, and
-  the firmware has no watchdog for a client that went away.
-- **Stop** has its own thread and never waits for a running command; laser
-  off, light off and motors off do not wait for one either. The firmware has
-  no way to abort a `/move` that is already running, so a move is halted the
-  only way there is: the motor drivers are switched off (`POST /motors`),
-  which leaves both axes free — an arm with a phone on it can then sink.
-  Inside the firmware the halted move keeps stepping until its timeout (15 s
-  at most), and switching the motors on in that time would let the arm drive
-  on to its old target: the client refuses motors on while the rig still
-  shows a task running, and the button is disabled. A stop that comes in the
-  moment a move is being sent — before the rig shows the task — is not lost:
-  the move sees the stop and halts its own task. When the state cannot be
-  read, the motors are cut all the same. With nothing moving, Stop and
-  leaving the screen leave the motors as they are, so an arm that is being
-  held stays held.
-- **`POST /spin/stop` is sent only for an axis that spins.** With nothing
-  spinning the firmware's handler releases the motion mutex whoever holds
-  it; during a `/move` that is the runner task, which FreeRTOS answers with
-  an assert — a reboot of the rig in the middle of a move.
+- **Leaving switches off what is the phone's to switch off.** When the
+  screen stops being shown — back, home, another app, the screen switching
+  off — and when another rig is taken, the app switches the laser and the
+  light off, whoever switched them on, and stops a move this phone started.
+  A move or a spin started from the browser is left running: the phone
+  walking away must not kill somebody else's capture, and Stop is there for
+  that. Each step is tried even when another fails. From that moment the
+  client refuses to switch anything on or start a move, and the switch-offs
+  wait for a switch-on that is still on its way, so a "laser on" tapped just
+  before cannot land after them. A failure is shown at once in a toast (after
+  Back there is no screen to return to) and on the screen on return. A
+  process that crashes or a phone that runs out of battery cannot do any of
+  this.
+- **Stop** stops everything, whoever started it. It has its own thread and
+  never waits for a running command; laser off, light off and motors off do
+  not wait for one either.
+  - *A rig with `POST /stop`*: that one request. The firmware aborts a move,
+    both spins and a motor calibration, and the drivers keep holding the
+    axes.
+  - *A rig without it*: a spinning axis is stopped with `POST /spin/stop`,
+    sent only for an axis that spins — with nothing spinning that firmware's
+    handler releases the motion mutex whoever holds it, and during a `/move`
+    that is the runner task: an assert, a reboot of the rig in the middle of
+    a move. A `/move` cannot be aborted there, so it is halted the only way
+    there is: the motor drivers are switched off, which leaves both axes
+    free — an arm with a phone on it can then sink. Inside the firmware the
+    halted move keeps stepping until its timeout (15 s at most), and motors
+    on in that time would let the arm drive on to its old target: the
+    client refuses motors on while the rig still shows a task running, and
+    the button is disabled. When the state cannot be read, the motors are
+    cut all the same. With nothing moving the motors are left as they are,
+    so an arm that is being held stays held.
+  - *A stop in the moment a move is being sent* is not lost. The runner
+    starts a move a moment after it answered `202`, and starting it switches
+    the motors on, so a cut or a stop that lands before that does nothing.
+    The move therefore halts its own task: it waits for the task to show,
+    stops it, and looks again that it stayed stopped. When the answer to the
+    `/move` itself is lost on a weak network, a move found running right
+    after is halted before the error is shown.
 - **A jog is its step and no more.** An elevation jog is cut short at the
   end of the travel, never moves against its button and never further than
   its step. A rig whose zero is not set reads anything; from a reading far
@@ -359,19 +399,25 @@ rewrites the encoder zero so that the two agree. The arm does not move.
 - **One rig, one network.** Commands go only to an address where `/health`
   showed an Orbiter rig, over the Wi-Fi network it was seen on. When the
   phone changes network the rig is asked who it is again before anything is
-  sent: the same address may be another device there.
+  sent there: the same address may be another device. Until the answer is
+  in, the rig as it was known stays in use, so Stop is never waiting.
 - A move switches the motors on by itself (the firmware does). Jog targets
   are absolute angles worked out from the last state, and every command is a
-  state or a target, so one sent twice does no harm.
+  state or a target, so one sent twice does no harm. A move is not started
+  on firmware whose `/state` has no task runner to follow it by.
 - The tests never talk to a rig: `FakeRig` is a small HTTP server on the
-  loopback interface that answers like the firmware, and records as a
-  violation any request the real firmware accepts and then misbehaves on
-  (a `/spin/stop` during a move, motors on over a halted move).
+  loopback interface that answers like the firmware — with and without the
+  lease and `/stop` — starts a move a moment after its `202` as the firmware
+  does, and records as a violation any request the real firmware accepts and
+  then misbehaves on (a `/spin/stop` during a move, motors on over a halted
+  move).
 
 Not checked on hardware yet: nothing here has been run against a real rig or
 on a real phone, and the screen itself has not been seen on a device. The
-first run should go in this order — state only; lights; levelling with the
-arm clear; one small move.
+lease and `/stop` follow their written contract; the firmware that has them
+was not there to read when this was built. The first run should go in this
+order — state only; lights; levelling with the arm clear; one small move;
+then the browser alongside.
 
 ## Toolchain
 

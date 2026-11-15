@@ -10,6 +10,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -22,6 +23,7 @@ import androidx.preference.PreferenceManager
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.rawmechatronics.easyscanner.databinding.ActivityRigBinding
+import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -33,10 +35,13 @@ import kotlin.math.abs
  * switch motors, lights and the laser, and set the arm's elevation zero from
  * this phone's tilt. Reached from Settings; the scan screens know nothing of it.
  *
- * Whenever the screen stops being shown — back, home, another app, screen off
- * — the laser and the light are switched off and motion is stopped
- * ([RigClient.safeOff]). A process that dies cannot do that; the firmware has
- * no watchdog for a client that went away.
+ * The rig may be driven from a browser on the Orbiter server at the same
+ * time. Whenever the screen stops being shown — back, home, another app,
+ * screen off — the laser and the light are switched off and a move this
+ * phone started is stopped; motion started elsewhere is left alone
+ * ([RigClient.safeOff]). A process that dies cannot do that. The screen shows
+ * who holds the rig's control lease and can take it over when asked to;
+ * driving by hand does not claim it.
  *
  * Threads: the rig is polled on one thread and commanded on another, so the
  * angles stay live during a move; Stop has a thread of its own and never
@@ -62,6 +67,12 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var connectivity: ConnectivityManager
 
     @Volatile private var rig: Rig? = null
+    /** The rig being asked who it is; it becomes [rig] when it has answered. */
+    private var candidate: Rig? = null
+    /** This install in the rig's control lease. */
+    private var ownerId = ""
+    private var ownerLabel = ""
+    @Volatile private var lastRenewMs = 0L
     /** The Wi-Fi network, to send requests over it even when it has no internet. */
     @Volatile private var wifi: Network? = null
     private var state: RigState? = null
@@ -134,6 +145,13 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
         }
         b.levelButton.setOnClickListener { planLevel() }
         b.stopButton.setOnClickListener { stop() }
+        b.controlButton.setOnClickListener { takeOrRelease() }
+
+        val p = PreferenceManager.getDefaultSharedPreferences(this)
+        ownerId = p.getString(KEY_OWNER, null) ?: ("es-" + UUID.randomUUID().toString().take(8)).also {
+            p.edit().putString(KEY_OWNER, it).apply()
+        }
+        ownerLabel = RigBody.safe("EasyScanner ${Build.MODEL}")
     }
 
     override fun onStart() {
@@ -264,10 +282,15 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun connect(name: String, address: String) {
-        rig?.takeIf { it.address != address }?.let { leave(it) }
         val url = RigAddress.baseUrl(address)
+        val current = rig
+        // The rig in use, asked again who it is after a change of network, stays in use until
+        // the answer is in — Stop above all must not wait for it. Another rig is left first.
+        val again = url != null && current != null && current.verified && current.address == address
+        if (current != null && !again) leave(current)
         if (url == null) {
             rig = null
+            candidate = null
             state = null
             addressError = getString(R.string.rig_bad_address, address)
             connectToFound()
@@ -275,20 +298,29 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
             return
         }
         val network = wifi
-        val r = Rig(name, address, network, RigClient(url, open = { u -> network?.openConnection(u) ?: u.openConnection() }))
-        rig = r
-        state = null
-        online = false
+        val r = Rig(
+            name, address, network,
+            RigClient(url, open = { u -> network?.openConnection(u) ?: u.openConnection() }, owner = ownerId, label = ownerLabel),
+        )
+        candidate = r
+        if (!again) {
+            rig = r
+            state = null
+            online = false
+        }
         render()
-        commands.execute {
+        // on a thread of its own: the command thread may be waiting out a move
+        Thread({
             try {
                 val h = r.client.health()
                 val s = r.client.state()
                 main.post {
-                    if (rig !== r) return@post
+                    if (candidate !== r) return@post
+                    candidate = null
                     r.verified = true
-                    r.about = listOfNotNull(h.apiVersion?.let { "API $it" }, h.board, h.wifiMode)
+                    r.about = listOfNotNull(h.firmware?.let { "firmware $it" }, h.apiVersion?.let { "API $it" }, h.board, h.wifiMode)
                         .joinToString(", ").let { if (it.isEmpty()) "" else " ($it)" }
+                    rig = r
                     state = s
                     online = true
                     PreferenceManager.getDefaultSharedPreferences(this).edit()
@@ -297,20 +329,26 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
                 }
             } catch (e: RigException) {
                 main.post {
-                    if (rig !== r) return@post
+                    if (candidate !== r) return@post
+                    candidate = null
+                    // what no longer answers as the rig it was is not used any more
+                    if (again && rig === current) current?.let { leave(it) }
                     r.failure = e.message
+                    rig = r
+                    state = null
+                    online = false
                     failedAddresses += r.address
                     connectToFound()
                     render()
                 }
             }
-        }
+        }, "rig-hello").start()
     }
 
     /** With no rig connected and none being tried, takes one the search found: the rig of last time first. */
     private fun connectToFound() {
         val current = rig
-        if (current != null && current.failure == null) return
+        if (candidate != null || (current != null && current.failure == null)) return
         val next = found.filter { it.address !in failedAddresses }.let { rigs -> rigs.firstOrNull { it.name == lastName } ?: rigs.firstOrNull() }
             ?: return
         connect(next.name, next.address)
@@ -318,6 +356,17 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
 
     private fun poll() {
         val r = rig?.takeIf { it.verified } ?: return
+        // a lease this phone took over is kept alive for as long as the screen is shown
+        if (r.client.holdsLease && SystemClock.elapsedRealtime() - lastRenewMs >= LEASE_RENEW_MS) {
+            try {
+                r.client.renew()
+                lastRenewMs = SystemClock.elapsedRealtime()
+            } catch (e: RigException) {
+                if (e.kind == RigException.Kind.HELD) {
+                    main.post { if (rig === r) b.message.text = getString(R.string.rig_control_lost, e.holder?.name.orEmpty()) }
+                }
+            }
+        }
         try {
             val s = r.client.state()
             main.post {
@@ -354,7 +403,8 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
             val result = try {
                 action(r.client)
             } catch (e: RigException) {
-                e.message
+                // not a fault of the rig: somebody else is driving, and the screen says who
+                if (e.kind == RigException.Kind.HELD) getString(R.string.rig_held, e.holder?.name.orEmpty()) else e.message
             }
             main.post {
                 if (counted) busy = false
@@ -410,12 +460,35 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
         Thread({
             val text = try {
                 r.client.stop()
-                getString(R.string.rig_stopped)
+                getString(if (r.client.hasStop) R.string.rig_stopped else R.string.rig_stopped_cut)
             } catch (e: RigException) {
                 getString(R.string.rig_stop_failed, e.message)
             }
             main.post { b.message.text = text }
         }, "rig-stop").start()
+    }
+
+    // ── who drives ──────────────────────────────────────────────────────────
+
+    /** The button under the lease line: give the lease back when it is this phone's, else take it — asked first. */
+    private fun takeOrRelease() {
+        val holder = state?.control ?: return
+        if (holder.owner == ownerId) {
+            command(getString(R.string.rig_do_release)) { it.release(); null }
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.rig_take_over_title)
+            .setMessage(getString(R.string.rig_take_over_body, holder.name))
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.rig_take_over) { _, _ ->
+                command(getString(R.string.rig_do_take_over)) {
+                    it.claim(force = true)
+                    lastRenewMs = SystemClock.elapsedRealtime()
+                    null
+                }
+            }
+            .show()
     }
 
     // ── levelling ───────────────────────────────────────────────────────────
@@ -553,6 +626,18 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
             b.rigFlags.text = ""
         }
 
+        // who holds the rig's control lease; nothing on a free rig and on firmware without one
+        val holder = s?.control?.takeIf { live }
+        b.controlInfo.visibility = if (holder == null) View.GONE else View.VISIBLE
+        b.controlButton.visibility = b.controlInfo.visibility
+        if (holder != null) {
+            val mine = holder.owner == ownerId
+            b.controlInfo.text = if (mine) getString(R.string.rig_control_mine, holder.expiresInS ?: 0)
+            else getString(R.string.rig_control_other, holder.name, holder.expiresInS ?: 0)
+            b.controlButton.text = getString(if (mine) R.string.rig_do_release else R.string.rig_take_over)
+            b.controlButton.isEnabled = !busy
+        }
+
         val ready = live && !busy
         val still = ready && s?.moving == false
         for (v in listOf(b.azMinus, b.azPlus, b.elDown, b.elUp)) v.isEnabled = still
@@ -604,6 +689,9 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
     companion object {
         private const val KEY_LAST_NAME = "rig_last_name"
         private const val KEY_LAST_ADDRESS = "rig_last_address"
+        private const val KEY_OWNER = "rig_owner_id"
+        /** A lease of [RigClient.LEASE_TTL_S] seconds is renewed this often. */
+        private const val LEASE_RENEW_MS = 5000L
         private const val POLL_MS = 400L
         private const val TILT_TICK_MS = 250L
         /** A clamp does not tip the camera further than this; a larger setting is a typing error. */

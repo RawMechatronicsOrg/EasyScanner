@@ -180,8 +180,19 @@
     <string name="rig_move_stopped">stopped.</string>
     <string name="rig_move_out_of_range">%1$+.1f° is outside the arm\'s travel (%2$+.0f° … %3$+.0f°). Nothing was sent.</string>
     <string name="rig_stopping">Stopping…</string>
-    <string name="rig_stopped">Stopped. If a move was running, the motors were switched off to halt it: the axes are free, and the motors can be switched on again once the rig has given the move up (up to 15 s).</string>
+    <string name="rig_stopped">Stopped. The rig halted what was moving and holds the axes.</string>
+    <string name="rig_stopped_cut">Stopped. If a move was running, the motors were switched off to halt it — this rig\'s firmware has no other way: the axes are free, and the motors can be switched on again once the rig has given the move up (up to 15 s).</string>
     <string name="rig_stop_failed">STOP DID NOT REACH THE RIG: %1$s</string>
+
+    <string name="rig_control_other">Controlled by %1$s (%2$d s left on its lease). What this phone sends is refused until it lets go; reading, STOP and switching off always work.</string>
+    <string name="rig_control_mine">This phone holds control of the rig (%1$d s, renewed while this screen is open). Others are refused until you release it or leave the screen.</string>
+    <string name="rig_held">%1$s is controlling the rig: this was refused. Take over below if you mean to.</string>
+    <string name="rig_control_lost">%1$s took control of the rig over from this phone.</string>
+    <string name="rig_take_over">Take over control</string>
+    <string name="rig_take_over_title">Take the rig over?</string>
+    <string name="rig_take_over_body">%1$s is controlling the rig. Taking over makes the rig refuse its commands from now on: a capture it is running will fail. Nothing is stopped or moved by this.\n\nThis phone then holds control until you release it or leave this screen.</string>
+    <string name="rig_do_take_over">Taking control</string>
+    <string name="rig_do_release">Release control</string>
 
     <string name="rig_section_level">Level the arm from this phone</string>
     <string name="rig_level_info">Phone      %1$s  %2$s\nArm        %3$s  (camera pitch %4$+.1f°)\nRig        %5$s\nRig − arm  %6$s</string>
@@ -202,7 +213,7 @@
     <string name="rig_level_changed">the phone or the rig moved since you were asked. Nothing was written; try again.</string>
     <string name="rig_level_done">zero is now %1$.3f°. The rig reads %2$+.2f°, the phone %3$+.2f°: %4$+.2f° apart.</string>
 
-    <string name="rig_exit_note">Leaving this screen — or the app going to the background, or the screen switching off — stops motion and switches the laser and the light off. Motors that are holding the arm stay on; a move that is still running is halted by switching the motors off, which leaves the arm free.</string>
-    <string name="rig_left_ok">While you were away: the laser and the light were switched off and motion was stopped.</string>
+    <string name="rig_exit_note">Leaving this screen — or the app going to the background, or the screen switching off — switches the laser and the light off and stops a move this phone started. Motion started from somewhere else, such as the browser on the Orbiter server, is left running: STOP is there for that. Motors that are holding the arm stay on.</string>
+    <string name="rig_left_ok">While you were away: the laser and the light were switched off, and a move this phone had started was stopped.</string>
     <string name="rig_left_failed">WHILE YOU WERE AWAY THE RIG COULD NOT BE SWITCHED OFF — %1$s</string>
 </resources>
