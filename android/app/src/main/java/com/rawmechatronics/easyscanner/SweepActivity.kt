@@ -541,7 +541,7 @@ class SweepActivity : AppCompatActivity() {
         for (i in 0 until b.light.childCount) b.light.getChildAt(i).isEnabled = idle
         b.modeVbr.isEnabled = idle
         b.modeCq.isEnabled = idle && cqAvailable
-        b.startButton.isEnabled = idle && c != null && rigReady && rec != null && leaving == 0 && s != null
+        b.startButton.isEnabled = idle && c != null && rigReady && rec != null && rec.filmRefusal == null && leaving == 0 && s != null
         b.laserTest.isEnabled = idle && c != null
         b.laserTest.text = getString(if (laserTest) R.string.sweep_laser_test_on else R.string.sweep_laser_test_off)
         // the laser as the rig last reported it during a sweep, else the test's

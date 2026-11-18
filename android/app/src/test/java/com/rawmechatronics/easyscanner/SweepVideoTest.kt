@@ -79,6 +79,30 @@ class SweepVideoTest {
         assertEquals(2, cut.chunk)
     }
 
+    @Test
+    fun aFilmThatPausesBeginsItsNextChunkWithAKeyFrameFromTheResumeOn() {
+        val cut = ChunkCutter(5_000_000)
+        assertEquals(ChunkCutter.Place.NEW, cut.place(0, true))
+        assertEquals(ChunkCutter.Place.SAME, cut.place(33_334, false))
+        cut.pause()
+        // still in the encoder from before the pause, key frame or not: not filmed
+        assertEquals(ChunkCutter.Place.DROP, cut.place(66_668, false))
+        assertEquals(ChunkCutter.Place.DROP, cut.place(100_002, true))
+        cut.resume(10_000_000)
+        // a key frame from before the resume is not the new stretch's
+        assertEquals(ChunkCutter.Place.DROP, cut.place(9_999_999, true))
+        assertEquals(ChunkCutter.Place.DROP, cut.place(10_000_000, false))
+        // the new stretch: its first key frame begins the next chunk, numbered on
+        assertEquals(ChunkCutter.Place.NEW, cut.place(10_033_334, true))
+        assertEquals(2, cut.chunk)
+        assertEquals(ChunkCutter.Place.SAME, cut.place(10_066_668, false))
+        // a cutter that is paused from the start films nothing until resumed
+        val idle = ChunkCutter(5_000_000).apply { pause() }
+        assertEquals(ChunkCutter.Place.DROP, idle.place(0, true))
+        idle.resume(Long.MIN_VALUE)
+        assertEquals(ChunkCutter.Place.NEW, idle.place(1, true))
+    }
+
     // ── the sidecar ─────────────────────────────────────────────────────────
 
     private fun result(tsNs: Long, frame: Long) = SweepFrame(tsNs, frame, 4_000_000, 200, 18_400_000, 33_333_333, 2.22f)
@@ -246,6 +270,10 @@ class SweepVideoTest {
         )
         assertEquals(listOf("5", "2"), (0 until 2).map { o.getJSONArray("physical_ids").getString(it) })
         assertEquals(0, JSONObject(SweepFiles.runJson("t", "done", "", 0, 0, emptyList())).getJSONArray("physical_ids").length())
+        // a phone sweep films without a break; a node's recording in stretches
+        assertFalse(JSONObject(SweepFiles.runJson("t", "done", "", 0, 0, emptyList())).has("film"))
+        val film = JSONObject(SweepFiles.runJson("t", "done", "", 2, 1, emptyList(), film = listOf(10L to 20L, 30L to 45L))).getJSONArray("film")
+        assertEquals(listOf(10L to 20L, 30L to 45L), (0 until 2).map { film.getJSONObject(it).let { f -> f.getLong("t_start_ns") to f.getLong("t_end_ns") } })
         assertEquals("failed", o.getString("outcome"))
         assertEquals("the camera: lost", o.getString("reason"))
         assertEquals(132, o.getInt("video_chunks"))

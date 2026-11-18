@@ -55,6 +55,14 @@ sealed class NodeResponse {
      */
     class Stream(val contentType: String, val write: (out: OutputStream, open: () -> Boolean) -> Unit) : NodeResponse()
 
+    /** A file, sent from the disk as it is read, with its length: a chunk of film is too large to be held in memory. */
+    class FileBody(
+        val status: Int,
+        val contentType: String,
+        val file: java.io.File,
+        val headers: Map<String, String> = emptyMap(),
+    ) : NodeResponse()
+
     companion object {
         fun json(status: Int, json: String, headers: Map<String, String> = emptyMap()) =
             Bytes(status, "application/json", json.toByteArray(Charsets.UTF_8), headers)
@@ -218,6 +226,15 @@ class NodeHttpServer(
                 val keepAlive = request.headers["connection"]?.lowercase(Locale.ROOT) != "close"
                 when (response) {
                     is NodeResponse.Bytes -> writeBytes(output, response, keepAlive, body = !head)
+                    is NodeResponse.FileBody -> {
+                        val sent = try {
+                            writeFile(socket, output, response, keepAlive, body = !head)
+                        } catch (e: java.io.FileNotFoundException) {
+                            writeBytes(output, NodeResponse.json(404, errorJson("${response.file.name} is gone")), keepAlive, body = !head)
+                            true
+                        }
+                        if (!sent) break
+                    }
                     is NodeResponse.Stream -> {
                         output.write(
                             ("HTTP/1.1 200 OK\r\nContent-Type: ${response.contentType}\r\nCache-Control: no-store\r\n" +
@@ -321,6 +338,38 @@ class NodeHttpServer(
         }
     }
 
+    /**
+     * The file as it is on the disk now, with its length. False when it grew
+     * or shrank while it was sent: the connection must go, the client sees a
+     * body shorter than announced.
+     */
+    private fun writeFile(socket: Socket, output: OutputStream, r: NodeResponse.FileBody, keepAlive: Boolean, body: Boolean): Boolean {
+        r.file.inputStream().use { input ->
+            val length = r.file.length()
+            val head = StringBuilder("HTTP/1.1 ${r.status} ${reason(r.status)}\r\n")
+            head.append("Content-Type: ${r.contentType}\r\nContent-Length: $length\r\n")
+            for ((k, v) in r.headers) head.append("$k: $v\r\n")
+            head.append(if (keepAlive) "Connection: keep-alive\r\n\r\n" else "Connection: close\r\n\r\n")
+            output.write(head.toString().toByteArray(Charsets.ISO_8859_1))
+            if (!body) {
+                output.flush()
+                return true
+            }
+            // a large file over a slow link: no request timeout while it goes
+            socket.soTimeout = 0
+            val buf = ByteArray(256 * 1024)
+            var left = length
+            while (left > 0) {
+                val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                if (n < 0) return false
+                output.write(buf, 0, n)
+                left -= n
+            }
+            output.flush()
+            return true
+        }
+    }
+
     private fun writeBytes(output: OutputStream, r: NodeResponse.Bytes, keepAlive: Boolean, body: Boolean) {
         val head = StringBuilder("HTTP/1.1 ${r.status} ${reason(r.status)}\r\n")
         head.append("Content-Type: ${r.contentType}\r\nContent-Length: ${r.body.size}\r\n")
@@ -355,6 +404,8 @@ class NodeHttpServer(
             405 -> "Method Not Allowed"
             409 -> "Conflict"
             500 -> "Internal Server Error"
+            501 -> "Not Implemented"
+            502 -> "Bad Gateway"
             503 -> "Service Unavailable"
             504 -> "Gateway Timeout"
             507 -> "Insufficient Storage"

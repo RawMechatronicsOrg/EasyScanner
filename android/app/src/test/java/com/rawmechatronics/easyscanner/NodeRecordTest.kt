@@ -1,0 +1,485 @@
+package com.rawmechatronics.easyscanner
+
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URL
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * The capture node's recording (`/record/...`, Orbiter `docs/SWEEP.md`,
+ * "Capture node: recording") over real HTTP on the loopback interface, as the
+ * server's scan drives it: open, film the sweeps between the stops, stills in
+ * between, close, fetch every file and delete it. The camera's video side is
+ * a fake that writes stand-in chunks; the rig is [FakeRig] with its encoder log.
+ */
+class NodeRecordTest {
+    /** The video side: a chunk for every stretch filmed, written when it stops. */
+    private class FakeVideo : NodeVideo {
+        override val clock: () -> Long = System::nanoTime
+        @Volatile override var failure: String? = null
+        @Volatile override var frames = 0
+        @Volatile override var chunks = 0
+        override val physicalIds = listOf("5")
+        @Volatile var filming = false
+        @Volatile var opened: NodeFilm? = null
+        @Volatile var openFails: String? = null
+        @Volatile var closes = 0
+        private var dir: File? = null
+        private var closed: (File) -> Unit = {}
+
+        override fun open(film: NodeFilm, dir: File, closed: (File) -> Unit): SweepVideoSpec {
+            openFails?.let { throw NodeCameraException(it) }
+            // a film of its own, counted from its first chunk, as the encoder's
+            frames = 0
+            chunks = 0
+            opened = film
+            this.dir = dir
+            this.closed = closed
+            return SweepVideoSpec(
+                "0", "realtime", 4080 to 3060, 4000 to 3000, film.fps, "video/hevc", "fake.encoder", film.bitrate, film.bitrateMode, null, 1,
+                film.chunkS, 90, film.exposureNs ?: 10_000_000, film.iso ?: 100, 3.0, false,
+            )
+        }
+
+        override fun start() {
+            filming = true
+            frames += 30
+        }
+
+        override fun stop() {
+            if (!filming) return
+            filming = false
+            chunks++
+            val d = dir!!
+            closed(SweepFiles.writeAtomically(d, SweepFiles.name("video", chunks, "mp4"), "mp4 of chunk $chunks " + "x".repeat(1000 * chunks)))
+            closed(SweepFiles.writeAtomically(d, SweepFiles.name("video", chunks, "json"), """{"chunk":$chunks}"""))
+        }
+
+        override fun close() {
+            stop()
+            closes++
+        }
+    }
+
+    /** A camera locked on a profile whose white balance is set by hand, stills automatic. */
+    private class FakeCamera(val video: FakeVideo?) : NodeCamera {
+        @Volatile var wbMode = "manual"
+        @Volatile var profile = NodeProfile(10_000_000, 100, 3.0f, "manual", false, listOf(2.0f, 1.0f, 1.0f, 1.8f))
+        @Volatile var taken = 0
+
+        override fun state() = NodeCameraState("ready", "locked", settled = true, cameraId = "0", stillSize = 4080 to 3060, profile = profile.copy(wbMode = wbMode))
+        override fun capabilities(): JSONObject = JSONObject().put("camera_id", "0").put("sensor_orientation", 90)
+        override fun lock(hint: JSONObject) = profile
+        override fun profile(patch: JSONObject) = profile.copy(torch = patch.optBoolean("torch", profile.torch)).also { profile = it }
+        override fun unlock() {}
+
+        override fun shoot(onExposed: (NodeFrame) -> Unit, onJpeg: (ByteArray, Int, Int) -> Unit, onFailed: (String) -> Unit) {
+            taken++
+            Thread {
+                onExposed(NodeFrame(System.nanoTime(), profile.exposureNs, profile.iso, profile.focusDiopters, "5"))
+                onJpeg(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 1, 2, 3, 0xFF.toByte(), 0xD9.toByte()), 4080, 3060)
+            }.start()
+        }
+
+        override fun preview(): Pair<Long, ByteArray>? = null
+        override fun sensors() = JSONObject()
+        override fun video(): NodeVideo? = video
+        @Volatile var refusal: String? = null
+        override fun videoRefusal(): String? = refusal
+    }
+
+    private val rig = FakeRig().apply {
+        control = true
+        poses = true
+    }
+    private val video = FakeVideo()
+    private val camera = FakeCamera(video)
+    private val store: File = Files.createTempDirectory("easyscanner-node-shots").toFile()
+    private val recordings: File = Files.createTempDirectory("easyscanner-node-recordings").toFile()
+    private var node = node(camera)
+    private val servers = CopyOnWriteArrayList<NodeHttpServer>()
+    private var base = serve(node)
+
+    private fun node(cam: NodeCamera, idleMs: Long = NodeRecorder.IDLE_MS) = CaptureNode(
+        cam, store, version = "0.3.1", recordings = recordings, rigClient = { RigClient(it, connectTimeoutMs = 2000, readTimeoutMs = 2000) },
+        recordIdleMs = idleMs, posePollMs = 5,
+    )
+
+    private fun serve(n: CaptureNode): String {
+        val s = NodeHttpServer(InetAddress.getLoopbackAddress(), 0) { n.handle(it) }
+        servers += s
+        return "http://127.0.0.1:${s.port}"
+    }
+
+    @After
+    fun tearDown() {
+        node.close()
+        for (s in servers) s.close()
+        rig.close()
+        store.deleteRecursively()
+        recordings.deleteRecursively()
+    }
+
+    private class Reply(val code: Int, val bytes: ByteArray, val headers: Map<String, String>) {
+        val json: JSONObject get() = JSONObject(String(bytes, Charsets.UTF_8))
+        val error: String get() = json.optString("error")
+    }
+
+    private fun call(method: String, path: String, body: String? = null): Reply {
+        val c = URL(base + path).openConnection() as HttpURLConnection
+        c.requestMethod = method
+        c.connectTimeout = 2000
+        c.readTimeout = 20_000
+        if (body != null) {
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.outputStream.use { it.write(body.toByteArray()) }
+        }
+        val code = c.responseCode
+        val bytes = (if (code >= 400) c.errorStream else c.inputStream)?.use { it.readBytes() } ?: ByteArray(0)
+        val headers = c.headerFields.filterKeys { it != null }.map { (k, v) -> k.lowercase() to v.joinToString(",") }.toMap()
+        return Reply(code, bytes, headers)
+    }
+
+    private val rigAddress get() = rig.baseUrl.removePrefix("http://")
+
+    private fun openBody(id: String = "scan-1", extra: String = "") =
+        """{"rec_id":"$id","rig":"$rigAddress","chunk_s":5,"fps":30,"bitrate":80000000$extra}"""
+
+    private fun open(id: String = "scan-1", extra: String = "") = call("POST", "/record/open", openBody(id, extra))
+
+    private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun files(id: String = "scan-1") = call("GET", "/record/$id").json.getJSONArray("files").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+
+    // ── what the server detects ─────────────────────────────────────────────
+
+    @Test
+    fun aNodeThatRecordsSaysSoAndOneThatCannotDoesNot() {
+        val caps = call("GET", "/capabilities").json
+        val record = caps.getJSONObject("record")
+        assertEquals(1, record.getInt("version"))
+        assertEquals(60.0, record.getDouble("idle_close_s"), 0.0)
+        assertTrue(record.getJSONArray("routes").toString().contains("POST /record/open"))
+        assertTrue(call("GET", "/status").json.isNull("recording"))
+
+        // a camera without a video side has no recording at all
+        val plain = node(FakeCamera(null))
+        val plainBase = serve(plain)
+        val was = base
+        base = plainBase
+        try {
+            assertFalse(call("GET", "/capabilities").json.has("record"))
+            assertEquals(404, call("POST", "/record/open", openBody()).code)
+        } finally {
+            base = was
+            plain.close()
+        }
+    }
+
+    // ── a scan with sweeps ──────────────────────────────────────────────────
+
+    @Test
+    fun aScanOpensFilmsBetweenStopsClosesAndFetchesEveryFile() {
+        val o = open(extra = ""","exposure_ns":2000000,"iso":400,"bitrate_mode":"cq"""")
+        assertEquals(o.error, 200, o.code)
+        assertEquals("open", o.json.getString("state"))
+        // the camera block the files will carry
+        val cam = o.json.getJSONObject("camera")
+        assertEquals("video/hevc", cam.getString("codec"))
+        assertEquals(2_000_000L, cam.getLong("exposure_ns"))
+        assertEquals(400, cam.getInt("iso"))
+        assertEquals("realtime", cam.getString("timestamp_source"))
+        assertEquals(NodeFilm(30, 80_000_000, "cq", 5.0, 2_000_000, 400), video.opened)
+        assertEquals(rigAddress, o.json.getJSONObject("rig").getString("address"))
+        assertEquals(200, o.json.getJSONObject("rig").getInt("pose_hz"))
+        assertEquals("open", call("GET", "/status").json.getJSONObject("recording").getString("state"))
+        // the same open again (its answer lost): the same recording
+        assertEquals(200, open().code)
+
+        for (stop in 1..3) {
+            // a still at the stop, as always, while the recording is open and not filming
+            val shot = call("POST", "/shots", """{"id":"stop-$stop","meta":{},"wait":"exposed"}""")
+            assertEquals(shot.error, 201, shot.code)
+            // the sweep to the next stop
+            assertEquals(200, call("POST", "/record/start", """{"rec_id":"scan-1"}""").code)
+            assertEquals("filming", call("GET", "/record/scan-1").json.getString("state"))
+            // no still while filming, and the profile stays as it is
+            val refused = call("POST", "/shots", """{"id":"during-$stop","meta":{},"wait":"exposed"}""")
+            assertEquals(409, refused.code)
+            assertTrue(refused.error, refused.error.contains("filming"))
+            assertEquals(409, call("POST", "/profile", """{"torch":true}""").code)
+            // starting again is no harm
+            assertEquals(200, call("POST", "/record/start", "{}").code)
+            assertEquals(200, call("POST", "/record/stop", "{}").code)
+            assertEquals("open", call("GET", "/record/scan-1").json.getString("state"))
+        }
+        // chunks numbered through the recording
+        val names = files().map { it.getString("name") }.filter { it.startsWith("video_") }
+        assertEquals((1..3).flatMap { listOf("video_%04d.json".format(it), "video_%04d.mp4".format(it)) }, names)
+
+        // a real scan takes longer than the burst of clock exchanges the log begins with
+        val until = System.nanoTime() + 5_000_000_000L
+        while (call("GET", "/record/scan-1").json.getJSONObject("rig").getLong("polls") < SweepRun.BURST + 2 && System.nanoTime() < until) Thread.sleep(20)
+        val closed = call("POST", "/record/close", "{}")
+        assertEquals(200, closed.code)
+        assertEquals("closed", closed.json.getString("state"))
+        assertEquals("done", closed.json.getString("outcome"))
+        assertEquals(1, video.closes)
+        // idempotent
+        assertEquals("closed", call("POST", "/record/close", """{"rec_id":"scan-1"}""").json.getString("state"))
+        assertEquals(1, video.closes)
+        assertTrue(call("GET", "/status").json.isNull("recording"))
+        assertEquals(409, call("POST", "/record/start", "{}").code)
+
+        // every file: final names only, its size and SHA-256, byte for byte
+        val list = files()
+        val all = list.map { it.getString("name") }
+        assertTrue(all.toString(), all.contains("run.json"))
+        assertTrue(all.toString(), all.any { it.startsWith("rig_") && it.endsWith(".jsonl") })
+        assertFalse(all.any { it.startsWith(".") })
+        for (f in list) {
+            val name = f.getString("name")
+            val got = call("GET", "/record/scan-1/files/$name")
+            assertEquals(200, got.code)
+            assertEquals(f.getLong("size"), got.bytes.size.toLong())
+            assertEquals(f.getString("sha256"), sha256(got.bytes))
+            assertEquals(sha256(got.bytes), got.headers["x-file-sha256"])
+            assertArrayEquals(File(recordings, "scan-1/$name").readBytes(), got.bytes)
+        }
+
+        val run = JSONObject(String(call("GET", "/record/scan-1/files/run.json").bytes))
+        assertEquals("done", run.getString("outcome"))
+        assertEquals(3, run.getInt("video_chunks"))
+        assertEquals("5", run.getJSONArray("physical_ids").getString(0))
+        val film = run.getJSONArray("film")
+        assertEquals(3, film.length())
+        for (i in 0 until 3) assertTrue(film.getJSONObject(i).getLong("t_end_ns") >= film.getJSONObject(i).getLong("t_start_ns"))
+        assertEquals(0, run.getJSONArray("rings").length())
+
+        // the rig log ran from open to close: the burst of clock exchanges and the samples
+        val log = list.filter { it.getString("name").startsWith("rig_") }.flatMap { f ->
+            String(call("GET", "/record/scan-1/files/${f.getString("name")}").bytes).lines().filter { it.isNotBlank() }.map { JSONObject(it) }
+        }
+        assertTrue(log.count { it.getString("k") == "x" } >= SweepRun.BURST)
+        assertTrue(log.any { it.getString("k") == "s" })
+        assertTrue(log.first { it.getString("k") == "x" }.has("boot"))
+        assertEquals(run.getInt("rig_segments"), list.count { it.getString("name").startsWith("rig_") })
+
+        // the server stored them: freed, and gone from the list
+        for (f in list) assertEquals(200, call("DELETE", "/record/scan-1/files/${f.getString("name")}").code)
+        assertTrue(files().isEmpty())
+        assertEquals(404, call("GET", "/record/scan-1/files/run.json").code)
+        assertEquals(404, call("DELETE", "/record/scan-1/files/run.json").code)
+    }
+
+    @Test
+    fun aRecordingIsRefusedWhatItCannotBeOpenedWith() {
+        // nothing that is not an address of the local network, and nothing without its numbers
+        assertEquals(400, call("POST", "/record/open", """{"rec_id":"scan-1","rig":"example.com","chunk_s":5,"fps":30,"bitrate":80000000}""").code)
+        assertEquals(400, call("POST", "/record/open", """{"rec_id":"scan-1","rig":"$rigAddress","fps":30,"bitrate":80000000}""").code)
+        assertEquals(400, call("POST", "/record/open", """{"rec_id":"bad id","rig":"$rigAddress","chunk_s":5,"fps":30,"bitrate":80000000}""").code)
+        assertEquals(400, open(extra = ""","exposure_ns":40000000""").code)
+        assertEquals(400, open(extra = ""","bitrate_mode":"abr"""").code)
+        // a white balance only frozen where the metering left it does not survive the session the recording builds
+        camera.wbMode = "auto_locked"
+        assertEquals(409, open().code)
+        camera.wbMode = "manual"
+        // a rig without the encoder log
+        rig.poses = false
+        val noLog = open()
+        assertEquals(409, noLog.code)
+        assertTrue(noLog.error, noLog.error.contains("capabilities.poses"))
+        rig.poses = true
+        // the camera cannot film next to full-size stills
+        video.openFails = "the camera cannot film next to full-size 4080x3060 stills"
+        val camFails = open()
+        assertEquals(503, camFails.code)
+        assertTrue(camFails.error.contains("full-size"))
+        assertFalse(File(recordings, "scan-1").exists())
+        video.openFails = null
+        // nothing was left behind by the refusals: the recording opens now
+        assertEquals(200, open().code)
+        // another one while it is open
+        assertEquals(409, open("scan-2").code)
+        assertEquals(409, call("POST", "/record/start", """{"rec_id":"scan-2"}""").code)
+        call("POST", "/record/close", "{}")
+        // a closed one is not opened again
+        assertEquals(409, open().code)
+        assertEquals(200, open("scan-2").code)
+    }
+
+    @Test
+    fun aRigThatDoesNotAnswerIsABadGateway() {
+        val gone = FakeRig()
+        val address = gone.baseUrl.removePrefix("http://")
+        gone.close()
+        val r = call("POST", "/record/open", """{"rec_id":"scan-1","rig":"$address","chunk_s":5,"fps":30,"bitrate":80000000}""")
+        assertEquals(502, r.code)
+        assertTrue(call("GET", "/status").json.isNull("recording"))
+    }
+
+    @Test
+    fun aServerThatGoesQuietHasItsRecordingClosed() {
+        node.close()
+        node = node(camera, idleMs = 300)
+        base = serve(node)
+        assertEquals(200, open().code)
+        assertEquals(200, call("POST", "/record/start", "{}").code)
+        // nothing more from the server
+        Thread.sleep(1200)
+        assertFalse(video.filming)
+        val s = call("GET", "/record/scan-1").json
+        assertEquals("closed", s.getString("state"))
+        assertEquals("failed", s.getString("outcome"))
+        assertTrue(s.getString("reason"), s.getString("reason").contains("no request from the server"))
+        val run = JSONObject(File(recordings, "scan-1/run.json").readText())
+        assertEquals("failed", run.getString("outcome"))
+        // the chunk under way was closed
+        assertTrue(File(recordings, "scan-1/video_0001.mp4").isFile)
+    }
+
+    @Test
+    fun theMonitorPollingStatusDoesNotKeepARecordingOpenTheScanAskingAboutItDoes() {
+        node.close()
+        node = node(camera, idleMs = 400)
+        base = serve(node)
+        assertEquals(200, open().code)
+        assertEquals(200, call("POST", "/record/start", "{}").code)
+        // the scan asks about its recording now and then: it stays open
+        repeat(12) {
+            Thread.sleep(100)
+            assertEquals(200, call("GET", "/record/scan-1").code)
+        }
+        assertEquals("filming", call("GET", "/record/scan-1").json.getString("state"))
+        // the scan is gone; only the server's camera monitor polls /status
+        repeat(12) {
+            Thread.sleep(100)
+            call("GET", "/status")
+        }
+        assertFalse(video.filming)
+        assertEquals("closed", call("GET", "/record/scan-1").json.getString("state"))
+        // and the next scan can open its own
+        assertEquals(200, open("scan-2").code)
+    }
+
+    @Test
+    fun aCameraThatCannotTimeItsFilmSaysWhyAndIsNotOfferedForRecording() {
+        val cam = FakeCamera(null).apply { refusal = "this phone cannot record: before Android 13 ..." }
+        val n = node(cam)
+        val was = base
+        base = serve(n)
+        try {
+            assertFalse(call("GET", "/capabilities").json.has("record"))
+            val r = open()
+            assertEquals(503, r.code)
+            assertTrue(r.error, r.error.contains("Android 13"))
+        } finally {
+            base = was
+            n.close()
+        }
+    }
+
+    @Test
+    fun theCloseAnswersWithWhatTheFilmAndTheRigLogCameTo() {
+        assertEquals(200, open().code)
+        call("POST", "/record/start", "{}")
+        call("POST", "/record/stop", "{}")
+        val closed = call("POST", "/record/close", "{}").json
+        assertEquals("closed", closed.getString("state"))
+        assertEquals(1, closed.getInt("chunks"))
+        assertEquals(30, closed.getInt("frames"))
+        assertEquals("5", closed.getJSONArray("physical_ids").getString(0))
+        assertTrue(closed.isNull("error"))
+        val rig = closed.getJSONObject("rig")
+        assertTrue(rig.getLong("polls") > 0)
+        assertTrue(rig.has("samples"))
+        assertTrue(rig.has("reboots"))
+        assertTrue(rig.has("last_error"))
+        // and so does the status afterwards
+        assertEquals(1, call("GET", "/record/scan-1").json.getInt("chunks"))
+    }
+
+    @Test
+    fun aLockedExposureLongerThanAFrameIsRefusedForTheFilm() {
+        camera.profile = camera.profile.copy(exposureNs = 40_000_000)
+        val r = open()
+        assertEquals(409, r.code)
+        assertTrue(r.error, r.error.contains("exposure_ns"))
+        // with the film's own exposure it opens
+        assertEquals(200, open(extra = ",\"exposure_ns\":4000000,\"iso\":800").code)
+    }
+
+    @Test
+    fun aRecordingFetchedToTheLastFileGoesAndWhatAStoppedNodeWasWritingIsCleared() {
+        assertEquals(200, open().code)
+        call("POST", "/record/start", "{}")
+        call("POST", "/record/stop", "{}")
+        call("POST", "/record/close", "{}")
+        val names = files().map { it.getString("name") }
+        for (n in names.dropLast(1)) assertEquals(200, call("DELETE", "/record/scan-1/files/$n").code)
+        assertTrue(File(recordings, "scan-1").isDirectory)
+        assertEquals(200, call("DELETE", "/record/scan-1/files/${names.last()}").code)
+        assertFalse(File(recordings, "scan-1").exists())
+        // what it was is still said, with nothing left to fetch
+        val s = call("GET", "/record/scan-1").json
+        assertEquals("closed", s.getString("state"))
+        assertEquals(0, s.getJSONArray("files").length())
+
+        // a node stopped in the middle of a recording: its temporary files go at the next start, its files stay
+        assertEquals(200, open("scan-2").code)
+        call("POST", "/record/start", "{}")
+        call("POST", "/record/stop", "{}")
+        File(recordings, "scan-2/.video_0002.mp4.part").writeText("half")
+        node.close()
+        File(recordings, "scan-2/.rig_0009.jsonl.part").writeText("half")
+        node = node(camera)
+        base = serve(node)
+        assertFalse(File(recordings, "scan-2/.video_0002.mp4.part").exists())
+        assertFalse(File(recordings, "scan-2/.rig_0009.jsonl.part").exists())
+        assertTrue(File(recordings, "scan-2/video_0001.mp4").isFile)
+        assertEquals("closed", call("GET", "/record/scan-2").json.getString("state"))
+    }
+
+    @Test
+    fun aRecordingANodeBeforeLeftBehindIsStillThereToFetch() {
+        assertEquals(200, open().code)
+        call("POST", "/record/start", "{}")
+        call("POST", "/record/stop", "{}")
+        call("POST", "/record/close", "{}")
+        val before = files().map { it.getString("name") to it.getString("sha256") }
+        // the app is stopped and started again
+        node.close()
+        node = node(camera)
+        base = serve(node)
+        val s = call("GET", "/record/scan-1").json
+        assertEquals("closed", s.getString("state"))
+        assertEquals(before, files().map { it.getString("name") to it.getString("sha256") })
+        assertEquals(200, call("GET", "/record/scan-1/files/video_0001.mp4").code)
+        // and its id is not taken again
+        assertEquals(409, open().code)
+    }
+
+    @Test
+    fun aFileBeingWrittenIsNotListedAndUnknownNamesAreNotServed() {
+        assertEquals(200, open().code)
+        File(recordings, "scan-1/.video_0002.mp4.part").writeText("half")
+        File(recordings, "scan-1/notes.txt").writeText("not a sweep file")
+        val names = files().map { it.getString("name") }
+        assertFalse(names.toString(), names.any { it.endsWith(".part") || it == "notes.txt" })
+        assertEquals(404, call("GET", "/record/scan-1/files/.video_0002.mp4.part").code)
+        assertEquals(404, call("GET", "/record/scan-1/files/notes.txt").code)
+        assertEquals(404, call("GET", "/record/nope").code)
+        assertEquals(405, call("PUT", "/record/scan-1").code)
+    }
+}

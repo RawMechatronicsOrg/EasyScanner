@@ -28,13 +28,18 @@ import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
 import android.media.ImageReader
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Size
+import android.view.Surface
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
@@ -50,6 +55,14 @@ import kotlin.math.abs
  *
  * Camera callbacks run on this class's own thread; [lock], [profile] and
  * [shoot] are called from the node's request threads and wait for it.
+ *
+ * A recording ([video], [NodeRecorder]) adds the input surface of a
+ * [SweepEncoder] to the session, next to the preview and the full-size JPEG
+ * stream: the stills stay as they are, and while filming the repeating
+ * request feeds the encoder too, on the locked profile (its exposure and
+ * sensitivity may be the recording's own). A camera that cannot take the
+ * encoder next to full-size stills does not record: the stills are not made
+ * smaller for it.
  */
 /** The phone's back cameras, for the choice of the one the server gets. */
 object NodeCameras {
@@ -154,6 +167,26 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     @Volatile private var wb: Pair<RggbChannelVector, ColorSpaceTransform>? = null
     private val manualWb = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
         ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING) == true
+
+    private val realtime = chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+    /** The clock of the camera's timestamps: every frame's, every still's. */
+    private val clock: () -> Long = if (realtime) ({ SystemClock.elapsedRealtimeNanos() }) else ({ System.nanoTime() })
+    private val logical = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+        ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true
+    private val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0)
+    private val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)!!
+
+    // ── a recording ────────────────────────────────────────────────────────
+    /** The film's encoder, made with the first recording and kept for the next. */
+    @Volatile private var encoder: SweepEncoder? = null
+    /** Its surface, part of the session while a recording is open. */
+    @Volatile private var encoderSurface: Surface? = null
+    /** The repeating request feeds the encoder. */
+    @Volatile private var filming = false
+    /** What the recording films with: its exposure and sensitivity where it has its own. */
+    @Volatile private var film: NodeFilm? = null
+    /** Why the film can no longer go on, the camera's side of it. */
+    @Volatile private var videoLost: String? = null
 
     @Volatile private var previewJpeg: Pair<Long, ByteArray>? = null
     private var previewSeq = 0L
@@ -261,6 +294,20 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         session = null
         latest = null
         losses++
+        // a film under way ends with the frames it had; the recording says why
+        if (filming) {
+            filming = false
+            videoLost = videoLost ?: "the camera was lost while filming: $why"
+            encoder?.let { e ->
+                Thread({
+                    try {
+                        e.pause()
+                    } catch (_: Exception) {
+                        // the encoder's own failure is said by the encoder
+                    }
+                }, "node-film-lost").start()
+            }
+        }
         // A white balance that was only frozen where the metering left it cannot be put back
         // without metering again: the profile would look the same and the colour would not be.
         // So that lock is gone, and the server is told to lock again (409).
@@ -289,6 +336,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     fun close() {
         sensors.unregisterListener(this)
         mgr.unregisterAvailabilityCallback(available)
+        encoder?.quit()
         handler.post {
             state = "closed"
             handler.removeCallbacks(reopen)
@@ -313,10 +361,20 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         synchronized(results) { results.notifyAll() }
     }
 
+    /** The streams of the session: the preview, the full-size stills, and the encoder while a recording is open. */
+    private fun outputs(enc: Surface?): List<OutputConfiguration> = listOfNotNull(
+        OutputConfiguration(yuv.surface), OutputConfiguration(jpeg!!.surface),
+        enc?.let {
+            OutputConfiguration(it).apply {
+                // the encoder's frames carry the sensor timestamp, as the capture results and the stills do
+                if (Build.VERSION.SDK_INT >= 33) setTimestampBase(OutputConfiguration.TIMESTAMP_BASE_SENSOR)
+            }
+        },
+    )
+
     private fun startSession(d: CameraDevice) {
-        val outputs = listOf(OutputConfiguration(yuv.surface), OutputConfiguration(jpeg!!.surface))
         try {
-            d.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, { handler.post(it) },
+            d.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs(encoderSurface), { handler.post(it) },
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) {
                         if (device !== d) return
@@ -328,7 +386,16 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
                         }
                     }
 
-                    override fun onConfigureFailed(s: CameraCaptureSession) = retry(d, "the camera refused the stream configuration")
+                    override fun onConfigureFailed(s: CameraCaptureSession) {
+                        if (encoderSurface != null) {
+                            // opened again, the camera will not take the encoder any more: the stills come first
+                            videoLost = videoLost ?: "the camera refused the video next to the stills when it was opened again"
+                            encoderSurface = null
+                            if (device === d) startSession(d)
+                            return
+                        }
+                        retry(d, "the camera refused the stream configuration")
+                    }
                 }))
         } catch (e: CameraAccessException) {
             retry(d, "the camera session cannot be created: ${e.message}")
@@ -353,7 +420,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
      * exposure and white balance. [forLock] marks the requests a lock meters
      * with: one autofocus run, in the light the profile will be shot in.
      */
-    private fun configure(b: CaptureRequest.Builder, forLock: Boolean = false) {
+    private fun configure(b: CaptureRequest.Builder, forLock: Boolean = false, forFilm: Boolean = false) {
         b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
         if (info.hasOisOff) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
         if (info.hasStabilizationOff) b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
@@ -362,8 +429,11 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         val p = profile
         if (mode == "locked" && p != null) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, p.exposureNs)
-            b.set(CaptureRequest.SENSOR_SENSITIVITY, p.iso)
+            // the film's own exposure and sensitivity where the recording has them, at its frame rate
+            val f = film.takeIf { forFilm }
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, f?.exposureNs?.let { controls.clampExposure(it) } ?: p.exposureNs)
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, f?.iso?.let { controls.clampIso(it) } ?: p.iso)
+            if (f != null) b.set(CaptureRequest.SENSOR_FRAME_DURATION, 1_000_000_000L / f.fps)
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
             // a lens that does not move has no distance to be set to
             if (!p.focusFixed) b.set(CaptureRequest.LENS_FOCUS_DISTANCE, p.focusDiopters)
@@ -401,6 +471,20 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         override fun onCaptureCompleted(s: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
             latest = result
             synchronized(results) { results.notifyAll() }
+            if (request.tag !== FILM) return
+            val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
+            encoder?.result(
+                SweepFrame(
+                    tsNs = ts,
+                    frameNumber = result.frameNumber,
+                    exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+                    iso = result.get(CaptureResult.SENSOR_SENSITIVITY),
+                    skewNs = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW),
+                    durationNs = result.get(CaptureResult.SENSOR_FRAME_DURATION),
+                    focusDiopters = controls.focus(result.get(CaptureResult.LENS_FOCUS_DISTANCE)),
+                    physicalId = if (logical) result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null,
+                )
+            )
         }
     }
 
@@ -413,10 +497,17 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         val d = device ?: return false
         val s = session ?: return false
         return try {
-            val b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            // while filming the request is a recording's, and feeds the encoder as well as the preview
+            val enc = encoderSurface?.takeIf { filming && !forLock }
+            val b = d.createCaptureRequest(if (enc != null) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW)
             b.addTarget(yuv.surface)
-            configure(b, forLock)
-            if (tag != null) b.setTag(tag)
+            configure(b, forLock, forFilm = enc != null)
+            if (enc != null) {
+                b.addTarget(enc)
+                b.setTag(FILM)
+            } else if (tag != null) {
+                b.setTag(tag)
+            }
             s.setRepeatingRequest(b.build(), onRepeating, handler)
             true
         } catch (e: CameraAccessException) {
@@ -785,6 +876,203 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
 
     override fun preview(): Pair<Long, ByteArray>? = previewJpeg
 
+    // ── a recording ─────────────────────────────────────────────────────────
+
+    /**
+     * The encoder's frames carry the sensor's own time only where the camera
+     * can be told so (Android 13); before it, a camera that stamps its frames
+     * with the boot-time clock hands an encoder surface the monotonic one, and
+     * the film could not be joined to the capture results, nor to the rig's
+     * clock. Such a phone does not record.
+     */
+    private val filmable = Build.VERSION.SDK_INT >= 33 || !realtime
+
+    override fun video(): NodeVideo? = if (filmable) videoSide else null
+
+    override fun videoRefusal(): String? = if (filmable) null else TIMEBASE_REFUSAL
+
+    private val videoSide = object : NodeVideo {
+        override val clock: () -> Long = this@Camera2Node.clock
+        override val failure: String? get() = videoLost ?: encoder?.failure
+        override val frames: Int get() = encoder?.frames ?: 0
+        override val chunks: Int get() = encoder?.chunks ?: 0
+        override val physicalIds: List<String> get() = encoder?.physicalIds ?: emptyList()
+
+        override fun open(film: NodeFilm, dir: File, closed: (File) -> Unit): SweepVideoSpec = control("record") {
+            requireManual()
+            val p = profile?.takeIf { mode == "locked" } ?: throw NodeCameraException("no locked profile")
+            val still = stillSize ?: throw NodeCameraException("no still size")
+            val choice = try {
+                SweepEncoder.choose(chars, film.fps)
+            } catch (e: Exception) {
+                null
+            } ?: throw NodeCameraException("no encoder on this phone takes a video of the sensor's aspect at ${film.fps} fps")
+            val enc = encoder ?: SweepEncoder().also { encoder = it }
+            videoLost = null
+            var why = "it refused every video size"
+            for (size in choice.sizes) {
+                val setup = try {
+                    enc.start(choice, size, film.fps, film.bitrate, film.bitrateMode)
+                } catch (e: Exception) {
+                    why = "the encoder cannot be set up for ${size.first}x${size.second}: ${e.message}"
+                    continue
+                }
+                if (attach(setup.surface)) {
+                    this@Camera2Node.film = film
+                    try {
+                        enc.begin(dir, film.chunkS, closed)
+                    } catch (e: SweepException) {
+                        detach()
+                        enc.release()
+                        throw NodeCameraException(e.message ?: "the encoder cannot film")
+                    }
+                    return@control spec(setup, film, p)
+                }
+                why = "it refused a ${size.first}x${size.second} video next to them"
+                enc.release()
+            }
+            throw NodeCameraException("the camera cannot film next to full-size ${still.width}x${still.height} stills: $why")
+        }
+
+        override fun start() {
+            val enc = encoder ?: throw NodeCameraException("no recording is open")
+            if (encoderSurface == null) throw NodeCameraException(failure ?: "the video is not part of the camera's session")
+            // the frames from now on, in a new chunk that begins with a key frame asked for now
+            val latch = try {
+                enc.resume(clock() / 1000)
+            } catch (e: SweepException) {
+                throw NodeCameraException(e.message ?: "the encoder does not answer")
+            }
+            val fed = onCamera {
+                filming = true
+                repeat()
+            }
+            if (!fed) {
+                filming = false
+                throw NodeCameraException("camera is $state" + (lastError?.let { ": $it" } ?: ""))
+            }
+            if (!latch.await(FIRST_FRAME_MS, TimeUnit.MILLISECONDS)) {
+                stop()
+                throw NodeCameraException("no frame reached the encoder within ${FIRST_FRAME_MS / 1000} s")
+            }
+            failure?.let { why ->
+                // the encoder broke as it began: it is fed no more, and the recording is back where it was
+                try {
+                    stop()
+                } catch (_: NodeCameraException) {
+                }
+                throw NodeCameraException(why)
+            }
+        }
+
+        override fun stop() {
+            try {
+                onCamera {
+                    filming = false
+                    repeat()
+                }
+            } finally {
+                try {
+                    encoder?.pause()
+                } catch (e: SweepException) {
+                    throw NodeCameraException(e.message ?: "the encoder does not answer")
+                }
+            }
+        }
+
+        override fun close() {
+            if (filming) stop()
+            try {
+                encoder?.end()
+            } catch (e: SweepException) {
+                throw NodeCameraException(e.message ?: "the encoder does not answer")
+            } finally {
+                detach()
+                film = null
+                encoder?.release()
+            }
+        }
+    }
+
+    /**
+     * The session again with [enc] next to the preview and the full-size
+     * stills; true when the camera took it. Asked first where the camera
+     * answers the question without a session. When it does not take it, the
+     * session is the stills' alone again.
+     */
+    private fun attach(enc: Surface): Boolean {
+        val configured = CountDownLatch(1)
+        var ok = false
+        val asked = onCamera {
+            val d = device ?: throw NodeCameraException("camera is $state")
+            val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs(enc), { handler.post(it) },
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(s: CameraCaptureSession) {
+                        if (device === d) {
+                            session = s
+                            encoderSurface = enc
+                            ok = repeat()
+                        }
+                        configured.countDown()
+                    }
+
+                    override fun onConfigureFailed(s: CameraCaptureSession) {
+                        // the stills' own session again
+                        if (device === d) startSession(d)
+                        configured.countDown()
+                    }
+                })
+            val supported = try {
+                d.isSessionConfigurationSupported(config)
+            } catch (e: UnsupportedOperationException) {
+                // the camera cannot tell beforehand: the session itself says
+                true
+            } catch (e: IllegalArgumentException) {
+                false
+            } catch (e: CameraAccessException) {
+                true
+            }
+            if (supported) d.createCaptureSession(config)
+            supported
+        }
+        if (!asked) return false
+        configured.await(SESSION_WAIT_MS, TimeUnit.MILLISECONDS)
+        return ok
+    }
+
+    /** The session without the encoder: the stills' alone. */
+    private fun detach() {
+        filming = false
+        if (encoderSurface == null) return
+        encoderSurface = null
+        try {
+            onCamera { device?.let { startSession(it) } }
+        } catch (e: NodeCameraException) {
+            // the camera's thread is gone: the node is closing
+        }
+    }
+
+    private fun spec(setup: SweepEncoder.Setup, film: NodeFilm, p: NodeProfile) = SweepVideoSpec(
+        cameraId = cameraId,
+        timestampSource = SweepFiles.timestampSource(realtime),
+        activeArray = active.width() to active.height(),
+        size = setup.size,
+        fps = film.fps,
+        codec = setup.codec,
+        encoder = setup.encoder,
+        bitrate = setup.bitrate,
+        bitrateMode = setup.bitrateMode,
+        quality = setup.quality,
+        keyFrameIntervalS = SweepEncoder.KEY_FRAME_INTERVAL_S,
+        chunkS = film.chunkS,
+        sensorOrientation = info.sensorOrientation,
+        exposureNs = film.exposureNs?.let { controls.clampExposure(it) } ?: p.exposureNs,
+        iso = film.iso?.let { controls.clampIso(it) } ?: p.iso,
+        focusDiopters = p.focusDiopters.toDouble(),
+        // on unless the camera can switch it off, where the camera has it at all
+        ois = !info.hasOisOff && oisModes.any { it == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON },
+    )
+
     // ── sensors, extras, device ─────────────────────────────────────────────
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -874,5 +1162,11 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         const val JPEG_WAIT_MS = 10_000L
         /** The intrinsics hold at the focus they were taken at, within this many diopters. */
         const val INTRINSICS_FOCUS_TOLERANCE = 0.1
+        const val FIRST_FRAME_MS = 3000L
+        const val SESSION_WAIT_MS = 5000L
+        /** The tag of the repeating requests whose frames go into the film. */
+        val FILM = Any()
+        const val TIMEBASE_REFUSAL = "this phone cannot record: before Android 13 the camera stamps an encoder's frames on another clock than its capture results, and the film could not be timed"
+
     }
 }

@@ -17,11 +17,6 @@ import android.hardware.camera2.params.ColorSpaceTransform
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.camera2.params.SessionConfiguration
-import android.media.MediaCodec
-import android.media.MediaCodecInfo
-import android.media.MediaCodecList
-import android.media.MediaFormat
-import android.media.MediaMuxer
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -35,27 +30,19 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
- * The camera of a laser sweep: one Camera2 session on the sweep's fixed
- * profile — exposure time, sensitivity and focus by hand, the white balance
- * frozen while filming, optical and video stabilisation off, no zoom — with a
- * small preview and, while filming, a `MediaCodec` encoder's input surface.
- * The encoder's output is cut into self-contained MP4 chunks ([ChunkCutter])
- * by `MediaMuxer`, and every chunk gets its sidecar: the capture result of
- * each of its frames, joined by the sensor timestamp ([SweepSidecars]).
- *
- * The encoder keeps each frame's sensor timestamp as its presentation time;
- * from Android 13 the camera would hand an encoder surface monotonic time
- * stamps instead, so its output is asked for the sensor's own time base
- * explicitly ([OutputConfiguration.TIMESTAMP_BASE_SENSOR]).
+ * The camera of the phone's own laser sweep: one Camera2 session on the
+ * sweep's fixed profile — exposure time, sensitivity and focus by hand, the
+ * white balance frozen while filming, optical and video stabilisation off, no
+ * zoom — with a small preview and, while filming, the input surface of a
+ * [SweepEncoder], which cuts the film into chunks with their sidecars.
  *
  * Before a sweep the camera shows the preview on its profile, so the laser
  * line and the exposure can be judged ([open], [apply]). A sweep then
  * [prepare]s the encoder (and the session that feeds it), [record]s and
  * [finish]es; after it the preview goes on alone.
  *
- * Camera callbacks run on this class's camera thread, the encoder's on its
- * codec thread; [prepare], [record] and [finish] are called from the sweep's
- * thread and wait for them.
+ * Camera callbacks run on this class's camera thread; [prepare], [record] and
+ * [finish] are called from the sweep's thread and wait for it.
  */
 class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
     private val mgr = context.getSystemService(CameraManager::class.java)
@@ -76,6 +63,16 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
     private val logical = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
         ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true
     private val zoomRatio = Build.VERSION.SDK_INT >= 30 && chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) != null
+
+    /**
+     * Why this phone cannot film a sweep, or null. Before Android 13 a camera
+     * that stamps its frames with the boot-time clock hands an encoder surface
+     * the monotonic one, which can be told otherwise only from Android 13 on
+     * ([OutputConfiguration.TIMESTAMP_BASE_SENSOR]): the frames could not be
+     * joined to their capture results or to the rig's clock.
+     */
+    val filmRefusal: String? = if (Build.VERSION.SDK_INT >= 33 || !realtime) null
+        else "this phone cannot film a sweep: before Android 13 the camera stamps an encoder's frames on another clock than its capture results"
     val sensorOrientation = info.sensorOrientation
 
     /** The preview: the smallest size of the sensor's aspect at least [PREVIEW_WIDTH] wide. */
@@ -86,8 +83,7 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
     private val thread = HandlerThread("sweep-camera").apply { start() }
     private val handler = Handler(thread.looper)
     private val executor = Executor { if (!handler.post(it)) it.run() }
-    private val codecThread = HandlerThread("sweep-codec").apply { start() }
-    private val codecHandler = Handler(codecThread.looper)
+    private val encoder = SweepEncoder()
 
     // ── on the camera thread ───────────────────────────────────────────────
     private var device: CameraDevice? = null
@@ -101,6 +97,8 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
 
     @Volatile private var profile = SweepSettings()
     @Volatile private var latest: TotalCaptureResult? = null
+    /** Why the camera dropped out of a film; the encoder's own failure is the encoder's. */
+    @Volatile private var lostWhy: String? = null
     /** `opening`, `preview`, `error` or `closed`. */
     @Volatile var state = "closed"
         private set
@@ -108,35 +106,12 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
     @Volatile var problem: String? = null
         private set
 
-    // ── on the codec thread ────────────────────────────────────────────────
-    @Volatile private var codec: MediaCodec? = null
-    @Volatile private var encoderSurface: Surface? = null
-    private var spec: SweepVideoSpec? = null
-    private var outFormat: MediaFormat? = null
-    private var cutter = ChunkCutter(5_000_000L)
-    @Volatile private var sidecars = SweepSidecars()
-    private var muxer: MediaMuxer? = null
-    private var track = -1
-    private var part: File? = null
-    private var sweepDir: File? = null
-    private var onClosed: (File) -> Unit = {}
-    /** Frames go into the film: between [record] and the end of [finish]. */
-    private var muxing = false
-    @Volatile private var firstFrame = CountDownLatch(1)
-    @Volatile private var ended = CountDownLatch(1)
-
-    @Volatile override var failure: String? = null
-        private set
-    @Volatile override var frames = 0
-        private set
-    @Volatile override var chunks = 0
-        private set
+    override val failure: String? get() = lostWhy ?: encoder.failure
+    override val frames get() = encoder.frames
+    override val chunks get() = encoder.chunks
+    override val physicalIds get() = encoder.physicalIds
     /** Frames listed in a sidecar without a capture result. */
-    val unmatched get() = sidecars.unmatched
-
-    /** The physical lenses the film's frames came from, as first seen; written on the camera thread. */
-    private val physical = java.util.concurrent.CopyOnWriteArrayList<String>()
-    override val physicalIds: List<String> get() = physical.toList()
+    val unmatched get() = encoder.unmatched
 
     /** What the camera reports for the latest frame: exposure (ns), ISO, focus (dpt). */
     fun reported(): Triple<Long?, Int?, Float?>? = latest?.let {
@@ -152,7 +127,7 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
         texture.setDefaultBufferSize(previewSize.width, previewSize.height)
         preview = Surface(texture)
         state = "opening"
-        problem = controls.refusal()
+        problem = controls.refusal() ?: filmRefusal
         try {
             mgr.openCamera(cameraId, executor, object : CameraDevice.StateCallback() {
                 override fun onOpened(d: CameraDevice) {
@@ -199,7 +174,7 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
         device = null
         session = null
         latest = null
-        if (filming) failure = failure ?: why
+        if (filming) lostWhy = lostWhy ?: why
         if (state != "closed") fail(why)
     }
 
@@ -276,7 +251,7 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
         try {
             val b = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
             b.addTarget(p)
-            val enc = encoderSurface
+            val enc = encoder.surface
             if (filming && enc != null) {
                 b.addTarget(enc)
                 b.setTag(FILM)
@@ -284,10 +259,10 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
             configure(b)
             s.setRepeatingRequest(b.build(), results, handler)
         } catch (e: CameraAccessException) {
-            if (filming) failure = failure ?: "the camera stopped: ${e.message}"
+            if (filming) lostWhy = lostWhy ?: "the camera stopped: ${e.message}"
             fail("the camera stopped: ${e.message}")
         } catch (e: IllegalStateException) {
-            if (filming) failure = failure ?: "the camera session is gone"
+            if (filming) lostWhy = lostWhy ?: "the camera session is gone"
             fail("the camera session is gone")
         }
     }
@@ -297,9 +272,7 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
             latest = result
             if (request.tag !== FILM) return
             val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
-            val lens = if (logical) result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null
-            if (lens != null && lens !in physical) physical += lens
-            sidecars.result(
+            encoder.result(
                 SweepFrame(
                     tsNs = ts,
                     frameNumber = result.frameNumber,
@@ -308,7 +281,7 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
                     skewNs = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW),
                     durationNs = result.get(CaptureResult.SENSOR_FRAME_DURATION),
                     focusDiopters = controls.focus(result.get(CaptureResult.LENS_FOCUS_DISTANCE)),
-                    physicalId = lens,
+                    physicalId = if (logical) result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null,
                 )
             )
         }
@@ -316,193 +289,25 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
 
     // ── the encoder ─────────────────────────────────────────────────────────
 
-    private class Encoder(
-        val info: MediaCodecInfo, val mime: String, val sizes: List<Pair<Int, Int>>, val video: MediaCodecInfo.VideoCapabilities,
-    ) {
-        /** The rate control modes; a video encoder has them, and one that does not say is taken as having none. */
-        val modes: MediaCodecInfo.EncoderCapabilities? = info.getCapabilitiesForType(mime).encoderCapabilities
-
-        fun has(mode: Int) = modes?.isBitrateModeSupported(mode) == true
-        val cq get() = has(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ)
-    }
-
-    /**
-     * The encoder and the sizes to film at, for [fps]: HEVC where an encoder
-     * takes a size of the sensor's aspect at that rate, else H.264; hardware
-     * encoders first. Null when none does.
-     */
-    private fun encoder(fps: Int): Encoder? {
-        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
-        val offered = map.getOutputSizes(MediaCodec::class.java)?.map { it.width to it.height } ?: return null
-        val frameNs = 1e9 / fps
-        val streams = { w: Int, h: Int -> map.getOutputMinFrameDuration(MediaCodec::class.java, Size(w, h)) <= frameNs * 1.02 }
-        val all = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder }
-        for (mime in listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC)) {
-            val candidates = all.filter { ci -> ci.supportedTypes.any { it.equals(mime, ignoreCase = true) } }
-                .sortedBy { if (it.isHardwareAccelerated) 0 else 1 }
-            for (ci in candidates) {
-                val video = try {
-                    ci.getCapabilitiesForType(mime).videoCapabilities
-                } catch (e: IllegalArgumentException) {
-                    continue
-                } ?: continue
-                val sizes = SweepVideo.sizes(
-                    active.width(), active.height(), offered, streams,
-                    encodes = { w, h -> video.areSizeAndRateSupported(w, h, fps.toDouble()) },
-                )
-                if (sizes.isNotEmpty()) return Encoder(ci, mime, sizes, video)
-            }
-        }
-        return null
-    }
-
     /** The encoder this phone would film at [fps] has a constant-quality mode. */
     fun cqAvailable(fps: Int): Boolean = try {
-        encoder(fps)?.cq == true
+        SweepEncoder.choose(chars, fps)?.cq == true
     } catch (e: Exception) {
         false
     }
 
     /** The size and codec a sweep at [fps] would be filmed at, for the screen; null when none. */
     fun planned(fps: Int): Pair<String, Pair<Int, Int>>? = try {
-        encoder(fps)?.let { it.mime to it.sizes.first() }
+        SweepEncoder.choose(chars, fps)?.let { it.mime to it.sizes.first() }
     } catch (e: Exception) {
         null
     }
 
-    private val codecCallback = object : MediaCodec.Callback() {
-        override fun onInputBufferAvailable(c: MediaCodec, index: Int) {}
-
-        override fun onOutputFormatChanged(c: MediaCodec, format: MediaFormat) {
-            if (c === codec) outFormat = format
-        }
-
-        override fun onOutputBufferAvailable(c: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
-            if (c !== codec) return
-            try {
-                val config = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
-                if (muxing && !config && info.size > 0) {
-                    val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
-                    when (cutter.place(info.presentationTimeUs, key)) {
-                        ChunkCutter.Place.DROP -> Unit
-                        ChunkCutter.Place.NEW -> {
-                            closeChunk()
-                            openChunk(cutter.chunk)
-                            sample(c, index, info)
-                        }
-                        ChunkCutter.Place.SAME -> sample(c, index, info)
-                    }
-                }
-                c.releaseOutputBuffer(index, false)
-                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                    endFilm()
-                    ended.countDown()
-                }
-                writeSidecars(flush = false)
-            } catch (e: Exception) {
-                broke("the film could not be written: ${e.message ?: e.javaClass.simpleName}")
-            }
-        }
-
-        override fun onError(c: MediaCodec, e: MediaCodec.CodecException) {
-            if (c === codec) broke("the encoder failed: ${e.diagnosticInfo}")
-        }
-    }
-
-    private fun sample(c: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
-        val m = muxer ?: return
-        val buf = c.getOutputBuffer(index) ?: return
-        // the end of the stream is the encoder's to say, not the chunk's
-        val one = MediaCodec.BufferInfo().apply { set(info.offset, info.size, info.presentationTimeUs, info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM.inv()) }
-        m.writeSampleData(track, buf, one)
-        sidecars.frame(cutter.chunk, info.presentationTimeUs)
-        frames++
-        firstFrame.countDown()
-    }
-
-    private fun openChunk(n: Int) {
-        val dir = sweepDir!!
-        val format = outFormat ?: throw IllegalStateException("the encoder gave no format before its first frame")
-        val f = File(dir, SweepFiles.partName(SweepFiles.name(VIDEO, n, "mp4")))
-        val m = MediaMuxer(f.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        // the sensor's own rows and columns, as the stills: the sidecar's rows are the sensor's
-        m.setOrientationHint(0)
-        track = m.addTrack(format)
-        m.start()
-        muxer = m
-        part = f
-    }
-
-    /** The chunk under way gets its final name. On the codec thread. */
-    private fun closeChunk() {
-        val m = muxer ?: return
-        val f = part!!
-        val n = cutter.chunk
-        muxer = null
-        part = null
-        try {
-            m.stop()
-        } catch (e: Exception) {
-            // a chunk the muxer cannot finish is no chunk
-            f.delete()
-            throw e
-        } finally {
-            m.release()
-        }
-        val done = SweepFiles.publish(f, SweepFiles.name(VIDEO, n, "mp4"))
-        chunks++
-        sidecars.closed(n)
-        onClosed(done)
-    }
-
-    private fun writeSidecars(flush: Boolean) {
-        val dir = sweepDir ?: return
-        val v = spec ?: return
-        for ((n, list) in sidecars.ready(flush)) {
-            val name = SweepFiles.name(VIDEO, n, "json")
-            onClosed(SweepFiles.writeAtomically(dir, name, SweepFiles.sidecarJson(n, SweepFiles.name(VIDEO, n, "mp4"), v.codec, v.size, list)))
-        }
-    }
-
-    /** The film is over: the last chunk closed, every sidecar written. On the codec thread. */
-    private fun endFilm() {
-        if (!muxing) return
-        muxing = false
-        closeChunk()
-        writeSidecars(flush = true)
-    }
-
-    /**
-     * The encoder or the muxer failed: the film ends here. What the chunk
-     * under way holds is kept when the muxer can still close it. On the codec
-     * thread.
-     */
-    private fun broke(why: String) {
-        failure = failure ?: why
-        if (muxing) {
-            muxing = false
-            try {
-                closeChunk()
-            } catch (e: Exception) {
-                part?.delete()
-                muxer = null
-                part = null
-            }
-            try {
-                writeSidecars(flush = true)
-            } catch (e: Exception) {
-                // the sidecar of a chunk that is not there says nothing
-            }
-        }
-        firstFrame.countDown()
-        ended.countDown()
-    }
-
-    /** Runs [block] on [h]'s thread and waits for it. */
-    private fun <T> on(h: Handler, block: () -> T): T {
+    /** Runs [block] on the camera thread and waits for it. */
+    private fun <T> onCamera(block: () -> T): T {
         var out: Result<T>? = null
         val done = CountDownLatch(1)
-        if (!h.post {
+        if (!handler.post {
                 out = runCatching(block)
                 done.countDown()
             }) throw SweepException("the camera is closed")
@@ -514,12 +319,13 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
 
     override fun prepare(s: SweepSettings): SweepVideoSpec {
         controls.refusal()?.let { throw SweepException(it) }
-        failure = null
-        val enc = encoder(s.fps) ?: throw SweepException("no encoder on this phone takes a video of the sensor's aspect at ${s.fps} fps")
+        filmRefusal?.let { throw SweepException(it) }
+        lostWhy = null
+        val choice = SweepEncoder.choose(chars, s.fps) ?: throw SweepException("no encoder on this phone takes a video of the sensor's aspect at ${s.fps} fps")
         var why = "the camera refused every video size"
-        for (size in enc.sizes) {
-            val made = try {
-                start(enc, size, s)
+        for (size in choice.sizes) {
+            val setup = try {
+                encoder.start(choice, size, s.fps, s.bitrate, s.bitrateMode)
             } catch (e: Exception) {
                 why = "the encoder cannot be set up for ${size.first}x${size.second}: ${e.message}"
                 continue
@@ -528,11 +334,11 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
             val configured = CountDownLatch(1)
             var ok = false
             try {
-                on(handler) {
+                onCamera {
                     profile = s
                     val d = device ?: throw SweepException(problem ?: "the camera is not open")
                     val p = preview ?: throw SweepException("no preview")
-                    val e = OutputConfiguration(made.second)
+                    val e = OutputConfiguration(setup.surface)
                     // the encoder's frames carry the sensor timestamp, as the capture results do
                     if (Build.VERSION.SDK_INT >= 33) e.setTimestampBase(OutputConfiguration.TIMESTAMP_BASE_SENSOR)
                     session(d, listOf(e, OutputConfiguration(p)), onReady = { session ->
@@ -543,102 +349,44 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
                     }, onFailed = { configured.countDown() })
                 }
             } catch (e: Exception) {
-                release()
+                encoder.release()
                 throw e
             }
             configured.await(WAIT_MS, TimeUnit.MILLISECONDS)
-            if (ok) return made.first
+            if (ok) return spec(setup, s)
             why = "the camera refused a ${size.first}x${size.second} video next to the preview"
-            release()
-            on(handler) { previewSession() }
+            encoder.release()
+            onCamera { previewSession() }
         }
         throw SweepException(why)
     }
 
-    /** Configures and starts the encoder for [size]: what the film will be, and the surface it takes its frames from. */
-    private fun start(enc: Encoder, size: Pair<Int, Int>, s: SweepSettings): Pair<SweepVideoSpec, Surface> {
-        val bitrate = enc.video.bitrateRange.clamp(s.bitrate)
-        val f = MediaFormat.createVideoFormat(enc.mime, size.first, size.second)
-        f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-        f.setInteger(MediaFormat.KEY_FRAME_RATE, s.fps)
-        f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, KEY_FRAME_INTERVAL_S)
-        // no B-frames: the MP4's order is the order the frames were exposed in
-        f.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-        f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-        var quality: Int? = null
-        val mode = when {
-            s.bitrateMode == SweepSettings.MODE_CQ && enc.cq -> {
-                f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ)
-                // the best the encoder offers: the frame is dark but for the line, and the line is the point
-                quality = enc.modes!!.qualityRange.upper
-                f.setInteger(MediaFormat.KEY_QUALITY, quality)
-                "cq"
-            }
-            enc.has(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR) -> {
-                f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
-                "vbr"
-            }
-            enc.has(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) -> {
-                f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
-                "cbr"
-            }
-            else -> "encoder_default"
-        }
-        val spec = SweepVideoSpec(
-            cameraId = cameraId,
-            timestampSource = SweepFiles.timestampSource(realtime),
-            activeArray = active.width() to active.height(),
-            size = size,
-            fps = s.fps,
-            codec = enc.mime,
-            encoder = enc.info.name,
-            bitrate = bitrate,
-            bitrateMode = mode,
-            quality = quality,
-            keyFrameIntervalS = KEY_FRAME_INTERVAL_S,
-            chunkS = s.chunkS,
-            sensorOrientation = sensorOrientation,
-            exposureNs = controls.clampExposure(s.exposureNs),
-            iso = controls.clampIso(s.iso),
-            focusDiopters = if (controls.focusFixed) 0.0 else s.focusDiopters.coerceIn(0.0, info.maxDiopters.toDouble()),
-            // on unless the camera can switch it off, where the camera has it at all
-            ois = !info.hasOisOff && oisModes.any { it == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON },
-        )
-        return on(codecHandler) {
-            val c = MediaCodec.createByCodecName(enc.info.name)
-            try {
-                c.setCallback(codecCallback, codecHandler)
-                c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                val surface = c.createInputSurface()
-                c.start()
-                codec = c
-                encoderSurface = surface
-                this.spec = spec
-                outFormat = null
-                spec to surface
-            } catch (e: Exception) {
-                c.release()
-                throw e
-            }
-        }
-    }
+    private fun spec(setup: SweepEncoder.Setup, s: SweepSettings) = SweepVideoSpec(
+        cameraId = cameraId,
+        timestampSource = SweepFiles.timestampSource(realtime),
+        activeArray = active.width() to active.height(),
+        size = setup.size,
+        fps = s.fps,
+        codec = setup.codec,
+        encoder = setup.encoder,
+        bitrate = setup.bitrate,
+        bitrateMode = setup.bitrateMode,
+        quality = setup.quality,
+        keyFrameIntervalS = SweepEncoder.KEY_FRAME_INTERVAL_S,
+        chunkS = s.chunkS,
+        sensorOrientation = sensorOrientation,
+        exposureNs = controls.clampExposure(s.exposureNs),
+        iso = controls.clampIso(s.iso),
+        focusDiopters = if (controls.focusFixed) 0.0 else s.focusDiopters.coerceIn(0.0, info.maxDiopters.toDouble()),
+        // on unless the camera can switch it off, where the camera has it at all
+        ois = !info.hasOisOff && oisModes.any { it == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON },
+    )
 
     override fun record(dir: File, closed: (File) -> Unit) {
-        val latch = CountDownLatch(1)
-        on(codecHandler) {
-            if (codec == null) throw SweepException("the encoder is not set up")
-            sweepDir = dir
-            onClosed = closed
-            cutter = ChunkCutter((profile.chunkS * 1e6).toLong())
-            sidecars = SweepSidecars()
-            physical.clear()
-            frames = 0
-            chunks = 0
-            firstFrame = latch
-            ended = CountDownLatch(1)
-            muxing = true
-        }
-        on(handler) {
+        encoder.begin(dir, profile.chunkS, closed)
+        // the whole film, from its first key frame
+        val latch = encoder.resume(Long.MIN_VALUE)
+        onCamera {
             val s = session ?: throw SweepException(problem ?: "the camera is not open")
             // the white balance as it stands, frozen for the film
             val r = latest
@@ -657,7 +405,7 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
     override fun finish() {
         // no more frames for the film; the preview goes on
         try {
-            on(handler) {
+            onCamera {
                 filming = false
                 wb = null
                 awbLocked = false
@@ -667,48 +415,14 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
             // the camera is gone: the film ends all the same
         }
         // the encoder finishes what it has; after the camera was lost too, the frames before are good
-        val c = codec
-        if (c != null) {
-            try {
-                c.signalEndOfInputStream()
-                ended.await(WAIT_MS, TimeUnit.MILLISECONDS)
-            } catch (e: IllegalStateException) {
-                // the encoder is in an error state: what it gave is closed below
-            }
-        }
-        // an end that never came: the chunk under way is closed as it is
-        on(codecHandler) {
-            try {
-                endFilm()
-            } catch (e: Exception) {
-                broke("the last chunk could not be closed: ${e.message}")
-            }
-        }
+        encoder.end()
         // a session without the encoder's surface before the encoder goes
         try {
-            on(handler) { previewSession() }
+            onCamera { previewSession() }
         } catch (e: SweepException) {
         }
-        release()
+        encoder.release()
         failure?.let { throw SweepException(it) }
-    }
-
-    /** The encoder goes. */
-    private fun release() {
-        try {
-            on(codecHandler) {
-                val c = codec
-                codec = null
-                try {
-                    c?.stop()
-                } catch (e: Exception) {
-                }
-                c?.release()
-                encoderSurface?.release()
-                encoderSurface = null
-            }
-        } catch (e: SweepException) {
-        }
     }
 
     /** Closes the camera and the encoder; nothing runs on their threads after this. */
@@ -727,30 +441,11 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
             preview = null
             thread.quitSafely()
         }
-        codecHandler.post {
-            muxing = false
-            try {
-                muxer?.release()
-            } catch (e: Exception) {
-            }
-            muxer = null
-            val c = codec
-            codec = null
-            try {
-                c?.stop()
-            } catch (e: Exception) {
-            }
-            c?.release()
-            encoderSurface?.release()
-            encoderSurface = null
-            codecThread.quitSafely()
-        }
+        encoder.quit()
     }
 
     private companion object {
         const val PREVIEW_WIDTH = 640
-        const val KEY_FRAME_INTERVAL_S = 1
-        const val VIDEO = "video"
         const val WAIT_MS = 10_000L
         const val FIRST_FRAME_MS = 5_000L
         /** The tag of the requests whose frames go into the film. */

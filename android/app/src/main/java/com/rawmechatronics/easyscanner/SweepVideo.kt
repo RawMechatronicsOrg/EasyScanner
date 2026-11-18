@@ -40,6 +40,12 @@ object SweepVideo {
  * first key frame at or after [chunkUs] of film, which begins the next one —
  * so every chunk decodes on its own, and no frame is lost or repeated between
  * two. Frames before the first key frame are not filmed at all.
+ *
+ * A film may [pause]: the chunk under way is over, and nothing goes into the
+ * film until it is [resume]d, from a time on — the next chunk begins with the
+ * first key frame of that time or later, so a frame still in the encoder from
+ * before is not taken for one of the new stretch. The chunks are numbered
+ * through the whole film.
  */
 class ChunkCutter(private val chunkUs: Long) {
     enum class Place {
@@ -55,16 +61,33 @@ class ChunkCutter(private val chunkUs: Long) {
     var chunk = 0
         private set
     private var startUs = 0L
+    /** A chunk is under way: the next frame goes into it unless it is a key frame that ends it. */
+    private var open = false
+    /** Frames before this time are not filmed. */
+    private var fromUs = Long.MIN_VALUE
 
     fun place(ptsUs: Long, key: Boolean): Place {
-        if (chunk == 0) {
-            if (!key) return Place.DROP
+        if (!open) {
+            if (!key || ptsUs < fromUs) return Place.DROP
         } else if (!key || ptsUs - startUs < chunkUs) {
             return Place.SAME
         }
         chunk++
         startUs = ptsUs
+        open = true
         return Place.NEW
+    }
+
+    /** The film stops: the chunk under way is complete, and no frame goes into the film until [resume]. */
+    fun pause() {
+        open = false
+        fromUs = Long.MAX_VALUE
+    }
+
+    /** The film goes on with the first key frame at or after [fromUs], in a new chunk. */
+    fun resume(fromUs: Long) {
+        open = false
+        this.fromUs = fromUs
     }
 }
 
@@ -112,6 +135,10 @@ class SweepSidecars(private val waitUs: Long = 1_000_000L) {
         val c = chunks.lastOrNull()?.takeIf { it.n == n } ?: Chunk(n).also { chunks += it }
         c.pts += ptsUs
     }
+
+    /** A complete chunk waits for the result of one of its frames: a result that comes may finish its sidecar. */
+    @Synchronized
+    fun waiting(): Boolean = chunks.any { it.closed }
 
     /** Chunk [n] is complete: no frame goes into it any more. */
     @Synchronized

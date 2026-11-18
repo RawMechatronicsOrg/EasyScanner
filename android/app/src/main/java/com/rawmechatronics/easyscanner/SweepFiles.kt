@@ -172,27 +172,9 @@ object SweepFiles {
         sessionId: String, startedUtc: String, device: JSONObject, video: SweepVideoSpec,
         rigAddress: String, poseHz: Int?, s: SweepSettings,
     ): String {
-        val camera = JSONObject()
-            .put("camera_id", video.cameraId)
-            .put("timestamp_source", video.timestampSource)
-            .put("active_array", JSONArray(listOf(video.activeArray.first, video.activeArray.second)))
-            .put("video_size", JSONArray(listOf(video.size.first, video.size.second)))
-            .put("fps", video.fps)
-            .put("codec", video.codec)
-            .put("bitrate", video.bitrate)
-            .put("bitrate_mode", video.bitrateMode)
-        if (video.quality != null) camera.put("quality", video.quality)
-        camera.put("key_frame_interval_s", video.keyFrameIntervalS)
-            .put("chunk_s", video.chunkS)
-            .put("sensor_orientation", video.sensorOrientation)
-            .put("exposure_ns", video.exposureNs)
-            .put("iso", video.iso)
-            .put("focus_diopters", video.focusDiopters)
-            .put("ois", video.ois)
-            .put("zoom", video.zoom)
         val sweep = JSONObject()
             .put("version", VERSION)
-            .put("camera", camera)
+            .put("camera", cameraJson(video))
             .put("rig", JSONObject().put("address", rigAddress).put("pose_hz", poseHz ?: JSONObject.NULL))
             .put(
                 "plan", JSONObject()
@@ -212,15 +194,41 @@ object SweepFiles {
             .toString(2)
     }
 
+    /** The `camera` block of a sweep: how the film is made. A capture node answers it to `POST /record/open`. */
+    fun cameraJson(video: SweepVideoSpec): JSONObject {
+        val camera = JSONObject()
+            .put("camera_id", video.cameraId)
+            .put("timestamp_source", video.timestampSource)
+            .put("active_array", JSONArray(listOf(video.activeArray.first, video.activeArray.second)))
+            .put("video_size", JSONArray(listOf(video.size.first, video.size.second)))
+            .put("fps", video.fps)
+            .put("codec", video.codec)
+            .put("bitrate", video.bitrate)
+            .put("bitrate_mode", video.bitrateMode)
+        if (video.quality != null) camera.put("quality", video.quality)
+        camera.put("key_frame_interval_s", video.keyFrameIntervalS)
+            .put("chunk_s", video.chunkS)
+            .put("sensor_orientation", video.sensorOrientation)
+            .put("exposure_ns", video.exposureNs)
+            .put("iso", video.iso)
+            .put("focus_diopters", video.focusDiopters)
+            .put("ois", video.ois)
+            .put("zoom", video.zoom)
+        return camera
+    }
+
     /**
      * `run.json`: what the sweep came to, however it ended. [outcome] is
      * `done`, `stopped` or `failed`; [physicalIds] the lenses of a logical
      * camera the film's frames were taken with — more than one, and not every
-     * frame has the intrinsics of the calibration.
+     * frame has the intrinsics of the calibration. [film]: for a recording
+     * that is filmed in stretches (a capture node's, between the stops of a
+     * scan), each stretch from start to stop on the camera's clock; a stretch
+     * still running when the recording closed ends where it closed.
      */
     fun runJson(
         endedUtc: String, outcome: String, reason: String, videoChunks: Int, rigSegments: Int, rings: List<SweepRing>,
-        physicalIds: List<String> = emptyList(),
+        physicalIds: List<String> = emptyList(), film: List<Pair<Long, Long>>? = null,
     ): String =
         JSONObject()
             .put("ended_utc", endedUtc)
@@ -234,6 +242,9 @@ object SweepFiles {
                     .put("az_turned_deg", Math.round(it.azTurnedDeg * 1000) / 1000.0)
                     .put("t_start_ns", it.tStartNs).put("t_end_ns", it.tEndNs)
             }))
+            .apply {
+                if (film != null) put("film", JSONArray(film.map { (a, b) -> JSONObject().put("t_start_ns", a).put("t_end_ns", b) }))
+            }
             .toString(2)
 
     /**

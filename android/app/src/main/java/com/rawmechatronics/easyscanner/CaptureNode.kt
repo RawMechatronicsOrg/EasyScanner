@@ -31,6 +31,10 @@ import kotlin.concurrent.withLock
  *   GET  /video                  the preview, MJPEG
  *   GET  /sensors.json           tilt, in IP Webcam's layout
  *   GET  /healthz                "ok"
+ *   POST /record/open /start /stop /close, GET /record/{id}[/files/{name}],
+ *   DELETE /record/{id}/files/{name}
+ *                                a recording of the sweeps between a scan's
+ *                                stops ([NodeRecorder]; `capabilities.record`)
  *
  * Errors are `{"error": "..."}`. No Android classes: the camera is behind
  * [NodeCamera], and the whole of this runs in JVM tests.
@@ -296,6 +300,12 @@ interface NodeCamera {
 
     /** Battery, charging, temperature and free storage for `/status`; null fields are left out. */
     fun device(): JSONObject = JSONObject()
+
+    /** The video side, for a recording ([NodeRecorder]); null on a camera that cannot record. */
+    fun video(): NodeVideo? = null
+
+    /** Why a camera with a video side cannot record on this phone; null when it can, or has none. */
+    fun videoRefusal(): String? = null
 }
 
 /**
@@ -313,6 +323,13 @@ class CaptureNode(
     private val settleWaitMs: Long = 3000L,
     /** A preview stream with no new frame for this long ends: its viewer asks again if it is still there. */
     private val previewStallMs: Long = 5000L,
+    /** Where recordings are kept; null: the node does not record. */
+    recordings: File? = null,
+    /** The rig a recording logs, at its base URL, over the network it is on. */
+    rigClient: (String) -> RigClient = { RigClient(it) },
+    /** No request for this long closes an open recording. */
+    recordIdleMs: Long = NodeRecorder.IDLE_MS,
+    posePollMs: Long = PoseLogger.PERIOD_MS,
 ) {
     private class Shot(val id: String, val meta: Any?, val createdMs: Long, val profile: NodeProfile) {
         @Volatile var state = QUEUED
@@ -336,15 +353,36 @@ class CaptureNode(
     private var generated = 0
     @Volatile private var closed = false
 
+    /** The recordings, where the camera can record and the node keeps them. */
+    private val recorder = recordings?.takeIf { camera.video() != null }?.let { NodeRecorder(it, camera, rigClient, nowMs, recordIdleMs, posePollMs) }
+    /** Looks now and then for a recording whose server has gone quiet. */
+    private val watchdog = recorder?.let { r ->
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor { t -> Thread(t, "node-record-watchdog").apply { isDaemon = true } }.also {
+            val every = (recordIdleMs / 4).coerceIn(10L, 1000L)
+            it.scheduleWithFixedDelay({
+                try {
+                    r.tick()
+                } catch (_: Exception) {
+                    // the next look tries again
+                }
+            }, every, every, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
+    }
+
     init {
         store.mkdirs()
         // what a run before this one left behind is nobody's any more
         store.listFiles()?.forEach { it.delete() }
     }
 
-    /** Frees every still and ends every wait. */
+    /** Frees every still and ends every wait; a recording that is open is closed, and its files stay. */
     fun close() {
         closed = true
+        watchdog?.shutdownNow()
+        try {
+            recorder?.shutdown()
+        } catch (_: Exception) {
+        }
         writer.shutdown()
         lock.withLock {
             for (s in shots.values) s.file?.delete()
@@ -356,13 +394,18 @@ class CaptureNode(
 
     fun handle(request: NodeRequest): NodeResponse {
         val path = request.path.trimEnd('/').ifEmpty { "/" }
+        // a scan asks about its recording and its stills; the server's monitor polls /status whether a scan runs or not
+        if (path.startsWith("/record") || path.startsWith("/shots")) recorder?.touch()
         val get = request.method == "GET"
         val post = request.method == "POST"
+        val camOps = path == "/lock" || path == "/profile" || path == "/unlock"
         return try {
             when {
                 path == "/status" && get -> json(200, status())
-                path == "/capabilities" && get -> json(200, camera.capabilities())
+                path == "/capabilities" && get -> json(200, capabilities())
                 path == "/healthz" && get -> NodeResponse.Bytes(200, "text/plain", "ok".toByteArray())
+                // the film is on the profile: it is not changed under it
+                camOps && post && recorder?.filming == true -> error(409, "filming: the profile cannot change until POST /record/stop")
                 path == "/lock" && post -> control { camera.lock(body(request)) }
                 path == "/profile" && post -> control { camera.profile(body(request)) }
                 path == "/unlock" && post -> {
@@ -377,11 +420,14 @@ class CaptureNode(
                 path.startsWith("/shots/") -> shot(request.method, path.substring("/shots/".length), request.query)
                 path == "/video" && get -> NodeResponse.Stream("multipart/x-mixed-replace; boundary=$BOUNDARY", ::video)
                 path == "/sensors.json" && get -> json(200, camera.sensors())
+                path.startsWith("/record") -> record(request.method, path, request)
                 path in ROUTES -> error(405, "${request.method} is not for $path")
                 else -> error(404, "no route $path")
             }
         } catch (e: BadBody) {
             error(400, e.message ?: "bad body")
+        } catch (e: RecordException) {
+            error(e.status, e.message ?: "recording failure")
         } catch (e: NodeCameraException) {
             // the camera could not do it: not this request's fault, and the same request later may work
             error(503, e.message ?: "camera failure")
@@ -402,6 +448,45 @@ class CaptureNode(
     private fun json(status: Int, o: JSONObject) = NodeResponse.json(status, o.toString())
     private fun json(status: Int, a: JSONArray) = NodeResponse.json(status, a.toString())
     private fun error(status: Int, message: String) = NodeResponse.json(status, NodeHttpServer.errorJson(message))
+
+    // ── recording ───────────────────────────────────────────────────────────
+
+    private fun record(method: String, path: String, request: NodeRequest): NodeResponse {
+        val r = recorder ?: return camera.videoRefusal()?.let { error(503, it) } ?: error(404, "this node does not record")
+        val post = method == "POST"
+        return when (path) {
+            "/record/open" -> if (post) json(200, r.open(body(request))) else error(405, "$method is not for $path")
+            "/record/start" -> if (post) json(200, r.start(body(request))) else error(405, "$method is not for $path")
+            "/record/stop" -> if (post) json(200, r.stop(body(request))) else error(405, "$method is not for $path")
+            "/record/close" -> if (post) json(200, r.close(body(request))) else error(405, "$method is not for $path")
+            else -> {
+                val parts = path.removePrefix("/record/").split('/')
+                when {
+                    parts.size == 1 && method == "GET" -> json(200, r.status(parts[0]))
+                    parts.size == 3 && parts[1] == "files" && method == "GET" -> {
+                        val (file, sha) = r.file(parts[0], parts[2])
+                        NodeResponse.FileBody(200, if (file.name.endsWith(".mp4")) "video/mp4" else "application/octet-stream", file, mapOf("X-File-Sha256" to sha, "Cache-Control" to "no-store"))
+                    }
+                    parts.size == 3 && parts[1] == "files" && method == "DELETE" -> json(200, r.delete(parts[0], parts[2]))
+                    parts.size == 1 || (parts.size == 3 && parts[1] == "files") -> error(405, "$method is not for $path")
+                    else -> error(404, "no route $path")
+                }
+            }
+        }
+    }
+
+    /** The camera's, and what the node can do with it beyond stills. */
+    private fun capabilities(): JSONObject {
+        val o = camera.capabilities()
+        if (recorder != null) {
+            o.put("record", JSONObject()
+                .put("version", SweepFiles.VERSION)
+                .put("routes", JSONArray(NodeRecorder.ROUTES))
+                .put("idle_close_s", recorder.idleS)
+                .put("files", JSONArray(listOf("video_NNNN.mp4", "video_NNNN.json", "rig_NNNN.jsonl", "run.json"))))
+        }
+        return o
+    }
 
     // ── status ──────────────────────────────────────────────────────────────
 
@@ -424,6 +509,7 @@ class CaptureNode(
                 put("stored_bytes", lock.withLock { shots.values.sumOf { it.size } })
             })
             .put("running", !closed)
+            .put("recording", recorder?.summary() ?: JSONObject.NULL)
         val device = camera.device()
         if (device.has("storage_free_bytes")) o.put("storage_free_bytes", device.remove("storage_free_bytes"))
         return o.put("device", device)
@@ -453,6 +539,8 @@ class CaptureNode(
         val known = lock.withLock { shots[id] }
         // a known id is never shot twice: asking again is asking how it went
         val shot = known ?: run {
+            // the stills are taken between the sweeps, not while one is filmed
+            if (recorder?.filming == true) return error(409, "filming: a still is taken between the sweeps, after POST /record/stop")
             var c = camera.state()
             // nothing is recorded for a refusal: the same id may be sent again
             if (c.state != "ready") return error(503, "camera is ${c.state}" + (c.lastError?.let { ": $it" } ?: ""))

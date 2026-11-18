@@ -63,8 +63,8 @@ class CaptureNodeService : Service() {
 
     /** The Wi-Fi networks that are up and their addresses; on the main thread. */
     private val links = LinkedHashMap<Network, InetAddress?>()
-    /** The one of them the listener is on. */
-    private var bound: Network? = null
+    /** The one of them the listener is on; a recording's requests to the rig go over it too. */
+    @Volatile private var bound: Network? = null
 
     private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) {
@@ -144,7 +144,13 @@ class CaptureNodeService : Service() {
                 } catch (e: Exception) {
                     "?"
                 }
-                node = CaptureNode(cam, File(cacheDir, "node-shots"), version)
+                node = CaptureNode(
+                    cam, File(cacheDir, "node-shots"), version,
+                    // the recordings are large, and kept until the server has fetched them: not in the cache
+                    recordings = File(getExternalFilesDir(null) ?: filesDir, "node-recordings"),
+                    // the rig is on the Wi-Fi, which may have no internet: its requests go there, not to mobile data
+                    rigClient = { url -> RigClient(url, open = { u -> bound?.openConnection(u) ?: u.openConnection() }) },
+                )
                 cam.open()
             }
         }
