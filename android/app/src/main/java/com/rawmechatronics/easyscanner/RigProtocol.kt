@@ -164,6 +164,10 @@ data class RigHealth(
     val mac: String? = null,
     /** Milliseconds since the rig started: it goes back when the rig restarts, and its task numbers with it. */
     val uptimeMs: Long? = null,
+    /** `capabilities.poses`: the rig logs its encoders and serves them on `GET /poses` (a laser sweep needs it). */
+    val poses: Boolean = false,
+    /** The sampler's rate, from `capabilities.poses.hz`. */
+    val posesHz: Int? = null,
 ) {
     companion object {
         fun parse(json: String): RigHealth = reading("/health") {
@@ -188,6 +192,8 @@ data class RigHealth(
                     .firstOrNull { o.has(it) && !o.isNull(it) }?.let { o.get(it).toString() },
                 mac = if (o.has("mac") && !o.isNull("mac")) o.getString("mac") else null,
                 uptimeMs = if (o.has("uptime_ms") && !o.isNull("uptime_ms")) o.getLong("uptime_ms") else null,
+                poses = has("poses"),
+                posesHz = caps?.optJSONObject("poses")?.takeIf { it.has("hz") }?.getInt("hz"),
             )
         }
     }
@@ -204,6 +210,71 @@ data class RigEncoder(
         fun parse(json: String): RigEncoder = reading("/test/encoder") {
             val el = JSONObject(json).getJSONObject("elevation")
             RigEncoder(el.getBoolean("ok"), if (el.has("angle_deg")) el.finite("angle_deg") else null)
+        }
+    }
+}
+
+/**
+ * `GET /poses` (Orbiter `docs/SWEEP.md`): the machine samples and rig events
+ * after a sequence number, and the clock exchange the request was. [t1Ns] and
+ * [t4Ns] are the phone's — on the clock of the camera's timestamps, taken just
+ * before the request went out and just after the whole reply had arrived;
+ * [t2Us] and [t3Us] are the rig's, microseconds since it booted.
+ */
+data class RigPoses(
+    val t1Ns: Long,
+    val t2Us: Long,
+    val t3Us: Long,
+    val t4Ns: Long,
+    /** The sampler's rate; null when the rig does not say. */
+    val hz: Int?,
+    /**
+     * The oldest and the newest sequence number the rig holds now. An empty
+     * ring answers `first` 0 and `last` -1: [last] is null then, which is
+     * neither a restart nor a gap.
+     */
+    val first: Long?,
+    val last: Long?,
+    /** Oldest first. */
+    val samples: List<Sample>,
+    /** The last events the rig holds, oldest first: the caller drops the ones it has. */
+    val events: List<Event>,
+    /** Random per start-up of the rig: another value is another clock. Null from firmware without it. */
+    val boot: Long? = null,
+) {
+    /** `[seq, t_us, az_deg, el_deg, az_steps, el_steps, flags]`. */
+    data class Sample(val seq: Long, val tUs: Long, val azDeg: Double, val elDeg: Double, val azSteps: Long, val elSteps: Long, val flags: Int)
+
+    /** `[t_us, what, value]`: `laser`, `light`, `spin_az`, `spin_el`. */
+    data class Event(val tUs: Long, val what: String, val value: Int)
+
+    /** The round trip on the wire: what the phone waited, less what the rig took. */
+    val delayNs get() = (t4Ns - t1Ns) - (t3Us - t2Us) * 1000L
+
+    companion object {
+        fun parse(json: String, t1Ns: Long, t4Ns: Long): RigPoses = reading("/poses") {
+            val o = JSONObject(json)
+            fun seq(key: String) = if (o.has(key) && !o.isNull(key)) o.getLong(key).takeIf { it >= 0 } else null
+            val s = o.optJSONArray("s")
+            val ev = o.optJSONArray("ev")
+            RigPoses(
+                t1Ns = t1Ns,
+                t2Us = o.getLong("t2_us"),
+                t3Us = o.getLong("t3_us"),
+                t4Ns = t4Ns,
+                hz = if (o.has("hz") && !o.isNull("hz")) o.getInt("hz") else null,
+                first = seq("first"),
+                last = seq("last"),
+                samples = (0 until (s?.length() ?: 0)).map { i ->
+                    val a = s!!.getJSONArray(i)
+                    Sample(a.getLong(0), a.getLong(1), a.finiteAt(2), a.finiteAt(3), a.getLong(4), a.getLong(5), a.getInt(6))
+                },
+                events = (0 until (ev?.length() ?: 0)).map { i ->
+                    val a = ev!!.getJSONArray(i)
+                    Event(a.getLong(0), a.getString(1), a.getInt(2))
+                },
+                boot = if (o.has("boot") && !o.isNull("boot")) o.getLong("boot") else null,
+            )
         }
     }
 }
@@ -227,6 +298,14 @@ object RigBody {
     fun stopSpin(az: Boolean, el: Boolean): String {
         require(az || el) { "no axis spins" }
         return "{\"axis\":\"${if (az && el) "both" else if (az) "az" else "el"}\"}"
+    }
+
+    /** `POST /spin`: [axis] `az` or `el`, [dir] `cw` or `ccw`, [stepHz] the step rate (the firmware takes 1…10000). */
+    fun spin(axis: String, dir: String, stepHz: Int): String {
+        require(axis == "az" || axis == "el") { "axis $axis" }
+        require(dir == "cw" || dir == "ccw") { "dir $dir" }
+        require(stepHz in 1..10_000) { "step_hz $stepHz" }
+        return "{\"axis\":\"$axis\",\"dir\":\"$dir\",\"step_hz\":$stepHz}"
     }
     /** A body for a route that takes none: the firmware's body reader refuses an empty one. */
     const val EMPTY = "{}"
@@ -277,6 +356,12 @@ internal fun parseMessage(json: String): String? =
 private fun JSONObject.finite(key: String): Double {
     val v = getDouble(key)
     if (v.isNaN() || v.isInfinite()) throw JSONException("$key is not a number")
+    return v
+}
+
+private fun org.json.JSONArray.finiteAt(i: Int): Double {
+    val v = getDouble(i)
+    if (v.isNaN() || v.isInfinite()) throw JSONException("element $i is not a number")
     return v
 }
 

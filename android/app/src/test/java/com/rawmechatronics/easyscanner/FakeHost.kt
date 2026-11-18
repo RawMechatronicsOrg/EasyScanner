@@ -17,7 +17,9 @@ import java.util.concurrent.CopyOnWriteArrayList
  * an upload resumable — the same thing again is `200`, something else under
  * the same name is `409`, a finished session takes nothing new — and the
  * checks the real host makes on what it is sent (a declared length, the JPEG
- * and PLY signatures, the row's `file`, `side` and `n`).
+ * and PLY signatures, the row's `file`, `side` and `n`). The files of a laser
+ * sweep (`PUT .../sweep/{name}`) are kept by the same rules, and finish
+ * checks their count when the phone states one.
  */
 class FakeHost(private val token: String = "") : Closeable {
     class Session(val json: ByteArray) {
@@ -25,8 +27,12 @@ class FakeHost(private val token: String = "") : Closeable {
         val rows = LinkedHashMap<String, String>()
         val jpegs = HashMap<String, ByteArray>()
         val clouds = LinkedHashMap<String, ByteArray>()
+        val sweep = LinkedHashMap<String, ByteArray>()
         var sealedWith: Int? = null
     }
+
+    /** The bodies of every finish, as sent. */
+    val finishBodies = CopyOnWriteArrayList<String>()
 
     private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
     val baseUrl = "http://127.0.0.1:${server.localPort}"
@@ -177,14 +183,23 @@ class FakeHost(private val token: String = "") : Closeable {
                     }
                 }
             }
+            parts.size == 3 && parts[1] == "sweep" && method == "PUT" -> putSweep(id, s, parts[2], type, length, chunked, body)
             parts.size == 2 && parts[1] == "finish" && method == "POST" -> {
-                val n = if (body.isEmpty()) null else try {
-                    JSONObject(String(body, Charsets.UTF_8)).getInt("photos")
+                finishBodies += String(body, Charsets.UTF_8)
+                val doc = if (body.isEmpty()) null else try {
+                    JSONObject(String(body, Charsets.UTF_8))
+                } catch (e: Exception) {
+                    return error(400, "invalid JSON")
+                }
+                val n = if (doc == null) null else try {
+                    doc.getInt("photos")
                 } catch (e: Exception) {
                     return error(400, "photos must be an integer")
                 }
+                val sweepCount = if (doc != null && doc.has("sweep")) doc.optInt("sweep", -1) else null
                 val sealed = s.sealedWith
                 when {
+                    sweepCount != null && sweepCount != s.sweep.size -> error(409, "the phone states $sweepCount sweep files, the host holds ${s.sweep.size}")
                     // session_store.finish: a row without its file is not sealed
                     s.rows.keys.any { it !in s.jpegs } -> error(409, "a photograph listed has no file")
                     n != null && n != s.rows.size -> error(409, "the phone states $n photographs, the host holds ${s.rows.size}")
@@ -197,6 +212,19 @@ class FakeHost(private val token: String = "") : Closeable {
             }
             else -> error(404, "Not Found")
         }
+    }
+
+    /** `PUT /host/sessions/{id}/sweep/{name}`: `201` stored, `200` the same bytes again, `409` other bytes or a finished session. */
+    private fun putSweep(id: String, s: Session, name: String, type: String, length: Int?, chunked: String?, body: ByteArray): Reply {
+        if (length == null || chunked != null) return error(411, "a sweep file needs a Content-Length")
+        if (!type.startsWith("application/octet-stream")) return error(415, "expected application/octet-stream")
+        if (!Regex("""video_\d{4,6}\.(mp4|json)|rig_\d{4,6}\.jsonl|run\.json""").matches(name)) return error(400, "not a sweep file name: $name")
+        val had = s.sweep[name]
+        if (had != null) return if (had.contentEquals(body)) Reply(200, """{"file":"$name","size":${body.size},"stored":false}""")
+        else error(409, "sweep/$name is already stored with different bytes")
+        if (s.sealedWith != null) return error(409, "session $id is finished")
+        s.sweep[name] = body
+        return Reply(201, """{"file":"$name","size":${body.size},"stored":true}""")
     }
 
     private fun addPhoto(s: Session, type: String, length: Int?, chunked: String?, body: ByteArray): Reply {
@@ -275,6 +303,7 @@ class FakeHost(private val token: String = "") : Closeable {
     private fun finishedJson(id: String, s: Session) = JSONObject()
         .put("schema", "orbiter.host.finished.v1").put("session_id", id).put("finished_utc", "2026-11-15T10:42:07Z")
         .put("photos", s.rows.size).put("clouds", JSONObject(s.clouds.mapValues { it.value.size }))
+        .put("sweep", s.sweep.size)
 
     private fun statusJson(id: String, s: Session): String {
         val photos = JSONArray()
@@ -290,6 +319,7 @@ class FakeHost(private val token: String = "") : Closeable {
             .put("finish", if (s.sealedWith != null) finishedJson(id, s) else JSONObject.NULL)
             .put("photos", photos).put("missing", missing).put("unlisted", JSONArray())
             .put("clouds", JSONObject(s.clouds.mapValues { it.value.size }))
+            .put("sweep", JSONObject(s.sweep.mapValues { it.value.size }))
             .toString()
     }
 }

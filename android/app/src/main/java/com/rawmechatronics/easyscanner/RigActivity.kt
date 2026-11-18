@@ -149,6 +149,7 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
             command(getString(if (on) R.string.rig_do_laser_on else R.string.rig_do_laser_off), evenWhenBusy = !on) { it.setLaser(on); null }
         }
         b.levelButton.setOnClickListener { planLevel() }
+        b.sweepButton.setOnClickListener { openSweep() }
         b.stopButton.setOnClickListener { stop() }
         b.controlButton.setOnClickListener { takeOrRelease() }
 
@@ -513,6 +514,20 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
         }, "rig-stop").start()
     }
 
+    /**
+     * The laser sweep, with the rig this screen has connected and the network
+     * it answers on. Leaving this screen for it switches the laser and the
+     * light off as any leaving does; the sweep screen drives the rig from then on.
+     */
+    private fun openSweep() {
+        val r = rig?.takeIf { it.verified } ?: return
+        startActivity(Intent(this, SweepActivity::class.java).apply {
+            putExtra(SweepActivity.EXTRA_NAME, r.name)
+            putExtra(SweepActivity.EXTRA_ADDRESS, r.address)
+            r.network?.let { putExtra(SweepActivity.EXTRA_NETWORK, it) }
+        })
+    }
+
     // ── who drives ──────────────────────────────────────────────────────────
 
     /** The button under the lease line: give the lease back when it is this phone's, else take it — asked first. */
@@ -703,6 +718,7 @@ class RigActivity : AppCompatActivity(), SensorEventListener {
         b.laserButton.text = getString(if (laserOn) R.string.rig_laser_on else R.string.rig_laser_off)
         tint(b.laserButton, if (laserOn) COLOR_LASER else null)
         b.laserBanner.visibility = if (laserOn) View.VISIBLE else View.GONE
+        b.sweepButton.isEnabled = live && !busy
 
         renderLevel()
     }

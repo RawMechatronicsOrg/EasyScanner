@@ -58,6 +58,8 @@ data class HostStatus(
     val clouds: Map<String, Long>,
     /** `photos` of `finished.json`: how many photographs the session was sealed with. */
     val sealedPhotos: Int?,
+    /** The files of the session's `sweep/` the host holds, by name, with their size in bytes. */
+    val sweep: Map<String, Long> = emptyMap(),
 ) {
     companion object {
         fun parse(json: String): HostStatus = try {
@@ -70,6 +72,8 @@ data class HostStatus(
                 }
             }
             val clouds = o.optJSONObject("clouds") ?: JSONObject()
+            // a host from before sweeps says nothing of them: it holds none
+            val sweep = o.optJSONObject("sweep") ?: JSONObject()
             val missing = files("missing")
             HostStatus(
                 finished = o.getBoolean("finished"),
@@ -77,6 +81,7 @@ data class HostStatus(
                 missing = missing,
                 clouds = clouds.keys().asSequence().associateWith { clouds.getLong(it) },
                 sealedPhotos = o.optJSONObject("finish")?.takeIf { it.has("photos") }?.getInt("photos"),
+                sweep = sweep.keys().asSequence().associateWith { sweep.getLong(it) },
             )
         } catch (e: JSONException) {
             // a `200` that is not the API's: something else answers at this address for now — the
@@ -203,12 +208,26 @@ class HostClient(
     }
 
     /**
-     * Seals the session, stating how many photographs the phone holds: the
-     * host's `200` to that number is the confirmation that all of them are
+     * Puts one finished file of the session's `sweep/` (a video chunk, its
+     * frames, a rig log segment, `run.json`). Like a photograph: sending one
+     * the host holds with the same bytes is no error, other bytes under the
+     * name are a [Kind.CONFLICT], and so is anything new for a sealed session.
+     */
+    fun putSweep(sessionId: String, name: String, file: File) {
+        if (!file.isFile) throw SessionFileException("sweep/$name is not there")
+        val size = file.length()
+        request("PUT", "/host/sessions/$sessionId/sweep/$name", "application/octet-stream", size) { copyExactly(file, size, it) }
+    }
+
+    /**
+     * Seals the session, stating how many photographs — and, for a session
+     * with a `sweep/`, how many sweep files ([sweep]) — the phone holds: the
+     * host's `200` to those numbers is the confirmation that all of them are
      * there. Returns `finished_utc`.
      */
-    fun finish(sessionId: String, photos: Int): String {
-        val body = "{\"photos\":$photos}".toByteArray(Charsets.UTF_8)
+    fun finish(sessionId: String, photos: Int, sweep: Int? = null): String {
+        // a session without a sweep is sealed exactly as before
+        val body = (if (sweep == null) "{\"photos\":$photos}" else "{\"photos\":$photos,\"sweep\":$sweep}").toByteArray(Charsets.UTF_8)
         val reply = request("POST", "/host/sessions/$sessionId/finish", "application/json", body.size.toLong()) { it.write(body) }
         return try {
             JSONObject(reply.body).optString("finished_utc", "")

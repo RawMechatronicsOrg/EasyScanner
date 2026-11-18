@@ -26,7 +26,10 @@ import java.util.concurrent.CountDownLatch
  *
  * [control] turns on what newer firmware adds: the control lease
  * (`/control/claim`, `/control/release`, the owner header) and the universal
- * `POST /stop`, as their contract describes them.
+ * `POST /stop`, as their contract describes them. [poses] adds the encoder
+ * log of a laser sweep (`GET /poses`, Orbiter `docs/SWEEP.md`): every request
+ * to it moves the rig's clock on by [pollAdvanceUs] and samples both axes at
+ * 200 Hz on the way, the table turning at [azDegPerS] while the azimuth spins.
  */
 class FakeRig : Closeable {
     class Response(val code: Int, val body: String)
@@ -77,6 +80,26 @@ class FakeRig : Closeable {
     @Volatile var stoppedStatus = "cancelled"
     /** Handle the `/move` — accept it, or refuse it as busy or held — then never answer it. */
     @Volatile var loseMoveReply = false
+    /** The firmware logs its encoders and serves them on `GET /poses` (`capabilities.poses`). */
+    @Volatile var poses = false
+    /** How fast the table turns while the azimuth spins, whatever the step rate. */
+    @Volatile var azDegPerS = 0.0
+    /** The step rate of the latest `/spin` of the azimuth. */
+    @Volatile var spinStepHz = 0
+    /** Rig time each `GET /poses` moves on by, microseconds. */
+    @Volatile var pollAdvanceUs = 100_000L
+    /** Samples the ring holds. */
+    @Volatile var ringLen = 1024
+
+    private class Sample(val seq: Long, val tUs: Long, val az: Double, val el: Double, val flags: Int)
+    private val ring = ArrayDeque<Sample>()
+    private val events = ArrayList<Triple<Long, String, Int>>()
+    private var nextSeq = 0L
+    /** `esp_timer_get_time()`. */
+    private var espUs = 1_000_000L
+    /** `boot` of `/poses`: random per start-up. */
+    @Volatile var boot = 2_741_390_211L
+
     /** Seen before the model: a non-null answer replaces it; may also block or close the rig. */
     @Volatile var intercept: ((method: String, path: String, body: String) -> Response?)? = null
 
@@ -176,6 +199,44 @@ class FakeRig : Closeable {
         spinningAz = false
         spinningEl = false
         leaseOwner = null
+        // the encoder log begins again: sequence 0, ESP time 0, another boot
+        boot = (boot * 69_069L + 1) % 4_294_967_296L
+        ring.clear()
+        events.clear()
+        nextSeq = 0
+        espUs = 0
+    }
+
+    /** A rig event at the ESP time now; each its own microsecond. */
+    private fun event(what: String, value: Int) {
+        espUs += 1
+        events += Triple(espUs, what, value)
+    }
+
+    private fun flags() = (if (laser) 1 else 0) or (if (spinningAz) 2 else 0) or (if (spinningEl) 4 else 0) or
+        (if (motors) 8 else 0) or (if (runnerStatus == "running") 16 else 0)
+
+    private fun posesReply(query: String): Response {
+        val params = query.split('&').filter { it.isNotEmpty() }.associate { it.substringBefore('=') to it.substringAfter('=', "") }
+        val after = params["after"]?.let { it.toLongOrNull() ?: return error400("after must be a number") }
+        val max = (params["max"]?.let { it.toIntOrNull() ?: return error400("max must be a number") } ?: 256).coerceIn(0, 256)
+        val t2 = espUs
+        // time passes on the rig: a sample every 5 ms, the table turning while it spins
+        repeat((pollAdvanceUs / 5000).toInt()) {
+            espUs += 5000
+            if (spinningAz) azDeg = ((azDeg + azDegPerS * 0.005) % 360.0 + 360.0) % 360.0
+            ring.addLast(Sample(nextSeq++, espUs, azDeg, elevationDeg, flags()))
+            while (ring.size > ringLen) ring.removeFirst()
+        }
+        val s = ring.filter { after == null || it.seq > after }.take(max)
+            .joinToString(",") { "[${it.seq},${it.tUs},${f(it.az)},${f(it.el)},${(it.az * 100).toLong()},${(it.el * 100).toLong()},${it.flags}]" }
+        val ev = events.takeLast(32).joinToString(",") { "[${it.first},\"${it.second}\",${it.third}]" }
+        espUs += 400
+        // t3_us last: the firmware stamps it just before the last piece of the reply
+        return Response(
+            200,
+            """{"t2_us":$t2,"hz":200,"boot":$boot,"first":${ring.firstOrNull()?.seq ?: 0},"last":${ring.lastOrNull()?.seq ?: -1},"s":[$s],"ev":[$ev],"t3_us":$espUs}""",
+        )
     }
 
     private fun expireLease() {
@@ -250,6 +311,9 @@ class FakeRig : Closeable {
         if (control && holder != null && owner != holder && changesState(route, body)) {
             return Response(409, """{"status":"held","owner":"$holder","label":"$leaseLabel","expires_in_s":${(leaseUntilS - nowS).toInt()}}""")
         }
+        if (method == "GET" && path.substringBefore('?') == "/poses") {
+            return if (poses) posesReply(path.substringAfter('?', "")) else notFound()
+        }
         return when (route) {
             "GET /health" -> Response(200, healthJson())
             "GET /state" -> {
@@ -321,11 +385,16 @@ class FakeRig : Closeable {
                 motors = it
                 Response(200, """{"status":"ok","enabled":$it}""")
             } ?: error400("enabled required")
-            "POST /laser" -> flag(body)?.let { laser = it; Response(200, """{"status":"ok","enabled":$it}""") }
-                ?: error400("enabled must be true or false")
+            "POST /laser" -> flag(body)?.let {
+                if (it != laser) event("laser", if (it) 1 else 0)
+                laser = it
+                Response(200, """{"status":"ok","enabled":$it}""")
+            } ?: error400("enabled must be true or false")
             "POST /light" -> {
                 val mode = Regex("\"mode\":\"([a-z]+)\"").find(body)?.groupValues?.get(1)
-                if (mode in listOf("off", "cross", "parallel", "neutral")) {
+                val modes = listOf("off", "cross", "parallel", "neutral")
+                if (mode in modes) {
+                    if (mode != light) event("light", modes.indexOf(mode))
                     light = mode!!
                     Response(200, """{"status":"ok","mode":"$mode"}""")
                 } else error400("mode must be off, cross, parallel or neutral")
@@ -335,6 +404,8 @@ class FakeRig : Closeable {
                 if (axis !in listOf("az", "el", "both")) {
                     error400("axis must be az, el or both")
                 } else {
+                    if (axis != "el" && spinningAz) event("spin_az", 0)
+                    if (axis != "az" && spinningEl) event("spin_el", 0)
                     if (axis != "el") spinningAz = false
                     if (axis != "az") spinningEl = false
                     // motion_spin_stop: with no axis spinning (any more) it gives s_move_mutex, whoever
@@ -345,7 +416,31 @@ class FakeRig : Closeable {
                     Response(200, """{"status":"ok"}""")
                 }
             }
+            "POST /spin" -> {
+                val axis = text(body, "axis")
+                val dir = text(body, "dir") ?: "cw"
+                val hz = number(body, "step_hz")?.toInt() ?: 525
+                when {
+                    axis !in listOf("az", "el") -> error400("axis must be az or el")
+                    // motion_spin: the move mutex is the runner's while a task runs
+                    runnerStatus == "running" -> Response(409, """{"status":"busy"}""")
+                    else -> {
+                        if (axis == "az") {
+                            if (!spinningAz) event("spin_az", 1)
+                            spinningAz = true
+                            spinStepHz = hz
+                        } else {
+                            if (!spinningEl) event("spin_el", 1)
+                            spinningEl = true
+                        }
+                        motors = true
+                        Response(200, """{"status":"ok","axis":"$axis","dir":"$dir","step_hz":$hz}""")
+                    }
+                }
+            }
             "POST /stop" -> if (!control || stopRouteMissing) notFound() else {
+                if (spinningAz) event("spin_az", 0)
+                if (spinningEl) event("spin_el", 0)
                 spinningAz = false
                 spinningEl = false
                 // motion_runner_cancel: a task in flight ends as cancelled, the drivers as they were;
@@ -393,7 +488,7 @@ class FakeRig : Closeable {
     }
 
     private fun changesState(route: String, body: String) = when (route) {
-        "POST /move", "POST /calibrate" -> true
+        "POST /move", "POST /calibrate", "POST /spin" -> true
         "POST /motors", "POST /laser" -> flag(body) == true
         "POST /light" -> !body.contains("\"mode\":\"off\"")
         else -> false
@@ -401,7 +496,8 @@ class FakeRig : Closeable {
 
     private fun healthJson(): String {
         val head = """{"status":"ok","device":"Orbiter","chip":"ESP32-D0WD-V3","revision":301,"cores":2,"mac":"d4:e9:f4:88:f3:e8","free_heap_bytes":214320,"uptime_ms":${clockMs() - bootedAtMs},"idf_version":"v6.0.1""""
-        val caps = """"lights":{"modes":["off","cross","parallel","neutral"]},"laser":true,"ota":true,"wifi_config":true,"elevation":{"min_deg":-25,"max_deg":90}"""
+        val caps = """"lights":{"modes":["off","cross","parallel","neutral"]},"laser":true,"ota":true,"wifi_config":true,"elevation":{"min_deg":-25,"max_deg":90}""" +
+            if (poses) ""","poses":{"hz":200,"len":$ringLen}""" else ""
         return when {
             oldFirmware -> "$head}"
             control -> """$head,"firmware_version":"0.4.0","api_version":1,"board":"wired","wifi_mode":"station","capabilities":{$caps,"control_lease":true,"stop":true}}"""

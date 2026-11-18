@@ -69,6 +69,15 @@
             android:screenOrientation="portrait"
             android:theme="@style/Theme.EasyScanner.Settings" />
 
+        <!-- the laser sweep: opened from the rig screen with the rig it has connected -->
+        <activity
+            android:name=".SweepActivity"
+            android:exported="false"
+            android:label="@string/sweep_title"
+            android:parentActivityName=".RigActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.EasyScanner.Settings" />
+
         <activity
             android:name=".CaptureNodeActivity"
             android:exported="false"

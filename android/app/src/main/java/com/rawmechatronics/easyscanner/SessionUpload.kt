@@ -103,8 +103,9 @@ data class UploadState(
 /**
  * Sends one session directory (`orbiter.native.photo_session.v1`, as the core
  * writes it) to a host, as far as it has got: the session, each photograph
- * with its row, the cloud snapshots and — once the scan is closed — the
- * finish. It reads the phone's files and never changes them.
+ * with its row, the finished files of a laser sweep (`sweep/`, [SweepFiles]),
+ * the cloud snapshots and — once the scan is closed — the finish. It reads
+ * the phone's files and never changes them.
  *
  * One call of [sync] is one pass. It starts from what the host says it holds,
  * so a pass after a break, in another process or days later, sends only what
@@ -113,10 +114,10 @@ data class UploadState(
  */
 class SessionUpload(private val host: HostClient) {
     sealed class Result {
-        /** The host sealed the session with [photos] photographs. */
-        data class Done(val photos: Int, val finishedUtc: String, val clouds: Map<String, String>) : Result()
-        /** All [photos] so far are on the host; the scan is still open. */
-        data class Open(val photos: Int, val clouds: Map<String, String>) : Result()
+        /** The host sealed the session with [photos] photographs and [sweep] sweep files. */
+        data class Done(val photos: Int, val finishedUtc: String, val clouds: Map<String, String>, val sweep: Int = 0) : Result()
+        /** All [photos] and [sweep] files so far are on the host; the scan is still open. */
+        data class Open(val photos: Int, val clouds: Map<String, String>, val sweep: Int = 0) : Result()
         /** Stopped on request after [sent] of [total]. */
         data class Stopped(val sent: Int, val total: Int, val clouds: Map<String, String>) : Result()
         /** The session holds nothing a host takes (yet): [why]. */
@@ -126,7 +127,8 @@ class SessionUpload(private val host: HostClient) {
     /**
      * [closed]: the scan is over and the directory will not change any more.
      * [clouds]: the clouds as last put ([UploadState.clouds]). [progress]
-     * hears the photographs on the host of those on the phone as they go,
+     * hears the files on the host of those on the phone — the photographs
+     * and the finished files of `sweep/` — as they go,
      * [cloudsPut] the clouds as put each time one went through — so that a
      * pass that fails later does not put them again; [stop] is asked between
      * files.
@@ -158,6 +160,8 @@ class SessionUpload(private val host: HostClient) {
         }
 
         val rows = rows(dir)
+        val sweep = sweepFiles(dir)
+        val total = rows.size + sweep.size
         var status = try {
             host.status(id)
         } catch (e: HostException) {
@@ -166,20 +170,35 @@ class SessionUpload(private val host: HostClient) {
             HostStatus(finished = false, photos = emptySet(), missing = emptySet(), clouds = emptyMap(), sealedPhotos = null)
         }
         val toSend = rows.filter { it.file !in status.photos }
-        var sent = rows.size - toSend.size
-        progress(sent, rows.size)
+        // a sweep file never changes once it has its name: one the host holds at another size is
+        // not the phone's, and putting it is how the host gets to say so (409)
+        val sweepToSend = sweep.filter { status.sweep[it.name] != it.length() }
+        var sent = total - toSend.size - sweepToSend.size
+        progress(sent, total)
         if (status.finished && toSend.isNotEmpty()) {
             throw HostException(
                 HostException.Kind.CONFLICT,
                 "the host sealed this session with ${status.sealedPhotos ?: status.photos.size} photographs; the phone holds ${rows.size}", 409,
             )
         }
+        if (status.finished && sweepToSend.isNotEmpty()) {
+            throw HostException(
+                HostException.Kind.CONFLICT,
+                "the host sealed this session without sweep/${sweepToSend.first().name} (${sweepToSend.size} sweep files missing)", 409,
+            )
+        }
 
         for (row in toSend) {
-            if (stop()) return Result.Stopped(sent, rows.size, clouds)
+            if (stop()) return Result.Stopped(sent, total, clouds)
             host.addPhoto(id, row.jpeg, row.line)
             sent++
-            progress(sent, rows.size)
+            progress(sent, total)
+        }
+        for (file in sweepToSend) {
+            if (stop()) return Result.Stopped(sent, total, clouds)
+            host.putSweep(id, file.name, file)
+            sent++
+            progress(sent, total)
         }
 
         // A cloud is a snapshot: put again when it is not the one put last, or not the size the host has.
@@ -194,18 +213,30 @@ class SessionUpload(private val host: HostClient) {
                 if (status.clouds[name] == ply.length()) put[name] = mark
                 continue
             }
-            if (stop()) return Result.Stopped(sent, rows.size, put)
+            if (stop()) return Result.Stopped(sent, total, put)
             host.putCloud(id, name, ply)
             put[name] = mark
             cloudsPut(LinkedHashMap(put))
         }
 
-        if (!closed) return Result.Open(rows.size, put)
-        if (stop()) return Result.Stopped(sent, rows.size, put)
-        // the one end-to-end check: the host seals only if it holds exactly as many rows as the phone
-        val finishedUtc = host.finish(id, rows.size)
-        return Result.Done(rows.size, finishedUtc, put)
+        if (!closed) return Result.Open(rows.size, put, sweep.size)
+        if (stop()) return Result.Stopped(sent, total, put)
+        // the one end-to-end check: the host seals only if it holds exactly as many rows — and
+        // sweep files — as the phone
+        val finishedUtc = host.finish(id, rows.size, if (File(dir, SWEEP_DIR).isDirectory) sweep.size else null)
+        return Result.Done(rows.size, finishedUtc, put, sweep.size)
     }
+
+    /**
+     * The finished files of `sweep/`, in the order they are sent: the video
+     * chunks, their frames and the rig log by name, `run.json` last. A file
+     * being written has a temporary name (`.video_0002.mp4.part`) and is not
+     * one of them; nor is anything else that is not a sweep file's name.
+     */
+    private fun sweepFiles(dir: File): List<File> =
+        (File(dir, SWEEP_DIR).listFiles() ?: emptyArray())
+            .filter { it.isFile && SWEEP_NAME.matches(it.name) }
+            .sortedWith(compareBy({ it.name == SweepFiles.RUN_JSON }, { it.name }))
 
     private class Row(val file: String, val jpeg: File, val line: String)
 
@@ -235,5 +266,9 @@ class SessionUpload(private val host: HostClient) {
         const val SCHEMA = "orbiter.native.photo_session.v1"
         /** The cloud snapshots a host takes, in the order they are put. */
         val CLOUDS = listOf("laser.ply", "scan.ply")
+        /** A laser sweep's files (Orbiter `docs/SWEEP.md`). */
+        const val SWEEP_DIR = "sweep"
+        /** The names of finished sweep files: numbered with four to six digits, and `run.json`. */
+        val SWEEP_NAME = Regex("""video_\d{4,6}\.(mp4|json)|rig_\d{4,6}\.jsonl|run\.json""")
     }
 }

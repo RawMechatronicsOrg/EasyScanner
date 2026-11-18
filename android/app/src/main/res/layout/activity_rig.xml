@@ -199,6 +199,17 @@
 
             <TextView
                 style="@style/RigSection"
+                android:text="@string/rig_section_sweep" />
+
+            <Button
+                android:id="@+id/sweepButton"
+                style="@style/RigButton"
+                android:layout_width="match_parent"
+                android:layout_weight="0"
+                android:text="@string/rig_sweep" />
+
+            <TextView
+                style="@style/RigSection"
                 android:text="@string/rig_section_level" />
 
             <TextView

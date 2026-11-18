@@ -4,18 +4,20 @@ import java.io.File
 
 /**
  * What the app has captured, for the on-phone viewer: the scan sessions
- * (`files/sessions/<id>/`: photos, scan.ply / laser.ply) and the loose
+ * (`files/sessions/<id>/`: photos, scan.ply / laser.ply, a laser sweep) and the loose
  * expert-mode exports (the PLY files in `files/scans/`), newest first.
  */
 object ScanLibrary {
-    class Item(val name: String, val modified: Long, val dir: File?, val cloud: File?, val points: Int?, val photos: List<File>)
+    /** [sweep]: the session holds a laser sweep's film and rig log (`sweep/`). */
+    class Item(val name: String, val modified: Long, val dir: File?, val cloud: File?, val points: Int?, val photos: List<File>, val sweep: Boolean = false)
 
     fun list(files: File): List<Item> {
         val sessions = (File(files, "sessions").listFiles() ?: emptyArray()).filter { it.isDirectory }.mapNotNull { d ->
             val cloud = cloudOf(d)
             val photos = photos(d)
-            if (cloud == null && photos.isEmpty()) null
-            else Item(d.name, newest(d), d, cloud, cloud?.let(PlyCloud::vertexCount), photos)
+            val sweep = File(d, SessionUpload.SWEEP_DIR).isDirectory
+            if (cloud == null && photos.isEmpty() && !sweep) null
+            else Item(d.name, newest(d), d, cloud, cloud?.let(PlyCloud::vertexCount), photos, sweep)
         }
         val scans = (File(files, "scans").listFiles { f -> f.isFile && f.name.endsWith(".ply") } ?: emptyArray()).map {
             Item(it.name.removeSuffix(".ply"), it.lastModified(), null, it, PlyCloud.vertexCount(it), emptyList())

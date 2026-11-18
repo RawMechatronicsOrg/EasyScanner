@@ -77,11 +77,16 @@ class UploadQueue(
                     cloudsPut = { last = last.copy(clouds = it) },
                 )
                 when (result) {
+                    // what is counted is files: the photographs and a sweep's files
                     is SessionUpload.Result.Done -> {
-                        write(UploadState(hostUrl, Phase.DONE, result.photos, result.photos, clouds = result.clouds, finishedUtc = result.finishedUtc))
+                        val files = result.photos + result.sweep
+                        write(UploadState(hostUrl, Phase.DONE, files, files, clouds = result.clouds, finishedUtc = result.finishedUtc))
                         sealed++
                     }
-                    is SessionUpload.Result.Open -> write(UploadState(hostUrl, Phase.OPEN, result.photos, result.photos, clouds = result.clouds))
+                    is SessionUpload.Result.Open -> {
+                        val files = result.photos + result.sweep
+                        write(UploadState(hostUrl, Phase.OPEN, files, files, clouds = result.clouds))
+                    }
                     is SessionUpload.Result.Stopped -> {
                         if (isDiscarded(dir.name)) continue
                         write(UploadState(hostUrl, Phase.UPLOADING, result.sent, result.total, clouds = result.clouds, stalls = state.stalls))

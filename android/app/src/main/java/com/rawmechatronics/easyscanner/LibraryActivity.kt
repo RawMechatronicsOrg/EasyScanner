@@ -97,6 +97,7 @@ class LibraryActivity : AppCompatActivity() {
             )
             if (it.cloud != null) parts += it.points?.let { n -> getString(R.string.library_points, n) } ?: getString(R.string.library_cloud)
             if (it.photos.isNotEmpty()) parts += resources.getQuantityString(R.plurals.photos, it.photos.size, it.photos.size)
+            if (it.sweep) parts += getString(R.string.library_sweep)
             it.dir?.let { d -> labels[d.absolutePath] }?.let { parts += it }
             v.findViewById<TextView>(android.R.id.text2).text = parts.joinToString(" · ")
             return v

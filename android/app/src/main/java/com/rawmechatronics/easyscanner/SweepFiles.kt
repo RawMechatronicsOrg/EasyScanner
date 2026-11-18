@@ -1,0 +1,266 @@
+package com.rawmechatronics.easyscanner
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.util.Locale
+
+/*
+ * A laser sweep as the phone writes it (Orbiter `docs/SWEEP.md`): the table
+ * turns without stopping while the line laser is on and the phone films; the
+ * film is cut into chunks of a few seconds and the rig's encoder samples are
+ * logged beside it, all in a phone session's `sweep/` directory, and the
+ * upload sends each file as soon as it has its final name. Nothing here
+ * touches Android, so it runs in JVM tests.
+ */
+
+/** What a sweep is set to do: the rings, the turn, the camera's fixed profile and the film. */
+data class SweepSettings(
+    /** The arm's elevation for each ring, in the order they are run. */
+    val ringsElDeg: List<Double> = DEFAULT_RINGS,
+    val speedDegS: Double = 3.0,
+    /** How far the table turns per ring: a little more than a turn, so the ends overlap. */
+    val turnDeg: Double = 380.0,
+    val exposureNs: Long = 4_000_000L,
+    val iso: Int = 200,
+    /** Held for the whole sweep; the focus the rig was calibrated at, since the intrinsics change with focus. */
+    val focusDiopters: Double = 2.22,
+    val fps: Int = 30,
+    val bitrate: Int = 80_000_000,
+    /** `vbr`, or `cq` where the encoder has a constant-quality mode. */
+    val bitrateMode: String = MODE_VBR,
+    val chunkS: Double = 5.0,
+    /** The rig's light during the sweep: with the cross LED on, the platform tiles stay visible next to the laser line. */
+    val light: RigLight = RigLight.OFF,
+) {
+    /**
+     * The step rate for [speedDegS] on the azimuth: 525 step/s turn the v2
+     * table at about 8.4 °/s. Rounded down, as the contract's example has it
+     * (3 °/s → 187). The table's real speed is what the encoder logs.
+     */
+    val stepHz get() = (speedDegS * STEP_HZ_PER_DEG_S).toInt()
+
+    val chunkNs get() = (chunkS * 1e9).toLong()
+
+    /** What is wrong with these settings on a rig that moves its arm within [limits]; empty when nothing is. */
+    fun problems(limits: ElevationLimits): List<String> {
+        val out = ArrayList<String>()
+        if (ringsElDeg.isEmpty()) out += "no rings"
+        ringsElDeg.filter { !limits.contains(it) }.forEach { out += "ring at $it° is outside the arm's travel (${limits.minDeg}…${limits.maxDeg}°)" }
+        if (!(speedDegS > 0) || stepHz !in 1..10_000) out += "speed $speedDegS °/s cannot be turned"
+        if (!(turnDeg > 0 && turnDeg <= 3600)) out += "turn $turnDeg°"
+        if (fps !in 1..120) out += "$fps fps"
+        if (exposureNs <= 0) out += "exposure"
+        else if (exposureNs > 1_000_000_000L / fps.coerceAtLeast(1)) out += "an exposure of ${exposureNs / 1e6} ms does not fit a frame at $fps fps"
+        if (iso <= 0) out += "ISO $iso"
+        if (!(focusDiopters >= 0)) out += "focus $focusDiopters dpt"
+        if (bitrate !in 1_000_000..1_000_000_000) out += "bitrate"
+        if (!(chunkS >= 1 && chunkS <= 60)) out += "chunk $chunkS s"
+        return out
+    }
+
+    companion object {
+        val DEFAULT_RINGS = listOf(25.0, 35.0, 45.0, 55.0, 65.0)
+        const val STEP_HZ_PER_DEG_S = 525.0 / 8.4
+        const val MODE_VBR = "vbr"
+        const val MODE_CQ = "cq"
+
+        /** "25, 35,45" → the rings; null when it is not a list of numbers. */
+        fun parseRings(text: String): List<Double>? {
+            val parts = text.split(',', ';', ' ').map { it.trim() }.filter { it.isNotEmpty() }
+            if (parts.isEmpty()) return null
+            return parts.map { it.toDoubleOrNull()?.takeIf { v -> !v.isNaN() && !v.isInfinite() } ?: return null }
+        }
+
+        fun ringsText(rings: List<Double>) = rings.joinToString(", ") { num(it) }
+
+        /** 25.0 → "25", 2.22 → "2.22". */
+        fun num(v: Double) = if (v == Math.floor(v) && Math.abs(v) < 1e15) v.toLong().toString() else v.toString()
+    }
+}
+
+/** The film as the camera and the encoder were set up for it: the `camera` block of `session.json`. */
+data class SweepVideoSpec(
+    val cameraId: String,
+    /** `realtime` or `unknown`: what the camera stamps its frames with ([SweepFiles.timestampSource]). */
+    val timestampSource: String,
+    val activeArray: Pair<Int, Int>,
+    val size: Pair<Int, Int>,
+    val fps: Int,
+    /** The MIME type: `video/hevc` or `video/avc`. */
+    val codec: String,
+    /** The encoder's own name, for the screen. */
+    val encoder: String,
+    val bitrate: Int,
+    /** `vbr`, `cbr` or `cq`: what the encoder was given, not what was asked for. */
+    val bitrateMode: String,
+    /** With `cq`: the quality the encoder was given. */
+    val quality: Int?,
+    val keyFrameIntervalS: Int,
+    val chunkS: Double,
+    val sensorOrientation: Int,
+    val exposureNs: Long,
+    val iso: Int,
+    val focusDiopters: Double,
+    /** Optical stabilisation stays on: the camera cannot switch it off. */
+    val ois: Boolean,
+    val zoom: Double = 1.0,
+)
+
+/** One frame's record in a chunk's sidecar; null where the camera reported nothing. */
+data class SweepFrame(
+    val tsNs: Long,
+    val frameNumber: Long?,
+    val exposureNs: Long?,
+    val iso: Int?,
+    val skewNs: Long?,
+    val durationNs: Long?,
+    val focusDiopters: Float?,
+    /**
+     * `LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID`: which of a logical camera's
+     * lenses took the frame; null on a camera of one lens, or when the result
+     * does not say. A lens that changes changes the intrinsics.
+     */
+    val physicalId: String? = null,
+)
+
+/** One ring as it went: `rings` of `run.json`. */
+data class SweepRing(
+    val elDeg: Double,
+    val azStartDeg: Double?,
+    val azTurnedDeg: Double,
+    val tStartNs: Long,
+    val tEndNs: Long,
+)
+
+object SweepFiles {
+    const val RUN_JSON = "run.json"
+    const val VERSION = 1
+
+    /** `video_0001.mp4`: numbered from 1, at least four digits. */
+    fun name(prefix: String, n: Int, ext: String): String {
+        require(n in 1..999_999) { "file number $n" }
+        return String.format(Locale.ROOT, "%s_%04d.%s", prefix, n, ext)
+    }
+
+    /** Where [name] is written until it is complete: `.video_0001.mp4.part`. */
+    fun partName(name: String) = ".$name.part"
+
+    /** The file under its temporary name, renamed to [name] once complete: a file with its final name never changes. */
+    fun publish(part: File, name: String): File {
+        val done = File(part.parentFile, name)
+        if (!part.renameTo(done)) throw IOException("${part.name} cannot be renamed to $name")
+        return done
+    }
+
+    /** [text] into [dir]/[name], through its temporary name. */
+    fun writeAtomically(dir: File, name: String, text: String): File {
+        val part = File(dir, partName(name))
+        part.writeText(text, Charsets.UTF_8)
+        return publish(part, name)
+    }
+
+    fun timestampSource(realtime: Boolean) = if (realtime) "realtime" else "unknown"
+
+    /**
+     * `session.json` of a sweep: the fields every phone session has, the
+     * phone it was recorded on, and the `sweep` block — what the phone set
+     * out to do and how the film is made.
+     */
+    fun sessionJson(
+        sessionId: String, startedUtc: String, device: JSONObject, video: SweepVideoSpec,
+        rigAddress: String, poseHz: Int?, s: SweepSettings,
+    ): String {
+        val camera = JSONObject()
+            .put("camera_id", video.cameraId)
+            .put("timestamp_source", video.timestampSource)
+            .put("active_array", JSONArray(listOf(video.activeArray.first, video.activeArray.second)))
+            .put("video_size", JSONArray(listOf(video.size.first, video.size.second)))
+            .put("fps", video.fps)
+            .put("codec", video.codec)
+            .put("bitrate", video.bitrate)
+            .put("bitrate_mode", video.bitrateMode)
+        if (video.quality != null) camera.put("quality", video.quality)
+        camera.put("key_frame_interval_s", video.keyFrameIntervalS)
+            .put("chunk_s", video.chunkS)
+            .put("sensor_orientation", video.sensorOrientation)
+            .put("exposure_ns", video.exposureNs)
+            .put("iso", video.iso)
+            .put("focus_diopters", video.focusDiopters)
+            .put("ois", video.ois)
+            .put("zoom", video.zoom)
+        val sweep = JSONObject()
+            .put("version", VERSION)
+            .put("camera", camera)
+            .put("rig", JSONObject().put("address", rigAddress).put("pose_hz", poseHz ?: JSONObject.NULL))
+            .put(
+                "plan", JSONObject()
+                    .put("rings_el_deg", JSONArray(s.ringsElDeg))
+                    .put("az_speed_deg_s", s.speedDegS)
+                    .put("step_hz", s.stepHz)
+                    .put("turn_deg", s.turnDeg)
+                    .put("laser", true)
+                    .put("light", s.light.wire),
+            )
+        return JSONObject()
+            .put("schema", SessionUpload.SCHEMA)
+            .put("session_id", sessionId)
+            .put("started_utc", startedUtc)
+            .put("device", device)
+            .put("sweep", sweep)
+            .toString(2)
+    }
+
+    /**
+     * `run.json`: what the sweep came to, however it ended. [outcome] is
+     * `done`, `stopped` or `failed`; [physicalIds] the lenses of a logical
+     * camera the film's frames were taken with — more than one, and not every
+     * frame has the intrinsics of the calibration.
+     */
+    fun runJson(
+        endedUtc: String, outcome: String, reason: String, videoChunks: Int, rigSegments: Int, rings: List<SweepRing>,
+        physicalIds: List<String> = emptyList(),
+    ): String =
+        JSONObject()
+            .put("ended_utc", endedUtc)
+            .put("outcome", outcome)
+            .put("reason", reason)
+            .put("video_chunks", videoChunks)
+            .put("rig_segments", rigSegments)
+            .put("physical_ids", JSONArray(physicalIds))
+            .put("rings", JSONArray(rings.map {
+                JSONObject().put("el_deg", it.elDeg).put("az_start_deg", it.azStartDeg ?: JSONObject.NULL)
+                    .put("az_turned_deg", Math.round(it.azTurnedDeg * 1000) / 1000.0)
+                    .put("t_start_ns", it.tStartNs).put("t_end_ns", it.tEndNs)
+            }))
+            .toString(2)
+
+    /**
+     * `video_NNNN.json`: the frames of one chunk in the MP4's order, one
+     * record each, one per line.
+     */
+    fun sidecarJson(chunk: Int, file: String, codec: String, size: Pair<Int, Int>, frames: List<SweepFrame>): String {
+        fun v(x: Any?) = x?.toString() ?: "null"
+        val sb = StringBuilder()
+        sb.append("{\"chunk\":").append(chunk)
+            .append(",\"file\":").append(JSONObject.quote(file))
+            .append(",\"codec\":").append(JSONObject.quote(codec))
+            .append(",\"size\":[").append(size.first).append(',').append(size.second).append("]")
+            .append(",\"frames\":[")
+        frames.forEachIndexed { i, f ->
+            sb.append(if (i == 0) "\n" else ",\n")
+            sb.append("{\"ts_ns\":").append(f.tsNs)
+                .append(",\"frame_number\":").append(v(f.frameNumber))
+                .append(",\"exposure_ns\":").append(v(f.exposureNs))
+                .append(",\"iso\":").append(v(f.iso))
+                .append(",\"skew_ns\":").append(v(f.skewNs))
+                .append(",\"duration_ns\":").append(v(f.durationNs))
+                .append(",\"focus_diopters\":").append(v(f.focusDiopters))
+                .append(",\"physical_id\":").append(f.physicalId?.let { JSONObject.quote(it) } ?: "null")
+                .append('}')
+        }
+        sb.append("\n]}\n")
+        return sb.toString()
+    }
+}

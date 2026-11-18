@@ -103,6 +103,9 @@ class RigClient(
 
     @Volatile private var own: Own? = null
 
+    /** The axis this client set spinning ([spin]) and has not seen stopped; [safeOff] stops it. */
+    @Volatile private var ownSpin: String? = null
+
     /** Held by a command that switches something on or starts a move, and by [safeOff]'s switch-offs. */
     private val switching = ReentrantLock()
     /** One halt at a time: the second reads the state the first left. */
@@ -232,6 +235,60 @@ class RigClient(
         } else {
             switchingOn { expect200(request("POST", "/laser", RigBody.enabled(true))) }
         }
+    }
+
+    /**
+     * Turns [axis] without end at [stepHz] steps a second, [dir] `cw` or
+     * `ccw`; on an axis that already spins this retunes it. The rig energises
+     * the motors by itself. `409` (a move or a motor calibration is running)
+     * is a refusal.
+     *
+     * The axis counts as this client's from before the request goes out: an
+     * answer that gets lost may hide a spin that started, and [safeOff] stops
+     * it all the same.
+     */
+    fun spin(axis: String, dir: String, stepHz: Int) {
+        val body = RigBody.spin(axis, dir, stepHz)
+        switchingOn {
+            val had = ownSpin
+            ownSpin = axis
+            try {
+                expect200(request("POST", "/spin", body))
+            } catch (e: RigException) {
+                // refused, or never sent: nothing was started by this request
+                if (!e.sent) ownSpin = had
+                throw e
+            }
+        }
+    }
+
+    /**
+     * Stops the spin of [axis]. Firmware without `POST /stop` must not get
+     * `/spin/stop` with nothing spinning (see [stop]): there the state is
+     * looked at first, and an axis that does not spin is left alone.
+     */
+    fun stopSpin(axis: String) {
+        require(axis == "az" || axis == "el") { "axis $axis" }
+        switchingOff {
+            val spinning = hasStop || state().let { if (axis == "az") it.spinningAz else it.spinningEl }
+            if (spinning) expect200(request("POST", "/spin/stop", RigBody.stopSpin(axis == "az", axis == "el")))
+            if (ownSpin == axis) ownSpin = null
+        }
+    }
+
+    /**
+     * `GET /poses?after=&max=`: the samples after [after] (null: from the
+     * oldest the rig holds), at most [max] (0…256; 0 is a pure clock
+     * exchange). [clock] is the phone's clock for `t1` and `t4`: the one the
+     * camera stamps its frames with. `t1` is taken once the connection is up,
+     * right before the request goes out, so the TCP handshake is not part of
+     * the exchange; `t4` once the whole reply is in. Needs no lease.
+     */
+    fun poses(after: Long?, max: Int, clock: () -> Long): RigPoses {
+        require(max in 0..POSES_MAX) { "max $max" }
+        require(after == null || after >= 0) { "after $after" }
+        val r = request("GET", "/poses?" + (if (after != null) "after=$after&" else "") + "max=$max", clock = clock)
+        return RigPoses.parse(expect200(r), r.t1Ns, r.t4Ns)
     }
 
     /** What [move] takes as `since`: read when a move is asked for, so that a stop between asking and sending counts. */
@@ -518,7 +575,11 @@ class RigClient(
     fun stop(): Boolean {
         stops.incrementAndGet()
         // the rig's own stop needs no look at the state first, and waits for nothing here
-        if (hasStop && postStop()) return true
+        if (hasStop && postStop()) {
+            // it stopped both spins as well
+            ownSpin = null
+            return true
+        }
         // a halt in progress is waited for a moment only: doing it twice does no harm, waiting may
         val locked = try {
             halting.tryLock(OFF_WAIT_MS, TimeUnit.MILLISECONDS)
@@ -575,10 +636,11 @@ class RigClient(
 
     /**
      * Leaving the rig: the laser and the light off — always, whoever switched
-     * them on — and the move this client started stopped. Motion started by
-     * another client (the browser on the Orbiter server) is not this client's
-     * to stop on its way out; [stop] is there for that. A lease this client
-     * holds is given back. Nothing is switched on any more until [resume].
+     * them on — and the move and the spin this client started stopped. Motion
+     * started by another client (the browser on the Orbiter server) is not
+     * this client's to stop on its way out; [stop] is there for that. A lease
+     * this client holds is given back. Nothing is switched on any more until
+     * [resume].
      *
      * Each step is tried even when another fails; returns what could not be
      * done. The switch-offs wait for a switch-on that is still on its way, so
@@ -598,8 +660,9 @@ class RigClient(
         // The offs go out after a moment at most, and once more when a switch-on that was still
         // on its way has landed — the second time is what counts then.
         val offs = {
-            failed.removeAll { it.startsWith("laser off") || it.startsWith("light off") }
+            failed.removeAll { it.startsWith("laser off") || it.startsWith("spin stop") || it.startsWith("light off") }
             attempt("laser off") { setLaser(false) }
+            ownSpin?.let { axis -> attempt("spin stop") { stopSpin(axis) } }
             attempt("light off") { setLight(RigLight.OFF) }
         }
         val quick = try {
@@ -715,7 +778,8 @@ class RigClient(
 
     // ── transport ───────────────────────────────────────────────────────────
 
-    private class Reply(val code: Int, val body: String)
+    /** [t1Ns] and [t4Ns]: the request's [clock][request] just before it went out and once the reply was in; 0 without one. */
+    private class Reply(val code: Int, val body: String, val t1Ns: Long = 0, val t4Ns: Long = 0)
 
     private fun expect200(r: Reply): String = if (r.code == 200) r.body else throw refused(r)
 
@@ -731,7 +795,7 @@ class RigClient(
         return RigException(Kind.REFUSED, "the rig refused: $why", r.code)
     }
 
-    private fun request(method: String, path: String, body: String? = null): Reply {
+    private fun request(method: String, path: String, body: String? = null, clock: (() -> Long)? = null): Reply {
         var connected = false
         var conn: HttpURLConnection? = null
         try {
@@ -756,10 +820,13 @@ class RigClient(
             }
             conn.connect()
             connected = true
+            // the connection is up: what follows is the request itself
+            val t1 = clock?.invoke() ?: 0L
             if (bytes != null) conn.outputStream.use { it.write(bytes) }
             val code = conn.responseCode
             val stream = if (code >= 400) conn.errorStream else conn.inputStream
-            return Reply(code, stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: "")
+            val text = stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+            return Reply(code, text, t1, clock?.invoke() ?: 0L)
         } catch (e: SocketTimeoutException) {
             if (connected) throw RigException(Kind.TIMEOUT, "the rig at $baseUrl did not answer $path in time", cause = e, sent = true)
             throw RigException(Kind.UNREACHABLE, "no rig answers at $baseUrl (connection timed out)", cause = e)
@@ -803,6 +870,8 @@ class RigClient(
         const val OFF_WAIT_MS = 1500L
         /** The lease's time to live when none is given; the firmware takes 5…120 s. */
         const val LEASE_TTL_S = 15
+        /** The most samples one `GET /poses` returns. */
+        const val POSES_MAX = 256
         const val OWNER_HEADER = "X-Orbiter-Owner"
         /** How firmware names a task its stop ended ("cancelled"). */
         private val STOP_WORDS = listOf("cancel", "stop", "abort")
