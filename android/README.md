@@ -259,6 +259,8 @@ plus `"vendor": "easyscanner"` and the app's version.
 | `GET /shots/{id}`, `DELETE /shots/{id}`, `GET /shots` | the shot's record — state, the frame as the sensor reported it (`exposure_ns`, `iso`, `focus_diopters`, `sensor_timestamp_ns`), `verified` and `deviations` against the profile; free the phone's copy; what it still holds |
 | `GET /video` | the preview, MJPEG, sensor-native like the stills, about 640 wide at up to 10 fps |
 | `GET /sensors.json` | tilt: the rotation vector and the accelerometer in IP Webcam's layout |
+| `POST /record/open`, `/start`, `/stop`, `/close` | a recording: the film of the sweeps between a scan's stops, the rig's clock log beside it and, with `imu_hz`, the phone's inertial samples (below) |
+| `GET /record/{id}`, `GET`/`DELETE /record/{id}/files/{name}` | the recording's state, its files with size and SHA-256 (also as `X-File-Sha256`); free one the server has stored |
 
 Stills are held in the app's cache until the server deletes them, and all of
 them are dropped when the mode stops. A shot record also carries, under
@@ -266,6 +268,54 @@ them are dropped when the mode stops. A shot record also carries, under
 with this camera at the focus the still was shot at; the server ignores it
 today. The board pose at the exposure is not added: it would put the whole
 detection engine into this mode's loop.
+
+**Recording** (Orbiter `docs/SWEEP.md`, "Capture node: recording"; record
+version 2 as the Normal Scanner's `docs/CAPTURE.md` has it). `/record/open`
+`{rec_id, rig, chunk_s, fps, bitrate, bitrate_mode, exposure_ns, iso,
+imu_hz}` sets the encoder up next to the stills on the locked profile and
+starts logging the rig's clock (`GET /poses` about ten times a second, into
+`rig_NNNN.jsonl`); `/start` and `/stop` film a stretch into chunks of about
+`chunk_s` seconds, `video_NNNN.mp4` with a sidecar `video_NNNN.json` of its
+frames; `/close` writes `run.json`. A file is listed once it has its final
+name (it is written as `.<name>.part`) and stays until the server deletes
+it. No request about the recording or the stills for 60 s closes it as
+`failed`. `/capabilities` says `record.version` 2 and `record.imu`, what the
+phone's sensors are: `{"kinds": [1, 2, 3, 4], "max_hz": 500}` (`null` on a
+phone with neither a gyroscope nor an accelerometer).
+
+- **`imu_hz`** (0–1000, absent or 0 for none): the gyroscope and the
+  accelerometer, and their uncalibrated twins where the phone has them,
+  listen at about that rate from the open to the close — between a stop and
+  the next start too — through `ImuSource` (its own thread; the same class
+  the app's scan uses at 200 Hz, which is unchanged). Rates above 200 Hz
+  need `HIGH_SAMPLING_RATE_SENSORS`, which the app declares (granted at
+  install). Every 100 ms what they gave goes into `imu_NNNN.bin`, a sequence
+  of its own, cut once a file holds `chunk_s` of sensor time and at the
+  close; the files, read in order, are one stream. Each is an
+  `easyscanner.imu.v1` file (the layout of `imu.bin`, [below](#gyroscope-imu),
+  byte for byte): kinds 1 gyroscope, 2 accelerometer, 3 gyroscope
+  uncalibrated (the raw rate without the system's bias correction), 4
+  accelerometer uncalibrated, x/y/z in Android's sensor frame, `t_ns` the
+  event's `CLOCK_BOOTTIME`. Its header: `schema`, `chunk`, `clock`
+  (`boottime`), `requested_hz`, `camera_timestamp_source`,
+  `boot_minus_mono_ns` (read at the open), `sensors` (per kind: `kind`,
+  `name`, `vendor`, `resolution`, `max_range`, `min_delay_us`) and `dropped`
+  (samples lost to a full buffer before that file). The record answer gains
+  `imu`: `requested_hz`, `chunks`, `samples`, `dropped`, `error`; `run.json`
+  gains `imu_chunks`.
+- **The camera's geometry**: the `camera` block of the record answer gains
+  `intrinsics` as the phone reports them — `calibration` `[fx, fy, cx, cy,
+  s]` (`LENS_INTRINSIC_CALIBRATION`, pixels of the pre-correction active
+  array), `distortion` (`LENS_DISTORTION`, `[k1, k2, k3, p1, p2]`),
+  `pose_rotation` (x, y, z, w), `pose_translation` (m), `pose_reference`,
+  `pixel_array`, `pre_correction_active_array`, `active_array_rect`,
+  `physical_size_mm`, and from the first capture result of the session with
+  the encoder `crop_region`, `distortion_correction` and
+  `video_stabilization`. What the characteristics lack is taken from that
+  result; a key the phone does not report is `null`. Every frame of a
+  sidecar gains `focal_length_mm`, `lens_state` (`stationary`, `moving`) and
+  `intrinsic` (that frame's `[fx, fy, cx, cy, s]`, or `null`); the phone's
+  own sweep writes them too.
 
 - **A foreground service** (`CaptureNodeService`) with a notification that
   shows the address and has a Stop action. It holds the camera, a wake lock
@@ -713,10 +763,10 @@ accelerometer is only recorded.
 - **Capture** (`ImuSource.kt`): `TYPE_GYROSCOPE` (the OS's bias estimate
   already removed) and `TYPE_ACCELEROMETER` on their own `HandlerThread`, at
   200 Hz (5000 µs) with no batching in the sensor hub, started and stopped
-  with the camera. 200 Hz because Android 12+ caps listeners there without
-  `HIGH_SAMPLING_RATE_SENSORS`, a debuggable build asking for more without
-  it gets a `SecurityException`, visual-inertial pipelines use 200 Hz, and
-  hand motion has nothing above a few tens of Hz. Each sensor appends to a
+  with the camera. 200 Hz because visual-inertial pipelines use 200 Hz and
+  hand motion has nothing above a few tens of Hz; the app declares
+  `HIGH_SAMPLING_RATE_SENSORS` for the capture node's recordings, which
+  may ask for more (without it Android 12+ caps listeners at 200 Hz). Each sensor appends to a
   batch; `FrameProcessor` swaps the batches out under a lock right before
   each frame and hands them to the engine (`nativeImu`), so the engine stays
   on its one thread, lock-free, and neither thread waits for the other.
