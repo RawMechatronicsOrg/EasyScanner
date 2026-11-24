@@ -7,6 +7,9 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.Date
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -16,8 +19,11 @@ import kotlin.concurrent.withLock
  * sweep, and the node films it. One recording per scan: opened once, filmed
  * in stretches between the stops, closed at the end; its files — the chunks
  * and their sidecars, the rig log, `run.json` — are exactly those of a phone
- * sweep, kept until the server has fetched and deleted them. No Android
- * classes: the camera is behind [NodeVideo], and all of this runs in JVM tests.
+ * sweep, kept until the server has fetched and deleted them. Record version 2
+ * (Normal Scanner `docs/CAPTURE.md`) adds the phone's inertial samples, in
+ * `imu_NNNN.bin` files beside the film, and the camera's geometry. No Android
+ * classes: the camera is behind [NodeVideo], the sensors behind [NodeImu],
+ * and all of this runs in JVM tests.
  */
 
 /** What a recording is filmed with: `POST /record/open` less its id and the rig. */
@@ -85,6 +91,8 @@ class NodeRecorder(
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val idleMs: Long = IDLE_MS,
     private val pollPeriodMs: Long = PoseLogger.PERIOD_MS,
+    /** How often the sensors' samples go into the IMU files. */
+    private val imuDrainMs: Long = IMU_DRAIN_MS,
 ) {
     private class Recording(val id: String, val dir: File, val camera: JSONObject, val rig: JSONObject) {
         @Volatile var state = OPEN
@@ -97,6 +105,13 @@ class NodeRecorder(
         val sha = HashMap<String, String>()
         /** What the film and the rig log came to, kept at the close: a closed recording answers with it. */
         var final: JSONObject? = null
+        /** `imu_hz` as asked; 0: no IMU files. */
+        var imuHz = 0
+        var imu: NodeImu? = null
+        /** The IMU files: written by [imuDrain] while open, by the close after it. */
+        var imuFiles: ImuChunks? = null
+        var imuDrain: ScheduledExecutorService? = null
+        @Volatile var imuError: String? = null
     }
 
     /** One state change at a time: an open or a close takes seconds, and nothing may come between. */
@@ -162,6 +177,7 @@ class NodeRecorder(
         val rigText = if (body.has("rig") && !body.isNull("rig")) body.optString("rig") else throw RecordException(400, "rig: the rig's address is needed")
         val rigUrl = RigAddress.baseUrl(rigText) ?: throw RecordException(400, "rig: \"$rigText\" is not an address on the local network")
         val film = film(body)
+        val imuHz = imuHz(body)
 
         current?.let { r ->
             // the same open again (an answer that got lost): the recording as it is
@@ -170,6 +186,9 @@ class NodeRecorder(
         }
         if (recordings.containsKey(id) || File(root, id).exists()) throw RecordException(409, "recording $id exists already")
         val video = video()
+        val imu = if (imuHz > 0) {
+            camera.imu()?.takeIf { it.sensors.isNotEmpty() } ?: throw RecordException(409, "this phone has no gyroscope or accelerometer: open without imu_hz")
+        } else null
         val c = camera.state()
         if (c.state != "ready") throw RecordException(503, "camera is ${c.state}" + (c.lastError?.let { ": $it" } ?: ""))
         val profile = c.profile
@@ -214,9 +233,47 @@ class NodeRecorder(
         val log = PoseLog(dir, (film.chunkS * 1e9).toLong())
         r.log = log
         r.logger = PoseLogger(log, { after, max -> rig.poses(after, max, video.clock) }, video.clock, pollPeriodMs).also { it.start(SweepRun.BURST) }
+        if (imu != null) listen(r, imu, imuHz, film.chunkS, spec.timestampSource)
         recordings[id] = r
         current = r
         answer(r)
+    }
+
+    /**
+     * The sensors listen from now until the close, also between a stop and
+     * the next start, and every [imuDrainMs] what they gave goes into the
+     * recording's `imu_NNNN.bin` files.
+     */
+    private fun listen(r: Recording, imu: NodeImu, hz: Int, chunkS: Double, timestampSource: String) {
+        // read once, at the open: from the camera's monotonic timestamps to the sensors' boot time
+        val bootMinusMono = imu.bootMinusMonoNs()
+        r.imuHz = hz
+        r.imu = imu
+        r.imuFiles = ImuChunks(r.dir, (chunkS * 1e9).toLong(), { n -> ImuFiles.header(n, hz, timestampSource, bootMinusMono, imu.sensors, imu.dropped) })
+        imu.listen(hz)
+        r.imuDrain = Executors.newSingleThreadScheduledExecutor { t -> Thread(t, "node-imu").apply { isDaemon = true } }.also {
+            it.scheduleWithFixedDelay({ drainImu(r) }, imuDrainMs, imuDrainMs, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    /** What the sensors gave since the last time, into the files; a file that cannot be written ends the IMU's part of the recording. */
+    private fun drainImu(r: Recording) {
+        val files = r.imuFiles ?: return
+        if (r.imuError != null) return
+        try {
+            r.imu?.drain(files::add)
+            files.drained()
+        } catch (e: IOException) {
+            r.imuError = "the IMU file cannot be written: ${e.message}"
+            files.abandon()
+        }
+    }
+
+    private fun imuHz(b: JSONObject): Int {
+        if (!b.has("imu_hz") || b.isNull("imu_hz")) return 0
+        val v = (b.get("imu_hz") as? Number)?.toDouble()
+        if (v == null || v != Math.floor(v) || v < 0 || v > 1000) throw RecordException(400, "imu_hz must be a whole number 0..1000")
+        return v.toInt()
     }
 
     private fun film(b: JSONObject): NodeFilm {
@@ -313,6 +370,22 @@ class NodeRecorder(
             failed("the film could not be closed: ${e.message}")
         }
         video.failure?.let { failed("the film broke off: $it") }
+        r.imuDrain?.let { d ->
+            d.shutdown()
+            d.awaitTermination(2, TimeUnit.SECONDS)
+            r.imu?.stop()
+            // the last samples, and the last file
+            drainImu(r)
+            if (r.imuError == null) {
+                try {
+                    r.imuFiles?.close()
+                } catch (e: IOException) {
+                    r.imuError = "the IMU file cannot be written: ${e.message}"
+                    r.imuFiles?.abandon()
+                }
+            }
+            r.imuError?.let { failed(it) }
+        }
         r.logger?.stop()
         try {
             r.log?.close()
@@ -323,7 +396,10 @@ class NodeRecorder(
         try {
             SweepFiles.writeAtomically(
                 r.dir, SweepFiles.RUN_JSON,
-                SweepFiles.runJson(SweepRun.utc(Date(nowMs())), result, why, video.chunks, r.log?.segments ?: 0, emptyList(), video.physicalIds, film),
+                SweepFiles.runJson(
+                    SweepRun.utc(Date(nowMs())), result, why, video.chunks, r.log?.segments ?: 0, emptyList(), video.physicalIds, film,
+                    imuChunks = r.imuFiles?.chunks,
+                ),
             )
         } catch (e: IOException) {
             failed("run.json cannot be written: ${e.message}")
@@ -358,7 +434,7 @@ class NodeRecorder(
     fun file(id: String, name: String): Pair<File, String> {
         val r = recordings[id] ?: throw RecordException(404, "no recording $id")
         val f = File(r.dir, name)
-        if (!SessionUpload.SWEEP_NAME.matches(name) || !f.isFile) throw RecordException(404, "recording $id has no file $name")
+        if (!isFinal(name) || !f.isFile) throw RecordException(404, "recording $id has no file $name")
         return f to sha(r, f)
     }
 
@@ -382,7 +458,7 @@ class NodeRecorder(
         // while it is open, as it stands; once closed, as it ended (nothing for one a node before this one left)
         val stats = if (r === current && r.state != CLOSED) live(r) else r.final
         o.put("rig", stats?.optJSONObject("rig") ?: JSONObject(r.rig.toString()))
-        if (stats != null) for (key in listOf("frames", "chunks", "physical_ids", "error")) o.put(key, stats.get(key))
+        if (stats != null) for (key in listOf("frames", "chunks", "physical_ids", "error", "imu")) if (stats.has(key)) o.put(key, stats.get(key))
         if (r.state == CLOSED) o.put("outcome", r.outcome).put("reason", r.reason)
         return o
     }
@@ -398,11 +474,21 @@ class NodeRecorder(
             .put("physical_ids", JSONArray(video?.physicalIds ?: emptyList<String>()))
             .put("error", video?.failure ?: JSONObject.NULL)
             .put("rig", rig)
+            .apply {
+                val files = r.imuFiles
+                if (files != null) {
+                    put("imu", JSONObject().put("requested_hz", r.imuHz).put("chunks", files.chunks).put("samples", files.samples)
+                        .put("dropped", r.imu?.dropped ?: 0).put("error", r.imuError ?: JSONObject.NULL))
+                }
+            }
     }
 
     /** The finished files of a recording, by name. */
     private fun finals(dir: File): List<File> =
-        (dir.listFiles() ?: emptyArray()).filter { it.isFile && SessionUpload.SWEEP_NAME.matches(it.name) }.sortedBy { it.name }
+        (dir.listFiles() ?: emptyArray()).filter { it.isFile && isFinal(it.name) }.sortedBy { it.name }
+
+    /** A recording's file by its final name: the film's, the rig log's, `run.json`, the IMU's. */
+    private fun isFinal(name: String) = SessionUpload.SWEEP_NAME.matches(name) || IMU_NAME.matches(name)
 
     /** A file's SHA-256, worked out once: a file with its final name does not change. */
     private fun sha(r: Recording, f: File): String {
@@ -433,6 +519,11 @@ class NodeRecorder(
     }
 
     companion object {
+        /** `capabilities.record.version`: 2 has `imu_hz`, the `imu_NNNN.bin` files and the camera's intrinsics. */
+        const val VERSION = 2
+        /** 100 ms: 400 samples at four sensors and 1000 Hz, far from what the sensors' batches hold. */
+        const val IMU_DRAIN_MS = 100L
+        val IMU_NAME = Regex("""imu_\d{4,6}\.bin""")
         const val OPEN = "open"
         const val FILMING = "filming"
         const val CLOSED = "closed"

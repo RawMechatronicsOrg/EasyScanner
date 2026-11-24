@@ -190,6 +190,55 @@ class SweepVideoTest {
         assertEquals("5", a.getString("physical_id"))
         assertTrue(f.getJSONObject(1).isNull("frame_number"))
         assertTrue(f.getJSONObject(1).isNull("physical_id"))
+        // record version 2: the lens of each frame
+        assertTrue(f.getJSONObject(1).isNull("focal_length_mm"))
+        assertTrue(f.getJSONObject(1).isNull("lens_state"))
+        assertTrue(f.getJSONObject(1).isNull("intrinsic"))
+    }
+
+    @Test
+    fun eachFrameSaysItsFocalLengthLensStateAndIntrinsics() {
+        val text = SweepFiles.sidecarJson(
+            1, "video_0001.mp4", "video/hevc", 4000 to 3000,
+            listOf(
+                result(1_000, 1).copy(focalLengthMm = 5.4f, lensState = SweepFiles.lensState(0), intrinsic = listOf(3000.5f, 3001f, 2040f, 1530.25f, 0f)),
+                result(2_000, 2).copy(lensState = SweepFiles.lensState(1), intrinsic = listOf(Float.NaN, 1f, 1f, 1f, 0f)),
+            ),
+        )
+        val f = JSONObject(text).getJSONArray("frames")
+        val a = f.getJSONObject(0)
+        assertEquals(5.4, a.getDouble("focal_length_mm"), 1e-6)
+        assertEquals("stationary", a.getString("lens_state"))
+        assertEquals(listOf(3000.5, 3001.0, 2040.0, 1530.25, 0.0), (0 until 5).map { a.getJSONArray("intrinsic").getDouble(it) })
+        val b = f.getJSONObject(1)
+        assertEquals("moving", b.getString("lens_state"))
+        // a value that is not a number would not be JSON: the frame says nothing instead
+        assertTrue(b.isNull("intrinsic"))
+        assertEquals(null, SweepFiles.lensState(null))
+        assertEquals(null, SweepFiles.lensState(7))
+    }
+
+    @Test
+    fun theCameraBlockCarriesTheIntrinsicsWithNullForWhatThePhoneDoesNotReport() {
+        assertFalse(SweepFiles.cameraJson(video).has("intrinsics"))
+        val k = SweepFiles.cameraJson(video.copy(intrinsics = CameraIntrinsics(
+            calibration = listOf(3000f, 3000f, 2000f, 1500f, 0f), distortion = listOf(0.1f, -0.2f, 0.05f, 0.001f, -0.002f),
+            poseRotation = null, poseTranslation = null, poseReference = null,
+            pixelArray = 4080 to 3072, preCorrectionActiveArray = listOf(0, 0, 4080, 3072), activeArrayRect = listOf(8, 6, 4072, 3066),
+            physicalSizeMm = 5.645f to 4.25f, cropRegion = listOf(8, 6, 4072, 3066), distortionCorrection = "off", videoStabilization = null,
+        ))).getJSONObject("intrinsics")
+        val keys = listOf(
+            "calibration", "distortion", "pose_rotation", "pose_translation", "pose_reference", "pixel_array",
+            "pre_correction_active_array", "active_array_rect", "physical_size_mm", "crop_region", "distortion_correction", "video_stabilization",
+        )
+        assertEquals(keys.sorted(), k.keys().asSequence().toList().sorted())
+        assertEquals(listOf(3000.0, 3000.0, 2000.0, 1500.0, 0.0), (0 until 5).map { k.getJSONArray("calibration").getDouble(it) })
+        assertEquals(0.1, k.getJSONArray("distortion").getDouble(0), 0.0)
+        for (key in listOf("pose_rotation", "pose_translation", "pose_reference", "video_stabilization")) assertTrue(key, k.isNull(key))
+        assertEquals(listOf(4080, 3072), (0 until 2).map { k.getJSONArray("pixel_array").getInt(it) })
+        assertEquals(listOf(8, 6, 4072, 3066), (0 until 4).map { k.getJSONArray("active_array_rect").getInt(it) })
+        assertEquals(5.645, k.getJSONArray("physical_size_mm").getDouble(0), 0.0)
+        assertEquals("off", k.getString("distortion_correction"))
     }
 
     // ── the files ───────────────────────────────────────────────────────────

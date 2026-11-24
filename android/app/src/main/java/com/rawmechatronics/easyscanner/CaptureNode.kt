@@ -306,6 +306,9 @@ interface NodeCamera {
 
     /** Why a camera with a video side cannot record on this phone; null when it can, or has none. */
     fun videoRefusal(): String? = null
+
+    /** The phone's inertial sensors, for a recording's `imu_NNNN.bin` files; null where there are none. */
+    fun imu(): NodeImu? = null
 }
 
 /**
@@ -479,11 +482,16 @@ class CaptureNode(
     private fun capabilities(): JSONObject {
         val o = camera.capabilities()
         if (recorder != null) {
+            // what a recording's imu_hz can have: the kinds of sensor the phone has, and how fast they go
+            val imu = camera.imu()?.takeIf { it.sensors.isNotEmpty() }?.let { i ->
+                JSONObject().put("kinds", JSONArray(i.sensors.map { it.kind })).put("max_hz", i.maxHz)
+            }
             o.put("record", JSONObject()
-                .put("version", SweepFiles.VERSION)
+                .put("version", NodeRecorder.VERSION)
                 .put("routes", JSONArray(NodeRecorder.ROUTES))
                 .put("idle_close_s", recorder.idleS)
-                .put("files", JSONArray(listOf("video_NNNN.mp4", "video_NNNN.json", "rig_NNNN.jsonl", "run.json"))))
+                .put("files", JSONArray(listOf("video_NNNN.mp4", "video_NNNN.json", "imu_NNNN.bin", "rig_NNNN.jsonl", "run.json")))
+                .put("imu", imu ?: JSONObject.NULL))
         }
         return o
     }

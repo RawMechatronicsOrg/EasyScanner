@@ -195,6 +195,8 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     private var lastPreviewNs = 0L
 
     private val sensors = context.getSystemService(SensorManager::class.java)
+    /** A recording's gyroscope and accelerometer, the uncalibrated ones too where the phone has them. */
+    private val imuSource = ImuSource(sensors, uncalibrated = true)
     @Volatile private var rotation: FloatArray? = null
     @Volatile private var rotationMs = 0L
     @Volatile private var accel: FloatArray? = null
@@ -338,6 +340,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     /** Closes the camera; stills on their way fail. */
     fun close() {
         sensors.unregisterListener(this)
+        imuSource.quit()
         mgr.unregisterAvailabilityCallback(available)
         encoder?.quit()
         handler.post {
@@ -508,6 +511,9 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
                     durationNs = result.get(CaptureResult.SENSOR_FRAME_DURATION),
                     focusDiopters = controls.focus(result.get(CaptureResult.LENS_FOCUS_DISTANCE)),
                     physicalId = if (logical) result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null,
+                    focalLengthMm = result.get(CaptureResult.LENS_FOCAL_LENGTH),
+                    lensState = SweepFiles.lensState(result.get(CaptureResult.LENS_STATE)),
+                    intrinsic = result.get(CaptureResult.LENS_INTRINSIC_CALIBRATION)?.toList(),
                 )
             )
         }
@@ -916,6 +922,8 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
 
     override fun videoRefusal(): String? = if (filmable) null else TIMEBASE_REFUSAL
 
+    override fun imu(): NodeImu? = imuSource.takeIf { it.sensors.isNotEmpty() }
+
     private val videoSide = object : NodeVideo {
         override val clock: () -> Long = this@Camera2Node.clock
         override val failure: String? get() = videoLost ?: encoder?.failure
@@ -951,7 +959,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
                         enc.release()
                         throw NodeCameraException(e.message ?: "the encoder cannot film")
                     }
-                    return@control spec(setup, film, p)
+                    return@control spec(setup, film, p, intrinsics())
                 }
                 why = "it refused a ${size.first}x${size.second} video next to them"
                 enc.release()
@@ -1077,7 +1085,59 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         }
     }
 
-    private fun spec(setup: SweepEncoder.Setup, film: NodeFilm, p: NodeProfile) = SweepVideoSpec(
+    /**
+     * The camera's geometry as the phone reports it, for the record answer:
+     * the characteristics', and where they lack a value, the first capture
+     * result's of the session the film is part of; that result also gives the
+     * crop and the modes in force. Called once the session has the encoder.
+     */
+    private fun intrinsics(): CameraIntrinsics {
+        val before = latest
+        await(RESULT_WAIT_MS) { it !== before }
+        val r = latest
+        fun floats(key: CameraCharacteristics.Key<FloatArray>, res: CaptureResult.Key<FloatArray>) =
+            (chars.get(key) ?: r?.get(res))?.toList()
+        fun rect(v: Rect?) = v?.let { listOf(it.left, it.top, it.right, it.bottom) }
+        val pixels = chars.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+        val physical = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        return CameraIntrinsics(
+            calibration = floats(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION, CaptureResult.LENS_INTRINSIC_CALIBRATION),
+            distortion = floats(CameraCharacteristics.LENS_DISTORTION, CaptureResult.LENS_DISTORTION),
+            poseRotation = floats(CameraCharacteristics.LENS_POSE_ROTATION, CaptureResult.LENS_POSE_ROTATION),
+            poseTranslation = floats(CameraCharacteristics.LENS_POSE_TRANSLATION, CaptureResult.LENS_POSE_TRANSLATION),
+            poseReference = when (chars.get(CameraCharacteristics.LENS_POSE_REFERENCE)) {
+                CameraMetadata.LENS_POSE_REFERENCE_PRIMARY_CAMERA -> "primary_camera"
+                CameraMetadata.LENS_POSE_REFERENCE_GYROSCOPE -> "gyroscope"
+                // LENS_POSE_REFERENCE_UNDEFINED, Android 11
+                2 -> "undefined"
+                // LENS_POSE_REFERENCE_AUTOMOTIVE, Android 14
+                3 -> "automotive"
+                else -> null
+            },
+            pixelArray = pixels?.let { it.width to it.height },
+            preCorrectionActiveArray = rect(chars.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)),
+            activeArrayRect = rect(active),
+            physicalSizeMm = physical?.let { it.width to it.height },
+            cropRegion = rect(r?.get(CaptureResult.SCALER_CROP_REGION)),
+            distortionCorrection = when (r?.get(CaptureResult.DISTORTION_CORRECTION_MODE)) {
+                CameraMetadata.DISTORTION_CORRECTION_MODE_OFF -> "off"
+                CameraMetadata.DISTORTION_CORRECTION_MODE_FAST -> "fast"
+                CameraMetadata.DISTORTION_CORRECTION_MODE_HIGH_QUALITY -> "high_quality"
+                // DISTORTION_CORRECTION_MODE_ZERO_SHUTTER_LAG
+                3 -> "zero_shutter_lag"
+                else -> null
+            },
+            videoStabilization = when (r?.get(CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE)) {
+                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF -> "off"
+                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON -> "on"
+                // CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION, Android 13
+                2 -> "preview_stabilization"
+                else -> null
+            },
+        )
+    }
+
+    private fun spec(setup: SweepEncoder.Setup, film: NodeFilm, p: NodeProfile, intrinsics: CameraIntrinsics) = SweepVideoSpec(
         cameraId = cameraId,
         timestampSource = SweepFiles.timestampSource(realtime),
         activeArray = active.width() to active.height(),
@@ -1096,6 +1156,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         focusDiopters = p.focusDiopters.toDouble(),
         // on unless the camera can switch it off, where the camera has it at all
         ois = !info.hasOisOff && oisModes.any { it == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON },
+        intrinsics = intrinsics,
     )
 
     // ── sensors, extras, device ─────────────────────────────────────────────
@@ -1189,6 +1250,8 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         const val INTRINSICS_FOCUS_TOLERANCE = 0.1
         const val FIRST_FRAME_MS = 3000L
         const val SESSION_WAIT_MS = 5000L
+        /** How long the record answer waits for a result of the session with the encoder, for the camera's geometry. */
+        const val RESULT_WAIT_MS = 1000L
         /** The tag of the repeating requests whose frames go into the film. */
         val FILM = Any()
         const val TIMEBASE_REFUSAL = "this phone cannot record: before Android 13 the camera stamps an encoder's frames on another clock than its capture results, and the film could not be timed"

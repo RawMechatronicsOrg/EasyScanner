@@ -48,6 +48,7 @@ class NodeRecordTest {
             return SweepVideoSpec(
                 "0", "realtime", 4080 to 3060, 4000 to 3000, film.fps, "video/hevc", "fake.encoder", film.bitrate, film.bitrateMode, null, 1,
                 film.chunkS, 90, film.exposureNs ?: 10_000_000, film.iso ?: 100, 3.0, false,
+                intrinsics = INTRINSICS,
             )
         }
 
@@ -71,8 +72,39 @@ class NodeRecordTest {
         }
     }
 
+    /** The sensors: what a test pushes is what the next drain hands on. */
+    private class FakeImu : NodeImu {
+        override val sensors = listOf(
+            ImuSensor(1, "Fake Gyro", "Test", 0.001f, 34.9f, 2000),
+            ImuSensor(2, "Fake Accel", "Test", 0.002f, 78.4f, 2000),
+            ImuSensor(3, "Fake Gyro Uncalibrated", "Test", 0.001f, 34.9f, 2000),
+        )
+        override val maxHz = 500
+        override val dropped = 0L
+        @Volatile var hz = 0
+        @Volatile var listening = false
+        private val pending = ArrayList<Triple<Int, Long, FloatArray>>()
+
+        override fun bootMinusMonoNs() = 1_234_567L
+        override fun listen(hz: Int) {
+            this.hz = hz
+            listening = true
+        }
+
+        override fun stop() {
+            listening = false
+        }
+
+        fun push(kind: Int, tNs: Long, x: Float, y: Float, z: Float) = synchronized(pending) { pending += Triple(kind, tNs, floatArrayOf(x, y, z)) }
+
+        override fun drain(sink: (kind: Int, n: Int, ts: LongArray, xyz: FloatArray) -> Unit) {
+            val got = synchronized(pending) { pending.toList().also { pending.clear() } }
+            for ((k, t, v) in got) sink(k, 1, longArrayOf(t), v)
+        }
+    }
+
     /** A camera locked on a profile whose white balance is set by hand, stills automatic. */
-    private class FakeCamera(val video: FakeVideo?) : NodeCamera {
+    private class FakeCamera(val video: FakeVideo?, val imu: NodeImu? = null) : NodeCamera {
         @Volatile var wbMode = "manual"
         @Volatile var profile = NodeProfile(10_000_000, 100, 3.0f, "manual", false, listOf(2.0f, 1.0f, 1.0f, 1.8f))
         @Volatile var taken = 0
@@ -96,6 +128,7 @@ class NodeRecordTest {
         override fun video(): NodeVideo? = video
         @Volatile var refusal: String? = null
         override fun videoRefusal(): String? = refusal
+        override fun imu(): NodeImu? = imu
     }
 
     private val rig = FakeRig().apply {
@@ -103,7 +136,8 @@ class NodeRecordTest {
         poses = true
     }
     private val video = FakeVideo()
-    private val camera = FakeCamera(video)
+    private val imu = FakeImu()
+    private val camera = FakeCamera(video, imu)
     private val store: File = Files.createTempDirectory("easyscanner-node-shots").toFile()
     private val recordings: File = Files.createTempDirectory("easyscanner-node-recordings").toFile()
     private var node = node(camera)
@@ -168,7 +202,13 @@ class NodeRecordTest {
     fun aNodeThatRecordsSaysSoAndOneThatCannotDoesNot() {
         val caps = call("GET", "/capabilities").json
         val record = caps.getJSONObject("record")
-        assertEquals(1, record.getInt("version"))
+        assertEquals(2, record.getInt("version"))
+        // what the phone's sensors are, for imu_hz
+        val imuCaps = record.getJSONObject("imu")
+        assertEquals(listOf(1, 2, 3), (0 until 3).map { imuCaps.getJSONArray("kinds").getInt(it) })
+        assertEquals(3, imuCaps.getJSONArray("kinds").length())
+        assertEquals(500, imuCaps.getInt("max_hz"))
+        assertTrue(record.getJSONArray("files").toString().contains("imu_NNNN.bin"))
         assertEquals(60.0, record.getDouble("idle_close_s"), 0.0)
         assertTrue(record.getJSONArray("routes").toString().contains("POST /record/open"))
         assertTrue(call("GET", "/status").json.isNull("recording"))
@@ -200,6 +240,16 @@ class NodeRecordTest {
         assertEquals(2_000_000L, cam.getLong("exposure_ns"))
         assertEquals(400, cam.getInt("iso"))
         assertEquals("realtime", cam.getString("timestamp_source"))
+        // the camera's geometry as the phone reports it; what it does not report is null
+        val k = cam.getJSONObject("intrinsics")
+        assertEquals(listOf(3000.0, 3000.0, 2040.0, 1530.0, 0.0), (0 until 5).map { k.getJSONArray("calibration").getDouble(it) })
+        assertTrue(k.isNull("distortion"))
+        assertEquals("gyroscope", k.getString("pose_reference"))
+        assertEquals(listOf(0, 0, 4080, 3060), (0 until 4).map { k.getJSONArray("crop_region").getInt(it) })
+        assertEquals("off", k.getString("distortion_correction"))
+        // no imu_hz: no sensors and no IMU files
+        assertFalse(imu.listening)
+        assertFalse(o.json.has("imu"))
         assertEquals(NodeFilm(30, 80_000_000, "cq", 5.0, 2_000_000, 400), video.opened)
         assertEquals(rigAddress, o.json.getJSONObject("rig").getString("address"))
         assertEquals(200, o.json.getJSONObject("rig").getInt("pose_hz"))
@@ -266,6 +316,8 @@ class NodeRecordTest {
         assertEquals(3, film.length())
         for (i in 0 until 3) assertTrue(film.getJSONObject(i).getLong("t_end_ns") >= film.getJSONObject(i).getLong("t_start_ns"))
         assertEquals(0, run.getJSONArray("rings").length())
+        assertFalse(run.has("imu_chunks"))
+        assertFalse(all.any { it.startsWith("imu_") })
 
         // the rig log ran from open to close: the burst of clock exchanges and the samples
         val log = list.filter { it.getString("name").startsWith("rig_") }.flatMap { f ->
@@ -481,5 +533,124 @@ class NodeRecordTest {
         assertEquals(404, call("GET", "/record/scan-1/files/notes.txt").code)
         assertEquals(404, call("GET", "/record/nope").code)
         assertEquals(405, call("PUT", "/record/scan-1").code)
+    }
+
+    // ── record version 2: the IMU ───────────────────────────────────────────
+
+    @Test
+    fun theSensorsListenWhileTheRecordingIsOpenAndTheirFilesAreServedLikeTheFilms() {
+        val o = open(extra = ""","imu_hz":400""")
+        assertEquals(o.error, 200, o.code)
+        assertTrue(imu.listening)
+        assertEquals(400, imu.hz)
+        // chunk_s 5: the first file holds 5 s of sensor time
+        val t0 = 7_000_000_000L
+        for (i in 0 until 30) {
+            imu.push(1, t0 + i * 200_000_000L, 0.01f * i, 0f, 0f)
+            imu.push(2, t0 + i * 200_000_000L, 0f, 9.8f, 0f)
+        }
+        val until = System.nanoTime() + 5_000_000_000L
+        while (files().none { it.getString("name") == "imu_0001.bin" } && System.nanoTime() < until) Thread.sleep(20)
+        assertTrue(files().any { it.getString("name") == "imu_0001.bin" })
+        // also between a stop and the next start
+        call("POST", "/record/start", "{}")
+        call("POST", "/record/stop", "{}")
+        assertTrue(imu.listening)
+        imu.push(3, t0 + 3_000_000_000L, 0.5f, 0f, 0f)
+        Thread.sleep(250)
+        val closed = call("POST", "/record/close", "{}").json
+        assertEquals("done", closed.getString("outcome"))
+        assertFalse(imu.listening)
+        val stats = closed.getJSONObject("imu")
+        assertEquals(400, stats.getInt("requested_hz"))
+        assertEquals(2, stats.getInt("chunks"))
+        assertEquals(61L, stats.getLong("samples"))
+        assertTrue(stats.isNull("error"))
+
+        val list = files().filter { it.getString("name").startsWith("imu_") }
+        assertEquals(listOf("imu_0001.bin", "imu_0002.bin"), list.map { it.getString("name") })
+        var records = 0
+        for ((i, f) in list.withIndex()) {
+            val name = f.getString("name")
+            val got = call("GET", "/record/scan-1/files/$name")
+            assertEquals(200, got.code)
+            assertEquals("application/octet-stream", got.headers["content-type"])
+            assertEquals(f.getLong("size"), got.bytes.size.toLong())
+            assertEquals(f.getString("sha256"), sha256(got.bytes))
+            assertEquals(sha256(got.bytes), got.headers["x-file-sha256"])
+            assertEquals("ESIMU01\n", String(got.bytes, 0, 8, Charsets.US_ASCII))
+            val n = java.nio.ByteBuffer.wrap(got.bytes, 8, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+            assertEquals(0, (12 + n) % 8)
+            assertEquals(0, (got.bytes.size - 12 - n) % 24)
+            records += (got.bytes.size - 12 - n) / 24
+            val h = JSONObject(String(got.bytes, 12, n, Charsets.UTF_8))
+            assertEquals("easyscanner.imu.v1", h.getString("schema"))
+            assertEquals(i + 1, h.getInt("chunk"))
+            assertEquals("boottime", h.getString("clock"))
+            assertEquals(400, h.getInt("requested_hz"))
+            assertEquals("realtime", h.getString("camera_timestamp_source"))
+            assertEquals(1_234_567L, h.getLong("boot_minus_mono_ns"))
+            assertEquals(3, h.getJSONArray("sensors").length())
+            assertEquals("Fake Gyro", h.getJSONArray("sensors").getJSONObject(0).getString("name"))
+            assertEquals(0L, h.getLong("dropped"))
+        }
+        assertEquals(61, records)
+        assertEquals(2, JSONObject(String(call("GET", "/record/scan-1/files/run.json").bytes)).getInt("imu_chunks"))
+        // freed like the others
+        for (f in list) assertEquals(200, call("DELETE", "/record/scan-1/files/${f.getString("name")}").code)
+        assertTrue(files().none { it.getString("name").startsWith("imu_") })
+    }
+
+    @Test
+    fun aRecordingTheServerLeavesHasItsSensorsStoppedAndItsLastImuFileFinished() {
+        node.close()
+        node = node(camera, idleMs = 300)
+        base = serve(node)
+        assertEquals(200, open(extra = ""","imu_hz":200""").code)
+        imu.push(1, 1_000L, 1f, 2f, 3f)
+        Thread.sleep(1200)
+        assertFalse(imu.listening)
+        assertEquals("failed", call("GET", "/record/scan-1").json.getString("outcome"))
+        assertTrue(File(recordings, "scan-1/imu_0001.bin").isFile)
+        assertFalse(File(recordings, "scan-1/.imu_0001.bin.part").exists())
+    }
+
+    @Test
+    fun imuHzIsAWholeNumberUpToAThousandAndNeedsSensors() {
+        for (bad in listOf("1001", "-1", "2.5", "\"fast\"")) {
+            val r = open(extra = ""","imu_hz":$bad""")
+            assertEquals(bad, 400, r.code)
+            assertTrue(r.error, r.error.contains("imu_hz"))
+        }
+        assertFalse(imu.listening)
+        assertFalse(File(recordings, "scan-1").exists())
+        // 0 is the same as none
+        assertEquals(200, open(extra = ""","imu_hz":0""").code)
+        assertFalse(imu.listening)
+        call("POST", "/record/close", "{}")
+
+        // a phone without sensors records without them, and says so
+        val bare = node(FakeCamera(video, null))
+        val was = base
+        base = serve(bare)
+        try {
+            assertTrue(call("GET", "/capabilities").json.getJSONObject("record").isNull("imu"))
+            val r = open("scan-2", ""","imu_hz":100""")
+            assertEquals(409, r.code)
+            assertTrue(r.error, r.error.contains("imu_hz"))
+            assertEquals(200, open("scan-2").code)
+        } finally {
+            base = was
+            bare.close()
+        }
+    }
+
+    private companion object {
+        val INTRINSICS = CameraIntrinsics(
+            calibration = listOf(3000f, 3000f, 2040f, 1530f, 0f), distortion = null,
+            poseRotation = listOf(0f, 0f, 0f, 1f), poseTranslation = listOf(0f, 0f, 0f), poseReference = "gyroscope",
+            pixelArray = 4080 to 3060, preCorrectionActiveArray = listOf(0, 0, 4080, 3060), activeArrayRect = listOf(0, 0, 4080, 3060),
+            physicalSizeMm = 5.6f to 4.2f, cropRegion = listOf(0, 0, 4080, 3060), distortionCorrection = "off", videoStabilization = "off",
+        )
     }
 }

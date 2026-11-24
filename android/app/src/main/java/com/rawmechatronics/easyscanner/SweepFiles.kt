@@ -106,6 +106,39 @@ data class SweepVideoSpec(
     /** Optical stabilisation stays on: the camera cannot switch it off. */
     val ois: Boolean,
     val zoom: Double = 1.0,
+    /** A capture node's recording: the camera's geometry as the phone reports it ([SweepFiles.intrinsicsJson]). */
+    val intrinsics: CameraIntrinsics? = null,
+)
+
+/**
+ * The camera's geometry as the phone reports it, for the `intrinsics` of a
+ * capture node's record answer (Normal Scanner `docs/CAPTURE.md`, "Camera
+ * geometry"): a starting point, the host calibrates its own. Each value is
+ * the characteristics', or the first capture result's where they lack it;
+ * null where the phone reports nothing. Rectangles are `[left, top, right,
+ * bottom]`, as Android's `Rect` has them.
+ */
+data class CameraIntrinsics(
+    /** `LENS_INTRINSIC_CALIBRATION`: `[fx, fy, cx, cy, s]` in pixels of the pre-correction active array. */
+    val calibration: List<Float>?,
+    /** `LENS_DISTORTION`: `[k1, k2, k3, p1, p2]`. */
+    val distortion: List<Float>?,
+    /** `LENS_POSE_ROTATION`: the quaternion x, y, z, w. */
+    val poseRotation: List<Float>?,
+    /** `LENS_POSE_TRANSLATION`, in metres. */
+    val poseTranslation: List<Float>?,
+    /** `LENS_POSE_REFERENCE`: `primary_camera`, `gyroscope`, `undefined` or `automotive`. */
+    val poseReference: String?,
+    val pixelArray: Pair<Int, Int>?,
+    val preCorrectionActiveArray: List<Int>?,
+    val activeArrayRect: List<Int>?,
+    val physicalSizeMm: Pair<Float, Float>?,
+    /** `SCALER_CROP_REGION` of the video stream's requests. */
+    val cropRegion: List<Int>?,
+    /** `DISTORTION_CORRECTION_MODE` in force: `off`, `fast`, `high_quality` or `zero_shutter_lag`. */
+    val distortionCorrection: String?,
+    /** `CONTROL_VIDEO_STABILIZATION_MODE` in force: `off`, `on` or `preview_stabilization`. */
+    val videoStabilization: String?,
 )
 
 /** One frame's record in a chunk's sidecar; null where the camera reported nothing. */
@@ -123,6 +156,12 @@ data class SweepFrame(
      * does not say. A lens that changes changes the intrinsics.
      */
     val physicalId: String? = null,
+    /** `LENS_FOCAL_LENGTH` of this frame, mm. */
+    val focalLengthMm: Float? = null,
+    /** `LENS_STATE`: `stationary` or `moving`. */
+    val lensState: String? = null,
+    /** `LENS_INTRINSIC_CALIBRATION` of this frame's result: `[fx, fy, cx, cy, s]`. */
+    val intrinsic: List<Float>? = null,
 )
 
 /** One ring as it went: `rings` of `run.json`. */
@@ -214,7 +253,37 @@ object SweepFiles {
             .put("focus_diopters", video.focusDiopters)
             .put("ois", video.ois)
             .put("zoom", video.zoom)
+        if (video.intrinsics != null) camera.put("intrinsics", intrinsicsJson(video.intrinsics))
         return camera
+    }
+
+    /** The `intrinsics` of a capture node's `camera` block; a key the phone does not report is null. */
+    fun intrinsicsJson(i: CameraIntrinsics): JSONObject {
+        fun floats(v: List<Float>?): Any = v?.let { JSONArray(it.map { x -> number(x) }) } ?: JSONObject.NULL
+        fun ints(v: List<Int>?): Any = v?.let { JSONArray(it) } ?: JSONObject.NULL
+        return JSONObject()
+            .put("calibration", floats(i.calibration))
+            .put("distortion", floats(i.distortion))
+            .put("pose_rotation", floats(i.poseRotation))
+            .put("pose_translation", floats(i.poseTranslation))
+            .put("pose_reference", i.poseReference ?: JSONObject.NULL)
+            .put("pixel_array", ints(i.pixelArray?.toList()))
+            .put("pre_correction_active_array", ints(i.preCorrectionActiveArray))
+            .put("active_array_rect", ints(i.activeArrayRect))
+            .put("physical_size_mm", floats(i.physicalSizeMm?.toList()))
+            .put("crop_region", ints(i.cropRegion))
+            .put("distortion_correction", i.distortionCorrection ?: JSONObject.NULL)
+            .put("video_stabilization", i.videoStabilization ?: JSONObject.NULL)
+    }
+
+    /** A float as JSON has it: its shortest decimal, as a double; not a number is null. */
+    private fun number(x: Float): Any = if (x.isNaN() || x.isInfinite()) JSONObject.NULL else x.toString().toDouble()
+
+    /** `LENS_STATE` in words (0 stationary, 1 moving); null for nothing or a value Android does not define. */
+    fun lensState(state: Int?): String? = when (state) {
+        0 -> "stationary"
+        1 -> "moving"
+        else -> null
     }
 
     /**
@@ -228,7 +297,7 @@ object SweepFiles {
      */
     fun runJson(
         endedUtc: String, outcome: String, reason: String, videoChunks: Int, rigSegments: Int, rings: List<SweepRing>,
-        physicalIds: List<String> = emptyList(), film: List<Pair<Long, Long>>? = null,
+        physicalIds: List<String> = emptyList(), film: List<Pair<Long, Long>>? = null, imuChunks: Int? = null,
     ): String =
         JSONObject()
             .put("ended_utc", endedUtc)
@@ -244,6 +313,7 @@ object SweepFiles {
             }))
             .apply {
                 if (film != null) put("film", JSONArray(film.map { (a, b) -> JSONObject().put("t_start_ns", a).put("t_end_ns", b) }))
+                if (imuChunks != null) put("imu_chunks", imuChunks)
             }
             .toString(2)
 
@@ -269,6 +339,9 @@ object SweepFiles {
                 .append(",\"duration_ns\":").append(v(f.durationNs))
                 .append(",\"focus_diopters\":").append(v(f.focusDiopters))
                 .append(",\"physical_id\":").append(f.physicalId?.let { JSONObject.quote(it) } ?: "null")
+                .append(",\"focal_length_mm\":").append(v(f.focalLengthMm))
+                .append(",\"lens_state\":").append(f.lensState?.let { JSONObject.quote(it) } ?: "null")
+                .append(",\"intrinsic\":").append(f.intrinsic?.takeIf { it.all { x -> x.isFinite() } }?.joinToString(",", "[", "]") ?: "null")
                 .append('}')
         }
         sb.append("\n]}\n")

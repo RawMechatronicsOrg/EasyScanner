@@ -181,4 +181,27 @@ mod tests {
         assert!(ImuRecorder::create(&path, &head).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// The capture node writes its `imu_NNNN.bin` files in Kotlin (`ImuFiles.kt`);
+    /// the app's JVM tests check that writer against this golden file, and this
+    /// reader must read it: one format on both sides.
+    #[test]
+    fn reads_the_capture_nodes_golden_file() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/src/test/resources/imu_golden.bin");
+        let (h, recs) = read(&path).unwrap();
+        assert_eq!(h["schema"], SCHEMA);
+        assert_eq!(h["chunk"], 1);
+        assert_eq!(h["clock"], "boottime");
+        assert_eq!(h["requested_hz"], 400);
+        assert_eq!(h["sensors"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            recs,
+            vec![
+                Record { t_ns: 1_000_000_000, kind: 1, v: [0.5, -0.25, 1.0] },
+                Record { t_ns: 1_000_000_000, kind: 2, v: [0.0, 9.75, -0.125] },
+                Record { t_ns: 1_002_500_000, kind: 3, v: [0.515625, -0.25, 1.0] },
+                Record { t_ns: 1_002_500_000, kind: 4, v: [0.0, 9.75, -0.125] },
+            ]
+        );
+    }
 }

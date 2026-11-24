@@ -282,6 +282,9 @@ class SweepRecorder(context: Context, val cameraId: String) : SweepCamera {
                     durationNs = result.get(CaptureResult.SENSOR_FRAME_DURATION),
                     focusDiopters = controls.focus(result.get(CaptureResult.LENS_FOCUS_DISTANCE)),
                     physicalId = if (logical) result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null,
+                    focalLengthMm = result.get(CaptureResult.LENS_FOCAL_LENGTH),
+                    lensState = SweepFiles.lensState(result.get(CaptureResult.LENS_STATE)),
+                    intrinsic = result.get(CaptureResult.LENS_INTRINSIC_CALIBRATION)?.toList(),
                 )
             )
         }
