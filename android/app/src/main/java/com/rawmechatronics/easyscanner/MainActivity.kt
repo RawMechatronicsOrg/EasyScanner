@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.SurfaceTexture
+import android.hardware.SensorManager
 import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.os.Bundle
@@ -31,6 +32,7 @@ import androidx.preference.PreferenceManager
 import com.rawmechatronics.easyscanner.FrameResult.Calib
 import com.rawmechatronics.easyscanner.FrameResult.Ev
 import com.rawmechatronics.easyscanner.FrameResult.H
+import com.rawmechatronics.easyscanner.FrameResult.Imu
 import com.rawmechatronics.easyscanner.FrameResult.Photo
 import com.rawmechatronics.easyscanner.databinding.ActivityMainBinding
 import org.json.JSONObject
@@ -60,6 +62,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private lateinit var mgr: CameraManager
     private lateinit var processor: FrameProcessor
     private lateinit var camera: CameraController
+    /** Gyroscope + accelerometer, running while the camera does. */
+    private lateinit var imu: ImuSource
     private val main = Handler(Looper.getMainLooper())
 
     @Volatile private var info: CameraInfo? = null
@@ -111,7 +115,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         setContentView(b.root)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         mgr = getSystemService(CameraManager::class.java)
-        processor = FrameProcessor(filesDir.absolutePath, this)
+        imu = ImuSource(getSystemService(SensorManager::class.java))
+        processor = FrameProcessor(filesDir.absolutePath, this, imu)
         camera = CameraController(
             mgr, processor.handler, processor,
             onError = { msg -> main.post { onError(msg) } },
@@ -186,12 +191,14 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // in case the process does not come back
         if (photoDir != null) processor.command(Cmd.CHECKPOINT) { Uploads.kick(this) }
         camera.close()
+        imu.stop()
         cameraStarted = false
         super.onPause()
     }
 
     override fun onDestroy() {
         camera.quit()
+        imu.quit()
         // The engine goes with this screen, after what is still waiting for it. Only when it is
         // gone does a session it had open get nothing more: then it is closed for the uploader.
         val dir = photoDir
@@ -221,7 +228,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         b.previewFrame.requestLayout()
         b.overlay.sensorOrientation = inf.sensorOrientation
 
-        processor.configure(st.nativeConfig(inf))
+        processor.configure(st.nativeConfig(inf, imu))
+        if (st.imu.wanted) imu.start() else imu.stop()
         val sizes = inf.analysisSizes
         governor = if (st.autoResolution) {
             ResolutionGovernor(sizes.map { FrameSize(it.width, it.height) }, st.targetFps, 0)
@@ -253,7 +261,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val st = AppSettings.load(this)
         settings = st
         camera.applySettings(st)
-        processor.configure(st.nativeConfig(info))
+        processor.configure(st.nativeConfig(info, imu))
     }
 
     // ── processing-thread callbacks ──────────────────────────────────────────
@@ -278,6 +286,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         if (r.events() and (Ev.INTRINSICS_SAVED or Ev.PLANE_SAVED) != 0) {
             // a re-done calibration step is complete: the guided flow moves on
             main.post { wizard.completed(currentReadiness()) }
+        }
+        if (r.events() and Ev.IMU_CALIB_SAVED != 0) {
+            main.post { Toast.makeText(this, R.string.imu_calibrated, Toast.LENGTH_SHORT).show() }
         }
         b.overlay.postInvalidateOnAnimation()
         if (hudPending.compareAndSet(false, true)) {
@@ -372,6 +383,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             else -> "none"
         }
         sb.append("plane: %s  cloud %d pts %.1f MB".format(plane, f(H.CLOUD_POINTS).toInt(), f(H.CLOUD_MB)))
+        sb.append('\n').append(imuLine(r))
         val photoState = f(H.PHOTO_STATE).toInt()
         if (photoState != Photo.OFF) {
             sb.append("\nphotos %d  %s".format(f(H.PHOTO_COUNT).toInt(), photoStateLabel(photoState)))
@@ -410,6 +422,22 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             renderButtons()
         }
         if (!expert) renderWizard()
+    }
+
+    /** The gyroscope's HUD line: rate, calibration, this frame's check against the board. */
+    private fun imuLine(r: FrameResult): String {
+        fun f(slot: Int) = r[slot]
+        val rms = f(H.IMU_RMS_DEG).let { if (it.isNaN()) "-" else "%.2f°".format(it) }
+        val state = when (f(H.IMU_STATE).toInt()) {
+            Imu.COLLECTING -> "calibrating %.0f%% (turn it about two axes)".format(100 * f(H.IMU_PROGRESS))
+            Imu.REJECTED -> "calibrating %.0f%%, last fit %s".format(100 * f(H.IMU_PROGRESS), rms)
+            Imu.CALIBRATED -> "calibrated rms %s".format(rms)
+            Imu.NO_CLOCK -> "no clock shared with the camera"
+            else -> return "gyro: off"
+        }
+        val d = f(H.GYRO_DISAGREE_DEG)
+        val check = if (d.isNaN()) "" else "  vs board %.1f°".format(d)
+        return "gyro %.0f Hz  %s%s".format(f(H.IMU_RATE_HZ), state, check)
     }
 
     private fun photoStateLabel(state: Int) = when (state) {
@@ -511,7 +539,12 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             Mode.LASER -> R.string.hint_laser to "plane"
             Mode.SCAN -> R.string.hint_scan to "scan"
         }
-        val keys = if (mode == Mode.SCAN) listOf(key, "photos") else listOf(key)
+        val keys = when (mode) {
+            Mode.SCAN -> listOf(key, "photos")
+            // the gyro calibrates itself while the board is in view: its line says how far
+            Mode.VIEW -> listOf(key, "imu")
+            else -> listOf(key)
+        }
         val msg = keys.map { messages.optString(it, "") }.filter { it.isNotEmpty() }.joinToString("\n")
         status(if (msg.isEmpty()) getString(hint) else "$msg\n\n${getString(hint)}")
     }

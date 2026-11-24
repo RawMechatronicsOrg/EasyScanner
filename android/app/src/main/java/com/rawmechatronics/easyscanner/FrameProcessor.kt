@@ -11,9 +11,14 @@ import android.util.Log
  * The processing thread. Owns the native engine handle; camera frames,
  * configuration and commands all run here, in order, so the engine needs no
  * locks. Results go to the UI through a [TripleBuffer]: the camera never
- * waits for drawing and drawing never waits for the camera.
+ * waits for drawing and drawing never waits for the camera. The [imu]'s
+ * samples are handed over here too, right before each frame.
  */
-class FrameProcessor(filesDir: String, private val listener: Listener) : ImageReader.OnImageAvailableListener {
+class FrameProcessor(
+    filesDir: String,
+    private val listener: Listener,
+    private val imu: ImuSource? = null,
+) : ImageReader.OnImageAvailableListener {
 
     interface Listener {
         /** A new result is in [results] (called on the processing thread). */
@@ -35,6 +40,9 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
     private var handle = 0L
     private var loggedW = 0
     private var loggedH = 0
+    private val imuSink = { kind: Int, n: Int, ts: LongArray, xyz: FloatArray ->
+        NativeLib.nativeImu(handle, kind, n, ts, xyz)
+    }
 
     init {
         handler.post {
@@ -82,6 +90,8 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
                 Log.i(TAG, "frames ${img.width}x${img.height}: y stride ${p[0].rowStride}, " +
                     "uv stride ${p[1].rowStride} pixel stride ${p[1].pixelStride}")
             }
+            // the gyro up to now: the frame's rotation is checked against it
+            imu?.drain(imuSink)
             val out = results.writeBuffer()
             val t0 = System.nanoTime()
             var n = NativeLib.nativeProcess(

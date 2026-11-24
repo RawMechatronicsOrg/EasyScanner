@@ -18,6 +18,7 @@ use scan_algo::cloud::PointCloud;
 use scan_algo::config::{self, Config, IntrinsicsFile, SavedPlane};
 use scan_algo::focus::laplacian_variance;
 use scan_algo::geom::{FaceOutFrame, Intrinsics, Pose, V3, euler_xyz_deg};
+use scan_algo::imu::{BoardObs, Inertial};
 use scan_algo::keyframe::{Due, Hold, Miss, PoseTrack, TrackedPose, Trigger};
 use scan_algo::laser::{LaserDetector, LaserParams, Roi, YuvFrame};
 use scan_algo::photo_session::{Cylinder, PhotoSession, SessionInfo};
@@ -170,6 +171,8 @@ pub struct Engine {
     photo_serial: f64,
     /// Timestamps of recent frames with a laser stripe in view.
     stripe_seen: VecDeque<i64>,
+    /// The gyroscope: calibration, rotation check, branch prediction, recording.
+    imu: Inertial,
 }
 
 impl Engine {
@@ -213,6 +216,7 @@ impl Engine {
             photo_state: photo_state::OFF,
             photo_serial: 0.0,
             stripe_seen: VecDeque::new(),
+            imu: Inertial::new(),
             cfg,
         };
         e.reload_calibrations();
@@ -274,6 +278,8 @@ impl Engine {
             (None, Some(g)) => g.into(),
             (None, None) => default_guess(),
         };
+        let c = &self.cfg;
+        self.imu.configure(&self.dir, &c.camera.id, &c.camera.timestamp_source, &c.imu);
     }
 
     fn volume(&self) -> Volume {
@@ -310,7 +316,17 @@ impl Engine {
             Mat::new_rows_cols_with_data_unsafe(hgt as i32, w as i32, CV_8UC1, f.y.as_ptr() as *mut _, f.y_stride)
         }?;
         let n_corners = self.tracker.detect(&gray)?;
-        let pose_res = self.tracker.solve_pose(&k)?;
+        // the gyro decides between tied IPPE branches, then judges the pose
+        let pose_res = self.tracker.solve_pose(&k, self.imu.predict(ts_ns).as_ref())?;
+        let obs = pose_res.as_ref().map(|p| BoardObs { r: p.pose.r, reproj_rms: p.reproj_rms, corners: n_corners, margin: p.margin });
+        self.imu.observe(ts_ns, obs.as_ref());
+        let imu_ev = self.imu.take_events();
+        if imu_ev.calib_saved {
+            self.events |= ev::IMU_CALIB_SAVED;
+        }
+        if imu_ev.message || imu_ev.calib_saved {
+            self.events |= ev::MESSAGES;
+        }
         let t_board = t0.elapsed();
 
         let sharpness = corner_bbox(&self.tracker.corners)
@@ -342,7 +358,9 @@ impl Engine {
         let t_laser0 = Instant::now();
         let vol = self.volume();
         let params = self.laser_params();
-        let pose = pose_res.as_ref().map(|p| p.pose);
+        let pivot = [0.5 * self.cfg.board.width_mm(), 0.5 * self.cfg.board.height_mm(), 0.0];
+        // the rotation steadied by the gyro, when `imu.smooth` is on
+        let pose = pose_res.as_ref().map(|p| self.imu.smoothed(ts_ns, p.pose, pivot));
         let mut found = false;
         let mut roi_frac = f64::NAN;
         let mut board_stripe: Option<BoardStripe> = None;
@@ -453,6 +471,12 @@ impl Engine {
         o.set(h::PHOTO_STATE, self.photo_state);
         o.set(h::PHOTO_COUNT, self.photos.as_ref().map_or(0, |s| s.count()) as f64);
         o.set(h::PHOTO_SERIAL, self.photo_serial);
+        let imu = self.imu.status();
+        o.set(h::IMU_RATE_HZ, imu.rate_hz);
+        o.set(h::IMU_STATE, imu.state as i32 as f64);
+        o.set(h::IMU_PROGRESS, imu.progress);
+        o.set(h::GYRO_DISAGREE_DEG, imu.disagreement_deg.unwrap_or(f64::NAN));
+        o.set(h::IMU_RMS_DEG, imu.rms_deg);
         if let Some((v, w)) = self.track.speed(Trigger::SPEED_WINDOW_NS) {
             o.set(h::CAM_SPEED, v);
             o.set(h::CAM_TURN, w);
@@ -464,6 +488,21 @@ impl Engine {
     /// The last result reached the app: its one-shot events are delivered.
     pub fn clear_events(&mut self) {
         self.events = 0;
+    }
+
+    /// Inertial samples from the app (`nativeImu`), before the frame they precede.
+    pub fn imu_samples(&mut self, kind: i32, ts: &[i64], xyz: &[f32]) {
+        self.imu.push(kind, ts, xyz);
+    }
+
+    /// The current frame's board rotation against the gyro's prediction
+    /// (degrees), for the frame gate; `None` when unchecked (no calibration,
+    /// no board, or nothing trusted to compare with). Valid after the pose
+    /// step of `process`.
+    // the frame gate (`gate::FrameInput::from_track`) takes it when the gate stream is merged
+    #[allow(dead_code)]
+    pub fn gyro_disagreement_deg(&self) -> Option<f64> {
+        self.imu.disagreement_deg()
     }
 
     fn poll_calibration(&mut self) {
@@ -720,6 +759,7 @@ impl Engine {
                 self.scan_on = false;
                 // a still asked for now never comes back: the camera is closing
                 self.trigger.clear_pending();
+                self.imu.flush_recording();
                 let saved = self.checkpoint();
                 format!("paused — {} pts{saved}", self.cloud.len())
             }
@@ -882,6 +922,7 @@ impl Engine {
                 }
                 // whatever the cloud holds now is not in this session yet
                 self.cloud_unsaved = !self.cloud.is_empty();
+                self.imu.start_recording(s.dir());
                 self.photos = Some(s);
                 self.photos_enabled = a.photos;
                 self.photo_serial = a.serial;
@@ -917,7 +958,9 @@ impl Engine {
             }
         };
         let s = self.photos.take().expect("checked above");
-        if s.count() == 0 && self.cloud.is_empty() {
+        let empty = s.count() == 0 && self.cloud.is_empty();
+        self.imu.stop_recording(!empty);
+        if empty {
             // nothing taken: leave no session behind
             remove_empty_session(&s.dir().join("photos"));
             self.msgs.photos = format!("photos {why}: nothing taken");
@@ -1050,6 +1093,7 @@ impl Engine {
             "plane": self.msgs.plane,
             "scan": self.msgs.scan,
             "photos": self.msgs.photos,
+            "imu": self.imu.message(),
             "intrinsics": format!("{intr}{focus_note}"),
             "k_focus": self.k_file.as_ref().and_then(|f| f.focus_diopters),
             "plane_file": match (self.plane, self.usable_plane()) {

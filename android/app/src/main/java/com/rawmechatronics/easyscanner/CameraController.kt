@@ -55,6 +55,12 @@ data class CameraInfo(
     val hasOisOff: Boolean,
     val hasDistortionOff: Boolean,
     val hasStabilizationOff: Boolean,
+    /**
+     * `SENSOR_INFO_TIMESTAMP_SOURCE` is REALTIME: frames are stamped with
+     * `elapsedRealtimeNanos`, the clock of the sensor events, so the gyro
+     * lines up with them up to a small calibrated offset.
+     */
+    val timestampRealtime: Boolean,
 ) {
     /**
      * The preview stream next to an [analysis] stream: the same size when the
@@ -139,6 +145,8 @@ data class CameraInfo(
                     (c.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES) ?: IntArray(0)),
                 hasStabilizationOff = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF in
                     (c.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: IntArray(0)),
+                timestampRealtime = c.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
+                    CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME,
             )
         }
 

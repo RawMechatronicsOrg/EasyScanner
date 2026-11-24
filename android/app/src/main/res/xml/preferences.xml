@@ -252,6 +252,25 @@
             app:useSimpleSummaryProvider="true" />
     </PreferenceCategory>
 
+    <PreferenceCategory android:title="Motion sensors">
+        <SwitchPreferenceCompat
+            android:key="imu_enabled"
+            android:title="Use the gyroscope"
+            android:summary="Calibrates itself against the board while you turn the phone, then checks every board pose and settles ambiguous ones"
+            android:defaultValue="true" />
+        <SwitchPreferenceCompat
+            android:key="imu_smooth"
+            android:title="Smooth the rotation with the gyroscope"
+            android:summary="Experimental: steadier scan points, but a gyro calibration error then reaches the cloud"
+            android:dependency="imu_enabled"
+            android:defaultValue="false" />
+        <SwitchPreferenceCompat
+            android:key="imu_record"
+            android:title="Record the motion sensors"
+            android:summary="Gyroscope and accelerometer into each scan session (imu.bin), for the reconstruction"
+            android:defaultValue="true" />
+    </PreferenceCategory>
+
     <PreferenceCategory android:title="Calibration">
         <SeekBarPreference
             android:key="calib_views"

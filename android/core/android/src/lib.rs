@@ -17,7 +17,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
 use jni::JNIEnv;
-use jni::objects::{JByteBuffer, JClass, JFloatArray, JString};
+use jni::objects::{JByteBuffer, JClass, JFloatArray, JLongArray, JString};
 use jni::sys::{jint, jlong, jstring};
 use scan_algo::laser::YuvFrame;
 
@@ -128,6 +128,36 @@ pub extern "system" fn Java_com_rawmechatronics_easyscanner_NativeLib_nativeMess
     guard(&mut env, std::ptr::null_mut(), |env| {
         let msg = unsafe { engine(handle) }?.messages();
         new_string(env, &msg)
+    })
+}
+
+/// Inertial samples of one `kind` (1 gyroscope rad/s, 2 accelerometer m/s²):
+/// `n` timestamps (ns, `SensorEvent.timestamp`) and `3n` floats x, y, z. The
+/// app collects them on its sensor thread and hands them over here, on the
+/// processing thread, before each frame — the engine is never shared.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_rawmechatronics_easyscanner_NativeLib_nativeImu<'l>(
+    mut env: JNIEnv<'l>,
+    _cls: JClass<'l>,
+    handle: jlong,
+    kind: jint,
+    n: jint,
+    ts: JLongArray<'l>,
+    xyz: JFloatArray<'l>,
+) {
+    guard(&mut env, (), |env| {
+        let n = n.max(0) as usize;
+        let have_t = env.get_array_length(&ts).map_err(|e| e.to_string())? as usize;
+        let have_v = env.get_array_length(&xyz).map_err(|e| e.to_string())? as usize;
+        if have_t < n || have_v < 3 * n {
+            return Err(format!("imu batch of {n} in arrays of {have_t} / {have_v}"));
+        }
+        let mut t = vec![0i64; n];
+        let mut v = vec![0f32; 3 * n];
+        env.get_long_array_region(&ts, 0, &mut t).map_err(|e| e.to_string())?;
+        env.get_float_array_region(&xyz, 0, &mut v).map_err(|e| e.to_string())?;
+        unsafe { engine(handle) }?.imu_samples(kind, &t, &v);
+        Ok(())
     })
 }
 
