@@ -63,6 +63,15 @@ class SweepEncoder {
     private var muxer: MediaMuxer? = null
     private var track = -1
     private var part: File? = null
+    /**
+     * The number of the chunk [part] holds. Not [ChunkCutter.chunk]: when a
+     * key frame starts a new chunk the cutter has already moved on to the new
+     * number while the old chunk is still being closed — closing under the
+     * cutter's number published every chunk one number late, lost each film
+     * stretch's first number, overwrote a finished file at every pause and
+     * stalled the sidecars for good (seen on the first rig scan, 2026-11-19).
+     */
+    private var partN = 0
     private var dir: File? = null
     private var onClosed: (File) -> Unit = {}
     /** A film is under way: between [begin] and the end. */
@@ -308,13 +317,14 @@ class SweepEncoder {
         m.start()
         muxer = m
         part = f
+        partN = n
     }
 
     /** The chunk under way gets its final name. */
     private fun closeChunk() {
         val m = muxer ?: return
         val f = part!!
-        val n = cutter.chunk
+        val n = partN
         muxer = null
         part = null
         try {

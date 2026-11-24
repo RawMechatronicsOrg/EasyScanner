@@ -122,9 +122,11 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     /** The preview stream: the smallest size of the sensor's aspect that is at least [PREVIEW_WIDTH] wide. */
     private val analysisSize: Size = info.analysisSizes.filter { it.width >= PREVIEW_WIDTH }.minByOrNull { it.width }
         ?: info.analysisSizes.firstOrNull() ?: Size(640, 480)
-    private val stillSize: Size? = info.stillSizes.firstOrNull()
+    /** The stills' sizes, largest first; the first goes when the camera refuses a session with it. */
+    private var stillSizes: List<Size> = info.stillSizes
+    @Volatile private var stillSize: Size? = stillSizes.firstOrNull()
     private val yuv = ImageReader.newInstance(analysisSize.width, analysisSize.height, ImageFormat.YUV_420_888, 2)
-    private val jpeg = stillSize?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.JPEG, 3) }
+    private var jpeg: ImageReader? = stillSize?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.JPEG, 3) }
     // started last of what can fail: a camera that cannot be set up leaves no thread behind
     private val thread = HandlerThread("node-camera").apply { start() }
     private val handler = Handler(thread.looper)
@@ -205,12 +207,13 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     fun open() {
         sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
         sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
-        if (jpeg == null) {
+        val stills = jpeg
+        if (stills == null) {
             fail("this camera offers no photo size with the preview's aspect")
             return
         }
         yuv.setOnImageAvailableListener({ onPreviewImage(it) }, handler)
-        jpeg.setOnImageAvailableListener({ onStillImage(it) }, handler)
+        stills.setOnImageAvailableListener({ onStillImage(it) }, handler)
         // another app that takes the camera gives it back sooner or later: it is opened again then
         mgr.registerAvailabilityCallback(available, handler)
         handler.post { openDevice() }
@@ -355,6 +358,23 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         synchronized(results) { results.notifyAll() }
     }
 
+    /**
+     * The next still size down, for a camera that refused the session with the
+     * current one (a size slower than 20 fps is outside the stream combinations
+     * a camera guarantees). False when there is none. On the camera thread.
+     */
+    private fun smallerStill(): Boolean {
+        val next = stillSizes.drop(1)
+        val size = next.firstOrNull() ?: return false
+        stillSizes = next
+        jpeg?.close()
+        jpeg = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 3).apply {
+            setOnImageAvailableListener({ onStillImage(it) }, handler)
+        }
+        stillSize = size
+        return true
+    }
+
     private fun fail(why: String) {
         state = "error"
         lastError = why
@@ -392,6 +412,11 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
                             videoLost = videoLost ?: "the camera refused the video next to the stills when it was opened again"
                             encoderSurface = null
                             if (device === d) startSession(d)
+                            return
+                        }
+                        // the stills are what the camera refused: one size smaller, else the camera again
+                        if (device === d && smallerStill()) {
+                            startSession(d)
                             return
                         }
                         retry(d, "the camera refused the stream configuration")
