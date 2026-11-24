@@ -1090,11 +1090,13 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
      * the characteristics', and where they lack a value, the first capture
      * result's of the session the film is part of; that result also gives the
      * crop and the modes in force. Called once the session has the encoder.
+     * No new result within [RESULT_WAIT_MS]: what only a result gives is null
+     * — the newest one there is belongs to the stills' session before.
      */
     private fun intrinsics(): CameraIntrinsics {
         val before = latest
-        await(RESULT_WAIT_MS) { it !== before }
-        val r = latest
+        var fresh: TotalCaptureResult? = null
+        val r = if (await(RESULT_WAIT_MS) { (it !== before).also { new -> if (new) fresh = it } }) fresh else null
         fun floats(key: CameraCharacteristics.Key<FloatArray>, res: CaptureResult.Key<FloatArray>) =
             (chars.get(key) ?: r?.get(res))?.toList()
         fun rect(v: Rect?) = v?.let { listOf(it.left, it.top, it.right, it.bottom) }
@@ -1123,8 +1125,6 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
                 CameraMetadata.DISTORTION_CORRECTION_MODE_OFF -> "off"
                 CameraMetadata.DISTORTION_CORRECTION_MODE_FAST -> "fast"
                 CameraMetadata.DISTORTION_CORRECTION_MODE_HIGH_QUALITY -> "high_quality"
-                // DISTORTION_CORRECTION_MODE_ZERO_SHUTTER_LAG
-                3 -> "zero_shutter_lag"
                 else -> null
             },
             videoStabilization = when (r?.get(CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE)) {

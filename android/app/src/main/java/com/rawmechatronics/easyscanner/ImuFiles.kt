@@ -42,11 +42,20 @@ interface NodeImu {
     /** Listens at about [hz] from now on; what an earlier listen left undrained is dropped. */
     fun listen(hz: Int)
 
-    /** Stops listening; what was collected stays for the next [drain]. */
-    fun stop()
+    /**
+     * Stops listening, and returns once no more samples come (or after
+     * [STOP_WAIT_MS] at most): what was collected stays for the next [drain],
+     * so a drain after this one has everything.
+     */
+    fun stopListening()
 
     /** Everything collected since the last call, kind by kind: count, timestamps, x/y/z interleaved. */
     fun drain(sink: (kind: Int, n: Int, ts: LongArray, xyz: FloatArray) -> Unit)
+
+    companion object {
+        /** The longest [stopListening] waits for the sensors to have stopped. */
+        const val STOP_WAIT_MS = 1000L
+    }
 }
 
 object ImuFiles {
@@ -178,8 +187,11 @@ class ImuChunks(
         val o = BufferedOutputStream(stream, 64 * 1024)
         try {
             o.write(ImuFiles.preamble(header(number)))
-        } catch (e: IOException) {
-            o.close()
+        } catch (e: Exception) {
+            try {
+                o.close()
+            } catch (_: IOException) {
+            }
             f.delete()
             throw e
         }
@@ -192,16 +204,28 @@ class ImuChunks(
         return o
     }
 
+    /**
+     * The file under way, complete, under its final name. Its fields are kept
+     * until the rename has succeeded: when the flush, the sync, the close or
+     * the rename fails, the stream is closed and the part deleted before the
+     * error goes on, and nothing of the file is left.
+     */
     private fun finish() {
-        val o = out!!
-        val f = part!!
+        val o = out ?: return
+        val f = part ?: return
+        val done = try {
+            o.flush()
+            fd?.fd?.sync()
+            o.close()
+            SweepFiles.publish(f, SweepFiles.name("imu", n, "bin"))
+        } catch (e: Exception) {
+            abandon()
+            throw e
+        }
         out = null
-        part = null
-        o.flush()
-        fd?.fd?.sync()
         fd = null
-        o.close()
+        part = null
         chunks = n
-        closed(SweepFiles.publish(f, SweepFiles.name("imu", n, "bin")))
+        closed(done)
     }
 }

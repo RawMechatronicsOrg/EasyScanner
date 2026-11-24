@@ -256,16 +256,63 @@ class NodeRecorder(
         }
     }
 
-    /** What the sensors gave since the last time, into the files; a file that cannot be written ends the IMU's part of the recording. */
+    /**
+     * What the sensors gave since the last time, into the files. Only ever
+     * one drain at a time: the scheduled ones, then the close's own once the
+     * scheduled ones have ended. Anything that goes wrong ends the IMU's part
+     * of the recording ([imuFailed]); the drain is never left to die silently.
+     */
     private fun drainImu(r: Recording) {
         val files = r.imuFiles ?: return
         if (r.imuError != null) return
         try {
             r.imu?.drain(files::add)
+            // the close gave up waiting for this drain meanwhile: what it wrote is not kept
+            if (r.imuError != null) {
+                files.abandon()
+                return
+            }
             files.drained()
-        } catch (e: IOException) {
-            r.imuError = "the IMU file cannot be written: ${e.message}"
-            files.abandon()
+        } catch (e: Exception) {
+            imuFailed(r, "the IMU file cannot be written: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    /** The IMU's part of [r] ends: the reason kept, the half-written file gone, the sensors off. The recording itself goes on. */
+    private fun imuFailed(r: Recording, why: String) {
+        if (r.imuError == null) r.imuError = why
+        r.imuFiles?.abandon()
+        try {
+            r.imu?.stopListening()
+        } catch (_: Exception) {
+            // the sensors are off at the latest when the recording closes
+        }
+    }
+
+    /**
+     * The IMU's part of a close: the scheduled drains ended, the sensors off,
+     * the last samples drained and the last file finished. Never throws: what
+     * goes wrong is [Recording.imuError], and the rest of the close runs.
+     */
+    private fun closeImu(r: Recording) {
+        val d = r.imuDrain ?: return
+        try {
+            d.shutdown()
+            if (!d.awaitTermination(IMU_CLOSE_WAIT_MS, TimeUnit.MILLISECONDS)) {
+                // a drain still running: no second one beside it, and what it writes is not kept
+                r.imuError = r.imuError ?: "the IMU drain did not end within ${IMU_CLOSE_WAIT_MS / 1000} s of the close: the last IMU file is not kept"
+                try {
+                    r.imu?.stopListening()
+                } catch (_: Exception) {
+                }
+                return
+            }
+            r.imu?.stopListening()
+            // the last samples, and the last file
+            drainImu(r)
+            if (r.imuError == null) r.imuFiles?.close()
+        } catch (e: Exception) {
+            imuFailed(r, "the IMU file cannot be written: ${e.message ?: e.javaClass.simpleName}")
         }
     }
 
@@ -370,22 +417,8 @@ class NodeRecorder(
             failed("the film could not be closed: ${e.message}")
         }
         video.failure?.let { failed("the film broke off: $it") }
-        r.imuDrain?.let { d ->
-            d.shutdown()
-            d.awaitTermination(2, TimeUnit.SECONDS)
-            r.imu?.stop()
-            // the last samples, and the last file
-            drainImu(r)
-            if (r.imuError == null) {
-                try {
-                    r.imuFiles?.close()
-                } catch (e: IOException) {
-                    r.imuError = "the IMU file cannot be written: ${e.message}"
-                    r.imuFiles?.abandon()
-                }
-            }
-            r.imuError?.let { failed(it) }
-        }
+        closeImu(r)
+        r.imuError?.let { failed(it) }
         r.logger?.stop()
         try {
             r.log?.close()
@@ -398,7 +431,7 @@ class NodeRecorder(
                 r.dir, SweepFiles.RUN_JSON,
                 SweepFiles.runJson(
                     SweepRun.utc(Date(nowMs())), result, why, video.chunks, r.log?.segments ?: 0, emptyList(), video.physicalIds, film,
-                    imuChunks = r.imuFiles?.chunks,
+                    imu = r.imuFiles?.let { Triple(it.chunks, it.samples, r.imu?.dropped ?: 0L) },
                 ),
             )
         } catch (e: IOException) {
@@ -523,6 +556,8 @@ class NodeRecorder(
         const val VERSION = 2
         /** 100 ms: 400 samples at four sensors and 1000 Hz, far from what the sensors' batches hold. */
         const val IMU_DRAIN_MS = 100L
+        /** How long a close waits for a drain under way before it gives the last IMU file up. */
+        const val IMU_CLOSE_WAIT_MS = 2000L
         val IMU_NAME = Regex("""imu_\d{4,6}\.bin""")
         const val OPEN = "open"
         const val FILMING = "filming"

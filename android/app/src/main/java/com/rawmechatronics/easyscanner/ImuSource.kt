@@ -85,13 +85,25 @@ class ImuSource(private val mgr: SensorManager, uncalibrated: Boolean = false) :
         }
     }
 
-    /** Stop delivering (the camera closed, the recording closed). What was collected stays for the next [drain]. */
-    override fun stop() {
+    /** Stop delivering (the camera closed). What was collected stays for the next [drain]. */
+    fun stop() {
         handler.post {
             if (!running) return@post
             running = false
             mgr.unregisterListener(this)
         }
+    }
+
+    /**
+     * Stop delivering, for a recording's close: returns once the listener is
+     * off — events are delivered on this source's own thread, so none comes
+     * after the unregister has run there — or after [NodeImu.STOP_WAIT_MS].
+     */
+    override fun stopListening() {
+        val off = java.util.concurrent.CountDownLatch(1)
+        stop()
+        if (!handler.post { off.countDown() }) return
+        off.await(NodeImu.STOP_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 
     /**

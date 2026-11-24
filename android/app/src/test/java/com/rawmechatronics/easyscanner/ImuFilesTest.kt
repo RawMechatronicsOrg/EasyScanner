@@ -4,6 +4,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -142,6 +143,30 @@ class ImuFilesTest {
         // each header has its chunk and what was dropped before it began
         assertEquals(listOf(1, 2, 3), closed.map { read(File(dir, it)).first.getInt("chunk") })
         assertEquals(listOf(0L, 3L, 3L), closed.map { read(File(dir, it)).first.getLong("dropped") })
+    }
+
+    @Test
+    fun aFileThatCannotGetItsNameIsClosedAndDeletedNotLeftHalfDone() {
+        // the final name is taken by a directory that is not empty: the rename fails
+        File(dir, "imu_0001.bin").mkdirs()
+        File(dir, "imu_0001.bin/in-the-way").writeText("x")
+        val files = ImuChunks(dir, 1_000_000_000L, { header(it) })
+        files.add(1, 1, longArrayOf(1_000L), floatArrayOf(1f, 2f, 3f))
+        assertTrue(File(dir, ".imu_0001.bin.part").isFile)
+        val failed = try {
+            files.close()
+            false
+        } catch (e: java.io.IOException) {
+            true
+        }
+        assertTrue(failed)
+        assertFalse(File(dir, ".imu_0001.bin.part").exists())
+        assertEquals(0, files.chunks)
+        // the stream was closed: the part could be deleted (on Windows an open file cannot), and nothing is left to abandon
+        files.abandon()
+        files.close()
+        assertEquals(listOf("imu_0001.bin"), dir.list()!!.toList())
+        assertTrue(File(dir, "imu_0001.bin").isDirectory)
     }
 
     @Test

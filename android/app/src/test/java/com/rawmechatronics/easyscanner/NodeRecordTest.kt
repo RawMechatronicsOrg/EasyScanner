@@ -80,10 +80,19 @@ class NodeRecordTest {
             ImuSensor(3, "Fake Gyro Uncalibrated", "Test", 0.001f, 34.9f, 2000),
         )
         override val maxHz = 500
-        override val dropped = 0L
+        @Volatile override var dropped = 0L
         @Volatile var hz = 0
         @Volatile var listening = false
         private val pending = ArrayList<Triple<Int, Long, FloatArray>>()
+        /** The next drain throws this. */
+        @Volatile var fault: RuntimeException? = null
+        /** Set: the next drain blocks until it is counted down. */
+        @Volatile var hold: java.util.concurrent.CountDownLatch? = null
+        /** Drains under way now, and the most there ever were at once. */
+        private val inDrain = java.util.concurrent.atomic.AtomicInteger()
+        @Volatile var mostAtOnce = 0
+        /** Counted down by the drain that took [hold]. */
+        @Volatile var entered: java.util.concurrent.CountDownLatch? = null
 
         override fun bootMinusMonoNs() = 1_234_567L
         override fun listen(hz: Int) {
@@ -91,15 +100,30 @@ class NodeRecordTest {
             listening = true
         }
 
-        override fun stop() {
+        override fun stopListening() {
             listening = false
         }
 
         fun push(kind: Int, tNs: Long, x: Float, y: Float, z: Float) = synchronized(pending) { pending += Triple(kind, tNs, floatArrayOf(x, y, z)) }
 
         override fun drain(sink: (kind: Int, n: Int, ts: LongArray, xyz: FloatArray) -> Unit) {
-            val got = synchronized(pending) { pending.toList().also { pending.clear() } }
-            for ((k, t, v) in got) sink(k, 1, longArrayOf(t), v)
+            val now = inDrain.incrementAndGet()
+            mostAtOnce = maxOf(mostAtOnce, now)
+            try {
+                fault?.let {
+                    fault = null
+                    throw it
+                }
+                hold?.let {
+                    hold = null
+                    entered?.countDown()
+                    it.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                }
+                val got = synchronized(pending) { pending.toList().also { pending.clear() } }
+                for ((k, t, v) in got) sink(k, 1, longArrayOf(t), v)
+            } finally {
+                inDrain.decrementAndGet()
+            }
         }
     }
 
@@ -558,6 +582,8 @@ class NodeRecordTest {
         assertTrue(imu.listening)
         imu.push(3, t0 + 3_000_000_000L, 0.5f, 0f, 0f)
         Thread.sleep(250)
+        // lost after the last file began: in no header, only in run.json
+        imu.dropped = 5
         val closed = call("POST", "/record/close", "{}").json
         assertEquals("done", closed.getString("outcome"))
         assertFalse(imu.listening)
@@ -595,7 +621,10 @@ class NodeRecordTest {
             assertEquals(0L, h.getLong("dropped"))
         }
         assertEquals(61, records)
-        assertEquals(2, JSONObject(String(call("GET", "/record/scan-1/files/run.json").bytes)).getInt("imu_chunks"))
+        val run = JSONObject(String(call("GET", "/record/scan-1/files/run.json").bytes))
+        assertEquals(2, run.getInt("imu_chunks"))
+        assertEquals(61L, run.getLong("imu_samples"))
+        assertEquals(5L, run.getLong("imu_dropped"))
         // freed like the others
         for (f in list) assertEquals(200, call("DELETE", "/record/scan-1/files/${f.getString("name")}").code)
         assertTrue(files().none { it.getString("name").startsWith("imu_") })
@@ -643,6 +672,51 @@ class NodeRecordTest {
             base = was
             bare.close()
         }
+    }
+
+    @Test
+    fun aDrainThatFailsEndsTheImuPartOfTheRecordingAndSaysWhyButTheRecordingCloses() {
+        assertEquals(200, open(extra = ""","imu_hz":200""").code)
+        imu.push(1, 1_000L, 1f, 2f, 3f)
+        imu.fault = IllegalStateException("sensor batch went wrong")
+        val until = System.nanoTime() + 5_000_000_000L
+        while (call("GET", "/record/scan-1").json.getJSONObject("imu").isNull("error") && System.nanoTime() < until) Thread.sleep(20)
+        val error = call("GET", "/record/scan-1").json.getJSONObject("imu").getString("error")
+        assertTrue(error, error.contains("sensor batch went wrong"))
+        // the sensors are off at once, not at the close
+        assertFalse(imu.listening)
+        val closed = call("POST", "/record/close", "{}")
+        assertEquals(200, closed.code)
+        assertEquals("closed", closed.json.getString("state"))
+        assertEquals("failed", closed.json.getString("outcome"))
+        assertTrue(closed.json.getString("reason"), closed.json.getString("reason").contains("IMU"))
+        assertFalse(File(recordings, "scan-1").listFiles()!!.any { it.name.contains("imu_") })
+        // the close ran to its end: nothing is left open, the next recording opens
+        assertTrue(call("GET", "/status").json.isNull("recording"))
+        assertEquals(200, open("scan-2").code)
+    }
+
+    @Test
+    fun aCloseNeverDrainsBesideADrainStillUnderWayAndKeepsNothingOfIt() {
+        assertEquals(200, open(extra = ""","imu_hz":200""").code)
+        imu.push(1, 1_000L, 1f, 2f, 3f)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val entered = java.util.concurrent.CountDownLatch(1)
+        imu.entered = entered
+        imu.hold = release
+        assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        // the drain is stuck in the sensors: the close waits for it, then gives the IMU part up
+        val closed = call("POST", "/record/close", "{}").json
+        assertEquals("closed", closed.getString("state"))
+        assertEquals("failed", closed.getString("outcome"))
+        assertTrue(closed.getString("reason"), closed.getString("reason").contains("did not end"))
+        assertFalse(imu.listening)
+        release.countDown()
+        Thread.sleep(300)
+        // never two drains at once, and what the late one wrote is gone
+        assertEquals(1, imu.mostAtOnce)
+        assertFalse(File(recordings, "scan-1").listFiles()!!.any { it.name.contains("imu_") })
+        assertTrue(files().none { it.getString("name").startsWith("imu_") })
     }
 
     private companion object {

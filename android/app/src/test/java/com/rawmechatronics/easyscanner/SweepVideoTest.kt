@@ -214,6 +214,12 @@ class SweepVideoTest {
         assertEquals("moving", b.getString("lens_state"))
         // a value that is not a number would not be JSON: the frame says nothing instead
         assertTrue(b.isNull("intrinsic"))
+        val odd = JSONObject(SweepFiles.sidecarJson(
+            2, "video_0002.mp4", "video/hevc", 4000 to 3000,
+            listOf(result(3_000, 3).copy(focusDiopters = Float.NaN, focalLengthMm = Float.POSITIVE_INFINITY)),
+        )).getJSONArray("frames").getJSONObject(0)
+        assertTrue(odd.isNull("focus_diopters"))
+        assertTrue(odd.isNull("focal_length_mm"))
         assertEquals(null, SweepFiles.lensState(null))
         assertEquals(null, SweepFiles.lensState(7))
     }

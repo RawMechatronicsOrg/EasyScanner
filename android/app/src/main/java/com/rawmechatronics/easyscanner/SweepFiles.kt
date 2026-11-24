@@ -135,7 +135,7 @@ data class CameraIntrinsics(
     val physicalSizeMm: Pair<Float, Float>?,
     /** `SCALER_CROP_REGION` of the video stream's requests. */
     val cropRegion: List<Int>?,
-    /** `DISTORTION_CORRECTION_MODE` in force: `off`, `fast`, `high_quality` or `zero_shutter_lag`. */
+    /** `DISTORTION_CORRECTION_MODE` in force: `off`, `fast` or `high_quality`. */
     val distortionCorrection: String?,
     /** `CONTROL_VIDEO_STABILIZATION_MODE` in force: `off`, `on` or `preview_stabilization`. */
     val videoStabilization: String?,
@@ -293,11 +293,13 @@ object SweepFiles {
      * frame has the intrinsics of the calibration. [film]: for a recording
      * that is filmed in stretches (a capture node's, between the stops of a
      * scan), each stretch from start to stop on the camera's clock; a stretch
-     * still running when the recording closed ends where it closed.
+     * still running when the recording closed ends where it closed. [imu]: a
+     * recording with `imu_hz`, its IMU files, samples written and samples
+     * dropped in all (drops after the last file began are in no header).
      */
     fun runJson(
         endedUtc: String, outcome: String, reason: String, videoChunks: Int, rigSegments: Int, rings: List<SweepRing>,
-        physicalIds: List<String> = emptyList(), film: List<Pair<Long, Long>>? = null, imuChunks: Int? = null,
+        physicalIds: List<String> = emptyList(), film: List<Pair<Long, Long>>? = null, imu: Triple<Int, Long, Long>? = null,
     ): String =
         JSONObject()
             .put("ended_utc", endedUtc)
@@ -313,7 +315,7 @@ object SweepFiles {
             }))
             .apply {
                 if (film != null) put("film", JSONArray(film.map { (a, b) -> JSONObject().put("t_start_ns", a).put("t_end_ns", b) }))
-                if (imuChunks != null) put("imu_chunks", imuChunks)
+                if (imu != null) put("imu_chunks", imu.first).put("imu_samples", imu.second).put("imu_dropped", imu.third)
             }
             .toString(2)
 
@@ -322,7 +324,13 @@ object SweepFiles {
      * record each, one per line.
      */
     fun sidecarJson(chunk: Int, file: String, codec: String, size: Pair<Int, Int>, frames: List<SweepFrame>): String {
-        fun v(x: Any?) = x?.toString() ?: "null"
+        // a float that is not a number would not be JSON: it is written as nothing reported
+        fun v(x: Any?) = when {
+            x == null -> "null"
+            x is Float && !x.isFinite() -> "null"
+            x is Double && !x.isFinite() -> "null"
+            else -> x.toString()
+        }
         val sb = StringBuilder()
         sb.append("{\"chunk\":").append(chunk)
             .append(",\"file\":").append(JSONObject.quote(file))

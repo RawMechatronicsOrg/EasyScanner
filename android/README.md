@@ -300,9 +300,15 @@ phone with neither a gyroscope nor an accelerometer).
   (`boottime`), `requested_hz`, `camera_timestamp_source`,
   `boot_minus_mono_ns` (read at the open), `sensors` (per kind: `kind`,
   `name`, `vendor`, `resolution`, `max_range`, `min_delay_us`) and `dropped`
-  (samples lost to a full buffer before that file). The record answer gains
-  `imu`: `requested_hz`, `chunks`, `samples`, `dropped`, `error`; `run.json`
-  gains `imu_chunks`.
+  (samples lost to a full buffer since the open, as that file began). The
+  record answer gains `imu`: `requested_hz`, `chunks`, `samples`,
+  `dropped`, `error`; `run.json` gains the totals `imu_chunks`,
+  `imu_samples` and `imu_dropped` (drops after the last file began are in
+  no header). A drain or a file that fails ends the IMU's part at once —
+  the sensors off, the half-written file deleted, the reason in
+  `imu.error` — and the recording closes `failed` with it; a close never
+  drains beside a drain still under way (it waits 2 s, then gives the last
+  file up).
 - **The camera's geometry**: the `camera` block of the record answer gains
   `intrinsics` as the phone reports them — `calibration` `[fx, fy, cx, cy,
   s]` (`LENS_INTRINSIC_CALIBRATION`, pixels of the pre-correction active
