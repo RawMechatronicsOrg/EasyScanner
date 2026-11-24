@@ -1121,19 +1121,15 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             activeArrayRect = rect(active),
             physicalSizeMm = physical?.let { it.width to it.height },
             cropRegion = rect(r?.get(CaptureResult.SCALER_CROP_REGION)),
-            distortionCorrection = when (r?.get(CaptureResult.DISTORTION_CORRECTION_MODE)) {
-                CameraMetadata.DISTORTION_CORRECTION_MODE_OFF -> "off"
-                CameraMetadata.DISTORTION_CORRECTION_MODE_FAST -> "fast"
-                CameraMetadata.DISTORTION_CORRECTION_MODE_HIGH_QUALITY -> "high_quality"
-                else -> null
-            },
-            videoStabilization = when (r?.get(CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE)) {
-                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF -> "off"
-                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON -> "on"
-                // CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION, Android 13
-                2 -> "preview_stabilization"
-                else -> null
-            },
+            // the film's requests ask for both off where the camera offers it ([configure])
+            distortionCorrection = SweepFiles.modeInForce(
+                chars.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES),
+                r?.get(CaptureResult.DISTORTION_CORRECTION_MODE), SweepFiles.DISTORTION_CORRECTION_MODES,
+            ),
+            videoStabilization = SweepFiles.modeInForce(
+                chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES),
+                r?.get(CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE), SweepFiles.VIDEO_STABILIZATION_MODES,
+            ),
         )
     }
 

@@ -225,6 +225,31 @@ class SweepVideoTest {
     }
 
     @Test
+    fun aModeIsOffWithoutTheControlTheResultsWithItAndUnknownWithoutAResult() {
+        val dc = SweepFiles.DISTORTION_CORRECTION_MODES
+        val vs = SweepFiles.VIDEO_STABILIZATION_MODES
+        // no such control: nothing can be on, result or not
+        for (available in listOf(null, intArrayOf(), intArrayOf(0))) {
+            assertEquals("off", SweepFiles.modeInForce(available, null, dc))
+            assertEquals("off", SweepFiles.modeInForce(available, 1, dc))
+            assertEquals("off", SweepFiles.modeInForce(available, null, vs))
+        }
+        // the control is there: the film result's mode
+        assertEquals("off", SweepFiles.modeInForce(intArrayOf(0, 1, 2), 0, dc))
+        assertEquals("fast", SweepFiles.modeInForce(intArrayOf(0, 1, 2), 1, dc))
+        assertEquals("high_quality", SweepFiles.modeInForce(intArrayOf(0, 1, 2), 2, dc))
+        assertEquals("off", SweepFiles.modeInForce(intArrayOf(0, 1), 0, vs))
+        assertEquals("on", SweepFiles.modeInForce(intArrayOf(0, 1), 1, vs))
+        assertEquals("preview_stabilization", SweepFiles.modeInForce(intArrayOf(0, 1, 2), 2, vs))
+        // a camera that offers it only on is still read from its result
+        assertEquals("on", SweepFiles.modeInForce(intArrayOf(1), 1, vs))
+        // the control is there but no result came, or one Android does not define: unknown
+        assertNull(SweepFiles.modeInForce(intArrayOf(0, 1, 2), null, dc))
+        assertNull(SweepFiles.modeInForce(intArrayOf(0, 1), null, vs))
+        assertNull(SweepFiles.modeInForce(intArrayOf(0, 1, 2), 3, dc))
+    }
+
+    @Test
     fun theCameraBlockCarriesTheIntrinsicsWithNullForWhatThePhoneDoesNotReport() {
         assertFalse(SweepFiles.cameraJson(video).has("intrinsics"))
         val k = SweepFiles.cameraJson(video.copy(intrinsics = CameraIntrinsics(

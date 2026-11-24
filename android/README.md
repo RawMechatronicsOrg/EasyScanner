@@ -316,9 +316,13 @@ phone with neither a gyroscope nor an accelerometer).
   `pose_rotation` (x, y, z, w), `pose_translation` (m), `pose_reference`,
   `pixel_array`, `pre_correction_active_array`, `active_array_rect`,
   `physical_size_mm`, and from the first capture result of the session with
-  the encoder `crop_region`, `distortion_correction` and
-  `video_stabilization`. What the characteristics lack is taken from that
-  result; a key the phone does not report is `null`. Every frame of a
+  the encoder `crop_region`, `distortion_correction` (`off`, `fast`,
+  `high_quality`) and `video_stabilization` (`off`, `on`,
+  `preview_stabilization`). The film's requests ask for both off where the
+  camera offers the control; a camera that offers no such control says
+  `off`, and `null` there means the mode could not be read (no result in
+  1 s). What the characteristics lack is taken from that result; a key the
+  phone does not report is `null`. Every frame of a
   sidecar gains `focal_length_mm`, `lens_state` (`stationary`, `moving`) and
   `intrinsic` (that frame's `[fx, fy, cx, cy, s]`, or `null`); the phone's
   own sweep writes them too.

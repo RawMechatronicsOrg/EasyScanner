@@ -135,9 +135,9 @@ data class CameraIntrinsics(
     val physicalSizeMm: Pair<Float, Float>?,
     /** `SCALER_CROP_REGION` of the video stream's requests. */
     val cropRegion: List<Int>?,
-    /** `DISTORTION_CORRECTION_MODE` in force: `off`, `fast` or `high_quality`. */
+    /** `DISTORTION_CORRECTION_MODE` in force: `off`, `fast` or `high_quality` ([SweepFiles.modeInForce]). */
     val distortionCorrection: String?,
-    /** `CONTROL_VIDEO_STABILIZATION_MODE` in force: `off`, `on` or `preview_stabilization`. */
+    /** `CONTROL_VIDEO_STABILIZATION_MODE` in force: `off`, `on` or `preview_stabilization` ([SweepFiles.modeInForce]). */
     val videoStabilization: String?,
 )
 
@@ -284,6 +284,25 @@ object SweepFiles {
         0 -> "stationary"
         1 -> "moving"
         else -> null
+    }
+
+    /** `DISTORTION_CORRECTION_MODE` values (OFF, FAST, HIGH_QUALITY) in words. */
+    val DISTORTION_CORRECTION_MODES = mapOf(0 to "off", 1 to "fast", 2 to "high_quality")
+
+    /** `CONTROL_VIDEO_STABILIZATION_MODE` values (OFF, ON, PREVIEW_STABILIZATION of Android 13) in words. */
+    val VIDEO_STABILIZATION_MODES = mapOf(0 to "off", 1 to "on", 2 to "preview_stabilization")
+
+    /**
+     * A mode in force, in words ([names]; 0 is OFF in both controls): `off`
+     * on a camera whose characteristics do not offer the control ([available]
+     * absent, empty or only OFF), since nothing there can be on; otherwise
+     * the mode of the film session's capture result ([inForce]), and null
+     * when there is no such result or it carries no value Android defines —
+     * unknown, not off.
+     */
+    fun modeInForce(available: IntArray?, inForce: Int?, names: Map<Int, String>): String? {
+        if (available == null || available.all { it == 0 }) return names[0]
+        return inForce?.let { names[it] }
     }
 
     /**
