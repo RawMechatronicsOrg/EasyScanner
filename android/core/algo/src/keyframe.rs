@@ -33,6 +33,10 @@ pub struct KeyframeCfg {
     /// … or rests on fewer ChArUco corners than this: a one-camera planar pose
     /// from a handful of corners is weak (orbiter-native's `MIN_POSE_CORNERS`).
     pub min_corners: usize,
+    /// … or, posed by the marker map, is expected to be off by more than this
+    /// in the working volume (mm, 1 sigma). Looser than the scan gate's: the
+    /// reconstruction refines a photo's pose, a cloud point is final.
+    pub max_sigma_mm: f64,
 }
 
 impl Default for KeyframeCfg {
@@ -45,6 +49,7 @@ impl Default for KeyframeCfg {
             max_turn_deg_s: 8.0,
             max_reproj_px: 1.5,
             min_corners: 12,
+            max_sigma_mm: 2.0,
         }
     }
 }
@@ -57,6 +62,10 @@ pub struct TrackedPose {
     pub pose: Pose,
     pub reproj_rms: f64,
     pub corners: usize,
+    /// [`crate::frame_pose::FramePose::sigma_mm`]: what a pose from the marker
+    /// map is judged by in place of `corners`.
+    pub sigma_mm: Option<f64>,
+    pub from_markers: bool,
     /// Runner-up IPPE branch's error over the chosen one's (≫1 unambiguous,
     /// ≈1 near-frontal); NaN when IPPE gave no alternative.
     pub margin: f64,
@@ -181,6 +190,9 @@ impl PoseTrack {
             pose,
             reproj_rms: pa.reproj_rms.max(pb.reproj_rms),
             corners: pa.corners.min(pb.corners),
+            // the worse of the two
+            sigma_mm: pa.sigma_mm.into_iter().chain(pb.sigma_mm).reduce(f64::max),
+            from_markers: pa.from_markers || pb.from_markers,
             margin: pa.margin.min(pb.margin),
             stripe_px: pa.stripe_px.max(pb.stripe_px),
             kept: pa.kept.max(pb.kept),
@@ -310,7 +322,12 @@ impl Trigger {
         if cur.reproj_rms > cfg.max_reproj_px {
             return Due::Hold(Hold::PoseRms);
         }
-        if cur.corners < cfg.min_corners {
+        let weak = if cur.from_markers {
+            cur.sigma_mm.is_none_or(|s| s.is_nan() || s > cfg.max_sigma_mm)
+        } else {
+            cur.corners < cfg.min_corners
+        };
+        if weak {
             return Due::Hold(Hold::FewCorners);
         }
         let Some((v, w)) = track.speed(Self::SPEED_WINDOW_NS) else { return Due::Hold(Hold::Settling) };
@@ -363,6 +380,8 @@ mod tests {
             pose: pose_at(c, yaw),
             reproj_rms: 0.3,
             corners: 40,
+            sigma_mm: None,
+            from_markers: false,
             margin: 50.0,
             stripe_px: 0,
             kept: 0,

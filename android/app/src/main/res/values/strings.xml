@@ -173,7 +173,7 @@
     <string name="act_start_scanning">Start scanning</string>
     <string name="body_focus_launch">Hold the phone where you will scan from, about as far from the board as from the object, and wait until the picture is sharp. Lock the focus there; the saved calibration\'s focus is offered too, and it makes the camera step a short check.</string>
     <string name="body_camera_check">A calibration for this focus is saved. Check it: Check, then tilt the phone slowly around the board for a few seconds. If it no longer fits, the step turns into a full calibration on its own.</string>
-    <string name="body_laser_launch">Laser on, nothing on the board. Start, then sweep the stripe across the board, changing the phone\'s tilt between sweeps. The plane is fitted afresh on every launch: the laser mount may have moved.</string>
+    <string name="body_laser_launch">Laser on, nothing on the board. Start, then sweep the stripe across the board, changing the phone\'s tilt and its distance (by 5 cm or more) between sweeps. The plane is checked on stripes it was not fitted to. The plane is fitted afresh on every launch: the laser mount may have moved.</string>
     <string name="title_setup">Scan setup</string>
     <string name="setup_photos">Photos</string>
     <string name="setup_photos_hint">For a textured mesh</string>

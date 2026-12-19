@@ -30,6 +30,12 @@
 //! hundreds of points in a voxel and still gives one viewpoint, so it stays
 //! pending however long it dwells.
 //!
+//! Agreement is not everything: a reflection, or a pose that was wrong the
+//! same way twice, can be confirmed too. But a ghost stands where nothing is,
+//! and the camera then sees a surface **through** it. A voxel a ray passes on
+//! its way to a confirmed surface, from three places, is carved away
+//! ([`VoxelGrid::carve`]); points that fall there later start it over.
+//!
 //! Display levels, for the live preview: 0 pending (one viewpoint, too
 //! little evidence, or the observations disagree), 1 confirmed
 //! (`min_views` viewpoints), 2 one viewpoint more, 3 two or more viewpoints
@@ -40,7 +46,7 @@ use std::mem::size_of;
 
 use serde::Deserialize;
 
-use crate::geom::{V3, normalize, sub};
+use crate::geom::{Pose, V3, norm, normalize, sub};
 
 /// Distinct viewpoints a voxel remembers: enough to tell level 3 (two more
 /// than the default `min_views`). Observations from a further direction
@@ -151,12 +157,27 @@ fn sane_size(mm: f64) -> f64 {
 // Voxel states. 1..=3 are the confirmed levels.
 const PENDING: u8 = 0;
 const CONFLICT: u8 = 4;
-const STATES: usize = 5;
+/// Seen through: not exported, not shown, and no longer in the map.
+const CARVED: u8 = 5;
+const STATES: usize = 6;
+
+/// Places (camera centres) a voxel must be seen through from …
+const CARVE_VIEWS: usize = 3;
+/// … each this far from the others (mm). The iOS app's numbers.
+const CARVE_BASELINE_MM: f64 = 20.0;
+/// How close to the ray a voxel's points must lie (mm).
+const CARVE_LATERAL_MM: f64 = 0.8;
+/// Neighbouring stripe points further apart than this are the two sides of
+/// an edge, where a ray may have grazed what it seems to pass through (mm).
+const CARVE_GAP_MM: f64 = 4.0;
+/// The cell (normalised image units) the hits are looked up by; the lateral
+/// distance must fit into one from the nearest working range (120 mm) on.
+const CARVE_CELL: f64 = 0.008;
 
 /// Display level of a state: a conflict shows as pending.
 #[inline]
 fn level_of(state: u8) -> u8 {
-    if state == CONFLICT { 0 } else { state }
+    if state >= CONFLICT { 0 } else { state }
 }
 
 /// Unit vectors are stored as i16 x this (0.002° resolution).
@@ -291,9 +312,15 @@ fn smallest_eigenvalue(c: [f64; 6]) -> f64 {
     q + 2.0 * p * (phi + 2.0 * std::f64::consts::FRAC_PI_3).cos()
 }
 
+/// The map's key of a voxel.
+fn pack(key: [i16; 3]) -> u64 {
+    ((key[0] as u16 as u64) << 32) | ((key[1] as u16 as u64) << 16) | key[2] as u16 as u64
+}
+
 /// Voxel and point totals.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
+    /// Those not carved.
     pub voxels: usize,
     /// Voxels at levels 1–3.
     pub confirmed_voxels: usize,
@@ -302,6 +329,8 @@ pub struct Counts {
     pub points: usize,
     /// Points in confirmed voxels: what an export writes.
     pub confirmed_points: usize,
+    /// Voxels removed because surfaces were seen through them.
+    pub carved_voxels: usize,
 }
 
 /// The sparse grid: a hash map from integer voxel coordinates (board frame)
@@ -318,6 +347,8 @@ pub struct VoxelGrid {
     last: Option<(u64, u32)>,
     /// (voxels, points) per state.
     by_state: [(usize, usize); STATES],
+    /// Voxels seen through so far, and from where.
+    through: HashMap<u32, Vec<V3>>,
     /// A point was refused because the grid is full (since the last clear).
     refused: bool,
 }
@@ -332,6 +363,7 @@ impl VoxelGrid {
             voxels: Vec::new(),
             last: None,
             by_state: [(0, 0); STATES],
+            through: HashMap::new(),
             refused: false,
         }
     }
@@ -350,7 +382,9 @@ impl VoxelGrid {
         }
         self.by_state = [(0, 0); STATES];
         for v in &mut self.voxels {
-            v.state = v.judge(&cfg);
+            if v.state != CARVED {
+                v.state = v.judge(&cfg);
+            }
             self.by_state[v.state as usize].0 += 1;
             self.by_state[v.state as usize].1 += v.points as usize;
         }
@@ -360,6 +394,7 @@ impl VoxelGrid {
         self.map.clear();
         self.voxels.clear();
         self.last = None;
+        self.through.clear();
         self.by_state = [(0, 0); STATES];
         self.refused = false;
         self.size = sane_size(self.cfg.size_mm);
@@ -381,7 +416,7 @@ impl VoxelGrid {
             }
             *k = i as i16;
         }
-        let packed = ((key[0] as u16 as u64) << 32) | ((key[1] as u16 as u64) << 16) | key[2] as u16 as u64;
+        let packed = pack(key);
         let idx = match self.last {
             Some((k, i)) if k == packed => i,
             _ => match self.map.get(&packed) {
@@ -400,6 +435,10 @@ impl VoxelGrid {
             },
         };
         self.last = Some((packed, idx));
+        if !self.through.is_empty() {
+            // measured again: whatever was seen through it is in doubt
+            self.through.remove(&idx);
+        }
         let q = [0, 1, 2].map(|a| (p[a] - key[a] as f64 * size) as f32);
         let v = &mut self.voxels[idx as usize];
         let (old, old_points) = (v.state as usize, v.points as usize);
@@ -410,6 +449,90 @@ impl VoxelGrid {
         self.by_state[v.state as usize].0 += 1;
         self.by_state[v.state as usize].1 += v.points as usize;
         Some(idx)
+    }
+
+    /// Remove what this frame saw through. `stripe`: its laser points in
+    /// order along the line (camera frame, mm), under a `pose` that can be
+    /// trusted; `margin_mm`: how far in front of the surface a voxel must be,
+    /// at the least. Returns how many voxels went.
+    ///
+    /// A ray counts when it ends on a confirmed voxel, in the middle of a
+    /// piece of stripe. Only what it passes closely is touched, so a surface
+    /// behind an obstacle is safe, and one measured again in between is too.
+    pub fn carve(&mut self, pose: &Pose, stripe: &[V3], margin_mm: f64) -> usize {
+        let key_of = |u: f64, v: f64| ((u / CARVE_CELL).floor() as i32, (v / CARVE_CELL).floor() as i32);
+        let mut hits: HashMap<(i32, i32), Vec<V3>> = HashMap::new();
+        // their bounds: nearly every voxel is outside, and needs no look-up
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for w in stripe.windows(3) {
+            let [a, b, c] = [w[0], w[1], w[2]];
+            let whole = norm(sub(b, a)) <= CARVE_GAP_MM && norm(sub(c, b)) <= CARVE_GAP_MM;
+            if whole && b[2] > 1.0 && self.at(pose.to_board(b)).is_some_and(|i| self.confirmed(i)) {
+                let (u, v) = (b[0] / b[2], b[1] / b[2]);
+                hits.entry(key_of(u, v)).or_default().push([u, v, b[2]]);
+                lo = [lo[0].min(u - CARVE_CELL), lo[1].min(v - CARVE_CELL)];
+                hi = [hi[0].max(u + CARVE_CELL), hi[1].max(v + CARVE_CELL)];
+            }
+        }
+        if hits.is_empty() {
+            return 0;
+        }
+        // half a voxel's diagonal: its points may lie that much behind their mean
+        let margin = margin_mm.max(1.5 * self.size);
+        let cam = pose.camera_position();
+        let mut gone = Vec::new();
+        for (i, vox) in self.voxels.iter().enumerate() {
+            if vox.state == CARVED || vox.points == 0 {
+                continue;
+            }
+            let x = pose.to_cam([0, 1, 2].map(|a| vox.key[a] as f64 * self.size + vox.mean[a] as f64));
+            if x[2] <= 1.0 {
+                continue;
+            }
+            let (u, v) = (x[0] / x[2], x[1] / x[2]);
+            if u < lo[0] || v < lo[1] || u > hi[0] || v > hi[1] {
+                continue;
+            }
+            let (cu, cv) = key_of(u, v);
+            let near = CARVE_LATERAL_MM / x[2];
+            // the nearest surface seen along this ray: one hit just behind it keeps the voxel
+            let depth = (-1..=1)
+                .flat_map(|i| (-1..=1).map(move |j| (cu + i, cv + j)))
+                .filter_map(|k| hits.get(&k))
+                .flatten()
+                .filter(|h| (h[0] - u).hypot(h[1] - v) <= near)
+                .map(|h| h[2])
+                .fold(f64::INFINITY, f64::min);
+            if !depth.is_finite() || depth - x[2] <= margin {
+                continue;
+            }
+            let from = self.through.entry(i as u32).or_default();
+            if from.iter().all(|&c| norm(sub(c, cam)) >= CARVE_BASELINE_MM) {
+                from.push(cam);
+                if from.len() >= CARVE_VIEWS {
+                    gone.push(i as u32);
+                }
+            }
+        }
+        for &i in &gone {
+            let v = &mut self.voxels[i as usize];
+            self.by_state[v.state as usize].0 -= 1;
+            self.by_state[v.state as usize].1 -= v.points as usize;
+            v.state = CARVED;
+            self.by_state[CARVED as usize].0 += 1;
+            self.by_state[CARVED as usize].1 += v.points as usize;
+            // later points there get a voxel of their own: these never come back
+            self.map.remove(&pack(v.key));
+            self.through.remove(&i);
+            self.last = None;
+        }
+        gone.len()
+    }
+
+    /// The voxel that holds `p`, if any.
+    fn at(&self, p: V3) -> Option<u32> {
+        let k = p.map(|c| (c / self.size).floor());
+        k.iter().all(|i| (i16::MIN as f64..=i16::MAX as f64).contains(i)).then(|| self.map.get(&pack(k.map(|i| i as i16))).copied())?
     }
 
     /// Display level (0–3) of voxel `idx`.
@@ -427,11 +550,12 @@ impl VoxelGrid {
     pub fn counts(&self) -> Counts {
         let confirmed = &self.by_state[1..=3];
         Counts {
-            voxels: self.voxels.len(),
+            voxels: self.voxels.len() - self.by_state[CARVED as usize].0,
             confirmed_voxels: confirmed.iter().map(|s| s.0).sum(),
             conflict_voxels: self.by_state[CONFLICT as usize].0,
             points: self.by_state.iter().map(|s| s.1).sum(),
             confirmed_points: confirmed.iter().map(|s| s.1).sum(),
+            carved_voxels: self.by_state[CARVED as usize].0,
         }
     }
 
@@ -464,7 +588,7 @@ impl VoxelGrid {
             return;
         }
         let step = self.voxels.len().div_ceil(n);
-        for v in self.voxels.iter().step_by(step) {
+        for v in self.voxels.iter().step_by(step).filter(|v| v.state != CARVED) {
             let c = [0, 1, 2].map(|a| (v.key[a] as f64 * self.size + v.mean[a] as f64) as f32);
             out[level_of(v.state) as usize].push(c);
         }
@@ -473,6 +597,7 @@ impl VoxelGrid {
     /// Bytes allocated for the grid.
     pub fn nbytes(&self) -> usize {
         self.voxels.capacity() * size_of::<Voxel>() + self.map.capacity() * (size_of::<(u64, u32)>() + 1)
+            + self.through.capacity() * size_of::<(u32, Vec<V3>)>()
     }
 }
 

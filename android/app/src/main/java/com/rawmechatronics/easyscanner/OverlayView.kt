@@ -37,6 +37,7 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
 
     private val paints = mapOf(
         Layer.CORNERS to stroke(color(R.color.rwm_accent_400), 5f, round = true),
+        Layer.RINGS to stroke(Color.rgb(64, 230, 64), 9f, round = true),
         Layer.GRID to stroke(Color.argb(90, 255, 255, 255), 1f),
         Layer.OUTLINE to stroke(Color.argb(220, 250, 250, 250), 1.5f),
         Layer.AXIS_X to stroke(Color.rgb(255, 64, 64), 3f),

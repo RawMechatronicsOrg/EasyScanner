@@ -9,19 +9,13 @@ use opencv::prelude::*;
 use opencv::{calib3d, objdetect};
 use scan_algo::config::BoardSpec;
 use scan_algo::geom::{Intrinsics, M3, Pose, V3, norm, rodrigues};
-use scan_algo::imu::choose_branch;
+use scan_algo::frame_pose::FramePose;
+use scan_algo::imu::{Hints, choose_branch};
+use scan_algo::volume::Volume;
 
 pub fn make_board(spec: &BoardSpec) -> opencv::Result<objdetect::CharucoBoard> {
     let dict = objdetect::get_predefined_dictionary_i32(spec.dict)?;
     objdetect::CharucoBoard::new_def(core::Size::new(spec.squares_x, spec.squares_y), spec.square_mm, spec.marker_mm, &dict)
-}
-
-pub struct PoseResult {
-    pub pose: Pose,
-    pub reproj_rms: f64,
-    /// Runner-up IPPE branch's error / the chosen one's: ≫1 unambiguous,
-    /// ≈1 near-frontal and genuinely flippable.
-    pub margin: Option<f64>,
 }
 
 pub struct BoardTracker {
@@ -143,16 +137,15 @@ impl BoardTracker {
         self.marker_ids.len()
     }
 
-    /// Board→camera pose from the current detection. `predicted`: the
-    /// rotation the calibrated gyro expects now (the last trusted board
-    /// rotation turned by the gyro since), which decides between tied IPPE
-    /// branches — see `imu::choose_branch`.
-    pub fn solve_pose(&mut self, k: &Intrinsics, predicted: Option<&M3>) -> opencv::Result<Option<PoseResult>> {
+    /// Board→camera pose from the current detection. `hints`: what gravity
+    /// and the gyro expect now, which decides between tied IPPE branches —
+    /// see `imu::choose_branch`. `volume`: where its precision is asked for.
+    pub fn solve_pose(&mut self, k: &Intrinsics, hints: &Hints, volume: &Volume) -> opencv::Result<Option<FramePose>> {
+        self.obj.clear();
+        self.img.clear();
         if self.corners.len() < 4 {
             return Ok(None);
         }
-        self.obj.clear();
-        self.img.clear();
         self.board.match_image_points(&self.corners, &self.ids, &mut self.obj, &mut self.img)?;
         let n = self.obj.len();
         if n < 4 {
@@ -195,7 +188,7 @@ impl BoardTracker {
             let pose = pose_from(&rvec, &tvec)?;
             self.prev_r = Some(pose.r);
             let rms = reproj_rms(k, &pose, &obj, &img);
-            return Ok(Some(PoseResult { pose, reproj_rms: rms, margin: None }));
+            return Ok(Some(FramePose::of_board(k, pose, rms, None, &self.matched(), volume)));
         }
 
         // Near-frontal views tie the two planar branches and the winner would
@@ -203,10 +196,26 @@ impl BoardTracker {
         // predicts, else the one nearest the previous pose — unless it fits
         // far worse. The margin stays runner-up error / best error either way.
         let rots: Vec<(M3, f64)> = cands.iter().map(|(p, e)| (p.r, *e)).collect();
-        let (best, margin) = choose_branch(&rots, self.prev_r.as_ref(), predicted).expect("candidates are not empty");
+        let (best, margin) = choose_branch(&rots, self.prev_r.as_ref(), hints).expect("candidates are not empty");
         let (pose, rms) = cands[best];
         self.prev_r = Some(pose.r);
-        Ok(Some(PoseResult { pose, reproj_rms: rms, margin: Some(margin) }))
+        Ok(Some(FramePose::of_board(k, pose, rms, Some(margin), &self.matched(), volume)))
+    }
+
+    /// The corners the last `solve_pose` had (board frame, mm) and their
+    /// pixels, whether or not it made a pose of them; none under four.
+    pub fn matched(&self) -> Vec<(V3, [f64; 2])> {
+        self.obj
+            .iter()
+            .zip(self.img.iter())
+            .map(|(o, i)| ([o.x as f64, o.y as f64, o.z as f64], [i.x as f64, i.y as f64]))
+            .collect()
+    }
+
+    /// The frame's rotation as another source solved it: what the next
+    /// frame's IPPE branches are compared with.
+    pub fn set_rotation(&mut self, r: M3) {
+        self.prev_r = Some(r);
     }
 }
 

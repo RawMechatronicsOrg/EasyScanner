@@ -114,7 +114,22 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val IMU_PROGRESS = 67
         const val GYRO_DISAGREE_DEG = 68
         const val IMU_RMS_DEG = 69
-        const val LEN = 70
+        /** Ring markers found in the last frame searched (not every one is). */
+        const val RINGS_SEEN = 70
+        /** Ring markers whose places are known. */
+        const val RINGS_MAPPED = 71
+        /** The pose's expected error where objects stand, mm (1 sigma). */
+        const val POSE_SIGMA_MM = 72
+        const val POSE_FROM_MARKERS = 73
+        /** The pose's tilt against gravity, degrees; NaN unchecked. */
+        const val TILT_ERROR_DEG = 74
+        /** Laser plane calibration: nearest to farthest line, mm. */
+        const val PLANE_DEPTH_MM = 75
+        /** New lines that agreed with the plane found. */
+        const val PLANE_CHECKS = 76
+        /** Voxels removed because surfaces were seen through them. */
+        const val VOXELS_CARVED = 77
+        const val LEN = 78
     }
 
     /** Scan gate verdicts in [H.GATE_REASON], mirroring `scan_algo::gate::Reject`. */
@@ -131,6 +146,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val UNPREDICTABLE = 9
         const val JUMP = 10
         const val RECOVERING = 11
+        const val IMPRECISE = 12
+        const val TILTED = 13
     }
 
     /** Event bits in [H.EVENTS], mirroring `frame_out::ev`. */
@@ -182,6 +199,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val LASER_FRAME_GATED = 17
         /** Points the point gate rejected (grazing, faint, out of range). */
         const val LASER_POINT_GATED = 18
+        /** The mapped ring markers. */
+        const val RINGS = 19
     }
 
     /** Gyroscope states in [H.IMU_STATE], mirroring `imu::ImuState`. */

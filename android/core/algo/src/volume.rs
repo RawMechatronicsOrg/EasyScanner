@@ -52,6 +52,16 @@ impl Volume {
         c
     }
 
+    /// Where a pose's precision is asked for: around the middle of the board,
+    /// on it and at 0.65 of the height, which is where an object is. The
+    /// volume's own corners are mostly air, and the nearest the camera. The
+    /// same places as the iOS app's `poseUncertainty`. The camera side is -Z.
+    pub fn probes(&self) -> [V3; 6] {
+        let (x, y, z) = (0.5 * self.board_w, 0.5 * self.board_h, -0.65 * self.height);
+        let (dx, dy) = ((0.25 * self.board_w).min(75.0), (0.25 * self.board_h).min(75.0));
+        [[x, y, 0.0], [x, y, z], [x - dx, y - dy, z], [x + dx, y - dy, z], [x - dx, y + dy, z], [x + dx, y + dy, z]]
+    }
+
     /// Whether a board-frame point lies inside the volume and above the board
     /// surface — the scan's "object" test.
     #[inline]

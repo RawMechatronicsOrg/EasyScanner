@@ -280,6 +280,8 @@ impl PhotoSession {
             "pose_gap_deg": null,
             "pose_gap_mm": null,
             "pose_corners": f.corners,
+            "pose_sigma_mm": f.sigma_mm,
+            "pose_from_markers": f.from_markers,
             "pose_smooth_mm": 0.0,
             "sharpness": f.sharpness,
             "pass_id": pass_id,
@@ -341,7 +343,7 @@ mod tests {
 
     fn at(pose: Pose, stripe_px: usize) -> PoseAt {
         let frame =
-            TrackedPose { ts_ns: 0, pose, reproj_rms: 0.25, corners: 49, margin: f64::NAN, stripe_px, kept: 7, sharpness: f64::NAN };
+            TrackedPose { ts_ns: 0, pose, reproj_rms: 0.25, corners: 49, sigma_mm: None, from_markers: false, margin: f64::NAN, stripe_px, kept: 7, sharpness: f64::NAN };
         PoseAt { pose, frame, interpolated_gap_ns: 0 }
     }
 

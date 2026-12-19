@@ -10,7 +10,7 @@
 
 use std::io::{self, Write};
 
-use crate::geom::{FaceOutFrame, V3};
+use crate::geom::{FaceOutFrame, Pose, V3};
 use crate::voxel::{LEVELS, VoxelCfg, VoxelGrid};
 
 pub struct PointCloud {
@@ -58,6 +58,12 @@ impl PointCloud {
         self.rgb.push(rgb);
         self.vox.push(v);
         true
+    }
+
+    /// Remove the points a surface was seen through; see [`VoxelGrid::carve`].
+    /// They stay in memory, and out of every export and picture.
+    pub fn carve(&mut self, pose: &Pose, stripe: &[V3], margin_mm: f64) -> usize {
+        self.grid.carve(pose, stripe, margin_mm)
     }
 
     pub fn clear(&mut self) {
@@ -273,5 +279,116 @@ mod tests {
         assert_eq!(ghost_kept, 0);
         let worst = zs.iter().map(|z| (z - plateau as f32).abs()).fold(0.0, f32::max);
         assert!(worst < 2.0, "an exported point {worst} mm off the plateau");
+    }
+
+    /// A wall 40 mm behind a ghost that three passes agreed on (a reflection).
+    fn wall_and_ghost() -> PointCloud {
+        let mut c = PointCloud::new(1_000_000);
+        let mut noise = Noise(7);
+        for (pass, from) in [[20.0, 20.0, -320.0], [160.0, 20.0, -290.0], [-120.0, 20.0, -290.0]].into_iter().enumerate() {
+            for k in 0..67 {
+                for j in 0..100 {
+                    let (x, y) = (0.6 * k as f64, 0.4 * j as f64);
+                    let frame = (pass * 100 + k) as u64;
+                    c.push([x, y, -10.0 + 0.3 * noise.next()], [200, 0, 0], frame, from);
+                    if (15.0..25.0).contains(&x) && (15.0..25.0).contains(&y) {
+                        c.push([x, y, -50.0 + 0.3 * noise.next()], [0, 200, 0], frame, from);
+                    }
+                }
+            }
+        }
+        c
+    }
+
+    /// Looking straight down from `from`; the stripe across the wall at `x`.
+    fn look(from: V3, x: f64) -> (Pose, Vec<V3>) {
+        let pose = Pose { r: crate::geom::IDENTITY, t: from.map(|v| -v) };
+        (pose, (0..100).map(|j| pose.to_cam([x, 0.4 * j as f64, -10.0])).collect())
+    }
+
+    fn ghosts(c: &PointCloud) -> usize {
+        c.xyz.iter().zip(&c.vox).filter(|(p, v)| p[2] < -30.0 && c.grid.confirmed(**v)).count()
+    }
+
+    #[test]
+    fn a_ghost_the_wall_is_seen_through_is_removed_for_good() {
+        let mut c = wall_and_ghost();
+        let (wall, ghost) = (c.confirmed_len() - ghosts(&c), ghosts(&c));
+        assert!(ghost > 300, "{ghost}");
+        let sweep = |c: &mut PointCloud, from: V3| {
+            (0..80).map(|k| look(from, 0.5 * k as f64)).map(|(p, s)| c.carve(&p, &s, 2.5)).sum::<usize>()
+        };
+        // however often, one place is one opinion, and so is one 10 mm beside it
+        for _ in 0..5 {
+            assert_eq!(sweep(&mut c, [20.0, 20.0, -330.0]), 0);
+            assert_eq!(sweep(&mut c, [30.0, 20.0, -330.0]), 0);
+        }
+        assert_eq!(sweep(&mut c, [50.0, 20.0, -330.0]), 0);
+        assert!(sweep(&mut c, [-10.0, 20.0, -330.0]) > 0);
+        assert!(ghosts(&c) * 20 < ghost, "{} of {ghost} left", ghosts(&c));
+        assert_eq!(c.confirmed_len() - ghosts(&c), wall, "the wall lost nothing");
+        assert_eq!(c.voxels().counts().points, c.len());
+        // one stray point there brings none of the old ones back
+        let before = c.confirmed_len();
+        c.push([20.0, 20.0, -50.0], [0; 3], 900, [20.0, 20.0, -320.0]);
+        assert_eq!(c.confirmed_len(), before);
+        // and the rule, changed, does not either
+        c.configure_voxels(VoxelCfg { min_frames: 2, ..VoxelCfg::default() });
+        assert!(ghosts(&c) * 20 < ghost);
+    }
+
+    #[test]
+    fn what_is_behind_or_measured_again_stays() {
+        let mut c = wall_and_ghost();
+        // the stripe on the near patch: the wall behind it is hidden, not absent
+        let n = c.confirmed_len();
+        for dx in [0.0, 30.0, -30.0, 60.0] {
+            for k in 0..20 {
+                let pose = Pose { r: crate::geom::IDENTITY, t: [-20.0 - dx, -20.0, 330.0] };
+                let s: Vec<V3> = (0..25).map(|j| pose.to_cam([15.0 + 0.5 * k as f64, 15.0 + 0.4 * j as f64, -50.0])).collect();
+                assert_eq!(c.carve(&pose, &s, 2.5), 0);
+            }
+        }
+        assert_eq!(c.confirmed_len(), n);
+        // a point measured on it between the looks: it is there after all
+        for (i, dx) in [0.0, 30.0, -30.0, 60.0].into_iter().enumerate() {
+            let (p, s) = look([20.0 + dx, 20.0, -330.0], 20.0);
+            c.carve(&p, &s, 2.5);
+            for a in 0..34 {
+                for b in 0..34 {
+                    c.push([15.0 + 0.3 * a as f64, 15.0 + 0.3 * b as f64, -50.0], [0; 3], 500 + i as u64, [20.0, 20.0, -320.0]);
+                }
+            }
+        }
+        assert_eq!(c.voxels().counts().carved_voxels, 0);
+    }
+
+    #[test]
+    fn a_steep_side_does_not_carve_itself() {
+        // a wall at 70 deg to the rays, scanned and then seen from four places
+        let mut c = PointCloud::new(1_000_000);
+        let mut noise = Noise(11);
+        let on = |s: f64, y: f64| [20.0 + 0.342 * s, y, -60.0 + 0.94 * s];
+        let froms = [[0.0, 20.0, -330.0], [40.0, 60.0, -320.0], [-60.0, -20.0, -320.0], [30.0, 20.0, -340.0]];
+        for (pass, from) in froms.into_iter().enumerate() {
+            for k in 0..100 {
+                for j in 0..80 {
+                    let p = on(0.5 * k as f64, 0.5 * j as f64);
+                    c.push([p[0] + 0.3 * noise.next(), p[1], p[2]], [0; 3], (pass * 200 + k) as u64, from);
+                }
+            }
+        }
+        let n = c.confirmed_len();
+        assert!(n > c.len() / 2);
+        for from in froms {
+            let pose = Pose { r: crate::geom::IDENTITY, t: [-from[0], -from[1], -from[2]] };
+            for k in 0..100 {
+                // each stripe 0.3 mm off, as a real one is
+                let s: Vec<V3> = (0..80).map(|j| on(0.5 * k as f64, 0.5 * j as f64)).map(|p| pose.to_cam([p[0] + 0.3, p[1], p[2]])).collect();
+                c.carve(&pose, &s, 2.5);
+            }
+        }
+        let lost = n - c.confirmed_len();
+        assert!(lost * 100 < n, "{lost} of {n} points of a real surface removed");
     }
 }

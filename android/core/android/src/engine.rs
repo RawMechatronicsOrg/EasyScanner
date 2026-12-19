@@ -18,20 +18,21 @@ use opencv::core::{CV_8UC1, Mat};
 use scan_algo::cloud::PointCloud;
 use scan_algo::config::{self, Config, IntrinsicsFile, SavedPlane};
 use scan_algo::focus::laplacian_variance;
-use scan_algo::gate::{self, FrameGate, FrameInput, FrameRow, PointCounts, PointFate, Verdict};
+use scan_algo::frame_pose::{Frame, FramePose, PoseSource};
+use scan_algo::gate::{self, FrameGate, FrameInput, FrameRow, PointCounts, PointFate, Verdict, Witness};
 use scan_algo::geom::{FaceOutFrame, Intrinsics, Pose, V3, euler_xyz_deg};
 use scan_algo::imu::{BoardObs, Inertial};
 use scan_algo::keyframe::{Due, Hold, Miss, PoseTrack, TrackedPose, Trigger};
 use scan_algo::laser::{LaserDetector, LaserParams, Roi, YuvFrame};
 use scan_algo::photo_session::{Cylinder, FRAMES_JSONL, PhotoSession, SessionInfo};
-use scan_algo::plane::{PlaneCalibrator, PlaneFit};
+use scan_algo::plane::{PlaneCalibrator, PlaneFit, PlaneNeed};
 use scan_algo::stripe::{self, BoardStripe};
 use scan_algo::volume::Volume;
 use scan_algo::voxel::LEVELS;
 use scan_algo::overlay;
 use serde::Deserialize;
 
-use crate::board::{BoardTracker, PoseResult, corner_bbox, distance};
+use crate::board::{BoardTracker, corner_bbox, distance};
 use crate::calib::{CalibState, LiveCalibrator, Outcome, Purpose};
 use crate::frame_out::{FrameOut, ev, h, layer, photo_state};
 
@@ -92,6 +93,13 @@ const LASER_NEAR_NS: i64 = 1_000_000_000;
 /// Stills failing this many times in a row close the session: the cause
 /// repeats (disk, camera) and retrying only burns captures.
 const MAX_PHOTO_FAILURES: u32 = 5;
+/// Ghost points are looked for in every fifth frame: the places they must be
+/// seen through from are centimetres apart anyway.
+const CARVE_FRAMES: u64 = 5;
+/// Loosest pose that may remove points (mm, `FramePose::sigma_mm`), and how
+/// far in front of the surface they must be, at the least.
+const CARVE_MAX_SIGMA_MM: f64 = 1.2;
+const CARVE_MARGIN_MM: f64 = 2.5;
 
 #[derive(Default)]
 struct Messages {
@@ -149,7 +157,6 @@ pub struct Engine {
     plane: Option<SavedPlane>,
     plane_cal: PlaneCalibrator,
     plane_active: bool,
-    plane_solved_at: usize,
     scan_on: bool,
     cloud: PointCloud,
     /// The cloud has points the open session (or, with none open, any session) has not written.
@@ -185,6 +192,8 @@ pub struct Engine {
     stripe_seen: VecDeque<i64>,
     /// The gyroscope: calibration, rotation check, branch prediction, recording.
     imu: Inertial,
+    /// The board's pose or the ring markers', and the map of those.
+    source: PoseSource,
 }
 
 impl Engine {
@@ -203,7 +212,6 @@ impl Engine {
             calib_state: CalibState::Idle,
             plane: None,
             plane_active: false,
-            plane_solved_at: 0,
             scan_on: false,
             cloud_unsaved: false,
             preview: Default::default(),
@@ -232,6 +240,7 @@ impl Engine {
             photo_serial: 0.0,
             stripe_seen: VecDeque::new(),
             imu: Inertial::new(),
+            source: PoseSource::default(),
             cfg,
         };
         e.reload_calibrations();
@@ -250,7 +259,12 @@ impl Engine {
             // the frame an open photo session's poses are in
             self.calib.reset();
             self.plane_cal.reset();
+            self.source.forget();
+            self.imu.board_moves();
             self.close_photos("board changed");
+        }
+        if !cfg.markers.enabled {
+            self.source.forget();
         }
         if cfg.camera.id != self.cfg.camera.id {
             self.close_photos("camera changed");
@@ -268,7 +282,8 @@ impl Engine {
         self.reload_calibrations();
         // a model, not bits: a K just solved and the same K read back from its file differ in the last digits
         if !self.k_base.same_model(&k_before) {
-            // the session's photos and poses are in the old camera model
+            // the session's photos and poses are in the old camera model, and so is the map
+            self.source.forget();
             self.close_photos("camera model changed");
         }
         self.events |= ev::MESSAGES;
@@ -336,9 +351,50 @@ impl Engine {
             Mat::new_rows_cols_with_data_unsafe(hgt as i32, w as i32, CV_8UC1, f.y.as_ptr() as *mut _, f.y_stride)
         }?;
         let n_corners = self.tracker.detect(&gray)?;
-        // the gyro decides between tied IPPE branches, then judges the pose
-        let pose_res = self.tracker.solve_pose(&k, self.imu.predict(ts_ns).as_ref())?;
-        let obs = pose_res.as_ref().map(|p| BoardObs { r: p.pose.r, reproj_rms: p.reproj_rms, corners: n_corners, margin: p.margin });
+        let vol = self.volume();
+        let board = self.cfg.board;
+        let board_corners = ((board.squares_x - 1).max(0) * (board.squares_y - 1).max(0)) as usize;
+        // gravity and the gyro decide between tied IPPE branches, then judge the pose
+        let hints = self.imu.hints(ts_ns);
+        let board_pose = self.tracker.solve_pose(&k, &hints, &vol)?;
+        // no markers while the camera is being calibrated: their map would be
+        // in a camera model about to go
+        let pose_res = if self.calib_active {
+            board_pose
+        } else {
+            let corners = self.tracker.matched();
+            let frame = Frame {
+                ts_ns,
+                luma: f.y,
+                width: f.width,
+                height: f.height,
+                stride: f.y_stride,
+                k: &k,
+                corners: &corners,
+                board_corners,
+            };
+            self.source.solve(&self.cfg.markers, &self.cfg.gate, &frame, board_pose, &hints, &vol)
+        };
+        if let Some(p) = pose_res.filter(|p| p.from_markers) {
+            self.tracker.set_rotation(p.pose.r);
+        }
+        if self.calib_active || self.plane_active {
+            // both ask for the board to be moved about, or may be done that way
+            self.imu.board_moves();
+        }
+        // the gyro takes a marker pose for its reference only when the gate would, and never
+        // calibrates on one: that asks for board corners, and it has none to show
+        let g = &self.cfg.gate;
+        let firm = |p: &&FramePose| {
+            !p.from_markers || (p.sigma_mm.is_some_and(|s| s <= g.max_sigma_mm) && p.reproj_rms <= g.max_reproj_px)
+        };
+        let obs = pose_res.as_ref().filter(firm).map(|p| BoardObs {
+            r: p.pose.r,
+            reproj_rms: p.reproj_rms,
+            corners: if p.from_markers { 0 } else { n_corners },
+            board_corners,
+            margin: p.margin,
+        });
         self.imu.observe(ts_ns, obs.as_ref());
         let imu_ev = self.imu.take_events();
         if imu_ev.calib_saved {
@@ -378,7 +434,6 @@ impl Engine {
 
         // ── laser stripe, confined to the projected working volume ──
         let t_laser0 = Instant::now();
-        let vol = self.volume();
         let params = self.laser_params();
         let pivot = [0.5 * self.cfg.board.width_mm(), 0.5 * self.cfg.board.height_mm(), 0.0];
         // the rotation steadied by the gyro, when `imu.smooth` is on
@@ -413,20 +468,16 @@ impl Engine {
 
         // ── laser-plane calibration: on-board stripes across tilts ──
         if self.plane_active && let Some(s) = &board_stripe {
-            let n_lines = self.plane_cal.add(&s.cam_pts);
-            let last = self.plane_cal.last_rms.map(|r| format!(" — last fit {r:.1}mm")).unwrap_or_default();
-            self.msgs.plane = format!("vary board tilt{last}");
-            self.events |= ev::MESSAGES;
-            if self.plane_cal.ready() && n_lines != self.plane_solved_at {
-                self.plane_solved_at = n_lines;
-                match self.plane_cal.solve(false) {
-                    Some(fit) => self.accept_plane(fit, false),
-                    None => {
-                        self.msgs.plane =
-                            format!("fit {:.1}mm > 6 — vary tilt or force", self.plane_cal.last_rms.unwrap_or(f64::NAN));
-                    }
+            if pose_res.is_some_and(|p| p.calibrates()) {
+                self.plane_cal.add(&s.cam_pts);
+                self.msgs.plane = self.plane_hint();
+                if let Some(fit) = self.plane_cal.accepted() {
+                    self.accept_plane(fit, false);
                 }
+            } else {
+                self.msgs.plane = "board pose not precise enough for the plane — show more of the board, nearer and tilted".into();
             }
+            self.events |= ev::MESSAGES;
         }
 
         // ── this frame's pose into the track (the stills' poses, the gate's motion) ──
@@ -435,6 +486,8 @@ impl Engine {
             pose: p.pose,
             reproj_rms: p.reproj_rms,
             corners: n_corners,
+            sigma_mm: p.sigma_mm,
+            from_markers: p.from_markers,
             margin: p.margin.unwrap_or(f64::NAN),
             stripe_px: if found { self.laser_px.len() } else { 0 },
             // filled in below, once the gates have had their say
@@ -444,14 +497,15 @@ impl Engine {
         self.track.push(ts_ns, tracked);
 
         // ── the frame gate: may this frame's stripe enter the cloud at all? ──
-        let board = self.cfg.board;
-        let board_corners = ((board.squares_x - 1).max(0) * (board.squares_y - 1).max(0)) as usize;
         // the jump is measured at the volume's corners: it bounds every point inside;
         // the gyro's check of this frame's board rotation is None until it is calibrated
-        let gyro = self.gyro_disagreement_deg();
+        let witness = Witness { rotation_disagreement_deg: self.imu.disagreement_deg(), tilt_error_deg: self.imu.tilt_error_deg() };
         let gate_in =
-            pose.and_then(|p| FrameInput::from_track(&self.cfg.gate, &self.track, &vol.corners(&p), board_corners, gyro));
+            pose.and_then(|p| FrameInput::from_track(&self.cfg.gate, &self.track, &vol.corners(&p), board_corners, witness));
         let verdict = self.gate.check(&self.cfg.gate, gate_in.as_ref());
+        if verdict.is_accept() && let Some(p) = &pose_res {
+            self.source.accepted(&self.cfg.markers, &self.cfg.gate, &k, p);
+        }
 
         // ── classify by 3-D volume membership and the point gate; accumulate the scan ──
         self.pts_in.clear();
@@ -465,6 +519,8 @@ impl Engine {
             // None: outside the working volume
             let mut inside: Vec<Option<PointFate>> = vec![None; self.laser_px.len()];
             let mut pushed = false;
+            // the kept points in the camera's frame, in order along the stripe
+            let mut kept_cam: Vec<V3> = Vec::new();
             // the consensus needs to know which frame saw a point, and from where
             let (frame, cam) = (self.frame_no, p.camera_position());
             let (cloud, px, scan_on) = (&mut self.cloud, &self.laser_px, self.scan_on);
@@ -476,12 +532,17 @@ impl Engine {
                     let fate = gate::point_fate(gate_cfg, verdict, x, n, mass.get(i).copied().unwrap_or(0.0));
                     inside[i] = Some(fate);
                     if scan_on && fate == PointFate::Kept {
+                        kept_cam.push(x);
                         let (u, v) = (px[i][0].round() as usize, px[i][1].round() as usize);
                         cloud.push(b, f.rgb_at(u.min(f.width - 1), v.min(f.height - 1)), frame, cam);
                         pushed = true;
                     }
                 }
             });
+            let sigma = pose_res.and_then(|p| p.sigma_mm).filter(|&s| s <= CARVE_MAX_SIGMA_MM);
+            if let Some(s) = sigma.filter(|_| self.cfg.gate.enabled && self.frame_no.is_multiple_of(CARVE_FRAMES)) {
+                pushed |= self.cloud.carve(&p, &kept_cam, CARVE_MARGIN_MM.max(2.0 * s)) > 0;
+            }
             self.cloud_unsaved |= pushed;
             for (q, fate) in self.laser_px.iter().zip(&inside) {
                 match fate {
@@ -537,6 +598,11 @@ impl Engine {
             o.set(h::CAM_SPEED, v);
             o.set(h::CAM_TURN, w);
         }
+        o.set(h::RINGS_SEEN, self.source.rings_seen() as f64);
+        o.set(h::RINGS_MAPPED, self.source.map().mapped().count() as f64);
+        o.set(h::POSE_FROM_MARKERS, pose_res.is_some_and(|p| p.from_markers) as u8 as f64);
+        o.set(h::TILT_ERROR_DEG, imu.tilt_error_deg.unwrap_or(f64::NAN));
+        o.set(h::POSE_SIGMA_MM, pose_res.as_ref().and_then(|p| p.sigma_mm).unwrap_or(f64::NAN));
         o.set(h::GATE_REASON, verdict.code());
         o.set(h::GATE_JUMP_MM, gate_in.and_then(|g| g.jump).map_or(f64::NAN, |j| j.mm));
         o.set(h::GATE_GOOD_RUN, self.gate.good_run() as f64);
@@ -569,14 +635,6 @@ impl Engine {
         self.imu.push(kind, ts, xyz);
     }
 
-    /// The current frame's board rotation against the gyro's prediction
-    /// (degrees), for the frame gate; `None` when unchecked (no calibration,
-    /// no board, or nothing trusted to compare with). Valid after the pose
-    /// step of `process`.
-    pub fn gyro_disagreement_deg(&self) -> Option<f64> {
-        self.imu.disagreement_deg()
-    }
-
     fn poll_calibration(&mut self) {
         match self.calib.poll() {
             Some(Outcome::Solved { k, rms }) => {
@@ -597,6 +655,7 @@ impl Engine {
                 self.close_photos("camera re-calibrated");
                 self.k_base = k;
                 self.k_file = Some(file);
+                self.source.forget();
                 self.calib_active = false;
                 self.calib.reset();
                 self.calib_state = CalibState::Saved;
@@ -632,6 +691,24 @@ impl Engine {
         }
     }
 
+    /// What the laser plane's calibration is waiting for.
+    fn plane_hint(&self) -> String {
+        let c = &self.plane_cal;
+        let last = c.last_rms.map(|r| format!(" — last fit {r:.2} mm")).unwrap_or_default();
+        match c.need() {
+            PlaneNeed::Lines => format!("vary the tilt and the place of the stripe{last}"),
+            PlaneNeed::Depth => format!(
+                "move the phone nearer and farther: {:.0} of {:.0} mm of depth{last}",
+                c.depth_mm(),
+                c.rules.min_depth_mm
+            ),
+            PlaneNeed::Angles => format!("turn the phone: the stripes are all alike{last}"),
+            PlaneNeed::Fit => format!("the stripes do not lie in one plane{last}; is the laser mount firm? Start again if it moved"),
+            PlaneNeed::Checks => format!("plane found{last}; checking it on new stripes {}/{}", c.checks(), c.rules.checks),
+            PlaneNeed::Nothing => "plane checked".to_string(),
+        }
+    }
+
     fn accept_plane(&mut self, fit: PlaneFit, forced: bool) {
         if !self.cloud.is_empty() {
             // the points so far are triangulated with the old plane: they end that scan
@@ -642,7 +719,6 @@ impl Engine {
         self.plane = Some(plane);
         self.plane_active = false;
         self.plane_cal.reset();
-        self.plane_solved_at = 0;
         let tag = if forced { " (forced)" } else { "" };
         self.msgs.plane = match saved {
             Ok(()) => format!("SAVED plane{tag} | rms {:.2} mm", fit.rms_mm),
@@ -656,7 +732,7 @@ impl Engine {
         &mut self,
         k: &Intrinsics,
         n_corners: usize,
-        pose: Option<&PoseResult>,
+        pose: Option<&FramePose>,
         focus_pct: Option<f64>,
         stripe: Option<&BoardStripe>,
         found: bool,
@@ -703,6 +779,8 @@ impl Engine {
         o.set(h::PLANE_LINES, self.plane_cal.n_lines() as f64);
         o.set(h::PLANE_TARGET, self.plane_cal.min_lines as f64);
         o.set(h::PLANE_SPREAD, self.plane_cal.spread());
+        o.set(h::PLANE_DEPTH_MM, self.plane_cal.depth_mm());
+        o.set(h::PLANE_CHECKS, self.plane_cal.checks() as f64);
         o.set(h::PLANE_RMS, self.plane_cal.last_rms.unwrap_or(f64::NAN));
         o.set(h::PLANE_OK, plane_ok as u8 as f64);
         o.set(h::PLANE_STALE, (self.plane.is_some() && !plane_ok) as u8 as f64);
@@ -715,6 +793,7 @@ impl Engine {
         o.set(h::VOXELS, vox.voxels as f64);
         o.set(h::VOXELS_CONFIRMED, vox.confirmed_voxels as f64);
         o.set(h::VOXELS_CONFLICT, vox.conflict_voxels as f64);
+        o.set(h::VOXELS_CARVED, vox.carved_voxels as f64);
         o.set(h::CLOUD_FULL, self.cloud.full() as u8 as f64);
         o.set(h::IN_VOLUME, (self.pts_in.len() + self.pts_frame_gated.len() + self.pts_point_gated.len()) as f64);
         o.set(h::K_CALIBRATED, self.k_file.is_some() as u8 as f64);
@@ -744,6 +823,11 @@ impl Engine {
             self.segs.clear();
             overlay::board_outline(k, &p, nx, ny, sq, &mut self.segs);
             self.out.segments(layer::OUTLINE, &self.segs);
+            self.pts.clear();
+            self.pts.extend(
+                self.source.map().mapped().filter_map(|(_, x)| k.project(p.to_cam(x))).map(|[u, v]| [u as f32, v as f32]),
+            );
+            self.out.points(layer::RINGS, &self.pts);
             if draw.axes {
                 let len = 0.5 * b.width_mm().min(b.height_mm());
                 for (kind, seg) in [layer::AXIS_X, layer::AXIS_Y, layer::AXIS_Z].into_iter().zip(overlay::axes(k, &p, len)) {
@@ -827,7 +911,6 @@ impl Engine {
             cmd::PLANE_START => {
                 self.plane_active = true;
                 self.plane_cal.reset();
-                self.plane_solved_at = 0;
                 self.calib_active = false;
                 self.scan_on = false;
                 self.msgs.plane = "sweep the laser across the board at varied tilts".into();
@@ -840,7 +923,7 @@ impl Engine {
             cmd::PLANE_FORCE => {
                 if !self.plane_active {
                     "start the laser-plane calibration first".to_string()
-                } else if let Some(fit) = self.plane_cal.solve(true) {
+                } else if let Some(fit) = self.plane_cal.force() {
                     self.accept_plane(fit, true);
                     return self.msgs.plane.clone();
                 } else {
@@ -854,6 +937,8 @@ impl Engine {
                     "the laser plane was fitted with another camera calibration — calibrate it again".to_string()
                 } else {
                     self.scan_on = true;
+                    // between two passes the object and the board may have been set anew
+                    self.imu.board_moves();
                     self.plane_active = false;
                     self.calib_active = false;
                     "scanning…".to_string()
@@ -873,6 +958,7 @@ impl Engine {
                 format!("paused — {}{saved}", self.points_note())
             }
             cmd::CLOUD_CLEAR => {
+                self.imu.board_moves();
                 self.cloud.clear();
                 self.preview.iter_mut().for_each(Vec::clear);
                 self.cloud_unsaved = false;
@@ -907,6 +993,7 @@ impl Engine {
             cmd::FORGET_INTRINSICS => {
                 self.close_photos("intrinsics reset");
                 let _ = fs::remove_file(self.dir.join(config::INTRINSICS_FILE));
+                self.source.forget();
                 self.reload_calibrations();
                 "intrinsics reset to the camera estimate".to_string()
             }
@@ -1051,6 +1138,9 @@ impl Engine {
                     if self.k_file.is_none() { " (camera NOT calibrated)" } else { "" }
                 );
                 if a.fresh && !self.cloud_unsaved {
+                    // another object: its markers are elsewhere, if it has any, and the board may be
+                    self.imu.board_moves();
+                    self.source.forget();
                     self.cloud.clear();
                     self.preview.iter_mut().for_each(Vec::clear);
                 }

@@ -69,6 +69,7 @@ class SettingsXmlTest {
         SeekBarPreference plane_views 10 - 3 32 -
         SwitchPreferenceCompat aruco3 false -
         SwitchPreferenceCompat roi_tracking true -
+        SwitchPreferenceCompat ring_markers false -
         SwitchPreferenceCompat draw_grid true -
         SwitchPreferenceCompat draw_axes true -
         SwitchPreferenceCompat draw_corners true -

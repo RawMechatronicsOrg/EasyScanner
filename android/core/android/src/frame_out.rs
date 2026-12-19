@@ -101,7 +101,24 @@ pub mod h {
     pub const GYRO_DISAGREE_DEG: usize = 68;
     /// the fit of the calibration in use, or of the last attempt (rms deg per pair)
     pub const IMU_RMS_DEG: usize = 69;
-    pub const LEN: usize = 70;
+    // ── ring markers (`scan_algo::marker_map`) ──
+    /// ring markers found in the last frame searched (not every one is)
+    pub const RINGS_SEEN: usize = 70;
+    /// ring markers whose places are known
+    pub const RINGS_MAPPED: usize = 71;
+    /// the pose's expected error where objects stand (mm, 1 sigma)
+    pub const POSE_SIGMA_MM: usize = 72;
+    /// the pose came from the marker map
+    pub const POSE_FROM_MARKERS: usize = 73;
+    /// the pose's tilt against gravity (deg); NaN unchecked
+    pub const TILT_ERROR_DEG: usize = 74;
+    /// laser plane calibration: nearest to farthest line (mm)
+    pub const PLANE_DEPTH_MM: usize = 75;
+    /// … and new lines that agreed with the plane found
+    pub const PLANE_CHECKS: usize = 76;
+    /// voxels removed because surfaces were seen through them
+    pub const VOXELS_CARVED: usize = 77;
+    pub const LEN: usize = 78;
 }
 
 /// One-shot event bits in `h::EVENTS`.
@@ -165,6 +182,8 @@ pub mod layer {
     pub const LASER_FRAME_GATED: f32 = 17.0;
     /// in-volume stripe points the point gate rejected (grazing, faint, range)
     pub const LASER_POINT_GATED: f32 = 18.0;
+    /// the mapped ring markers, where this frame's pose puts them
+    pub const RINGS: f32 = 19.0;
 }
 
 #[derive(Default)]

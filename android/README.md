@@ -41,13 +41,14 @@ four tool modes instead:
 |------|------|
 | **View** | ChArUco pose overlay (grid, outline, axes, working volume) + 6-DOF pose, reprojection RMS, pose-flip margin, focus |
 | **Camera** | live intrinsics calibration from varied board views, solved in the background, gated on RMS and plausibility |
-| **Laser** | laser-plane calibration: on-board stripes at varied tilts → RANSAC plane `n·X = d` (camera frame) |
+| **Laser** | laser-plane calibration: on-board stripes at varied tilts and distances (≥ 40 mm of depth) → RANSAC plane `n·X = d` (camera frame), accepted at ≤ 0.8 mm rms once two new stripes agree with it along their rays ([the rules](../docs/SHARED_CORE.md)) |
 | **Scan** | triangulate the stripe against the plane, keep points inside the working volume that pass the [scan gates](#scan-gates), accumulate in the board frame, confirm them by voxel consensus, export PLY; **Photos** takes posed full-resolution keyframes for the photogrammetry pass |
 
 How the phone's position in the world is determined is deliberately left
 open: today it is the ChArUco board pose (IPPE + temporal disambiguation),
 produced in one place (`core/android/src/board.rs`) so another source can
-replace it.
+replace it. The first such source is ring markers, for where the object hides
+the board (Settings → Ring markers, off by default): [`../docs/MARKER_POSE.md`](../docs/MARKER_POSE.md).
 
 ## The scanner screen
 
@@ -213,6 +214,7 @@ real phone: a gated error source should cost about as much, not more.
 | reprojection RMS | ≤ 1.2 px | a sharp board fits 0.7–1.0 px on the A23 at every analysis size; stricter than photos (1.5), which recon still refines |
 | IPPE margin | ≥ 3 | below 3 the board tracker calls the view ambiguous and may keep the worse-fitting branch for continuity; a pose without a margin (iterative PnP) is rejected too. Costs views within ~15–20° of looking straight down: tilt the phone |
 | gyro vs board rotation | ≤ 1° | the [gyroscope](#gyroscope-imu)'s check of this frame's board rotation; idle until the camera↔IMU calibration is accepted. Stricter than the gyro's own 2.5° trust threshold, because a cloud point is final |
+| tilt vs gravity | ≤ 5° | the accelerometer against where "down" was learned to be in the board's frame. It catches a wrong tilt the gyro has come to follow. Idle until the gyroscope is calibrated and while the phone is being pushed; a board that was moved is noticed after 2 s and learned again |
 | pose jump | ≤ 3 mm | the pose against a constant-velocity prediction from the posed frames of the last 250 ms (the pair of frames whose line explains the most of them, so a flipped frame in the history is outvoted), measured as the farthest any point of the working volume would move — max over its corners, which bounds every point inside. Catches single-frame flips and jitter that the 200 ms speed average smooths over |
 | speed / turn | ≤ 50 mm/s, ≤ 10°/s | a rolling shutter reads the frame out over ~20 ms: 10 ms × 50 mm/s = 0.5 mm, and 0.1° at 300 mm is 0.5 mm |
 | hysteresis | 5 frames | after any reject (a board loss included) the frame must pass 5 in a row before its points count: a pose coming back from a flip wobbles |
@@ -225,6 +227,11 @@ stripe peak's windowed mass ≥ 100 in the detector's 1920-px reference units
 (twice the detector's own floor: the faint fringe of a stripe rests on a
 couple of noisy pixels). `LaserDetector::masses()` gives the mass per point,
 parallel to the points.
+
+**Seen through** (`voxel.rs`, `carve`): a voxel that a ray passes on its way to a
+confirmed surface, from three places 20 mm apart, is removed from the cloud and
+from every export: a reflection, or a pose that was wrong the same way twice.
+Measuring the place again in between keeps it.
 
 On screen, in-volume points the gates hold back are drawn **red** (the frame
 was rejected) or **cyan** (the point was); yellow ones go into the cloud.
@@ -399,7 +406,8 @@ phone's gyroscope measures well, so the app ties it to the camera and uses
 it as a second witness. Only the inertial part — Android's `SensorManager`,
 not ARCore's video tracking. Position is never taken from the IMU (the
 accelerometer integrated twice drifts by centimetres within 0.1 s); the
-accelerometer is only recorded.
+accelerometer gives the direction of gravity, against which the pose's tilt is
+checked, and is recorded.
 
 - **Capture** (`ImuSource.kt`): `TYPE_GYROSCOPE` (the OS's bias estimate
   already removed) and `TYPE_ACCELEROMETER` on their own `HandlerThread`, at

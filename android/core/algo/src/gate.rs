@@ -39,6 +39,13 @@ pub struct GateCfg {
     ///
     /// [`KeyframeCfg::min_corners`]: crate::keyframe::KeyframeCfg::min_corners
     pub min_corners: usize,
+    /// The same question for a pose from the marker map, which has no corner
+    /// count to ask for: how far it is expected to put a point where objects
+    /// stand off (mm, 1 sigma of the 3-D error, the worst of
+    /// [`Volume::probes`](crate::volume::Volume::probes)). The iOS app's limit.
+    /// It is over the ~0.5 mm budget because it is noise, new in every frame,
+    /// which the voxel consensus averages and checks; a flip is not.
+    pub max_sigma_mm: f64,
     /// Worst reprojection RMS (px) of the pose. A sharp board fits to
     /// 0.7–1.0 px on the A23 at every analysis size; a corner on a blurred or
     /// partly occluded marker pushes the fit well past that. Stricter than the
@@ -80,6 +87,11 @@ pub struct GateCfg {
     /// turn rate); a flip disagrees by degrees. 1° leaves room for an
     /// imperfect camera↔IMU calibration.
     pub max_rot_disagree_deg: f64,
+    /// Largest tilt of the pose against gravity (deg, [`FrameInput::tilt_error_deg`]).
+    /// The accelerometer is off by up to ~2° itself (0.3 m/s² of bias, in two
+    /// orientations), a hand adds a degree or so; a flip is more. The iOS app
+    /// allows 3 to 7° by the pose's quality.
+    pub max_tilt_deg: f64,
     /// After any rejected frame this many frames in a row must pass before
     /// points count again (0 = no hysteresis). A pose coming back from a flip
     /// or a board loss often wobbles for a few frames; 5 is ~170 ms at 30 fps.
@@ -113,12 +125,14 @@ impl Default for GateCfg {
         GateCfg {
             enabled: true,
             min_corners: 12,
+            max_sigma_mm: 1.2,
             max_reproj_px: 1.2,
             min_margin: 3.0,
             max_speed_mm_s: 50.0,
             max_turn_deg_s: 10.0,
             max_jump_mm: 3.0,
             max_rot_disagree_deg: 1.0,
+            max_tilt_deg: 5.0,
             recover_frames: 5,
             min_incidence_deg: 15.0,
             min_mass: 100.0,
@@ -158,6 +172,10 @@ pub enum Reject {
     Jump = 10,
     /// Every check passed, but too few frames in a row since the last reject.
     Recovering = 11,
+    /// A pose from the marker map that too few or too close markers leave loose.
+    Imprecise = 12,
+    /// The pose does not hold the board the way gravity says it lies.
+    Tilted = 13,
 }
 
 impl Reject {
@@ -174,6 +192,8 @@ impl Reject {
             Reject::Unpredictable => "unpredictable",
             Reject::Jump => "jump",
             Reject::Recovering => "recovering",
+            Reject::Imprecise => "imprecise",
+            Reject::Tilted => "tilted",
         }
     }
 }
@@ -218,6 +238,11 @@ pub struct Jump {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameInput {
     pub corners: usize,
+    /// The pose's expected error (mm). Only a marker pose is judged by it: for
+    /// the board's own it is logged, until logs of real scans say where a
+    /// limit belongs, and `corners` decides.
+    pub sigma_mm: Option<f64>,
+    pub from_markers: bool,
     /// All the ChArUco corners the board has (`(squares_x − 1)·(squares_y − 1)`).
     pub board_corners: usize,
     pub reproj_rms: f64,
@@ -230,6 +255,15 @@ pub struct FrameInput {
     /// Gyro-vs-board rotation disagreement (deg) from an IMU source, `None`
     /// without one.
     pub rotation_disagreement_deg: Option<f64>,
+    /// The pose's tilt against gravity (deg), `None` when not known.
+    pub tilt_error_deg: Option<f64>,
+}
+
+/// What the IMU says about a frame's pose ([`crate::imu::Inertial`]); nothing without one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Witness {
+    pub rotation_disagreement_deg: Option<f64>,
+    pub tilt_error_deg: Option<f64>,
 }
 
 /// Posed frames before the current one that feed the prediction: at most
@@ -245,13 +279,13 @@ pub const PREDICT_SUPPORT: usize = 3;
 impl FrameInput {
     /// The gate's view of the newest frame of `track`, `None` when it has no
     /// pose. `refs` are the working volume's corners (board frame) the jump is
-    /// measured at; `rotation_disagreement_deg` comes from an IMU source.
+    /// measured at.
     pub fn from_track(
         cfg: &GateCfg,
         track: &PoseTrack,
         refs: &[V3],
         board_corners: usize,
-        rotation_disagreement_deg: Option<f64>,
+        imu: Witness,
     ) -> Option<FrameInput> {
         let cur = track.latest()?;
         let history: Vec<(i64, Pose)> =
@@ -262,12 +296,15 @@ impl FrameInput {
         });
         Some(FrameInput {
             corners: cur.corners,
+            sigma_mm: cur.sigma_mm,
+            from_markers: cur.from_markers,
             board_corners,
             reproj_rms: cur.reproj_rms,
             margin: (!cur.margin.is_nan()).then_some(cur.margin),
             motion: track.speed(Trigger::SPEED_WINDOW_NS),
             jump,
-            rotation_disagreement_deg,
+            rotation_disagreement_deg: imu.rotation_disagreement_deg,
+            tilt_error_deg: imu.tilt_error_deg,
         })
     }
 }
@@ -374,17 +411,12 @@ impl FrameGate {
 /// says what happened, not what it looked like.
 fn raw_verdict(cfg: &GateCfg, input: Option<&FrameInput>) -> Result<(), Reject> {
     let f = input.ok_or(Reject::NoPose)?;
-    if f.corners < cfg.required_corners(f.board_corners) {
-        return Err(Reject::FewCorners);
-    }
-    if !at_most(f.reproj_rms, cfg.max_reproj_px) {
-        return Err(Reject::PoseRms);
-    }
-    if f.margin.is_none_or(|m| !at_least(m, cfg.min_margin)) && cfg.min_margin > 0.0 {
-        return Err(Reject::Ambiguous);
-    }
+    check_support(cfg, f.corners, f.board_corners, f.from_markers, f.sigma_mm, f.reproj_rms, f.margin)?;
     if f.rotation_disagreement_deg.is_some_and(|d| !at_most(d, cfg.max_rot_disagree_deg)) {
         return Err(Reject::ImuDisagree);
+    }
+    if f.tilt_error_deg.is_some_and(|d| !at_most(d, cfg.max_tilt_deg)) {
+        return Err(Reject::Tilted);
     }
     if f.jump.is_some_and(|j| !at_most(j.mm, cfg.max_jump_mm)) {
         return Err(Reject::Jump);
@@ -398,6 +430,35 @@ fn raw_verdict(cfg: &GateCfg, input: Option<&FrameInput>) -> Result<(), Reject> 
     }
     if f.jump.is_none() {
         return Err(Reject::Unpredictable);
+    }
+    Ok(())
+}
+
+/// Whether a pose rests on enough to scan by: the board's corners, or for one
+/// from the marker map its expected error (mm), then its fit (px), and that
+/// no second tilt fits nearly as well. The part of the frame gate the iOS app
+/// asks on its own.
+pub fn check_support(
+    cfg: &GateCfg,
+    corners: usize,
+    board_corners: usize,
+    from_markers: bool,
+    sigma_mm: Option<f64>,
+    reproj_rms: f64,
+    margin: Option<f64>,
+) -> Result<(), Reject> {
+    if from_markers {
+        if !sigma_mm.is_some_and(|s| at_most(s, cfg.max_sigma_mm)) {
+            return Err(Reject::Imprecise);
+        }
+    } else if corners < cfg.required_corners(board_corners) {
+        return Err(Reject::FewCorners);
+    }
+    if !at_most(reproj_rms, cfg.max_reproj_px) {
+        return Err(Reject::PoseRms);
+    }
+    if margin.is_none_or(|m| !at_least(m, cfg.min_margin)) && cfg.min_margin > 0.0 {
+        return Err(Reject::Ambiguous);
     }
     Ok(())
 }
@@ -508,6 +569,9 @@ pub struct FrameRow {
     /// Sensor timestamp (the photos' `sensor_timestamp_ns` clock).
     pub ts_ns: i64,
     pub corners: usize,
+    /// The pose's expected error where objects stand.
+    pub sigma_mm: Option<f64>,
+    pub from_markers: bool,
     pub rms_px: f64,
     pub margin: Option<f64>,
     pub speed_mm_s: Option<f64>,
@@ -515,6 +579,7 @@ pub struct FrameRow {
     pub jump_mm: Option<f64>,
     pub jump_deg: Option<f64>,
     pub imu_disagree_deg: Option<f64>,
+    pub tilt_error_deg: Option<f64>,
     /// `accept` or the [`Reject`] name.
     pub verdict: &'static str,
     /// Frames in a row that passed every check, this one included.
@@ -534,6 +599,8 @@ impl FrameRow {
         FrameRow {
             ts_ns,
             corners: input.corners,
+            sigma_mm: input.sigma_mm,
+            from_markers: input.from_markers,
             rms_px: input.reproj_rms,
             margin: input.margin,
             speed_mm_s: input.motion.map(|m| m.0),
@@ -541,6 +608,7 @@ impl FrameRow {
             jump_mm: input.jump.map(|j| j.mm),
             jump_deg: input.jump.map(|j| j.deg),
             imu_disagree_deg: input.rotation_disagreement_deg,
+            tilt_error_deg: input.tilt_error_deg,
             verdict: verdict.name(),
             good_run,
             stripe_px: 0,
@@ -585,6 +653,8 @@ mod tests {
             pose: pose_at(c, tilt),
             reproj_rms: 0.4,
             corners: 40,
+            sigma_mm: None,
+            from_markers: false,
             margin: 20.0,
             stripe_px: 0,
             kept: 0,
@@ -598,18 +668,21 @@ mod tests {
     }
 
     fn input(track: &PoseTrack) -> Option<FrameInput> {
-        FrameInput::from_track(&GateCfg::default(), track, &refs(), 49, None)
+        FrameInput::from_track(&GateCfg::default(), track, &refs(), 49, Witness::default())
     }
 
     fn good() -> FrameInput {
         FrameInput {
             corners: 40,
+            sigma_mm: None,
+            from_markers: false,
             board_corners: 49,
             reproj_rms: 0.4,
             margin: Some(20.0),
             motion: Some((20.0, 2.0)),
             jump: Some(Jump { mm: 0.5, deg: 0.05 }),
             rotation_disagreement_deg: None,
+            tilt_error_deg: None,
         }
     }
 
@@ -712,12 +785,20 @@ mod tests {
         // the A4 board has 15 corners: 10 of them are enough there
         assert_eq!(v(FrameInput { corners: 10, board_corners: 15, ..good() }), Ok(()));
         assert_eq!(v(FrameInput { corners: 9, board_corners: 15, ..good() }), Err(Reject::FewCorners));
+        // a marker pose answers for its precision, not for corners it does not have
+        assert_eq!(v(FrameInput { corners: 0, sigma_mm: Some(0.6), from_markers: true, ..good() }), Ok(()));
+        for sigma_mm in [Some(1.4), Some(f64::NAN), None] {
+            assert_eq!(v(FrameInput { sigma_mm, from_markers: true, ..good() }), Err(Reject::Imprecise));
+        }
+        assert_eq!(v(FrameInput { sigma_mm: Some(1.4), ..good() }), Ok(()), "the board's own is only logged");
         assert_eq!(v(FrameInput { reproj_rms: 1.3, ..good() }), Err(Reject::PoseRms));
         assert_eq!(v(FrameInput { reproj_rms: f64::NAN, ..good() }), Err(Reject::PoseRms));
         assert_eq!(v(FrameInput { margin: Some(2.9), ..good() }), Err(Reject::Ambiguous));
         assert_eq!(v(FrameInput { margin: None, ..good() }), Err(Reject::Ambiguous));
         assert_eq!(v(FrameInput { rotation_disagreement_deg: Some(0.4), ..good() }), Ok(()));
         assert_eq!(v(FrameInput { rotation_disagreement_deg: Some(2.0), ..good() }), Err(Reject::ImuDisagree));
+        assert_eq!(v(FrameInput { tilt_error_deg: Some(2.0), ..good() }), Ok(()));
+        assert_eq!(v(FrameInput { tilt_error_deg: Some(12.0), ..good() }), Err(Reject::Tilted));
         assert_eq!(v(FrameInput { motion: None, ..good() }), Err(Reject::Settling));
         assert_eq!(v(FrameInput { motion: Some((60.0, 2.0)), ..good() }), Err(Reject::Moving));
         assert_eq!(v(FrameInput { motion: Some((20.0, 12.0)), ..good() }), Err(Reject::Turning));

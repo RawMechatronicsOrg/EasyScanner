@@ -10,6 +10,7 @@ use crate::geom::{Intrinsics, V3, normalize};
 use crate::imu::ImuCfg;
 use crate::keyframe::KeyframeCfg;
 use crate::laser::LaserColor;
+use crate::marker_map::MarkerCfg;
 use crate::voxel::VoxelCfg;
 use serde::{Deserialize, Serialize};
 
@@ -161,6 +162,8 @@ pub struct Config {
     pub laser: LaserCfg,
     pub volume: VolumeCfg,
     pub detector: DetectorCfg,
+    /// The pose from ring markers where the board is hidden (`marker_map.rs`).
+    pub markers: MarkerCfg,
     pub draw: DrawCfg,
     pub camera: CameraCfg,
     pub keyframes: KeyframeCfg,
@@ -181,6 +184,7 @@ impl Default for Config {
             laser: LaserCfg::default(),
             volume: VolumeCfg::default(),
             detector: DetectorCfg::default(),
+            markers: MarkerCfg::default(),
             draw: DrawCfg::default(),
             camera: CameraCfg::default(),
             keyframes: KeyframeCfg::default(),

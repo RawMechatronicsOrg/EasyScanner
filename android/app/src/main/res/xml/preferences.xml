@@ -53,6 +53,11 @@
             android:summary="@string/pref_imu_enabled_note"
             android:defaultValue="true" />
         <SwitchPreferenceCompat
+            android:key="ring_markers"
+            android:title="@string/pref_ring_markers"
+            android:summary="@string/pref_ring_markers_note"
+            android:defaultValue="false" />
+        <SwitchPreferenceCompat
             android:key="expert_mode"
             android:title="@string/pref_expert_mode"
             android:summary="@string/pref_expert_mode_note"

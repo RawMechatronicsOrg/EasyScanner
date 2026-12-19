@@ -30,6 +30,8 @@ data class AppSettings(
     val calibViews: Int,
     val planeViews: Int,
     val aruco3: Boolean,
+    /** Map ring markers and take the pose from them where the board is hidden. */
+    val ringMarkers: Boolean,
     val roiTracking: Boolean,
     val draw: Draw,
     val photos: Photos,
@@ -116,6 +118,7 @@ data class AppSettings(
             put("aruco3", aruco3)
             put("roi_tracking", roiTracking)
         })
+        put("markers", JSONObject().apply { put("enabled", ringMarkers) })
         put("draw", JSONObject().apply {
             put("grid", draw.grid)
             put("axes", draw.axes)
@@ -205,6 +208,7 @@ data class AppSettings(
                 calibViews = p.getInt("calib_views", 64),
                 planeViews = p.getInt("plane_views", 10),
                 aruco3 = p.getBoolean("aruco3", false),
+                ringMarkers = p.getBoolean("ring_markers", false),
                 roiTracking = p.getBoolean("roi_tracking", true),
                 draw = Draw(
                     grid = p.getBoolean("draw_grid", true),

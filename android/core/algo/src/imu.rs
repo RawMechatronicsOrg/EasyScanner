@@ -11,12 +11,14 @@
 //!
 //! - check every board rotation against its own ([`Inertial::disagreement_deg`]),
 //! - choose the IPPE branch when the board cannot ([`choose_branch`]), across
-//!   board dropouts of a few seconds, and
+//!   board dropouts of a few seconds,
+//! - with the accelerometer, hold the pose's tilt against gravity
+//!   ([`crate::gravity`], [`Inertial::tilt_error_deg`]), and
 //! - steady the rotation used to triangulate ([`Smoother`], off by default).
 //!
 //! Position is never taken from the IMU: the accelerometer integrated twice
-//! drifts by centimetres within a fraction of a second. It is only recorded
-//! ([`crate::imu_record`]), for the reconstruction to use offline.
+//! drifts by centimetres within a fraction of a second. Its samples are also
+//! recorded ([`crate::imu_record`]), for the reconstruction to use offline.
 //!
 //! Conventions:
 //! - pose rotations are board→camera ([`Pose`]); the camera's turn from
@@ -46,6 +48,7 @@ use crate::geom::{
     M3, Pose, V3, add, dot, mat_from_quat, mat_mul, mat_t_vec, mat_vec, norm, quat_from_mat, rotation_distance, scale,
     slerp, sub, sym3_eigen, transpose,
 };
+use crate::gravity::{AccelBuffer, BoardDown, angle_deg};
 use crate::imu_record::{self, ImuRecorder};
 
 /// Sample kinds of `nativeImu`, and of the `imu.bin` records.
@@ -93,7 +96,8 @@ pub struct ImuCfg {
     pub max_rms_deg: f64,
     /// Time offsets searched, ± (ms).
     pub max_offset_ms: f64,
-    /// Calibration frames: a pose on at least this many corners …
+    /// Calibration frames: a pose on at least this many corners (2/3 of the
+    /// board's own where that is fewer: the A4 board has 15) …
     pub min_corners: usize,
     /// … fitting within this (reprojection rms, px) …
     pub max_reproj_px: f64,
@@ -883,18 +887,28 @@ impl RotationCheck {
     }
 }
 
+/// What the sensors know of a frame's rotation before the board is solved.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Hints {
+    /// The board→camera rotation the gyroscope predicts.
+    pub rotation: Option<M3>,
+    /// Down in the board's frame, as learned, and in the camera's, as felt.
+    pub down: Option<(V3, V3)>,
+}
+
 /// Index of the IPPE branch to keep among `cands` (board→camera rotation,
 /// reprojection rms), and the margin (runner-up error / best; 99 for one).
 ///
 /// The better-fitting branch wins unless the two tie (margin < 3, a
-/// near-frontal view, where the winner would flip frame to frame). Then the
-/// branch the gyro predicts (`predicted`: the last trusted rotation turned
-/// by the gyro since) is kept when it is clearly the nearer one; without a
-/// usable prediction, the one nearest the previous pose (`prev`) — which
+/// near-frontal view, where the winner would flip frame to frame). Then
+/// gravity decides, if it holds one tilt right and the other not; then the
+/// branch the gyro predicts (the last trusted rotation turned by the gyro
+/// since) is kept when it is clearly the nearer one; without a usable
+/// prediction, the one nearest the previous pose (`prev`) — which
 /// fails when that pose was already wrong or the board was lost meanwhile,
 /// the cases the prediction covers. Either way not a branch that fits more
 /// than twice as badly.
-pub fn choose_branch(cands: &[(M3, f64)], prev: Option<&M3>, predicted: Option<&M3>) -> Option<(usize, f64)> {
+pub fn choose_branch(cands: &[(M3, f64)], prev: Option<&M3>, hints: &Hints) -> Option<(usize, f64)> {
     let mut order: Vec<usize> = (0..cands.len()).collect();
     order.sort_by(|&a, &b| cands[a].1.total_cmp(&cands[b].1));
     let best = *order.first()?;
@@ -908,7 +922,16 @@ pub fn choose_branch(cands: &[(M3, f64)], prev: Option<&M3>, predicted: Option<&
         d
     };
     let fits = |i: usize| cands[i].1 <= cands[best].1 * 2.0;
-    if let Some(p) = predicted {
+    if let Some((board, cam)) = hints.down {
+        let tilt = |i: usize| angle_deg(mat_vec(&cands[i].0, board), cam);
+        let (a, b) = (order[0], order[1]);
+        let (right, other) = if tilt(a) <= tilt(b) { (a, b) } else { (b, a) };
+        // the iOS app's 0.045 and 0.02 rad
+        if tilt(right) < 2.6 && tilt(other) - tilt(right) > 1.15 && fits(right) {
+            return Some((right, margin));
+        }
+    }
+    if let Some(p) = &hints.rotation {
         let d = nearest(p);
         if d[0].1 < 0.5 * d[1].1 && fits(d[0].0) {
             return Some((d[0].0, margin));
@@ -1003,6 +1026,8 @@ pub struct BoardObs {
     pub r: M3,
     pub reproj_rms: f64,
     pub corners: usize,
+    /// All the board has.
+    pub board_corners: usize,
     /// IPPE margin; `None` when the iterative fallback solved the pose.
     pub margin: Option<f64>,
 }
@@ -1015,6 +1040,7 @@ pub struct ImuStatus {
     /// Calibration progress 0–1 (1 once calibrated).
     pub progress: f64,
     pub disagreement_deg: Option<f64>,
+    pub tilt_error_deg: Option<f64>,
     /// The fit of the calibration in use, or of the last attempt (degrees).
     pub rms_deg: f64,
 }
@@ -1047,6 +1073,11 @@ pub struct Inertial {
     check: RotationCheck,
     smoother: Smoother,
     disagreement: Option<f64>,
+    accel: AccelBuffer,
+    board_down: BoardDown,
+    tilt_error: Option<f64>,
+    /// Since when the poses the gyro agrees with all contradict gravity.
+    contradicted_since: Option<i64>,
     state: ImuState,
     progress: f64,
     rms_deg: f64,
@@ -1077,6 +1108,9 @@ impl Inertial {
     /// latency) or ahead (the frame waited for the processing thread).
     const LEAD_NS: i64 = 500_000_000;
     const LAG_NS: i64 = 2_000_000_000;
+    /// Poses that contradict gravity for this long while the gyro agrees with
+    /// them and they are not ambiguous: the board was moved, not they are wrong.
+    const BOARD_MOVED_NS: i64 = 2_000_000_000;
 
     pub fn new() -> Self {
         Inertial {
@@ -1096,6 +1130,10 @@ impl Inertial {
             check: RotationCheck::default(),
             smoother: Smoother::default(),
             disagreement: None,
+            accel: AccelBuffer::default(),
+            board_down: BoardDown::default(),
+            tilt_error: None,
+            contradicted_since: None,
             state: ImuState::Off,
             progress: 0.0,
             rms_deg: f64::NAN,
@@ -1149,6 +1187,8 @@ impl Inertial {
             let v = [xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]];
             if kind == KIND_GYRO {
                 self.gyro.push(ts[i], v.map(f64::from));
+            } else if kind == KIND_ACCEL {
+                self.accel.push(ts[i], v.map(f64::from));
             }
             let failed = match &mut self.recorder {
                 Some((r, _)) => r.write(kind as u32, ts[i], v).err(),
@@ -1198,6 +1238,34 @@ impl Inertial {
         self.cfg.enabled && self.frames_without_gyro <= Self::STALE_FRAMES && self.gyro.newest().is_some()
     }
 
+    /// Down in the camera's axes at `ts` (camera clock), by the accelerometer;
+    /// `None` until the calibration ties its axes to the camera's.
+    fn down_cam(&self, ts: i64) -> Option<V3> {
+        let (a, base) = (self.active?, self.base?);
+        if !self.cfg.enabled {
+            return None;
+        }
+        self.accel.down(ts as f64 + base as f64 + a.offset_ns).map(|d| mat_vec(&a.r_ci, d))
+    }
+
+    /// What the sensors know about the frame at `ts` before its pose is solved.
+    pub fn hints(&self, ts: i64) -> Hints {
+        Hints { rotation: self.predict(ts), down: self.board_down.down().zip(self.down_cam(ts)) }
+    }
+
+    /// The board is about to be moved (a calibration asks for it): where down
+    /// is in its frame will not hold.
+    pub fn board_moves(&mut self) {
+        self.board_down.forget();
+        self.contradicted_since = None;
+    }
+
+    /// The tilt of the last frame's pose against gravity (degrees); `None`
+    /// uncalibrated, not learned yet, or while the phone is being pushed.
+    pub fn tilt_error_deg(&self) -> Option<f64> {
+        self.tilt_error
+    }
+
     /// The board→camera rotation the gyro predicts for the frame at `ts`
     /// (camera clock), from the last trusted one: for the IPPE branch choice.
     pub fn predict(&self, ts: i64) -> Option<M3> {
@@ -1212,6 +1280,7 @@ impl Inertial {
     /// One processed frame (camera clock) and its pose, if the board was seen.
     pub fn observe(&mut self, ts: i64, obs: Option<&BoardObs>) {
         self.disagreement = None;
+        self.tilt_error = None;
         self.frames_without_gyro = self.frames_without_gyro.saturating_add(1);
         if !self.cfg.enabled || self.gyro.newest().is_none() {
             return self.set_state(ImuState::Off);
@@ -1222,11 +1291,18 @@ impl Inertial {
         }
         let Some(base) = self.base else { return self.set_state(ImuState::NoClock) };
         if let Some(o) = obs {
+            let c = &self.cfg;
+            let good = o.corners >= c.min_corners.min(o.board_corners * 2 / 3)
+                && o.corners >= 4
+                && o.reproj_rms <= c.max_reproj_px
+                && o.margin.is_some_and(|m| m >= c.min_margin);
+            let mut agrees = false;
             if let Some(a) = self.active {
                 let g = self.gyro.samples();
                 let rel = |t0: i64, t1: i64| cam_turn(g, &a, base, t0, t1);
                 let v = self.check.step(ts, o.r, o.margin, self.cfg.disagree_deg, rel);
                 self.disagreement = v.disagreement_deg;
+                agrees = v.trusted && !v.reanchored && v.disagreement_deg.is_some();
                 if self.cfg.smooth {
                     if v.reanchored {
                         self.smoother.reset();
@@ -1234,8 +1310,25 @@ impl Inertial {
                     self.smoother.update(ts, o.r, v.trusted, self.cfg.smooth_tau_s, self.cfg.disagree_deg, rel);
                 }
             }
-            let c = &self.cfg;
-            if o.corners >= c.min_corners && o.reproj_rms <= c.max_reproj_px && o.margin.is_some_and(|m| m >= c.min_margin) {
+            if let Some(down) = self.down_cam(ts) {
+                self.tilt_error = self.board_down.error_deg(&o.r, down);
+                if good && agrees {
+                    self.board_down.learn(&o.r, down);
+                }
+                // learning anew asks for more than the scan gate does; without this, frames
+                // good enough to scan by, but not to learn from, would be held back for good
+                let contradicts = self.tilt_error.is_some_and(|e| e > crate::gravity::CONTRADICTS_DEG);
+                if !contradicts {
+                    self.contradicted_since = None;
+                } else if agrees && o.margin.is_some_and(|m| m >= 3.0) {
+                    let since = *self.contradicted_since.get_or_insert(ts);
+                    if ts - since >= Self::BOARD_MOVED_NS || ts < since {
+                        self.board_moves();
+                        self.tilt_error = None;
+                    }
+                }
+            }
+            if good {
                 self.calibrator.add_frame(ts, o.r);
             }
         }
@@ -1394,6 +1487,7 @@ impl Inertial {
             state: self.state,
             progress: if self.active.is_some() { 1.0 } else { self.progress },
             disagreement_deg: self.disagreement,
+            tilt_error_deg: self.tilt_error,
             rms_deg: self.rms_deg,
         }
     }
@@ -1584,6 +1678,17 @@ mod tests {
             scale(q_log(quat_from_mat(&mat_mul(&transpose(&self.r_wi(s - h)), &self.r_wi(s + h)))), 0.5 / h)
         }
 
+        /// The accelerometer: the board leans a little, the phone is steady.
+        fn accel_at(&mut self, t_imu: i64) -> [f32; 3] {
+            let s = (t_imu as f64 - self.offset_ns - T0 as f64) * 1e-9;
+            let up = scale(Self::DOWN, -crate::gravity::G / norm(Self::DOWN));
+            let a = add(add(mat_t_vec(&self.r_wi(s), up), [0.1, -0.08, 0.12]), self.rng.vec(0.04));
+            a.map(|c| c as f32)
+        }
+
+        /// Down in the board's frame (its +Z goes into the table).
+        const DOWN: V3 = [0.04, -0.07, 1.0];
+
         fn secs(t_cam: i64) -> f64 {
             (t_cam - T0) as f64 * 1e-9
         }
@@ -1629,16 +1734,18 @@ mod tests {
         }
 
         fn feed_gyro_until(&mut self, t_imu: i64) {
-            let (mut ts, mut xyz) = (Vec::new(), Vec::new());
+            let (mut ts, mut xyz, mut acc) = (Vec::new(), Vec::new(), Vec::new());
             while self.next_gyro <= t_imu {
                 // ±0.2 ms of delivery jitter in the stamps
                 let jitter = ((self.sim.rng.uniform() - 0.5) * 4e5) as i64;
                 let t = self.next_gyro + jitter;
                 ts.push(t);
                 xyz.extend(self.sim.gyro_at(t));
+                acc.extend(self.sim.accel_at(t));
                 self.next_gyro += GYRO_NS;
             }
             self.imu.push(KIND_GYRO, &ts, &xyz);
+            self.imu.push(KIND_ACCEL, &ts, &acc);
         }
 
         /// The next frame's timestamp; the gyro is fed to 60 ms past it.
@@ -1650,7 +1757,7 @@ mod tests {
         }
 
         fn good(r: M3) -> BoardObs {
-            BoardObs { r, reproj_rms: 0.3, corners: 40, margin: Some(12.0) }
+            BoardObs { r, reproj_rms: 0.3, corners: 40, board_corners: 49, margin: Some(12.0) }
         }
 
         /// Frames with the board in view until calibrated (or `max` frames).
@@ -1667,10 +1774,86 @@ mod tests {
         }
     }
 
+    fn turn(r: M3) -> Hints {
+        Hints { rotation: Some(r), down: None }
+    }
+
     impl Drop for Run {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn gravity_catches_a_wrong_tilt_the_gyro_has_come_to_believe() {
+        let mut run = Run::new("gravity");
+        assert!(run.calibrate(1800), "{}", run.imu.message());
+        let mut worst: f64 = 0.0;
+        for i in 0..300 {
+            let t = run.advance();
+            let r = run.sim.board(t);
+            run.imu.observe(t, Some(&Run::good(r)));
+            match run.imu.tilt_error_deg() {
+                Some(e) => worst = worst.max(e),
+                None => assert!(i < 60, "down is not learned by frame {i}"),
+            }
+        }
+        assert!(worst < 2.5, "a right pose is {worst:.1} deg off gravity");
+        // the board comes back on the wrong branch and stays there: the gyro gives in
+        let flip = rodrigues([0.35, 0.1, 0.0]);
+        for i in 0..20 {
+            let t = run.advance();
+            let r = mat_mul(&flip, &run.sim.board(t));
+            run.imu.observe(t, Some(&Run::good(r)));
+            assert!(run.imu.tilt_error_deg().unwrap() > 10.0, "frame {i}");
+        }
+        assert!(run.imu.disagreement_deg().unwrap() < 1.0, "the gyro alone has come to agree");
+        // and it names the right branch when asked before the pose
+        let t = run.advance();
+        let truth = run.sim.truth(t);
+        let wrong = mat_mul(&flip, &truth);
+        let by_gravity = Hints { rotation: None, ..run.imu.hints(t) };
+        assert_eq!(choose_branch(&[(wrong, 0.30), (truth, 0.33)], Some(&wrong), &by_gravity).unwrap().0, 1);
+    }
+
+    #[test]
+    fn a_board_that_was_moved_does_not_hold_the_scan_back_for_good() {
+        // propped up by 8 deg, and then seen only as well as the scan gate asks, or from a phone that keeps still
+        for (name, corners, margin, still) in
+            [("few corners", 16, 12.0, false), ("low margin", 30, 3.5, false), ("phone still", 30, 12.0, true), ("plain", 30, 12.0, false)]
+        {
+            let mut run = Run::new("moved");
+            assert!(run.calibrate(1800), "{}", run.imu.message());
+            for _ in 0..200 {
+                let t = run.advance();
+                let r = run.sim.board(t);
+                run.imu.observe(t, Some(&Run::good(r)));
+            }
+            assert!(run.imu.tilt_error_deg().is_some());
+            if still {
+                run.sim.amp = [0.0; 3];
+            }
+            let lift = rodrigues([0.14, 0.0, 0.0]);
+            let mut held = 0;
+            for _ in 0..600 {
+                let t = run.advance();
+                let r = mat_mul(&run.sim.board(t), &lift);
+                run.imu.observe(t, Some(&BoardObs { corners, board_corners: 35, margin: Some(margin), ..Run::good(r) }));
+                held += run.imu.tilt_error_deg().is_some_and(|e| e > 5.0) as u32;
+            }
+            assert!((1..=75).contains(&held), "{name}: {held} of 600 frames held back");
+        }
+    }
+
+    #[test]
+    fn the_small_board_is_enough_to_calibrate_on() {
+        let mut run = Run::new("a4");
+        for _ in 0..1800 {
+            let t = run.advance();
+            let r = run.sim.board(t);
+            run.imu.observe(t, Some(&BoardObs { corners: 12, board_corners: 15, ..Run::good(r) }));
+        }
+        assert_eq!(run.imu.status().state, ImuState::Calibrated, "{}", run.imu.message());
     }
 
     #[test]
@@ -1899,8 +2082,8 @@ mod tests {
         let flip = mat_mul(&rodrigues([0.0, 12f64.to_radians(), 0.0]), &truth);
         let cands = [(flip, 0.30), (truth, 0.31)];
         let stale_prev = mat_mul(&rodrigues([0.0, 10f64.to_radians(), 0.0]), &truth);
-        assert_eq!(choose_branch(&cands, Some(&stale_prev), None).unwrap().0, 0, "without the gyro: the stale pose wins");
-        assert_eq!(choose_branch(&cands, Some(&stale_prev), Some(&pred)).unwrap().0, 1);
+        assert_eq!(choose_branch(&cands, Some(&stale_prev), &Hints::default()).unwrap().0, 0, "without the gyro: the stale pose wins");
+        assert_eq!(choose_branch(&cands, Some(&stale_prev), &turn(pred)).unwrap().0, 1);
     }
 
     #[test]
@@ -1910,18 +2093,18 @@ mod tests {
         let near_b = mat_mul(&rodrigues([0.01, 0.0, 0.0]), &b);
         let between = slerp(&a, &b, 0.45);
         // unambiguous: the board's best fit, whatever the gyro says
-        let (i, m) = choose_branch(&[(a, 0.3), (b, 1.5)], Some(&near_b), Some(&near_b)).unwrap();
+        let (i, m) = choose_branch(&[(a, 0.3), (b, 1.5)], Some(&near_b), &turn(near_b)).unwrap();
         assert_eq!((i, m.round()), (0, 5.0));
         // a tie: the prediction decides …
-        assert_eq!(choose_branch(&[(a, 0.30), (b, 0.33)], None, Some(&near_b)).unwrap().0, 1);
+        assert_eq!(choose_branch(&[(a, 0.30), (b, 0.33)], None, &turn(near_b)).unwrap().0, 1);
         // … not when it sits between the two: then the previous pose
-        assert_eq!(choose_branch(&[(a, 0.30), (b, 0.33)], Some(&near_b), Some(&between)).unwrap().0, 1);
-        assert_eq!(choose_branch(&[(a, 0.30), (b, 0.33)], None, Some(&between)).unwrap().0, 0);
+        assert_eq!(choose_branch(&[(a, 0.30), (b, 0.33)], Some(&near_b), &turn(between)).unwrap().0, 1);
+        assert_eq!(choose_branch(&[(a, 0.30), (b, 0.33)], None, &turn(between)).unwrap().0, 0);
         // never a branch fitting more than twice as badly (margin still < 3)
-        assert_eq!(choose_branch(&[(a, 0.30), (b, 0.75)], None, Some(&near_b)).unwrap().0, 0);
+        assert_eq!(choose_branch(&[(a, 0.30), (b, 0.75)], None, &turn(near_b)).unwrap().0, 0);
         // one candidate
-        assert_eq!(choose_branch(&[(a, 0.3)], None, Some(&near_b)), Some((0, 99.0)));
-        assert_eq!(choose_branch(&[], None, None), None);
+        assert_eq!(choose_branch(&[(a, 0.3)], None, &turn(near_b)), Some((0, 99.0)));
+        assert_eq!(choose_branch(&[], None, &Hints::default()), None);
     }
 
     #[test]
@@ -2025,14 +2208,13 @@ mod tests {
             let t = run.advance();
             run.imu.observe(t, None);
         }
-        run.imu.push(KIND_ACCEL, &[T0, T0 + GYRO_NS], &[0.0, 9.8, 0.1, 0.0, 9.7, 0.2]);
         run.imu.stop_recording(true);
         let (head, recs) = imu_record::read(&session.join(imu_record::IMU_FILE)).unwrap();
         assert_eq!(head["camera_timestamp_source"], SOURCE_REALTIME);
-        assert!(recs.iter().filter(|r| r.kind == 1).count() > 150);
-        assert_eq!(recs.iter().filter(|r| r.kind == 2).count(), 2);
-        let gyro: Vec<i64> = recs.iter().filter(|r| r.kind == 1).map(|r| r.t_ns).collect();
-        assert!(gyro.windows(2).all(|w| w[0] < w[1]), "each kind in time order");
+        for kind in [1, 2] {
+            let t: Vec<i64> = recs.iter().filter(|r| r.kind == kind).map(|r| r.t_ns).collect();
+            assert!(t.len() > 150 && t.windows(2).all(|w| w[0] < w[1]), "each kind in time order");
+        }
 
         // a session that caught nothing keeps no IMU file either
         let empty = run.dir.join("empty");

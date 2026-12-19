@@ -75,6 +75,33 @@ impl Renderer {
         Renderer { board_img }
     }
 
+    /// The board with ring markers stuck on it (id, centre in board mm);
+    /// `hidden`: all of the board but the markers under something grey.
+    fn with_rings(rings: &[(u32, [f64; 2])], hidden: bool) -> Renderer {
+        use scan_algo::ring::{CodeTable, DOT_R, GAP_R, QUIET_R, RING_R};
+        let mut r = Renderer::new();
+        let (s, table) = (BOARD_PX as f64 / spec().width_mm(), CodeTable::builtin());
+        let px = r.board_img.data_typed_mut::<u8>().unwrap();
+        for (i, p) in px.iter_mut().enumerate() {
+            let x = ((i as i32 % BOARD_PX) as f64 + 0.5) / s;
+            let y = ((i as i32 / BOARD_PX) as f64 + 0.5) / s;
+            if hidden {
+                *p = 150;
+            }
+            for &(id, c) in rings {
+                let (dx, dy) = (x - c[0], y - c[1]);
+                let d = dx.hypot(dy);
+                if d < QUIET_R {
+                    let turn = dy.atan2(dx).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU;
+                    let bit = (turn * table.bits() as f64) as u32 % table.bits();
+                    let ink = d < DOT_R || ((GAP_R..RING_R).contains(&d) && table.words()[id as usize] >> bit & 1 == 1);
+                    *p = if ink { 25 } else { 235 };
+                }
+            }
+        }
+        r
+    }
+
     /// RGB frame of the board at `pose`, with the laser stripe where the
     /// plane meets the board.
     fn render(&self, k: &Intrinsics, pose: &Pose, laser: Option<(V3, f64)>) -> Yuv {
@@ -258,8 +285,9 @@ fn laser_plane_calibration_recovers_the_plane_and_scan_classifies() {
         let yuv = r.render(&k, p, Some((n_true, d_true)));
         let out = step(&mut e, &yuv);
         eprintln!(
-            "view {i}: laser {} pts, lines {}, spread {:.2}",
-            out[h::LASER_POINTS], out[h::PLANE_LINES], out[h::PLANE_SPREAD]
+            "view {i}: laser {} pts, lines {}, spread {:.2}, depth {:.0} mm, checks {}, pose ±{:.2} mm: {}",
+            out[h::LASER_POINTS], out[h::PLANE_LINES], out[h::PLANE_SPREAD], out[h::PLANE_DEPTH_MM], out[h::PLANE_CHECKS],
+            out[h::POSE_SIGMA_MM], e.messages().split("\"plane\":").nth(1).unwrap_or("").chars().take(90).collect::<String>()
         );
         if out[h::EVENTS] as u32 & ev::PLANE_SAVED != 0 {
             saved = true;
@@ -564,6 +592,53 @@ fn the_scan_gate_waits_for_a_steady_pose_drops_a_jump_and_logs_it() {
 }
 
 #[test]
+fn ring_markers_carry_the_scan_where_the_board_is_hidden() {
+    let k = truth_k();
+    let (mut e, _) = engine("rings", k);
+    let cfg = serde_json::json!({
+        "camera": {"id": "test", "guess": {"fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy,
+            "dist": [0, 0, 0, 0, 0], "width": k.width, "height": k.height}},
+        "markers": {"enabled": true},
+    });
+    e.configure(&cfg.to_string()).unwrap();
+    // in the middle of black squares: a sticker over a corner bends the board's own pose (2 px rms)
+    let rings = [(0, [54.0, 54.0]), (3, [234.0, 90.0]), (5, [234.0, 234.0]), (8, [54.0, 198.0]), (11, [126.0, 126.0])];
+    let (seen, hidden) = (Renderer::with_rings(&rings, false), Renderer::with_rings(&rings, true));
+    // a hand going around the board at about 5 deg/s and 40 mm/s
+    let at = |i: usize| pose(450.0, 0.45, -0.35 + 0.003 * i as f64, 0.2, [0.0, 0.0]);
+    let mut t = 20_000_000_000;
+    let mut frame = |r: &Renderer, i: usize| {
+        t += FRAME_NS;
+        step_at(&mut e, &r.render(&k, &at(i), None), t)
+    };
+
+    // without a map the markers alone give nothing
+    let out = (0..3).map(|_| frame(&hidden, 0)).last().unwrap();
+    assert_eq!((out[h::DETECTED], out[h::RINGS_SEEN], out[h::RINGS_MAPPED]), (0.0, 5.0, 0.0));
+    for i in 1..=120 {
+        let out = frame(&seen, i);
+        assert_eq!(out[h::POSE_FROM_MARKERS], 0.0, "frame {i}: the board is in view, the pose is its own");
+        if i == 120 {
+            assert_eq!(out[h::RINGS_MAPPED], 5.0, "mapped on the way");
+        }
+    }
+    let (mut worst, mut accepted): (f64, usize) = (0.0, 0);
+    for i in 121..=180 {
+        let out = frame(&hidden, i);
+        assert_eq!(out[h::DETECTED], 1.0, "frame {i}");
+        assert_eq!(out[h::POSE_FROM_MARKERS], 1.0);
+        assert!(out[h::N_CORNERS] < 4.0 && out[h::POSE_SIGMA_MM] < 1.2, "sigma {}", out[h::POSE_SIGMA_MM]);
+        let c = at(i).camera_position();
+        let off = (0..3).map(|j| (out[h::CAM_X + j] as f64 - c[j]).powi(2)).sum::<f64>().sqrt();
+        worst = worst.max(off);
+        accepted += (out[h::GATE_REASON] == 0.0) as usize;
+    }
+    eprintln!("board hidden: camera within {worst:.2} mm at 450 mm, {accepted} of 60 frames accepted");
+    assert!(worst < 2.0, "{worst:.2} mm");
+    assert!(accepted >= 50, "{accepted} of 60 frames");
+}
+
+#[test]
 fn opencv_exceptions_become_errors() {
     // the C++ wrapper must share libopencv_java4's C++ runtime, or a
     // cv::Exception would terminate the process instead of returning Err
@@ -627,7 +702,6 @@ fn gyro_checks_the_rendered_board_rotation() {
         assert_eq!(out[h::IMU_STATE], 2.0, "the saved calibration is in use: {}", e.messages());
         let d = out[h::GYRO_DISAGREE_DEG] as f64;
         eprintln!("frame {j}: gyro vs board {d:.2}°, {:.0} Hz", out[h::IMU_RATE_HZ]);
-        assert_eq!(e.gyro_disagreement_deg().map(|v| v as f32), (!d.is_nan()).then_some(out[h::GYRO_DISAGREE_DEG]));
         match j {
             20 => assert!(d > 5.0, "a turn the board does not show went unnoticed: {d}°"),
             // judged against frame 19 until three frames agree among themselves

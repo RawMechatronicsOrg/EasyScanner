@@ -51,8 +51,10 @@
     <string name="pref_photo_timing_interval">Every %1$s s</string>
     <string name="pref_photo_timing_motion">After %1$s mm / %2$s°</string>
 
+    <string name="pref_ring_markers">Ring markers</string>
+    <string name="pref_ring_markers_note">Stick them on and around the object. The app maps them while the board is in view, then keeps scanning by them where the object hides the board</string>
     <string name="pref_imu_enabled">Use the gyroscope</string>
-    <string name="pref_imu_enabled_note">Calibrates itself against the board while you turn the phone, then checks every board pose and settles ambiguous ones</string>
+    <string name="pref_imu_enabled_note">Calibrates itself against the board while you turn the phone, then checks every board pose against the gyroscope and gravity and settles ambiguous ones</string>
     <string name="pref_expert_mode">Expert mode</string>
     <string name="pref_expert_mode_note">The four tool modes (View, Camera, Laser, Scan) instead of the guided steps; unlocks the scan gates</string>
 
@@ -218,7 +220,7 @@
     <string name="pref_calib_views">Camera calibration views</string>
     <string name="pref_calib_views_note">Board views collected before each solve</string>
     <string name="pref_plane_views">Laser plane lines</string>
-    <string name="pref_plane_views_note">Distinct stripe lines collected before the plane fit</string>
+    <string name="pref_plane_views_note">Distinct stripe lines collected before the plane fit; two more check it</string>
 
     <!-- ── performance ── -->
     <string name="pref_sec_frame_rate">Frame rate</string>
