@@ -7,7 +7,6 @@ import android.hardware.SensorManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
-import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -195,7 +194,8 @@ class ImuSource(private val mgr: SensorManager, uncalibrated: Boolean = false) :
     /** The fastest rate every sensor can stream at (from its minimum delay), at most 1000 Hz; 0 when none says. */
     override val maxHz: Int = sensors.filter { it.minDelayUs > 0 }.minOfOrNull { 1_000_000 / it.minDelayUs }?.coerceAtMost(1000) ?: 0
 
-    override fun bootMinusMonoNs(): Long = SystemClock.elapsedRealtimeNanos() - System.nanoTime()
+    /** The bracketed read ([SensorClock.bootMinusMono]), as a capture's and a stream's `boot_minus_mono_ns`. */
+    override fun bootMinusMonoNs(): Long = SensorClock.phone.bootMinusMono()
 
     companion object {
         /** Record kinds, mirroring `imu::KIND_GYRO` / `KIND_ACCEL` and the `easyscanner.imu.v1` file. */

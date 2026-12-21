@@ -238,8 +238,9 @@ class HostedRecorder(
             null
         }
         val cameraBlock = FilmFiles.cameraJson(spec, intrinsics)
-        // read at the open, as the IMU header's: what takes the film's monotonic stamps to the sensors' clock
-        video.bootMinusMonoNs()?.let { cameraBlock.put("boot_minus_mono_ns", it) }
+        // read once, at the open, for the camera block and the IMU header alike: what takes the film's monotonic stamps to the sensors' clock
+        val bootMinusMono = video.bootMinusMonoNs()
+        bootMinusMono?.let { cameraBlock.put("boot_minus_mono_ns", it) }
         val r = Recording(id, dir, cameraBlock, clockUrl)
         val log = if (clock != null) ClockLog(dir, (film.chunkS * 1e9).toLong()) else null
         try {
@@ -252,7 +253,7 @@ class HostedRecorder(
             throw RecordException(507, "the recording cannot be written: ${e.message}")
         }
         try {
-            if (imu != null) listen(r, imu, imuHz, film.chunkS, spec.timestampSource)
+            if (imu != null) listen(r, imu, imuHz, film.chunkS, spec.timestampSource, bootMinusMono ?: imu.bootMinusMonoNs())
             // last: nothing after this can fail and leave the exchanges running
             if (clock != null && log != null) {
                 r.log = log
@@ -281,11 +282,10 @@ class HostedRecorder(
     /**
      * The sensors listen from now until the close, also between a stop and
      * the next start, and every [imuDrainMs] what they gave goes into the
-     * recording's `imu_NNNN.bin` files.
+     * recording's `imu_NNNN.bin` files. [bootMinusMono] is the open's, every
+     * header's.
      */
-    private fun listen(r: Recording, imu: HostedImu, hz: Int, chunkS: Double, timestampSource: String) {
-        // read once, at the open: from the camera's monotonic timestamps to the sensors' boot time
-        val bootMinusMono = imu.bootMinusMonoNs()
+    private fun listen(r: Recording, imu: HostedImu, hz: Int, chunkS: Double, timestampSource: String, bootMinusMono: Long) {
         r.imuHz = hz
         r.imu = imu
         r.imuFiles = ImuChunks(r.dir, (chunkS * 1e9).toLong(), { n -> ImuFiles.header(n, hz, timestampSource, bootMinusMono, imu.sensors, imu.dropped) })

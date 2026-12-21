@@ -2,7 +2,6 @@ package com.rawmechatronics.easyscanner
 
 import android.app.job.JobScheduler
 import android.content.Context
-import android.os.SystemClock
 import androidx.preference.PreferenceManager
 import org.json.JSONArray
 import org.json.JSONObject
@@ -152,14 +151,14 @@ data class AppSettings(
                 })
             }
             if (manualFocus && camera?.manualFocus == true) put("focus_diopters", focusDiopters.toDouble())
-            camera?.let { put("timestamp_source", if (it.timestampRealtime) "realtime" else "unknown") }
+            camera?.let { put("timestamp_source", SensorClock.timestampSource(it.timestampRealtime)) }
         })
         put("imu", JSONObject().apply {
             put("enabled", imu.enabled)
             put("smooth", imu.smooth)
             put("record", imu.record)
             // the second clock guess for a camera that does not stamp REALTIME
-            put("boot_minus_mono_ns", SystemClock.elapsedRealtimeNanos() - System.nanoTime())
+            put("boot_minus_mono_ns", SensorClock.phone.bootMinusMono())
             put("requested_hz", ImuSource.REQUESTED_HZ)
             sensors?.let { put("sensors", it.describe()) }
         })
