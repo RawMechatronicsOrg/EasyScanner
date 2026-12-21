@@ -491,6 +491,13 @@ class HostedApi(
         store.listFiles()?.forEach { it.delete() }
     }
 
+    /**
+     * The stream that is open ends ([reason], its `END`'s): the phone's
+     * Wi-Fi address changed, and its socket listens on the old one. Waits
+     * for the stream to close: not on the main thread.
+     */
+    fun endStream(reason: String) = streamer.shutdown(reason)
+
     /** Frees every still and ends every wait; a recording that is open is closed, and its files stay. */
     fun close() {
         closed = true

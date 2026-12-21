@@ -272,9 +272,9 @@ class HostedStreamer(
         s.end(CLOSE_REASON)
     }
 
-    /** Closes the stream that is open, as the node stops. */
-    fun shutdown() {
-        ops.withLock { current?.end("the node was stopped") }
+    /** Closes the stream that is open, as the node stops ([reason]: why, its `END`'s). */
+    fun shutdown(reason: String = "the node was stopped") {
+        ops.withLock { current?.end(reason) }
     }
 
     private fun close(server: ServerSocket) {
@@ -453,7 +453,8 @@ class HostedStreamer(
         fun end(reason: String): JSONObject {
             hosted?.close(reason)
             done.await(CLOSE_WAIT_MS, TimeUnit.MILLISECONDS)
-            return final ?: JSONObject().put("stream_id", id).put("state", CLOSED)
+            // not "closed" while it is not: the host asks again
+            return final ?: throw StreamException(503, "stream $id is still closing; ask again")
         }
 
         // ── the encoder's side ─────────────────────────────────────────────
