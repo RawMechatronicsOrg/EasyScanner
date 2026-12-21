@@ -8,7 +8,7 @@
 //! The reference's clock is the host's: anything else the host does (a
 //! turntable's steps, a shot asked for) is stamped with [`ClockServer::now_us`]
 //! and lands on the same time line as the phone's frames once the capture's
-//! clock exchanges are fitted ([`crate::capture::fit_clock`]).
+//! clock exchanges are fitted ([`easyscanner_stream::clock::fits`]).
 //!
 //! The phone takes only a URL of a host on the local network: an IPv4
 //! address in 10/8, 172.16/12, 192.168/16, 169.254/16 or 127/8, `localhost`,

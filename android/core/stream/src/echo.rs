@@ -65,7 +65,7 @@ pub struct Summary {
 impl Summary {
     /// As one JSON object, for a program that runs the example.
     pub fn json(&self) -> Value {
-        let fit = crate::clock::fit(&self.clock, 2_000_000_000);
+        let fit = crate::clock::fit(&self.clock);
         json!({
             "stream_id": self.stream_id, "frames": self.frames, "key_frames": self.key_frames,
             "frame_ts_ns": self.frame_ts_ns, "codec_configs": self.codec_configs,

@@ -20,9 +20,10 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
+use easyscanner_stream::clock::{Fit, fits};
 use serde_json::{Value, json};
 
-use crate::capture::{CalibrationInfo, Capture, ClockFit, Clocks, Device, ImuInfo, RecordInfo, Still, Writer, fit_clock};
+use crate::capture::{CalibrationInfo, Capture, Clocks, Device, ImuInfo, RecordInfo, Still, Writer};
 use crate::clock::{ClockServer, local_ip_towards};
 use crate::hosted::{Capabilities, ClockStats, Fetched, Phone, RecordAnswer, RecordOpen, ShotRecord, Status};
 use crate::replay;
@@ -115,7 +116,7 @@ pub struct RecordSummary {
     pub stills: u32,
     pub imu_samples: usize,
     pub clock_exchanges: usize,
-    pub fit: Vec<ClockFit>,
+    pub fit: Vec<Fit>,
     pub host: HostTimes,
     pub notes: Vec<String>,
     pub replay: Option<replay::Summary>,
@@ -165,9 +166,9 @@ impl fmt::Display for RecordSummary {
                 "clock fit: {} exchanges, {} used, least round trip {:.2} ms, rms {:.0} µs, drift {:+.1} ppm",
                 k.exchanges,
                 k.used,
-                k.min_rtt_ns as f64 * 1e-6,
-                k.rms_ns * 1e-3,
-                k.drift_ppm
+                k.min_rtt_us * 1e-3,
+                k.rms_us,
+                k.drift * 1e6
             )?;
         }
         for n in &self.notes {
@@ -287,7 +288,7 @@ pub fn run_with(o: &RecordOptions, mut phone: Phone, clock: &ClockServer) -> Res
         stills: w.stills(),
         imu_samples: cap.imu.records.len(),
         clock_exchanges: cap.clock.len(),
-        fit: fit_clock(&cap.clock),
+        fit: fits(&cap.clock),
         host,
         notes: cap.notes.clone(),
         replay: None,

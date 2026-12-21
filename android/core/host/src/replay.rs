@@ -38,11 +38,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use easyscanner_engine::{Engine, FrameMeta, KIND_ACCEL, KIND_GYRO, PhotoAddArg, PhotosStartArg, cmd, ev, h};
+use easyscanner_stream::clock::{Fit, fits};
 use scan_algo::imu_record::Record;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::capture::{CAPTURE_JSON, Capture, LogCmd, LogFrame, LogLine, RUN_JSON, fit_clock};
+use crate::capture::{CAPTURE_JSON, Capture, LogCmd, LogFrame, LogLine, RUN_JSON};
 use crate::film::Film;
 use crate::yuv::{Clips, I420, MAX_SIDE};
 
@@ -142,6 +143,9 @@ pub struct LogReport {
 #[derive(Clone, Debug, Default)]
 pub struct Summary {
     pub capture: String,
+    /// The capture's clock fits, one per reference clock: for a stream's
+    /// capture, the fit its live `run.json` gives.
+    pub clock: Vec<Fit>,
     pub notes: Vec<String>,
     pub log: Option<LogReport>,
     /// Without a log: each step and the frame it was done at (a scan: the
@@ -441,6 +445,7 @@ pub fn run(o: &Options) -> Result<Summary, String> {
     let results = BufWriter::new(File::create(&results).map_err(|e| format!("{}: {e}", results.display()))?);
     let clips = if o.source == Source::Film { Clips::default() } else { Clips::index(&cap.yuv)? };
     let film = (o.source != Source::Raw && cap.film.iter().any(|c| c.mp4.is_some())).then(|| Film::new(&cap));
+    let clock = fits(&cap.clock);
     let mut r = Replay {
         out: out.clone(),
         engine,
@@ -454,7 +459,7 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         sessions: Vec::new(),
         exports: Vec::new(),
         release_due: false,
-        s: Summary { capture: describe(&cap), notes, out, ..Summary::default() },
+        s: Summary { capture: describe(&cap, &clock), clock, notes, out, ..Summary::default() },
         cap: &cap,
     };
     match &cap.engine_log {
@@ -498,13 +503,14 @@ fn script_config(cap: &Capture, mut cfg: Value) -> Value {
     cfg
 }
 
-/// One line on what the capture holds.
-fn describe(c: &Capture) -> String {
+/// One line on what the capture holds; the clock fit in whole µs, as a
+/// stream's `run.json` has it.
+fn describe(c: &Capture, fits: &[Fit]) -> String {
     let m = &c.meta;
     let records: usize = c.film.iter().map(|ch| ch.records().len()).sum();
-    let clock = fit_clock(&c.clock)
+    let clock = fits
         .iter()
-        .map(|f| format!("{} exchanges, min round trip {:.1} ms, rms {:.0} µs", f.exchanges, f.min_rtt_ns as f64 * 1e-6, f.rms_ns * 1e-3))
+        .map(|f| format!("{} exchanges, {} used, min round trip {} µs, rms {} µs", f.exchanges, f.used, f.min_rtt_us.round(), f.rms_us.round()))
         .collect::<Vec<_>>();
     format!(
         "capture {} ({}, written by {} {}): film {} chunks, {records} frames; raw frames: {} files; IMU {} samples; {} stills; calibration/: {}; clock: {}",
@@ -861,7 +867,7 @@ impl Replay<'_> {
             };
             // asked for: the capture result's numbers from the film's record of the frame, raw or not
             let record = self.film.as_ref().filter(|_| self.sidecar_meta).and_then(|fm| fm.record(ts));
-            let meta = record.map(|r| r.meta()).unwrap_or_default();
+            let meta = record.map(|r| FrameMeta { exposure_ns: r.exposure_ns, skew_ns: r.skew_ns, duration_ns: r.duration_ns }).unwrap_or_default();
             let o = self.step(ts, &f, src, &meta)?;
             let e = o[h::EVENTS] as u32;
             let done = match steps.get(at) {

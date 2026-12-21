@@ -8,9 +8,13 @@
 //! exchanges, and fits offset and drift by the lower envelope of the round
 //! trips: a ping that waited behind video in the phone's socket has a long
 //! round trip and does not count.
+//!
+//! [`fit`] is the host's one clock fit: a stream's live `run.json`, a hosted
+//! recording's summary and the replay of either capture report it.
 
 use std::time::Instant;
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::message::{ClockDone, ClockPing, ClockPong};
@@ -59,8 +63,10 @@ pub fn done(pong: &ClockPong, t4_ns: i64) -> ClockDone {
 
 /// One exchange: `t1_ns` and `t4_ns` on the camera clock, `t2_us` and
 /// `t3_us` on the reference clock named by `boot` (absent when a reference
-/// gave none, as an HTTP reference may).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// gave none, as an HTTP reference may). Deserialized from an `x` line as a
+/// capture's reader takes it: a key left out is 0, an unknown one skipped.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
 pub struct Exchange {
     pub t1_ns: i64,
     pub t2_us: i64,
@@ -147,10 +153,16 @@ pub fn segments(xs: &[Exchange]) -> Vec<&[Exchange]> {
     out
 }
 
+/// The camera time in which [`fit`] takes the exchange with the shortest
+/// round trip.
+pub const BIN_NS: i64 = 1_000_000_000;
+
 /// The reference clock as a line of the camera clock, fitted to the lower
 /// envelope of one reference's exchanges.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fit {
+    /// The reference clock's `boot`.
+    pub boot: Option<i64>,
     /// The camera time the line is centred on, ns.
     pub t_ref_ns: i64,
     /// The offset θ there, ns: reference minus camera.
@@ -180,18 +192,19 @@ impl Fit {
 }
 
 /// The fit of one reference's exchanges (cut them with [`segments`]
-/// first): in each `bin_ns` of camera time the exchange with the shortest
-/// round trip, a least-squares line of their offsets on camera time, then
-/// the line again without those further from it than three times the
-/// median distance (and 100 µs). One bin gives a line without drift.
-/// `None` without an exchange.
-pub fn fit(xs: &[Exchange], bin_ns: i64) -> Option<Fit> {
+/// first, or take [`fits`]): in each [`BIN_NS`] of camera time the exchange
+/// with the shortest round trip, a least-squares line of their offsets on
+/// camera time, then the line again without those further from it than
+/// three times the median distance (and 100 µs): an outlier is a second in
+/// which every exchange waited, more on one way than the other. With fewer
+/// than three bins nothing is dropped, and at least two are kept. One bin
+/// gives a line without drift. `None` without an exchange.
+pub fn fit(xs: &[Exchange]) -> Option<Fit> {
     let first = xs.first()?;
-    let bin_ns = bin_ns.max(1);
     let mut best: Vec<&Exchange> = Vec::new();
     let mut bin = i64::MIN;
     for x in xs {
-        let b = (x.mid_ns() - first.mid_ns()).div_euclid(bin_ns);
+        let b = (x.mid_ns() - first.mid_ns()).div_euclid(BIN_NS);
         match best.last_mut() {
             Some(last) if b == bin => {
                 if x.delay_ns() < last.delay_ns() {
@@ -222,6 +235,7 @@ pub fn fit(xs: &[Exchange], bin_ns: i64) -> Option<Fit> {
     let rms = (used.iter().map(|(t, y)| (y - a - b * t).powi(2)).sum::<f64>() / used.len() as f64).sqrt();
     let min_rtt = xs.iter().map(Exchange::delay_ns).min()?;
     Some(Fit {
+        boot: first.boot,
         t_ref_ns,
         offset_ns: a,
         drift: b,
@@ -230,6 +244,12 @@ pub fn fit(xs: &[Exchange], bin_ns: i64) -> Option<Fit> {
         exchanges: xs.len(),
         used: used.len(),
     })
+}
+
+/// The fits of a capture's exchanges, one per reference clock
+/// ([`segments`]).
+pub fn fits(xs: &[Exchange]) -> Vec<Fit> {
+    segments(xs).into_iter().filter_map(fit).collect()
 }
 
 /// `y = a + b·t` by least squares; with one point, or all at one `t`, `b` is 0.
@@ -299,7 +319,7 @@ mod tests {
             let (out, back) = if i % 7 == 0 { (1_000_000, 1_000_000) } else { (1_000_000 + (i % 13) * 3_000_000, 2_000_000) };
             xs.push(exchange(t1, offset, drift, out, back));
         }
-        let f = fit(&xs, 2_000_000_000).unwrap();
+        let f = fit(&xs).unwrap();
         assert_eq!(f.exchanges, 600);
         assert!((f.drift - drift).abs() < 1e-6, "drift {}", f.drift);
         for cam in [1_000_000_000_000i64, 1_030_000_000_000, 1_059_900_000_000] {
@@ -314,11 +334,49 @@ mod tests {
     #[test]
     fn one_exchange_is_a_line_without_drift() {
         let x = exchange(5_000, 1_000_000, 0.0, 1_000, 1_000);
-        let f = fit(&[x], 2_000_000_000).unwrap();
+        let f = fit(&[x]).unwrap();
         assert_eq!(f.drift, 0.0);
-        assert_eq!(f.used, 1);
+        assert_eq!((f.used, f.boot), (1, Some(7)));
         assert!((f.offset_ns - x.offset_ns()).abs() < 1e-6);
-        assert!(fit(&[], 1).is_none());
+        assert!(fit(&[]).is_none());
+        assert!(fits(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_second_whose_exchanges_all_waited_is_left_out_and_another_reference_is_another_fit() {
+        // the reference runs 50 ppm fast, 7 s ahead; round trips of 2–2.6 ms
+        // with one slow and lopsided exchange a second, which the envelope
+        // passes over; in the sixth second every exchange waited 9 ms on the
+        // way out, which would put the offset 4 ms off there if it were kept
+        let truth = |t_ns: i64| 7e9 + t_ns as f64 * (1.0 + 50e-6);
+        let mut xs = Vec::new();
+        for i in 0..100i64 {
+            let t1 = 1_000_000_000 + i * 100_000_000;
+            let (out, back) = match i {
+                50..60 => (9_000_000, 1_000_000),
+                _ if i % 10 == 3 => (30_000_000, 2_000_000),
+                _ => (1_000_000 + (i % 7) * 50_000, 1_000_000 + (i % 7) * 50_000),
+            };
+            let t2 = truth(t1 + out) / 1e3;
+            let t3 = t2 + 100.0;
+            let t4 = t1 + out + 100_000 + back;
+            xs.push(Exchange { t1_ns: t1, t2_us: t2.round() as i64, t3_us: t3.round() as i64, t4_ns: t4, boot: Some(1) });
+        }
+        // the reference restarts: another clock
+        let mut later: Vec<Exchange> = xs.iter().take(5).map(|x| Exchange { boot: Some(2), ..*x }).collect();
+        later.iter_mut().enumerate().for_each(|(i, x)| x.t1_ns += 20_000_000_000 + i as i64);
+        xs.extend(later);
+        let fits = fits(&xs);
+        assert_eq!(fits.len(), 2);
+        let f = &fits[0];
+        assert_eq!((f.exchanges, f.used, f.boot, f.min_rtt_us), (100, 9, Some(1), 2000.0), "{f:?}");
+        assert!((f.drift - 50e-6).abs() < 1e-6, "{f:?}");
+        assert!(f.rms_us < 1.0, "{f:?}");
+        // the waiting second kept would pull the line 0.4 ms off there, and its rms over 1 ms
+        for t in [1_000_000_000i64, 6_000_000_000, 11_000_000_000] {
+            assert!((f.to_ref_ns(t) - truth(t)).abs() < 1000.0, "at {t}: {} vs {}", f.to_ref_ns(t), truth(t));
+        }
+        assert_eq!((fits[1].boot, fits[1].exchanges, fits[1].used, fits[1].drift), (Some(2), 5, 1, 0.0));
     }
 
     #[test]
