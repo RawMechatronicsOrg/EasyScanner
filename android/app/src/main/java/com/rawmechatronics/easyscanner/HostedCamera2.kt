@@ -1010,7 +1010,14 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
                     why = "the encoder cannot be set up for ${size.first}x${size.second}: ${e.message}"
                     continue
                 }
-                if (attach(setup.surface)) {
+                val attached = try {
+                    attach(setup.surface)
+                } catch (e: Exception) {
+                    // the camera went while the encoder was being joined to it: the encoder goes too
+                    enc.release()
+                    throw e
+                }
+                if (attached) {
                     this@HostedCamera2.film = film
                     try {
                         enc.begin(dir, film.chunkS, closed)
@@ -1125,7 +1132,14 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
                     why = "the encoder cannot be set up for ${size.first}x${size.second}: ${e.message}"
                     continue
                 }
-                if (attach(setup.surface)) {
+                val attached = try {
+                    attach(setup.surface)
+                } catch (e: Exception) {
+                    // the camera went while the encoder was being joined to it: the encoder goes too
+                    enc.release()
+                    throw e
+                }
+                if (attached) {
                     val asFilm = HostedFilm(film.fps, film.bitrate, film.bitrateMode, 0.0, film.exposureNs, film.iso)
                     this@HostedCamera2.film = asFilm
                     streamSink = sink
