@@ -681,6 +681,13 @@ While the stream runs the phone holds a low-latency Wi-Fi lock, as the hosted
 mode does. An address that is not a PC on the local network opens nothing and
 says where to give one.
 
+The PC is trusted with the calibrations. A `CALIBRATION` it sends is kept if
+its content is a JSON object of at most 1 MiB; the phone does not check the
+values. When the engine reads the files it ignores an implausible camera
+matrix, and a laser plane made for another camera or with no normal; any
+other plane is used as it is. Choose the PC as you would choose who may
+calibrate the scanner.
+
 `PhoneLed.kt` (the encoder, the camera's film, the `HELLO`, the connection),
 `RemoteEngine.kt` (`ScanEngine`, the interface the screen drives, which
 `FrameProcessor` also is; the commands, results, events, stills and sensors,

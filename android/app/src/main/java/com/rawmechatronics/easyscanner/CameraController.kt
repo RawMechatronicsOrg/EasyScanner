@@ -831,17 +831,22 @@ class CameraController(
         Log.w(TAG, "film: $why")
     }
 
-    /** Close the old readers on their threads, after any image they are still handling. */
+    /**
+     * Close the old readers on their threads, after any image they are still
+     * handling. A thread that has already quit (the screen's frame thread goes
+     * before the camera does) takes no more work and handles no image either,
+     * so its reader is closed here.
+     */
     private fun retireReader() {
         stillReader?.let { old ->
             stillReader = null
             old.setOnImageAvailableListener(null, null)
-            stillHandler.post { old.close() }
+            if (!stillHandler.post { old.close() }) old.close()
         }
         val old = reader ?: return
         reader = null
         old.setOnImageAvailableListener(null, null)
-        imageHandler.post { old.close() }
+        if (!imageHandler.post { old.close() }) old.close()
     }
 
     private fun closeNow() {
