@@ -12,11 +12,13 @@
 //! - [`http`]: the small HTTP/1.1 client and server the rest talks through;
 //! - [`sha256`]: the hash every fetched file is checked by;
 //! - [`clock`]: the PC as a recording's clock reference;
+//! - [`hosted`]: a phone in hosted mode, protocol `easyscanner.hosted` 1;
 //! - [`writer`]: writing a capture, the counterpart of [`capture`].
 
 pub mod capture;
 pub mod clock;
 pub mod film;
+pub mod hosted;
 pub mod http;
 pub mod replay;
 pub mod sha256;
