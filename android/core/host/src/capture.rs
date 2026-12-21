@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use easyscanner_stream::clock::Exchange;
 use scan_algo::imu_record::{self, Record};
 use scan_algo::rolling::FrameMeta;
 use serde::de::DeserializeOwned;
@@ -221,112 +222,6 @@ impl Chunk {
     pub fn records(&self) -> &[FrameRecord] {
         self.sidecar.as_ref().map_or(&[], |s| &s.frames)
     }
-}
-
-// ── clock exchanges ─────────────────────────────────────────────────────────
-
-/// One `x` line of `clock_NNNN.jsonl` (`docs/HOSTED.md`, "clock_NNNN.jsonl").
-#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
-#[serde(default)]
-pub struct ClockExchange {
-    pub t1_ns: i64,
-    pub t2_us: i64,
-    pub t3_us: i64,
-    pub t4_ns: i64,
-    pub boot: Option<i64>,
-}
-
-impl ClockExchange {
-    /// θ: the reference clock less the camera clock, ns.
-    pub fn offset_ns(&self) -> f64 {
-        ((self.t2_us as f64 * 1e3 - self.t1_ns as f64) + (self.t3_us as f64 * 1e3 - self.t4_ns as f64)) / 2.0
-    }
-
-    /// δ: the round trip less the reference's own time, ns.
-    pub fn rtt_ns(&self) -> i64 {
-        (self.t4_ns - self.t1_ns) - (self.t3_us - self.t2_us) * 1000
-    }
-
-    fn mid_ns(&self) -> i64 {
-        self.t1_ns + (self.t4_ns - self.t1_ns) / 2
-    }
-}
-
-/// The map from the camera clock to one reference clock, fitted to the
-/// lower envelope of the exchanges: in each second of camera time the
-/// exchange with the least round trip, then a line through those.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ClockFit {
-    /// The reference clock's `boot`.
-    pub boot: Option<i64>,
-    pub exchanges: usize,
-    /// Exchanges the line was fitted to.
-    pub used: usize,
-    /// The camera time the line is anchored at (its first exchange), ns.
-    pub t0_ns: i64,
-    /// θ at `t0_ns`, ns.
-    pub offset_ns: f64,
-    /// How much faster the reference runs, parts per million.
-    pub drift_ppm: f64,
-    pub min_rtt_ns: i64,
-    /// The used exchanges' distance from the line, ns.
-    pub rms_ns: f64,
-}
-
-impl ClockFit {
-    /// A camera time on the reference clock, µs.
-    pub fn reference_us(&self, t_cam_ns: i64) -> f64 {
-        let dt = (t_cam_ns - self.t0_ns) as f64;
-        (t_cam_ns as f64 + self.offset_ns + self.drift_ppm * 1e-6 * dt) * 1e-3
-    }
-}
-
-/// The fits of a capture's exchanges, one per reference clock: a new one
-/// where `boot` changes or `t2_us` goes backwards.
-pub fn fit_clock(xs: &[ClockExchange]) -> Vec<ClockFit> {
-    let mut fits = Vec::new();
-    let mut start = 0;
-    for i in 1..=xs.len() {
-        let split = i == xs.len() || xs[i].boot != xs[i - 1].boot || xs[i].t2_us < xs[i - 1].t2_us;
-        if split {
-            if let Some(f) = fit_one(&xs[start..i]) {
-                fits.push(f);
-            }
-            start = i;
-        }
-    }
-    fits
-}
-
-fn fit_one(xs: &[ClockExchange]) -> Option<ClockFit> {
-    let first = xs.first()?;
-    const WINDOW_NS: i64 = 1_000_000_000;
-    // the least round trip of each second
-    let mut best: BTreeMap<i64, &ClockExchange> = BTreeMap::new();
-    for x in xs {
-        let w = (x.t1_ns - first.t1_ns).div_euclid(WINDOW_NS);
-        let e = best.entry(w).or_insert(x);
-        if x.rtt_ns() < e.rtt_ns() {
-            *e = x;
-        }
-    }
-    let pts: Vec<(f64, f64)> = best.values().map(|x| ((x.mid_ns() - first.t1_ns) as f64, x.offset_ns())).collect();
-    let n = pts.len() as f64;
-    let (mt, mo) = (pts.iter().map(|p| p.0).sum::<f64>() / n, pts.iter().map(|p| p.1).sum::<f64>() / n);
-    let stt: f64 = pts.iter().map(|p| (p.0 - mt).powi(2)).sum();
-    let slope = if pts.len() > 1 && stt > 0.0 { pts.iter().map(|p| (p.0 - mt) * (p.1 - mo)).sum::<f64>() / stt } else { 0.0 };
-    let at0 = mo - slope * mt;
-    let rms = (pts.iter().map(|p| (p.1 - at0 - slope * p.0).powi(2)).sum::<f64>() / n).sqrt();
-    Some(ClockFit {
-        boot: first.boot,
-        exchanges: xs.len(),
-        used: pts.len(),
-        t0_ns: first.t1_ns,
-        offset_ns: at0,
-        drift_ppm: slope * 1e6,
-        min_rtt_ns: xs.iter().map(ClockExchange::rtt_ns).min().unwrap_or(0),
-        rms_ns: rms,
-    })
 }
 
 // ── stills ──────────────────────────────────────────────────────────────────
@@ -528,7 +423,9 @@ pub struct Capture {
     /// The film's chunks in order; a chunk with an MP4 or a sidecar.
     pub film: Vec<Chunk>,
     pub imu: Imu,
-    pub clock: Vec<ClockExchange>,
+    /// The `x` lines of `clock_NNNN.jsonl` (`docs/HOSTED.md`,
+    /// "clock_NNNN.jsonl"), fitted by [`easyscanner_stream::clock::fits`].
+    pub clock: Vec<Exchange>,
     pub stills: Vec<Still>,
     pub calibration: Calibration,
     /// `None` without an `engine.jsonl`.
@@ -826,35 +723,6 @@ fn plain_files(dir: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_clock_fit_follows_the_lower_envelope_and_splits_on_a_new_reference() {
-        // the reference runs 50 ppm fast, 7 s ahead; round trips of 2–2.6 ms
-        // with one slow and lopsided exchange a second, which would put the
-        // offset 14 ms off if the envelope took it
-        let truth = |t_ns: i64| 7e9 + t_ns as f64 * (1.0 + 50e-6);
-        let mut xs = Vec::new();
-        for i in 0..100i64 {
-            let t1 = 1_000_000_000 + i * 100_000_000;
-            let (out, back) = if i % 10 == 3 { (30_000_000, 2_000_000) } else { (1_000_000 + (i % 7) * 50_000, 1_000_000 + (i % 7) * 50_000) };
-            let t2 = truth(t1 + out) / 1e3;
-            let t3 = t2 + 100.0;
-            let t4 = t1 + out + 100_000 + back;
-            xs.push(ClockExchange { t1_ns: t1, t2_us: t2.round() as i64, t3_us: t3.round() as i64, t4_ns: t4, boot: Some(1) });
-        }
-        // the reference restarts: another clock
-        let mut later: Vec<ClockExchange> = xs.iter().take(5).map(|x| ClockExchange { boot: Some(2), ..*x }).collect();
-        later.iter_mut().enumerate().for_each(|(i, x)| x.t1_ns += 20_000_000_000 + i as i64);
-        xs.extend(later);
-        let fits = fit_clock(&xs);
-        assert_eq!(fits.len(), 2);
-        let f = &fits[0];
-        assert_eq!((f.exchanges, f.used, f.boot, f.min_rtt_ns), (100, 10, Some(1), 2_000_000));
-        assert!((f.drift_ppm - 50.0).abs() < 1.0, "{f:?}");
-        let t = 6_000_000_000i64;
-        assert!((f.reference_us(t) - truth(t) / 1e3).abs() < 1.0, "{} vs {}", f.reference_us(t), truth(t) / 1e3);
-        assert_eq!((fits[1].boot, fits[1].exchanges, fits[1].used, fits[1].drift_ppm), (Some(2), 5, 1, 0.0));
-    }
 
     #[test]
     fn numbered_files_count_from_one_without_gaps() {

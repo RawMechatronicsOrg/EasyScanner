@@ -16,10 +16,11 @@ use std::time::{Duration, Instant};
 
 use easyscanner_host::http::{Answer, Request, Server};
 use easyscanner_host::live::{self, End, HostedOptions, LiveOptions, Opening, Role, ServeOptions, Stream, StreamSummary};
+use easyscanner_host::replay;
 use easyscanner_stream::clock::RefClock;
 use easyscanner_stream::framing::{Reader, Writer};
 use easyscanner_stream::hello::{self, Expect, Hello};
-use easyscanner_stream::message::{Json, Message, Side};
+use easyscanner_stream::message::{ClockDone, Json, Message, Side};
 use serde_json::{Map, Value, json};
 
 const STREAM_ID: &str = "5f1c2a9e0b7d";
@@ -789,4 +790,52 @@ fn a_note_of_every_frame_is_said_once_and_counted() {
     assert_eq!(said.len(), 1, "{said:?}");
     // each FRAME the ingest took (a burst may pass what waits for it)
     assert!(s.frames_received > 1 && said[0].ends_with(&format!("({} times)", s.frames_received)), "{said:?} {s}");
+}
+
+// ── the clock ───────────────────────────────────────────────────────────────
+
+/// A stream's clock fit in its `run.json` is its replay's: one fit, the
+/// same exchanges, the same outliers left out (R5 of docs/SENSOR_HEAD.md).
+/// Here every exchange of the fifth second waited 9 ms on the way out,
+/// which would put the offset 4 ms off there if the fit kept it.
+#[test]
+fn a_streams_clock_fit_is_its_replays() {
+    let o = options(root("clock-fit"));
+    let hello = phone_hello(STREAM_ID);
+    let st = new_stream(&o, &hello);
+    let phone = connect(&st, &hello);
+    let mut w = Writer::new(phone.try_clone().unwrap());
+    // the reference 3 s ahead of the camera and 40 ppm fast; 1 ms each way, the host's own 0.1 ms between
+    let reference_us = |t_ns: i64| ((3e9 + t_ns as f64 * (1.0 + 40e-6)) / 1e3).round() as i64;
+    for i in 0..100i64 {
+        let t1_ns = 1_000_000_000 + i * 100_000_000;
+        let out = if (40..50).contains(&i) { 9_000_000 } else { 1_000_000 };
+        let t2_us = reference_us(t1_ns + out);
+        let t4_ns = t1_ns + out + 100_000 + 1_000_000;
+        w.send(&Message::ClockDone(ClockDone { seq: i as u32, t1_ns, t2_us, t3_us: t2_us + 100, t4_ns, boot: 7 })).unwrap();
+    }
+    w.flush().unwrap();
+    thread::sleep(Duration::from_millis(500));
+    st.end("done");
+    let s = st.wait(Duration::from_secs(10)).unwrap();
+    assert_eq!(s.clock_exchanges, 100, "{s}");
+    let live = s.clock.expect("the live run's fit");
+    assert_eq!((live.exchanges, live.used, live.min_rtt_us), (100, 9, 2000.0), "the waiting second is left out: {live:?}");
+    assert!(live.rms_us < 1.0 && (live.drift - 40e-6).abs() < 1e-7, "{live:?}");
+    let run: Value = serde_json::from_str(&fs::read_to_string(s.capture.join("run.json")).unwrap()).unwrap();
+    assert_eq!(run["stream"]["clock"], json!({"rms_us": live.rms_us.round(), "min_rtt_us": live.min_rtt_us.round()}));
+
+    // the replay fits the exchanges its clock files hold: the live run's fit, to the bit
+    let o = replay::Options {
+        capture: s.capture.clone(),
+        out: root("clock-fit-replay"),
+        source: replay::Source::Auto,
+        config: None,
+        script: Vec::new(),
+        force: false,
+        sidecar_meta: false,
+    };
+    let r = replay::run(&o).unwrap();
+    assert_eq!(r.clock, [live], "{}", r.capture);
+    assert!(r.capture.contains("clock: 100 exchanges, 9 used, min round trip 2000 µs, rms 0 µs"), "{}", r.capture);
 }

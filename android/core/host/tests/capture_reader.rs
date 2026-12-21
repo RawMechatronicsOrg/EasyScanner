@@ -6,10 +6,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use easyscanner_host::capture::{
-    Capture, ClockExchange, FrameRecord, LogCheck, LogClose, LogCmd, LogConfig, LogFrame, LogLine, LogOpen, SCHEMA, Still,
-    fit_clock,
-};
+use easyscanner_host::capture::{Capture, FrameRecord, LogCheck, LogClose, LogCmd, LogConfig, LogFrame, LogLine, LogOpen, SCHEMA, Still};
+use easyscanner_stream::clock::{Exchange, fits};
 use scan_algo::imu_record::Record;
 use serde_json::json;
 
@@ -93,12 +91,12 @@ fn a_capture_reads_by_the_formats_rules() {
     assert_eq!(c.clock.len(), 3);
     assert_eq!(
         c.clock[0],
-        ClockExchange { t1_ns: 218_388_400_000_000, t2_us: 123_456_789_012, t3_us: 123_456_789_410, t4_ns: 218_388_402_120_000, boot: Some(3_735_928_559) }
+        Exchange { t1_ns: 218_388_400_000_000, t2_us: 123_456_789_012, t3_us: 123_456_789_410, t4_ns: 218_388_402_120_000, boot: Some(3_735_928_559) }
     );
-    assert_eq!(c.clock[0].rtt_ns(), 2_120_000 - 398_000);
-    let fits = fit_clock(&c.clock);
+    assert_eq!(c.clock[0].delay_ns(), 2_120_000 - 398_000);
+    let fits = fits(&c.clock);
     assert_eq!(fits.iter().map(|f| (f.boot, f.exchanges)).collect::<Vec<_>>(), [(Some(3_735_928_559), 2), (None, 1)]);
-    assert_eq!(fits[0].min_rtt_ns, 1_722_000);
+    assert_eq!(fits[0].min_rtt_us, 1_722.0);
 
     // the still whose line was being written when the writer died is not there
     assert_eq!(

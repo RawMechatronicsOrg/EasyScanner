@@ -125,7 +125,7 @@ fn phone_hello() -> Json {
 fn check_clock(s: &Summary) {
     let segs = clock::segments(&s.clock);
     assert_eq!(segs.len(), 1, "one reference");
-    let f = clock::fit(segs[0], 2_000_000_000).unwrap();
+    let f = clock::fit(segs[0]).unwrap();
     // the two clocks were made within a few ms of each other
     assert!((f.offset_ns - CAMERA_BEHIND_NS as f64).abs() < 50e6, "offset {} ns", f.offset_ns);
     assert!(f.min_rtt_us < 50_000.0, "min rtt {} µs", f.min_rtt_us);

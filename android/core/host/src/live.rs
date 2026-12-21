@@ -1409,7 +1409,7 @@ impl Ingest {
             self.note(e);
         }
         // the clock fit, on this host's reference
-        let fit = clock::segments(&self.exchanges).last().filter(|s| s.len() >= FIT_EXCHANGES).and_then(|s| clock::fit(s, 1_000_000_000));
+        let fit = clock::segments(&self.exchanges).last().filter(|s| s.len() >= FIT_EXCHANGES).and_then(|s| clock::fit(s));
         *lock(&self.sh.fit) = fit;
         if self.link.is_some() && !self.key_seen && self.hello_at.is_some_and(|t| now.duration_since(t) >= life::FIRST_KEY_FRAME_WAIT) {
             self.sh.ask_key_frame("no key frame within 2 s of the HELLOs");
@@ -1547,7 +1547,7 @@ impl Ingest {
                 self.note(e);
             }
         }
-        let fit = clock::segments(&self.exchanges).last().and_then(|s| clock::fit(s, 1_000_000_000));
+        let fit = clock::segments(&self.exchanges).last().and_then(|s| clock::fit(s));
         let mut done = lock(&self.sh.done).take().unwrap_or_default();
         let st = std::mem::take(&mut *lock(&self.sh.stats));
         let to_ms = |v: &[(i64, i64)]| -> Option<Spread> {

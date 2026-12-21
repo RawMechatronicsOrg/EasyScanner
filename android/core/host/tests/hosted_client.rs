@@ -12,11 +12,12 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 
 use easyscanner_engine::synth::viewpoints;
-use easyscanner_host::capture::{Capture, fit_clock};
+use easyscanner_host::capture::Capture;
 use easyscanner_host::clock::ClockServer;
 use easyscanner_host::hosted::{Phone, RecordOpen, ShotRequest};
 use easyscanner_host::record::{self, RecordOptions, Until};
 use easyscanner_host::sha256;
+use easyscanner_stream::clock::fits;
 use fake_phone::{FakePhone, FilmKind, Options, Wire};
 use serde_json::json;
 
@@ -227,18 +228,18 @@ fn a_recording_through_the_library_against_the_fake_phones_true_clock() {
     assert!(cap.clock.len() >= 25, "{} exchanges", cap.clock.len());
 
     // the fit against the truth: within half a millisecond over the recording
-    let fits = fit_clock(&cap.clock);
+    let fits = fits(&cap.clock);
     assert_eq!(fits.len(), 1);
     let f = &fits[0];
     let truth = |t: i64| before.1 + (t - before.0) as f64 * (after.1 - before.1) / (after.0 - before.0) as f64;
     let filmed = fake.filmed();
     assert!(filmed.len() >= 60, "{} frames", filmed.len());
-    let worst = filmed.iter().map(|(t, _)| (f.reference_us(*t) - truth(*t)).abs()).fold(0.0, f64::max);
-    eprintln!("clock fit: {} of {} exchanges, rms {:.0} µs, drift {:+.1} ppm (truth +25); worst {worst:.0} µs off the truth", f.used, f.exchanges, f.rms_ns / 1e3, f.drift_ppm);
+    let worst = filmed.iter().map(|(t, _)| (f.to_ref_ns(*t) / 1e3 - truth(*t)).abs()).fold(0.0, f64::max);
+    eprintln!("clock fit: {} of {} exchanges, rms {:.0} µs, drift {:+.1} ppm (truth +25); worst {worst:.0} µs off the truth", f.used, f.exchanges, f.rms_us, f.drift * 1e6);
     assert!(worst < 500.0, "the fit is {worst:.0} µs off the truth");
     // the film's first frame comes between the host's asking for the start and the answer
-    let first = f.reference_us(filmed[0].0) as i64;
-    let last = f.reference_us(filmed.last().unwrap().0) as i64;
+    let first = (f.to_ref_ns(filmed[0].0) / 1e3) as i64;
+    let last = (f.to_ref_ns(filmed.last().unwrap().0) / 1e3) as i64;
     assert!(s.host.start_sent_us - 1000 <= first && first <= s.host.start_answered_us + 1000, "{first} {:?}", s.host);
     assert!(last <= s.host.stop_answered_us + 1000, "{last} {:?}", s.host);
 }

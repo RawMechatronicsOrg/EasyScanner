@@ -615,14 +615,20 @@ fn check_capture_and_replay(capture: &Path, engine: &Path, got: &Got, camera: &s
     assert_eq!(cap.clock.len(), got.clock_done, "every clock exchange");
     assert_eq!(cap.stills.len(), got.stills_sent.len(), "every still");
     assert_eq!(cap.stills.iter().map(|s| s.ts_ns).collect::<Vec<_>>(), got.stills_sent);
-    let fits = easyscanner_host::capture::fit_clock(&cap.clock);
+    let fits = easyscanner_stream::clock::fits(&cap.clock);
     assert_eq!(fits.len(), 1);
+    let f = &fits[0];
+    // the clock files' fit is the one the live run wrote (one fit, R5 of docs/SENSOR_HEAD.md)
+    let live_clock = &run.stream.as_ref().expect("run.json's stream")["clock"];
+    assert_eq!(*live_clock, json!({"rms_us": f.rms_us.round(), "min_rtt_us": f.min_rtt_us.round()}), "{f:?}");
     let log = cap.engine_log.as_ref().expect("engine.jsonl");
     let frames_logged = log.iter().filter(|l| matches!(l, easyscanner_host::capture::LogLine::Frame(_))).count();
     assert!(frames_logged >= got.sent.len() / 2, "the engine processed {frames_logged} of {} frames", got.sent.len());
 
     // the replay: every frame as logged, the same plane, the same cloud
     let summary = finish(host(&["replay", capture.to_str().unwrap(), "--out", out.to_str().unwrap()]));
+    let clock = format!("clock: {} exchanges, {} used, min round trip {} µs, rms {} µs", f.exchanges, f.used, live_clock["min_rtt_us"].as_f64().unwrap(), live_clock["rms_us"].as_f64().unwrap());
+    assert!(summary.contains(&clock), "the replay's clock is not the live run's ({clock}): {summary}");
     assert!(summary.contains(&format!("fresh, {frames_logged} frames logged): {frames_logged} processed (0 raw, {frames_logged} film), 0 in no file")), "{summary}");
     let (evs, check, answers) = as_logged(&summary);
     assert_eq!((evs, check), ((frames_logged, frames_logged), (frames_logged, frames_logged)), "{summary}");
