@@ -30,6 +30,7 @@ class HostedRecordTest {
         @Volatile override var frames = 0
         @Volatile override var chunks = 0
         override val physicalIds = listOf("5")
+        override fun bootMinusMonoNs(): Long? = 7_654_321_000L
         @Volatile var filming = false
         @Volatile var opened: HostedFilm? = null
         @Volatile var openFails: String? = null
@@ -225,6 +226,17 @@ class HostedRecordTest {
         String(call("GET", "/record/$id/files/$name").bytes).lines().filter { it.isNotBlank() }.map { JSONObject(it) }
 
     // ── what the host detects ───────────────────────────────────────────────
+
+    @Test
+    fun theRecordAnswerGivesTheBootMinusMonotonicOffsetReadAtTheOpen() {
+        val o = open()
+        assertEquals(200, o.code)
+        assertEquals(7_654_321_000L, o.json.getJSONObject("camera").getLong("boot_minus_mono_ns"))
+        // the same on every later answer
+        assertEquals(7_654_321_000L, call("GET", "/record/scan-1").json.getJSONObject("camera").getLong("boot_minus_mono_ns"))
+        // what the camera block had stays
+        assertEquals("realtime", o.json.getJSONObject("camera").getString("timestamp_source"))
+    }
 
     @Test
     fun aNodeThatRecordsSaysSoAndOneThatCannotDoesNot() {

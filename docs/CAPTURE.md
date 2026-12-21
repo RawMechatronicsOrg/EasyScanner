@@ -162,7 +162,8 @@ Readers ignore keys they do not know and line kinds (`k`) they do not know.
 | Wall clock | UTC | `started_utc`, `ended_utc`: for a person, never for measuring |
 
 `boot_minus_mono_ns` is `elapsedRealtimeNanos − System.nanoTime()`, read at
-the open (three reads bracketed between two of the monotonic clock, the
+the open (a hosted capture takes it from the record answer's camera block, or
+a stream's `clocks`) (three reads bracketed between two of the monotonic clock, the
 tightest kept, so a preemption is not taken for a sleep). It changes only
 while the phone sleeps; the app holds a wake lock while it records, and
 `run.json` has the value read again at the close.
@@ -411,7 +412,7 @@ its JPEG has its final name, in the order the stills were taken.
 | `w`, `h` | The JPEG's size |
 | `bytes`, `sha256` | The file; `sha256` lower-case hex |
 | `exposure_ns`, `iso`, `focus_diopters`, `physical_id` | The capture result's; `null` where it reported nothing |
-| `paired` | How the JPEG was paired with its capture result: `timestamp` (both carried it) or `order` (a camera that does not stamp its JPEGs, with nothing to confuse) ([HOSTED.md](HOSTED.md#shot-record)); `null` when it is not known: no capture result came within 300 ms on the phone, or a hosted shot record, which does not say |
+| `paired` | How the JPEG was paired with its capture result: `timestamp` (both carried it) or `order` (a camera that does not stamp its JPEGs, with nothing to confuse) ([HOSTED.md](HOSTED.md#shot-record)); `null` when it is not known: no capture result came within 300 ms on the phone, or a hosted shot record of a phone from before its `paired` (HOSTED.md's shot record has it now: a hosted capture copies it) |
 | `same_request` | `true`: taken in one request with the film's and the analysis stream's frame of the same `ts_ns`, as the app's photo keyframes are. `false`: taken on its own (a hosted shot, between stretches of film) |
 | `id` | The name the still was asked for under: a hosted shot's `id`, a stream's `STILL_REQUEST` `id`; `null` when none |
 | `intrinsics` | The app's [calibration](HOSTED.md#intrinsics) when it holds at the still's focus; absent otherwise |
@@ -433,9 +434,12 @@ these files and nothing else, so it loads what the phone's engine had loaded.
 engine saved a new calibration during the capture. A replay can compare what
 it saved against them.
 
-A hosted capture can only write `live_intrinsics.json`, from the `intrinsics`
-block of `/capabilities` (its keys are the file's); `calibration.complete` is
-then `false`. A stream capture writes what the phone's `HELLO` carried.
+A hosted capture writes the files the phone serves at `GET /calibration`
+([HOSTED.md](HOSTED.md#calibration-get-calibration)), byte for byte, each
+checked against its `sha256`; `calibration.complete` is then `true`. A phone
+without that route (`capabilities.calibration` absent) gives only
+`live_intrinsics.json`, rebuilt from the `intrinsics` block of
+`/capabilities` (its keys are the file's), and `complete` is `false`. A stream capture writes what the phone's `HELLO` carried.
 
 ## The engine's log: `engine.jsonl`
 
@@ -745,13 +749,17 @@ reference), `record`, and the binary.
   `.<name>.part` renamed into place, `run.json` last where it is not the
   phone's. A hosted capture (`record`): the files fetched per
   [HOSTED.md](HOSTED.md#files-fetch-and-delete), each freed on the phone once
-  it is in place; `calibration/live_intrinsics.json` from `/capabilities`
-  before the open; the stills from `/shots` before the film, each line from
-  its shot record (`paired` `null`: the shot record does not say how its
-  JPEG was paired; `same_request` `false`; `shot` the record); and
+  it is in place; `calibration/` from `GET /calibration` before the open
+  (`live_intrinsics.json` from `/capabilities` on a phone without it); the
+  stills from `/shots` before the film, each line from its shot record
+  (`paired` the record's, `null` on a phone that does not say;
+  `same_request` `false`; `shot` the record); and
   `capture.json` written last, once the IMU files' header says what sensors
-  there were (`device` has only `platform` and `app_version`,
-  `clocks.boot_minus_mono_ns` is `null`, `source` the answers at the open).
+  there were (`device` has `platform`, `app_version` and, from `/status`,
+  `manufacturer`, `model`, and `sdk` from `sdk_int`; `clocks.boot_minus_mono_ns` is the camera
+  block's, `null` on a recording from before it; `source` the answers at the
+  open). The host side above is what the additions are for; the host that
+  still writes the old way is not wrong, only less complete.
   Not yet: a stream capture ([STREAM.md](STREAM.md#the-capture-the-host-writes)).
 
 ### Engine (Rust, `core/engine/src/engine.rs`)

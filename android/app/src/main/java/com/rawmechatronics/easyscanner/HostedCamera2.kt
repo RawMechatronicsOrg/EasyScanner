@@ -774,6 +774,9 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     override fun shoot(onExposed: (HostedFrame) -> Unit, onJpeg: (ByteArray, Int, Int) -> Unit, onFailed: (String) -> Unit) =
         still(forStream = false, onExposed, { bytes, w, h, _ -> onJpeg(bytes, w, h) }, onFailed)
 
+    override fun shootPaired(onExposed: (HostedFrame) -> Unit, onJpeg: (ByteArray, Int, Int, String?) -> Unit, onFailed: (String) -> Unit) =
+        still(forStream = false, onExposed, { bytes, w, h, paired -> onJpeg(bytes, w, h, paired) }, onFailed)
+
     /**
      * One still on the locked profile: a hosted shot on its own, or
      * ([forStream]) a stream's, in one request with the next frame that goes
@@ -979,6 +982,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         override val frames: Int get() = encoder?.frames ?: 0
         override val chunks: Int get() = encoder?.chunks ?: 0
         override val physicalIds: List<String> get() = encoder?.physicalIds ?: emptyList()
+
+        override fun bootMinusMonoNs(): Long = CaptureFiles.bootMinusMono({ SystemClock.elapsedRealtimeNanos() }, { System.nanoTime() })
 
         override fun open(film: HostedFilm, dir: File, closed: (File) -> Unit): FilmSpec = control("record") {
             requireManual()

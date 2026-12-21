@@ -48,6 +48,9 @@ interface HostedVideo {
     val chunks: Int
     val physicalIds: List<String>
 
+    /** `elapsedRealtimeNanos − System.nanoTime()` now; null where the video side does not know. */
+    fun bootMinusMonoNs(): Long? = null
+
     /** Sets the encoder up next to the full-size stills; the chunks go into [dir], and [closed] hears each file that got its final name. */
     fun open(film: HostedFilm, dir: File, closed: (File) -> Unit): FilmSpec
 
@@ -234,7 +237,10 @@ class HostedRecorder(
         } catch (e: RuntimeException) {
             null
         }
-        val r = Recording(id, dir, FilmFiles.cameraJson(spec, intrinsics), clockUrl)
+        val cameraBlock = FilmFiles.cameraJson(spec, intrinsics)
+        // read at the open, as the IMU header's: what takes the film's monotonic stamps to the sensors' clock
+        video.bootMinusMonoNs()?.let { cameraBlock.put("boot_minus_mono_ns", it) }
+        val r = Recording(id, dir, cameraBlock, clockUrl)
         val log = if (clock != null) ClockLog(dir, (film.chunkS * 1e9).toLong()) else null
         try {
             writeMeta(r)
