@@ -30,7 +30,7 @@ use scan_algo::stripe::{self, BoardStripe};
 use scan_algo::volume::Volume;
 use scan_algo::voxel::LEVELS;
 use scan_algo::overlay;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::board::{BoardTracker, corner_bbox, distance};
@@ -153,32 +153,36 @@ struct Still {
     frames_waited: u32,
 }
 
-#[derive(Deserialize)]
-struct PhotosStartArg {
-    dir: PathBuf,
-    session_id: String,
-    started_utc: String,
+/// `cmd::PHOTOS_START`'s argument, a JSON object.
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct PhotosStartArg {
+    /// The session's folder: made, and written into.
+    pub dir: PathBuf,
+    pub session_id: String,
+    pub started_utc: String,
     #[serde(default)]
-    serial: f64,
+    pub serial: f64,
     /// take photo keyframes; without them the session only keeps the scan
     #[serde(default = "yes")]
-    photos: bool,
+    pub photos: bool,
     /// a new scan: start from an empty cloud, unless it holds points no
     /// session has saved yet (those go into this one rather than away)
     #[serde(default)]
-    fresh: bool,
+    pub fresh: bool,
 }
 
 fn yes() -> bool {
     true
 }
 
-#[derive(Deserialize)]
-struct PhotoAddArg {
-    file: PathBuf,
-    ts: i64,
-    w: u32,
-    h: u32,
+/// `cmd::PHOTO_ADD`'s argument, a JSON object: a still's file, which the
+/// engine moves into its session or deletes.
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct PhotoAddArg {
+    pub file: PathBuf,
+    pub ts: i64,
+    pub w: u32,
+    pub h: u32,
 }
 
 pub struct Engine {

@@ -17,8 +17,12 @@
 //! <out>/engine.jsonl     the replay's own control log
 //! <out>/results.jsonl    one line per frame processed: the main values of its result
 //! <out>/sessions/<name>/ the scan sessions it opened (laser.ply, scan.ply, frames.jsonl, …)
-//! <out>/<name>.ply       clouds the log's EXPORT_PLY wrote
+//! <out>/exports/<name>  clouds the log's EXPORT_PLY wrote, by the name it gave
 //! ```
+//!
+//! A path in a logged command never reaches the engine as it is: a command
+//! whose argument cannot be moved into the output folder (not an object of
+//! the engine's argument, no file) is not run, and the replay says so.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -26,7 +30,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use easyscanner_engine::{Engine, KIND_ACCEL, KIND_GYRO, cmd, ev, h};
+use easyscanner_engine::{Engine, KIND_ACCEL, KIND_GYRO, PhotoAddArg, PhotosStartArg, cmd, ev, h};
 use scan_algo::imu_record::Record;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -103,6 +107,9 @@ pub struct LogReport {
     pub check_equal: usize,
     pub answers: usize,
     pub answers_equal: usize,
+    /// Commands not run: an argument whose paths could not be moved into
+    /// the replay's folder, or a command a log never holds.
+    pub not_run: usize,
     pub configs: usize,
     pub configs_equal: usize,
     /// The first few differences, for a person.
@@ -162,8 +169,16 @@ impl fmt::Display for Summary {
                 )?;
                 writeln!(
                     f,
-                    "  as logged: events {}/{}, check {}/{}, answers {}/{}, configurations {}/{}",
-                    r.ev_equal, self.frames, r.check_equal, self.frames, r.answers_equal, r.answers, r.configs_equal, r.configs
+                    "  as logged: events {}/{}, check {}/{}, answers {}/{}, configurations {}/{}{}",
+                    r.ev_equal,
+                    self.frames,
+                    r.check_equal,
+                    self.frames,
+                    r.answers_equal,
+                    r.answers,
+                    r.configs_equal,
+                    r.configs,
+                    if r.not_run > 0 { format!("; {} commands not run", r.not_run) } else { String::new() }
                 )?;
                 for d in &r.differences {
                     writeln!(f, "  differs: {d}")?;
@@ -243,9 +258,24 @@ fn triple(o: &[f32], i: usize) -> Option<[f64; 3]> {
     Some([num(o[i])?, num(o[i + 1])?, num(o[i + 2])?])
 }
 
-/// A path's last part, whichever separator it was written with.
+/// A path's last part, whichever separator it was written with, as a name
+/// that stays inside the folder it is joined to.
 fn base_name(s: &str) -> &str {
-    s.rsplit(['/', '\\']).find(|p| !p.is_empty()).unwrap_or("x")
+    match s.rsplit(['/', '\\']).find(|p| !p.is_empty()) {
+        None | Some(".") | Some("..") => "x",
+        Some(p) if p.contains(':') => "x",
+        Some(p) => p,
+    }
+}
+
+/// A command's JSON argument as the engine's own struct: only an object (a
+/// struct would also be read from an array).
+fn object<T: serde::de::DeserializeOwned>(arg: &str) -> Result<T, String> {
+    let v: Value = serde_json::from_str(arg).map_err(|e| format!("not JSON: {e}"))?;
+    if !v.is_object() {
+        return Err("not a JSON object".into());
+    }
+    serde_json::from_value(v).map_err(|e| e.to_string())
 }
 
 /// `p`, or `p-2`, `p-3`, … when it is taken.
@@ -508,65 +538,96 @@ impl Replay<'_> {
     }
 
     fn command(&mut self, c: &LogCmd) {
-        let arg = self.rewrite(c.code, c.arg.as_deref().unwrap_or(""));
+        let name = c.name.clone().unwrap_or_else(|| c.code.to_string());
+        let arg = match self.rewrite(c.code, c.arg.as_deref().unwrap_or("")) {
+            Ok(a) => a,
+            Err(why) => {
+                // a path from the log never reaches the engine as it is
+                let r = self.s.log.as_mut().expect("set");
+                r.answers += 1;
+                r.not_run += 1;
+                self.s.differ(format!("{name}: not run: {why}"));
+                return;
+            }
+        };
         let answer = self.engine.command_from(c.code, &arg, &c.from);
+        // the replay's paths back to the phone's, the longest first, so one never replaces part of another
+        let mut paths: Vec<(String, String)> =
+            self.sessions.iter().chain(&self.exports).map(|(orig, new)| (new.display().to_string(), orig.clone())).collect();
+        paths.sort_by_key(|(new, _)| std::cmp::Reverse(new.len()));
         let mut said = answer.clone();
-        for (orig, new) in self.sessions.iter().chain(&self.exports) {
-            said = said.replace(&new.display().to_string(), orig);
+        for (new, orig) in &paths {
+            said = said.replace(new, orig);
         }
         let r = self.s.log.as_mut().expect("set");
         r.answers += 1;
         if said == c.answer {
             r.answers_equal += 1;
         } else {
-            let name = c.name.clone().unwrap_or_else(|| c.code.to_string());
             self.s.differ(format!("{name}: {:?} logged, {said:?} replayed", c.answer));
         }
     }
 
-    /// A command's argument with its paths moved into the replay's folder.
-    fn rewrite(&mut self, code: i32, arg: &str) -> String {
+    /// A command's argument with every path in it moved into the replay's
+    /// folder, parsed as the engine's own argument and written again. An
+    /// argument that cannot be (not an object, no file) is an error: the
+    /// command is not run.
+    fn rewrite(&mut self, code: i32, arg: &str) -> Result<String, String> {
         match code {
             cmd::PHOTOS_START => {
-                let Ok(mut v) = serde_json::from_str::<Value>(arg) else { return arg.to_string() };
-                let Some(dir) = v.get("dir").and_then(Value::as_str).map(str::to_string) else { return arg.to_string() };
-                let new = unused(self.out.join("sessions").join(base_name(&dir)));
-                v["dir"] = json!(new);
-                self.sessions.push((dir, new));
-                v.to_string()
+                let mut a: PhotosStartArg = object(arg)?;
+                let orig = a.dir.display().to_string();
+                // the same folder of the phone's is the same folder of the replay's
+                let new = match self.sessions.iter().find(|(o, _)| *o == orig) {
+                    Some((_, n)) => n.clone(),
+                    None => {
+                        let n = unused(self.out.join("sessions").join(base_name(&orig)));
+                        self.sessions.push((orig, n.clone()));
+                        n
+                    }
+                };
+                a.dir = new;
+                serde_json::to_string(&a).map_err(|e| e.to_string())
             }
-            cmd::EXPORT_PLY if !arg.is_empty() => {
-                let new = self.out.join(base_name(arg));
+            cmd::EXPORT_PLY => {
+                if arg.trim().is_empty() {
+                    return Err("no file".into());
+                }
+                let dir = self.out.join("exports");
+                fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                let new = unused(dir.join(base_name(arg)));
                 self.exports.push((arg.to_string(), new.clone()));
-                new.display().to_string()
+                Ok(new.display().to_string())
             }
             cmd::PHOTO_ADD => {
-                let Ok(mut v) = serde_json::from_str::<Value>(arg) else { return arg.to_string() };
-                let (Some(file), Some(ts)) = (v.get("file").and_then(Value::as_str), v.get("ts").and_then(Value::as_i64)) else {
-                    return arg.to_string();
-                };
-                let session = self.sessions.iter().rev().find(|(orig, _)| Path::new(file).starts_with(orig)).map(|(_, new)| new.clone());
+                let mut a: PhotoAddArg = object(arg)?;
+                let session = self.sessions.iter().rev().find(|(orig, _)| a.file.starts_with(orig)).map(|(_, new)| new.clone());
+                let pending = format!(".pending_{}.jpg", a.ts);
                 let target = match &session {
-                    Some(new) => new.join("photos").join(format!(".pending_{ts}.jpg")),
+                    Some(new) => new.join("photos").join(&pending),
                     // after its session closed: the engine drops it, as on the phone
-                    None => self.out.join(".dropped").join(base_name(file)),
+                    None => self.out.join(".dropped").join(&pending),
                 };
                 if session.is_some() {
-                    match self.cap.still_at(ts) {
-                        Some(st) => {
-                            let from = self.cap.dir.join(&st.file);
-                            let copied = target.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| fs::copy(&from, &target));
-                            if let Err(e) = copied {
-                                self.s.notes.push(format!("still {}: {e}", from.display()));
-                            }
-                        }
-                        None => self.s.notes.push(format!("PHOTO_ADD of a still at {ts} that the capture does not hold")),
-                    }
+                    self.copy_still(a.ts, &target);
                 }
-                v["file"] = json!(target);
-                v.to_string()
+                a.file = target;
+                serde_json::to_string(&a).map_err(|e| e.to_string())
             }
-            _ => arg.to_string(),
+            _ => Ok(arg.to_string()),
+        }
+    }
+
+    /// The still taken at `ts` copied to `to`, where the engine takes it from.
+    fn copy_still(&mut self, ts: i64, to: &Path) {
+        let Some(st) = self.cap.still_at(ts) else {
+            self.s.notes.push(format!("PHOTO_ADD of a still at {ts} that the capture does not hold"));
+            return;
+        };
+        let from = self.cap.dir.join(&st.file);
+        let copied = to.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| fs::copy(&from, to));
+        if let Err(e) = copied {
+            self.s.notes.push(format!("still {}: {e}", from.display()));
         }
     }
 

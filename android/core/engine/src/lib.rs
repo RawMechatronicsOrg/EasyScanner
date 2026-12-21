@@ -42,7 +42,7 @@ pub mod synth;
 #[cfg(test)]
 mod e2e_tests;
 
-pub use engine::{Engine, cmd};
+pub use engine::{Engine, PhotoAddArg, PhotosStartArg, cmd};
 pub use frame_out::{ev, h, layer, photo_state};
 pub use scan_algo::imu::{KIND_ACCEL, KIND_GYRO};
 pub use scan_algo::laser::YuvFrame;

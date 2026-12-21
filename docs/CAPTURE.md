@@ -475,7 +475,8 @@ free) have no line; they are still in the film.
    - `config`: configure with its `config`.
    - `cmd`: run its `code` and `arg`, but every path in an argument becomes
      one inside the replay's directory: `PHOTOS_START`'s `dir` a new
-     directory there; `EXPORT_PLY`'s file a file there, of the same name;
+     directory there (the same one for the same `dir`); `EXPORT_PLY`'s file
+     a file of the same name there;
      `PHOTO_ADD`'s `file` a copy of the still whose `ts_ns` is the arg's
      `ts`, made as `photos/.pending_<ts>.jpg` in that session's directory
      (the engine moves it). Compare the answer.
@@ -665,14 +666,21 @@ reference), `record`, and the binary.
     (`Engine::calibration_solving`), so the solve is taken up there at the
     latest; a faster machine may still take it up earlier. The run without a
     log waits before every frame.
-  - Answers are compared after the rewritten paths are put back. A
-    `PHOTO_ADD` of a still whose session the log never opened gets a path
-    outside every session, so the engine drops it as the phone did.
+  - Answers are compared after the rewritten paths are put back, the
+    longest first. A `PHOTO_ADD` of a still whose session the log never
+    opened gets a path outside every session, so the engine drops it as the
+    phone did.
+  - A log is data from elsewhere: no path in it reaches the engine as it
+    is. A path-carrying command (`PHOTOS_START`, `PHOTO_ADD`, `EXPORT_PLY`)
+    runs only when its argument reads as the engine's own (a JSON object
+    for the first two, a file for the last) and its path was moved into the
+    output folder; otherwise it is not run, and the replay counts it as an
+    answer that differs.
   - The replay writes into a new or empty folder outside the capture
     (default `<capture>.replay`): `engine/` (the engine's folder),
     `engine.jsonl` (its own log), `results.jsonl` (each frame's pose,
     corners, gate, laser and cloud counts, events), `sessions/<name>/` and
-    the exported clouds.
+    `exports/`, the exported clouds.
 - **Writing** (`writer`): `capture.json` once, the stills (JPEG in place,
   then its line), `calibration/` and `calibration/close/`, any other file as
   `.<name>.part` renamed into place, `run.json` last where it is not the

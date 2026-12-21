@@ -420,7 +420,7 @@ fn a_logged_run_replays_exactly_from_its_raw_frames() {
     );
     let ply = out.join("sessions/s1/laser.ply");
     assert_eq!(fs::read(&ply).unwrap(), fs::read(s.phone.join("sessions/s1/laser.ply")).unwrap());
-    assert_eq!(fs::read(out.join("export.ply")).unwrap(), fs::read(s.phone.join("export.ply")).unwrap());
+    assert_eq!(fs::read(out.join("exports/export.ply")).unwrap(), fs::read(s.phone.join("export.ply")).unwrap());
     assert_eq!(lines(&out.join("sessions/s1/frames.jsonl")), lines(&s.phone.join("sessions/s1/frames.jsonl")));
     // the replay's own log: a fresh engine, frames from the raw frames
     let own = lines(&out.join("engine.jsonl"));

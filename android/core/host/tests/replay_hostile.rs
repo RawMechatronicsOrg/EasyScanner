@@ -1,0 +1,90 @@
+//! A replay of a log written to do harm: commands whose paths point out of
+//! the replay's folder, in shapes the engine would read (an array where an
+//! object is meant), must neither delete nor create anything outside it.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use easyscanner_host::replay::{self, Options, Source, Step};
+use serde_json::{Value, json};
+
+fn root(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("easyscanner-host-hostile-{}", std::process::id())).join(name);
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// A capture of no film whose `engine.jsonl` is `cmds` between its open and close lines.
+fn capture(dir: &Path, cmds: &[Value]) -> PathBuf {
+    let c = dir.join("20261221-130500");
+    fs::create_dir_all(&c).unwrap();
+    let meta = json!({"schema": "easyscanner.capture.v1", "capture_id": "20261221-130500",
+                      "record": {"mode": "device", "writer": {"app": "easyscanner"}}});
+    fs::write(c.join("capture.json"), meta.to_string()).unwrap();
+    let mut log = vec![json!({"k": "open", "engine": "easyscanner-core", "engine_version": "0.1.0", "app_version": "x",
+                              "frame_out_header": 78, "fresh": true, "config": null, "imu": {}})];
+    log.extend(cmds.iter().cloned());
+    log.push(json!({"k": "close", "frames": 0}));
+    fs::write(c.join("engine.jsonl"), log.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    c
+}
+
+fn cmd(code: i32, name: &str, arg: &str) -> Value {
+    json!({"k": "cmd", "code": code, "name": name, "arg": arg, "answer": "x", "from": "app"})
+}
+
+fn run(cap: &Path, out: &Path) -> replay::Summary {
+    let o = Options {
+        capture: cap.to_path_buf(),
+        out: out.to_path_buf(),
+        source: Source::Auto,
+        config: None,
+        script: vec![Step::Calib],
+        force: false,
+    };
+    replay::run(&o).unwrap()
+}
+
+#[test]
+fn paths_in_a_log_never_reach_the_engine_as_they_are() {
+    let base = root("paths");
+    let victim = base.join("victim.txt");
+    fs::write(&victim, b"keep me").unwrap();
+    let outside = base.join("outside");
+    let v = victim.display().to_string();
+    let o = outside.display().to_string();
+    let cap = capture(
+        &base,
+        &[
+            // serde reads a struct from an array: the engine would delete the victim, or make a session anywhere
+            cmd(17, "PHOTO_ADD", &json!([v, 1, 2, 2]).to_string()),
+            cmd(14, "PHOTOS_START", &json!([format!("{o}/s0"), "s0", "t", 0.0, true, true]).to_string()),
+            cmd(14, "PHOTOS_START", "not json"),
+            // objects: their paths are moved into the output folder
+            cmd(14, "PHOTOS_START", &json!({"dir": format!("{o}/s1"), "session_id": "s1", "started_utc": "t", "photos": true}).to_string()),
+            cmd(17, "PHOTO_ADD", &json!({"file": v, "ts": 5, "w": 2, "h": 2}).to_string()),
+            cmd(17, "PHOTO_ADD", &json!({"file": format!("{o}/s1/photos/../../../victim.txt"), "ts": 6, "w": 2, "h": 2}).to_string()),
+            cmd(15, "PHOTOS_STOP", ""),
+            cmd(11, "EXPORT_PLY", &format!("{o}/cloud.ply")),
+            cmd(11, "EXPORT_PLY", ".."),
+            cmd(11, "EXPORT_PLY", ""),
+        ],
+    );
+    let out = base.join("replay");
+    let s = run(&cap, &out);
+    eprintln!("{s}");
+    assert_eq!(fs::read(&victim).unwrap(), b"keep me");
+    assert!(!outside.exists(), "nothing is made outside the replay's folder");
+    let r = s.log.as_ref().unwrap();
+    assert_eq!((r.answers, r.not_run), (10, 4));
+    assert!(r.differences.iter().any(|d| d.starts_with("PHOTO_ADD: not run: not a JSON object")), "{:?}", r.differences);
+    assert!(r.differences.iter().any(|d| d.starts_with("EXPORT_PLY: not run: no file")), "{:?}", r.differences);
+    // the object's session went into the output folder
+    assert!(out.join("sessions").read_dir().unwrap().flatten().all(|e| e.file_name() == "s1"));
+    // and nothing was written next to it but the replay's own folder
+    let around: Vec<String> = fs::read_dir(&base).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let mut around = around;
+    around.sort();
+    assert_eq!(around, ["20261221-130500", "replay", "victim.txt"]);
+}

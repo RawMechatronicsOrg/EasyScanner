@@ -748,8 +748,9 @@ film costs). It writes into a new folder (default `<capture>.replay`):
 `engine/` (the calibrations at the start and what the engine saved),
 `engine.jsonl` (its own log), `results.jsonl` (one line per frame: pose,
 corners, gate, laser and cloud counts, events), `sessions/<name>/` (the scan
-sessions, with `laser.ply` and `frames.jsonl`) and exported clouds, and
-prints a summary. The library's modules: `capture` (the reader), `writer`
+sessions, with `laser.ply` and `frames.jsonl`) and `exports/` (exported
+clouds); a logged command whose paths cannot be moved into that folder is
+not run. It prints a summary. The library's modules: `capture` (the reader), `writer`
 (the writer), `yuv` (frames, the colour conversion, raw frames), `film`
 (FFmpeg), `replay`, `hosted` (the hosted protocol's client), `clock` (the
 clock reference), `record`, and `http` and `sha256` beneath them (no crate
