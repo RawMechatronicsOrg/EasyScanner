@@ -31,19 +31,22 @@ hosted only:
 stream options (the /stream/open body, docs/HOSTED.md; left out: the phone's default):
   --fps N  --bitrate N (5M, 500k)  --bitrate-mode vbr|cq  --max-long-side N  --key-frame-s N
   --imu-hz N  --exposure-ns N  --iso N  --low-latency true|false  --results true|false
+  --codec hevc|avc  --encoder-keys JSON (MediaFormat keys set on the encoder, an integer or null each; experiments)
 ";
 
 /// The `/stream/open` keys a flag may set.
-const OPEN_KEYS: [&str; 10] = ["fps", "bitrate", "bitrate_mode", "max_long_side", "key_frame_s", "imu_hz", "exposure_ns", "iso", "low_latency", "results"];
+const OPEN_KEYS: [&str; 12] = [
+    "fps", "bitrate", "bitrate_mode", "max_long_side", "key_frame_s", "imu_hz", "exposure_ns", "iso", "low_latency", "results", "codec", "encoder_keys",
+];
 
-/// A flag's value as JSON: a number or `true`/`false` as such, `5M` and
-/// `500k` as numbers, anything else a string.
+/// A flag's value as JSON: a number, `true`/`false` or an object as such,
+/// `5M` and `500k` as numbers, anything else a string.
 fn value(s: &str) -> Value {
     let scaled = |suffix: char, k: f64| s.strip_suffix(suffix).and_then(|n| n.parse::<f64>().ok()).map(|n| Value::from((n * k).round() as i64));
     if let Some(v) = scaled('M', 1e6).or_else(|| scaled('k', 1e3)) {
         return v;
     }
-    serde_json::from_str::<Value>(s).ok().filter(|v| v.is_number() || v.is_boolean()).unwrap_or_else(|| Value::String(s.to_owned()))
+    serde_json::from_str::<Value>(s).ok().filter(|v| v.is_number() || v.is_boolean() || v.is_object()).unwrap_or_else(|| Value::String(s.to_owned()))
 }
 
 fn parse(args: &[String]) -> Result<(Options, Option<Hosted>, SocketAddr), String> {
@@ -133,6 +136,8 @@ mod tests {
         let h = h.unwrap();
         assert_eq!((o.seconds, o.echo_results, h.lock), (5.0, true, true));
         assert_eq!(Value::Object(h.open), serde_json::json!({"bitrate": 5_000_000, "max_long_side": 960, "bitrate_mode": "cq", "low_latency": false, "key_frame_s": 2}));
+        let (_, h, _) = parse(&args(r#"hosted http://1.2.3.4:8080 --codec avc --encoder-keys {"latency":1,"operating-rate":null}"#)).unwrap();
+        assert_eq!(Value::Object(h.unwrap().open), serde_json::json!({"codec": "avc", "encoder_keys": {"latency": 1, "operating-rate": null}}));
         let (_, h, bind) = parse(&args("serve --port 9000 --bind 0.0.0.0")).unwrap();
         assert!(h.is_none());
         assert_eq!(bind, "0.0.0.0:9000".parse().unwrap());

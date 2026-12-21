@@ -321,6 +321,7 @@ class HostedStreamTest {
             """{"bitrate_mode":"cbr"}""", """{"max_long_side":100}""", """{"max_long_side":5000}""", """{"key_frame_s":0}""", """{"key_frame_s":61}""",
             """{"imu_hz":-1}""", """{"imu_hz":1001}""", """{"low_latency":"yes"}""", """{"results":1}""", """{"calibration":"no"}""",
             """{"exposure_ns":-5}""", """{"exposure_ns":40000000}""", """{"iso":0}""",
+            """{"codec":"vp9"}""", """{"codec":1}""", """{"encoder_keys":[1]}""", """{"encoder_keys":{"latency":1.5}}""", """{"encoder_keys":{"latency":"1"}}""",
         )) {
             val r = call("POST", "/stream/open", bad)
             assertEquals(bad, 400, r.code)
@@ -346,6 +347,11 @@ class HostedStreamTest {
         open("""{"exposure_ns":20000000,"iso":400}""")
         assertEquals(20_000_000L, video.opened!!.exposureNs)
         assertEquals(400, video.opened!!.iso)
+        call("POST", "/stream/close", "{}")
+        // the codec and the experiments' encoder keys go to the camera as given
+        open("""{"exposure_ns":20000000,"codec":"avc","encoder_keys":{"latency":1,"operating-rate":null}}""")
+        assertEquals("avc", video.opened!!.codec)
+        assertEquals(mapOf("latency" to 1, "operating-rate" to null), video.opened!!.encoderKeys)
         call("POST", "/stream/close", "{}")
         camera.profile = camera.profile.copy(exposureNs = 10_000_000)
         camera.state = "opening"
@@ -373,8 +379,8 @@ class HostedStreamTest {
         val o = open()
         assertTrue(o.isNull("imu"))
         assertEquals(0, noImu.opened!!.imuHz)
-        // a refused open left nothing open: only the two that went through were closed
-        assertEquals(2, video.closes.get())
+        // a refused open left nothing open: only the three that went through were closed
+        assertEquals(3, video.closes.get())
     }
 
     // ── a host on the stream ────────────────────────────────────────────────

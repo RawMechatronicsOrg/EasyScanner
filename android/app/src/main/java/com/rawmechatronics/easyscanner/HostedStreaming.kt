@@ -41,6 +41,10 @@ data class StreamFilm(
     val results: Boolean = true,
     /** The phone keeps the calibrations the host's engine saves: its `HELLO` accepts `CALIBRATION`. */
     val calibration: Boolean = false,
+    /** `hevc` or `avc`: only that codec; null: HEVC where an encoder takes the film, else AVC. */
+    val codec: String? = null,
+    /** For experiments: `MediaFormat` keys set on the encoder after the stream's own, each an integer, or null to take the key away. */
+    val encoderKeys: Map<String, Int?> = emptyMap(),
 )
 
 /** What the encoder and the camera hand a stream, on their own threads; each call returns at once. */
@@ -238,6 +242,23 @@ class HostedStreamer(
         if (exposure != null && exposure > 1_000_000_000L / fps) throw StreamException(400, "an exposure of $exposure ns does not fit a frame at $fps fps")
         val iso = positive("iso")
         if (iso != null && iso > Int.MAX_VALUE) throw StreamException(400, "iso must be a positive whole number or null")
+        val codec = if (given("codec")) b.get("codec") as? String else null
+        if (given("codec") && codec != "hevc" && codec != "avc") throw StreamException(400, "codec must be hevc, avc or null")
+        val keys = LinkedHashMap<String, Int?>()
+        if (given("encoder_keys")) {
+            val o = b.get("encoder_keys") as? JSONObject ?: throw StreamException(400, "encoder_keys must be an object or null")
+            for (k in o.keys()) {
+                if (o.isNull(k)) {
+                    keys[k] = null
+                    continue
+                }
+                val v = (o.get(k) as? Number)?.toDouble()
+                if (v == null || v != Math.floor(v) || v < Int.MIN_VALUE || v > Int.MAX_VALUE) {
+                    throw StreamException(400, "encoder_keys.$k must be a whole number or null")
+                }
+                keys[k] = v.toInt()
+            }
+        }
         return StreamFilm(
             fps = fps, bitrate = bitrate, bitrateMode = mode,
             maxLongSide = whole("max_long_side", 160..4096, 1920),
@@ -247,6 +268,8 @@ class HostedStreamer(
             exposureNs = exposure, iso = iso?.toInt(),
             results = flag("results", true),
             calibration = flag("calibration", false),
+            codec = codec,
+            encoderKeys = keys,
         )
     }
 

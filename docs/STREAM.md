@@ -154,6 +154,8 @@ Body, every key optional:
 | `low_latency` | Default `true`: ask for `KEY_LOW_LATENCY` where the encoder has `FEATURE_LowLatency` |
 | `results` | Default `true`: the phone draws the host's results; with `false` its `HELLO` does not accept `RESULT` and `CLOUD` |
 | `calibration` | Default `false`: the phone keeps the calibrations the host's engine saves (its `HELLO` accepts [`CALIBRATION`](#calibration-72)) only when asked. A host that configures its engine with settings of its own may solve what the phone's own engine would not |
+| `codec` | `hevc` or `avc`: that codec only. Default `null`: HEVC where an encoder takes the film, else AVC |
+| `encoder_keys` | For experiments ([LATENCY.md](LATENCY.md)): `MediaFormat` keys the encoder is given after the stream's own, each an integer, or `null` to take one away, e.g. `{"latency": 1, "operating-rate": null}`. What the encoder took, and the vendor keys it offers, go to the phone's log (`adb logcat -s FilmEncoder`). Default none |
 
 The phone sets up the encoder next to the stills on the locked profile,
 starts the sensors, and listens on `port` for one host. The camera feeds the

@@ -27,6 +27,7 @@ import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
 import android.media.ImageReader
+import android.media.MediaFormat
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -1171,14 +1172,19 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             requireManual()
             val p = profile?.takeIf { mode == "locked" } ?: throw HostedCameraException("no locked profile")
             val still = stillSize ?: throw HostedCameraException("no still size")
+            val mimes = when (film.codec) {
+                "hevc" -> listOf(MediaFormat.MIMETYPE_VIDEO_HEVC)
+                "avc" -> listOf(MediaFormat.MIMETYPE_VIDEO_AVC)
+                else -> listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC)
+            }
             val choice = try {
-                FilmEncoder.choose(chars, film.fps, maxLongSide = film.maxLongSide)
+                FilmEncoder.choose(chars, film.fps, maxLongSide = film.maxLongSide, mimes = mimes)
             } catch (e: Exception) {
                 null
-            } ?: throw HostedCameraException("no encoder on this phone takes a video of the sensor's aspect at ${film.fps} fps and at most ${film.maxLongSide} px long")
+            } ?: throw HostedCameraException("no ${film.codec?.let { "$it " } ?: ""}encoder on this phone takes a video of the sensor's aspect at ${film.fps} fps and at most ${film.maxLongSide} px long")
             encoderFree()
             videoLost = null
-            val live = FilmEncoder.Live(film.keyFrameS, film.lowLatency)
+            val live = FilmEncoder.Live(film.keyFrameS, film.lowLatency, film.encoderKeys)
             val setup = try {
                 slot.start(choice.sizes, { enc, size -> enc.start(choice, size, film.fps, film.bitrate, film.bitrateMode, live) }, { attach(it.surface) }, FilmEncoder::release)
             } catch (e: FilmSlot.Refused) {
