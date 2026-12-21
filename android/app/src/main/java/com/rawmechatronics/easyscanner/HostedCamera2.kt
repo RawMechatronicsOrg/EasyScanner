@@ -40,6 +40,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -210,9 +211,13 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     /** Android 12 and a camera that stamps REALTIME: an encoder's frames come on the monotonic clock. */
     private val monotonicFilm = Build.VERSION.SDK_INT < 33 && realtime
 
-    @Volatile private var previewJpeg: Pair<Long, ByteArray>? = null
-    private var previewSeq = 0L
-    private var lastPreviewNs = 0L
+    /** The preview's JPEGs are compressed on a thread of their own: this one delivers the capture results a lock waits for. */
+    private val previewThread = Executors.newSingleThreadExecutor { Thread(it, "node-preview") }
+    private val previewJpegs = HostedPreview(PREVIEW_PERIOD_NS, previewThread) { f ->
+        val out = ByteArrayOutputStream(64 * 1024)
+        YuvImage(f.nv21, ImageFormat.NV21, f.width, f.height, null).compressToJpeg(Rect(0, 0, f.width, f.height), PREVIEW_QUALITY, out)
+        out.toByteArray()
+    }
 
     private val sensors = context.getSystemService(SensorManager::class.java)
     /** A recording's gyroscope and accelerometer, the uncalibrated ones too where the phone has them. */
@@ -353,6 +358,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     private fun shutdown() {
         yuv.close()
         jpeg?.close()
+        previewThread.shutdown()
         thread.quitSafely()
     }
 
@@ -913,13 +919,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             null
         } ?: return
         try {
-            val now = System.nanoTime()
-            if (now - lastPreviewNs < PREVIEW_PERIOD_NS) return
-            lastPreviewNs = now
-            val out = ByteArrayOutputStream(64 * 1024)
-            YuvImage(nv21(image), ImageFormat.NV21, image.width, image.height, null)
-                .compressToJpeg(Rect(0, 0, image.width, image.height), PREVIEW_QUALITY, out)
-            previewJpeg = ++previewSeq to out.toByteArray()
+            // copied here when a JPEG is wanted, compressed on the preview's thread
+            previewJpegs.offer(System.nanoTime()) { HostedPreview.Frame(nv21(image), image.width, image.height) }
         } finally {
             image.close()
         }
@@ -951,7 +952,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         return out
     }
 
-    override fun preview(): Pair<Long, ByteArray>? = previewJpeg
+    override fun preview(): Pair<Long, ByteArray>? = previewJpegs.latest
 
     // ── a recording ─────────────────────────────────────────────────────────
 
