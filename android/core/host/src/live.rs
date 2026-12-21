@@ -59,7 +59,7 @@ use crate::capture::{CalibrationInfo, Clocks, Device, ImuInfo, RecordInfo, Write
 use crate::decode::{self, Decoded, Feed, LiveDecoder};
 use crate::hosted::Phone;
 use crate::replay::{Step, base_name, object, unused};
-use crate::stream_capture::{Filed, StreamCapture};
+use crate::stream_capture::{Filed, Notes, StreamCapture};
 use crate::writer::{CaptureWriter, NewCapture, utc};
 use crate::yuv::Colour;
 
@@ -777,7 +777,7 @@ impl Stream {
                 let mut d = lock(&eng_sh.done);
                 let s = d.get_or_insert_with(StreamSummary::default);
                 s.steps = r.steps;
-                s.notes.extend(r.notes);
+                s.notes.extend(r.notes.to_vec());
                 s.frames_processed = r.processed;
             })
             .map_err(|e| e.to_string())?;
@@ -1046,9 +1046,11 @@ impl Ingest {
         self.failed.get_or_insert(why);
     }
 
+    /// A note for `run.json`: said once, the next of its kind counted.
     fn note(&mut self, n: String) {
-        log::warn!("stream {}: {n}", self.sh.stream_id);
-        self.cap.notes.push(n);
+        if self.cap.notes.push(n.clone()) {
+            log::warn!("stream {}: {n}", self.sh.stream_id);
+        }
     }
 
     fn log(&mut self, k: &str, rest: Value) {
@@ -1549,7 +1551,7 @@ impl Ingest {
         };
         let arrival = to_ms(&st.all_arrival);
         let result = to_ms(&st.all_result);
-        let mut notes = std::mem::take(&mut self.cap.notes);
+        let mut notes = std::mem::take(&mut self.cap.notes).to_vec();
         notes.append(&mut done.notes);
         if let Some((lo, hi)) = self.boot_mm
             && hi - lo > 1_000_000
@@ -1652,7 +1654,7 @@ struct Plan {
 struct EngineReport {
     processed: u64,
     steps: Vec<(Step, Option<u64>)>,
-    notes: Vec<String>,
+    notes: Notes,
 }
 
 struct Driver<'a> {
@@ -1737,7 +1739,8 @@ impl Driver<'_> {
             Ok(o) => o.to_vec(),
             Err(err) => {
                 self.e.clear_events();
-                if self.r.notes.len() < 20 {
+                // errors of every kind are counted, up to so many kinds
+                if self.r.notes.len() < 64 {
                     self.r.notes.push(format!("frame {}: the engine failed: {err}", r.ts_ns));
                 }
                 return;

@@ -766,3 +766,27 @@ fn a_codec_config_of_one_kind_keeps_the_others() {
     let s = st.wait(Duration::from_secs(10)).unwrap();
     assert_eq!(s.frames_written, 1, "{s}");
 }
+
+/// A note for every frame is a note once, with its count: `run.json` does
+/// not grow with the stream.
+#[test]
+fn a_note_of_every_frame_is_said_once_and_counted() {
+    let o = options(root("notes"));
+    let hello = phone_hello(STREAM_ID);
+    let st = new_stream(&o, &hello);
+    let phone = connect(&st, &hello);
+    let mut w = Writer::new(phone.try_clone().unwrap());
+    for i in 0..50i64 {
+        let record = Json::from_value(json!({"ts_ns": 1_000_000_000 + i * 33_000_000})).unwrap();
+        let sei = vec![0, 0, 0, 1, 0x06, 0x05, 0x01, 0x00, 0x80];
+        w.send(&Message::Frame(easyscanner_stream::message::Frame { pts_us: 0, flags: 0, record, access_unit: sei })).unwrap();
+    }
+    w.flush().unwrap();
+    thread::sleep(Duration::from_millis(500));
+    st.end("done");
+    let s = st.wait(Duration::from_secs(10)).unwrap();
+    let said: Vec<&String> = s.notes.iter().filter(|n| n.contains("holds no slice")).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    // each FRAME the ingest took (a burst may pass what waits for it)
+    assert!(s.frames_received > 1 && said[0].ends_with(&format!("({} times)", s.frames_received)), "{said:?} {s}");
+}

@@ -30,6 +30,53 @@ use crate::writer::{CaptureWriter, NewCapture, numbered_name};
 
 pub const STREAM_LOG: &str = "stream.jsonl";
 
+/// Notes for `run.json`, each said once: a note of a kind said before (the
+/// same but for its numbers: another frame's time) is counted, and the
+/// count said with the first.
+#[derive(Clone, Debug, Default)]
+pub struct Notes {
+    list: Vec<(String, u64)>,
+    kinds: std::collections::BTreeMap<String, usize>,
+}
+
+impl Notes {
+    /// True the first time a note of its kind is given.
+    pub fn push(&mut self, n: String) -> bool {
+        let kind: String = n.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect();
+        match self.kinds.get(&kind) {
+            Some(&i) => {
+                self.list[i].1 += 1;
+                false
+            }
+            None => {
+                self.kinds.insert(kind, self.list.len());
+                self.list.push((n, 1));
+                true
+            }
+        }
+    }
+
+    pub fn extend(&mut self, notes: impl IntoIterator<Item = String>) {
+        for n in notes {
+            self.push(n);
+        }
+    }
+
+    /// The kinds of notes given.
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Each note, and how often it came when more than once.
+    pub fn to_vec(&self) -> Vec<String> {
+        self.list.iter().map(|(n, k)| if *k > 1 { format!("{n} ({k} times)") } else { n.clone() }).collect()
+    }
+}
+
 struct FilmChunk {
     n: u32,
     mp4: Mp4Writer,
@@ -72,7 +119,7 @@ pub struct StreamCapture {
     pub clock_chunks: u32,
     last_cut: Instant,
     log: BufWriter<File>,
-    pub notes: Vec<String>,
+    pub notes: Notes,
     /// The disk keeps this much free: a chunk or a still that would begin
     /// with less is not written.
     pub min_free: u64,
@@ -127,7 +174,7 @@ impl StreamCapture {
             clock_chunks: 0,
             last_cut: Instant::now(),
             log: BufWriter::new(log),
-            notes: Vec::new(),
+            notes: Notes::default(),
             min_free: 0,
             no_room: None,
         })
@@ -363,7 +410,7 @@ impl StreamCapture {
         if !self.notes.is_empty() {
             let notes = run.entry("notes").or_insert(json!([]));
             if let Some(a) = notes.as_array_mut() {
-                a.extend(self.notes.iter().map(|n| json!(n)));
+                a.extend(self.notes.to_vec().into_iter().map(|n| json!(n)));
             }
         }
         self.w.finish(&Value::Object(run)).map(|_| ())
