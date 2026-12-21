@@ -1,0 +1,13 @@
+[package]
+name = "easyscanner-probe"
+version = "0.1.0"
+edition = "2024"
+description = "Measures EasyScanner's live stream (docs/STREAM.md) on the PC's clock: exposure-to-arrival latency per frame, frame sizes, jitter, IMU lateness, the clock fit; pure Rust, no OpenCV and no FFmpeg, so it builds on Windows"
+
+[[bin]]
+name = "easyscanner-probe"
+path = "src/main.rs"
+
+[dependencies]
+easyscanner-stream = { path = "../stream" }
+serde_json = "1"
