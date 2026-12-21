@@ -237,6 +237,9 @@ impl LiveDecoder {
         let scale = scale.map(|(w, h)| format!("scale={w}:{h}:flags=area,")).unwrap_or_default();
         // as the replay: decoded as it is, only a full-range stream says so in its format
         cmd.args(["-vf", &format!("{scale}format=pix_fmts=yuv420p|yuvj420p,showinfo")]);
+        // the frames out on the units' own time base: on the frame rate FFmpeg guesses, units 1 ms apart
+        // would share times, and its muxer would log each as invalid, which is no error of the decoder's
+        cmd.args(["-enc_time_base:v", "-1"]);
         cmd.args(["-f", "rawvideo", "-flush_packets", "1", "pipe:1"]);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("ffmpeg: {e}"))?;

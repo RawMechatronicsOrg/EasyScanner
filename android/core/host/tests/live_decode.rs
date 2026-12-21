@@ -314,6 +314,37 @@ fn units_that_start_no_picture_move_no_frame() {
     }
 }
 
+/// A clean stream, as a phone's encoder writes it (its parameter sets in
+/// front of every key frame), fed at 30 frames a second, makes the decoder
+/// report no error: the host asks the phone for a key frame for each one it
+/// reports (`live.rs`), so one reported for nothing would have the phone's
+/// encoder make a key frame a second more than its own all stream long.
+#[test]
+fn a_clean_stream_reports_no_error() {
+    if !encoder_available("libx264") {
+        eprintln!("SKIPPED: needs ffmpeg with libx264 on the PATH");
+        return;
+    }
+    let units = encode_with(Codec::Avc, 60, ":repeat-headers=1");
+    let config = ParamSets::from_annexb(Codec::Avc, &units[0].0).unwrap().config_record(Codec::Avc).unwrap();
+    let (frames, errors) = (Arc::new(Mutex::new(0usize)), Arc::new(Mutex::new(Vec::new())));
+    let (f, e) = (frames.clone(), errors.clone());
+    let mut d = LiveDecoder::start(Codec::Avc, &config, (W as u32, H as u32), None, Colour::FILM_DEFAULT, move |ev| match ev {
+        Event::Frame(_) => *f.lock().unwrap() += 1,
+        Event::Error(line) => e.lock().unwrap().push(line),
+        Event::Ended(_) => {}
+    })
+    .unwrap();
+    for (i, (u, key)) in units.iter().enumerate() {
+        assert_eq!(d.feed(u, *key), Feed::Fed(i as u64));
+        std::thread::sleep(Duration::from_millis(33));
+    }
+    assert_eq!(d.finish(|_| {}), "ffmpeg ended");
+    assert_eq!(*frames.lock().unwrap(), units.len(), "a frame for every unit");
+    let errors = errors.lock().unwrap();
+    assert!(errors.is_empty(), "{} errors reported for a clean stream, the first: {:?}", errors.len(), errors.first());
+}
+
 /// A decoder behind the units takes no more until it has caught up, and
 /// says so: what waits for it is bounded, and it goes on.
 #[test]
