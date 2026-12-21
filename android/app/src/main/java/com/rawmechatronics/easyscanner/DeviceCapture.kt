@@ -467,5 +467,8 @@ class DeviceCapture private constructor(
 
         /** A capture beside session [sessionId] is still being written: its session is open. */
         fun isOpen(sessionId: String) = live[sessionId]?.closing == false
+
+        /** A capture beside session [sessionId] is open or still closing: its files are not all there yet. */
+        fun isLive(sessionId: String) = live.containsKey(sessionId)
     }
 }

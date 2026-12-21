@@ -63,9 +63,10 @@ object SessionExport {
         val files = contents(dir)
         if (files.none { it.name != FRAMES_LOG }) throw IOException("nothing was captured")
         // a capture of this process still closing: its last chunks and run.json first; one still being
-        // written (its session is open, a copy from the gallery) is copied with the session's Finish
+        // written (its session is open, a copy from the gallery) is copied with the session's Finish, and one
+        // still closing after the wait is not copied half-written
         DeviceCapture.awaitClosed(dir.name, CAPTURE_CLOSE_WAIT_MS)
-        val captures = if (DeviceCapture.isOpen(dir.name)) emptyList() else CaptureFiles.of(dir)
+        val captures = if (DeviceCapture.isLive(dir.name)) emptyList() else CaptureFiles.of(dir)
         val base = "${Environment.DIRECTORY_DOWNLOADS}/$DOWNLOADS_DIR/${dir.name}"
         val progress = File(dir, PROGRESS)
         val done = if (progress.exists()) progress.readLines().toHashSet() else HashSet()
