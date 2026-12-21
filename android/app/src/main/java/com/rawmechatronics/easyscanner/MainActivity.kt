@@ -272,6 +272,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         hold = null
         camera.close(held?.let { h -> { h.release() } })
         imu.stop()
+        remote?.pauseImu()
         cameraStarted = false
     }
 
@@ -352,6 +353,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         processor.configure(st.nativeConfig(inf, imu))
         if (st.imu.wanted) imu.start() else imu.stop()
         remote?.let {
+            it.resumeImu()
             openForPc(it, inf, st)
             renderPanel()
             renderLink()

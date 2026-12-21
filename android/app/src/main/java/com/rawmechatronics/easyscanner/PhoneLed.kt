@@ -41,7 +41,15 @@ class PhoneLed(
     private val imu: ImuSource,
 ) {
     private val main = Handler(Looper.getMainLooper())
-    val engine = RemoteEngine(listener, { main.post(it) }, imu, keep = ::keep, device = ::device)
+    /**
+     * The stream's own IMU cursor (gyroscope and accelerometer, 200 Hz): the
+     * uplink drains it, so a local engine's scan cursor on the same source
+     * keeps its samples ([ImuSource]).
+     */
+    private val imuCursor = imu.cursor(listOf(ImuSource.KIND_GYRO, ImuSource.KIND_ACCEL), owner = this)
+    /** The stream is open and wants the sensors: [resumeImu] listens again only then. */
+    @Volatile private var imuOpen = false
+    val engine = RemoteEngine(listener, { main.post(it) }, imuCursor, keep = ::keep, device = ::device)
     private val frameThread = HandlerThread("es-frames").apply { start() }
     /** The analysis frames' thread. */
     val frames = Handler(frameThread.looper)
@@ -136,6 +144,10 @@ class PhoneLed(
                     File(ctx.filesDir, CaptureFiles.CALIBRATION_FILES[0]).takeIf { it.isFile }?.let { HostedCalibration.block(it.readText(), info.id) }
                 },
             )
+            if (st.imu.wanted) {
+                imuOpen = true
+                if (!closed) imuCursor.listen(ImuSource.REQUESTED_HZ)
+            }
             val session = engine.open(streamId, hello, video)
             // the address was checked above: from here on a failure closes the open stream (RemoteEngine.cannotOpen)
             val client = StreamClient(session, host, port)
@@ -253,6 +265,16 @@ class PhoneLed(
         return o
     }
 
+    /** The screen pauses: the cursor stops listening (the process's sensors go on for others). */
+    fun pauseImu() {
+        if (imuOpen) imuCursor.stopListening()
+    }
+
+    /** The screen resumes with the stream still open: the cursor listens again. */
+    fun resumeImu() {
+        if (imuOpen && !closed) imuCursor.listen(ImuSource.REQUESTED_HZ)
+    }
+
     /**
      * The screen goes: the film leaves the camera's session, the stream ends
      * (`END`, then [ScanEngine.release]'s [released] on the main thread), and
@@ -263,6 +285,8 @@ class PhoneLed(
             closed = true
             encoder to film
         }
+        imuOpen = false
+        imuCursor.stopListening()
         engine.release(released)
         if (f != null) camera.dropFilm(f) { enc?.quit() } else enc?.quit()
         frameThread.quitSafely()
