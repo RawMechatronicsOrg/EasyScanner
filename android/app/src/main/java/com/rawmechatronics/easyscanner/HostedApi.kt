@@ -288,6 +288,9 @@ object HostedCalibration {
     /** The keys of the block; the file holds these and nothing else. */
     val KEYS = listOf("fx", "fy", "cx", "cy", "width", "height", "dist", "rms_px", "focus_diopters", "calibrated", "camera_id")
 
+    /** Keys that are absent, not null, when unknown. */
+    private val OPTIONAL = setOf("rms_px", "focus_diopters")
+
     /** The values hold within this many diopters of the focus they were solved at. */
     const val FOCUS_TOLERANCE_DIOPTERS = 0.1
 
@@ -301,7 +304,8 @@ object HostedCalibration {
         // a file from before the id was kept is this camera's: there was no other then
         if (k.optString("camera_id", cameraId) != cameraId) return null
         val o = JSONObject()
-        for (key in KEYS) if (k.has(key)) o.put(key, k.get(key))
+        // what the core could not solve is written as null; the block leaves it out
+        for (key in KEYS) if (k.has(key) && !(k.isNull(key) && key in OPTIONAL)) o.put(key, k.get(key))
         return o.put("camera_id", cameraId)
     }
 

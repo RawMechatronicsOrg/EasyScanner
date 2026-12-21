@@ -643,6 +643,11 @@ class HostedApiTest {
         // another camera's, or not JSON: none
         assertNull(HostedCalibration.block(file, "2"))
         assertNull(HostedCalibration.block("{", "0"))
+        // what the core could not solve is null in the file and absent in the block
+        val unknown = HostedCalibration.block("""{"fx":1.0,"rms_px":null,"focus_diopters":null,"dist":null}""", "0")!!
+        assertFalse(unknown.has("rms_px"))
+        assertFalse(unknown.has("focus_diopters"))
+        assertTrue(unknown.has("dist"))
         // a file from before the id was kept is this camera's
         assertEquals("0", HostedCalibration.block("""{"fx":1.0}""", "0")!!.getString("camera_id"))
         // within a tenth of a diopter of its focus, not further, and not without a focus
