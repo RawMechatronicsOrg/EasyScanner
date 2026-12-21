@@ -679,17 +679,19 @@ impl Engine {
         let params = self.laser_params();
         // the rotation steadied by the gyro, when `imu.smooth` is on
         let pose = pose_res.as_ref().map(|p| self.imu.smoothed(t_imu, p.pose, pivot));
-        // the pose of each row, and the blur over the exposure
+        // the pose of each row
         let shutter = match (self.cfg.rolling_shutter.correct, pose, motion) {
             (true, Some(p), Some(m)) => Shutter::new(p, m, &meta, y_ref, f.height),
             _ => None,
         };
+        // the blur over the exposure where the image shows the board and the volume, in pixels of a frame
+        // `gate::BLUR_REF_WIDTH` wide
         let blur = match (meta.exposure(), pose, motion) {
             (Some(e), Some(p), Some(m)) => {
                 let (bw, bh) = (board.width_mm(), board.height_mm());
                 let mut refs = vec![[0.0, 0.0, 0.0], [bw, 0.0, 0.0], [0.0, bh, 0.0], [bw, bh, 0.0]];
                 refs.extend(vol.probes());
-                rolling::blur_px(&k, &p, &m, e as f64 * 1e-9, &refs)
+                rolling::blur_px(&k, &p, &m, e as f64 * 1e-9, &refs).map(|b| b * gate::BLUR_REF_WIDTH / f.width as f64)
             }
             _ => None,
         };

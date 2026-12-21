@@ -316,13 +316,17 @@ fn solve6(mut a: [[f64; 6]; 6], mut b: [f64; 6]) -> Option<[f64; 6]> {
     Some(x)
 }
 
-/// The longest path (px) any of `refs` (board frame, mm) draws on the image
-/// while the shutter is open for `exposure_s`, the camera moving at `m` from
-/// `pose`: the motion blur where those points are. `None` when none of them
-/// is in front of the camera at both ends of the exposure.
+/// The longest path (px) any of `refs` (board frame, mm) that the image
+/// shows draws on it while the shutter is open for `exposure_s`, the camera
+/// moving at `m` from `pose`: the motion blur where those points are. A
+/// point the image does not show (projected outside it at `pose`) is left
+/// out: a turn smears the image's edges more than its middle, and further
+/// out more still. `None` when the image shows none of them.
 pub fn blur_px(k: &Intrinsics, pose: &Pose, m: &Motion, exposure_s: f64, refs: &[V3]) -> Option<f64> {
     let (a, b) = (pose_after(pose, m, -0.5 * exposure_s), pose_after(pose, m, 0.5 * exposure_s));
+    let shown = |q: [f64; 2]| (0.0..=k.width).contains(&q[0]) && (0.0..=k.height).contains(&q[1]);
     refs.iter()
+        .filter(|&&x| k.project(pose.to_cam(x)).is_some_and(shown))
         .filter_map(|&x| {
             let (p, q) = (k.project(a.to_cam(x))?, k.project(b.to_cam(x))?);
             Some((p[0] - q[0]).hypot(p[1] - q[1]))
@@ -497,5 +501,13 @@ mod tests {
         assert!(s > 1000.0 * 100.0 / 700.0 * 0.020 && s < 1000.0 * 100.0 / 250.0 * 0.020, "{s}");
         assert_eq!(blur_px(&k, &pose, &Motion::default(), 0.020, &board), Some(0.0));
         assert_eq!(blur_px(&k, &pose, &pan, 0.020, &[[144.0, 144.0, -2000.0]]), None, "behind the camera");
+        // a point the image does not show is left out: far off axis a turn smears more than anywhere in view
+        let off_image = [1400.0, 144.0, 0.0];
+        assert!(k.project(pose.to_cam(off_image)).is_some_and(|q| q[0] > k.width), "it projects, beyond the image");
+        let mut with_it = board.to_vec();
+        with_it.push(off_image);
+        assert_eq!(blur_px(&k, &pose, &pan, 0.010, &with_it), Some(b));
+        assert_eq!(blur_px(&k, &pose, &pan, 0.010, &[off_image]), None);
     }
+
 }

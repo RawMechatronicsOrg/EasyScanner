@@ -294,8 +294,13 @@ fn rolling(exposure_ns: i64) -> Shutter {
 
 /// Frames of `sw` at 30 fps through the shutter `sh`.
 fn render(sw: &Sweep, sh: Shutter, n: usize) -> Vec<(i64, Yuv)> {
+    render_at(sw, sh, n, W as u32)
+}
+
+/// [`render`] `width` pixels wide (4:3).
+fn render_at(sw: &Sweep, sh: Shutter, n: usize, width: u32) -> Vec<(i64, Yuv)> {
     let r = Renderer::with_block(BLOCK);
-    let k = truth_k();
+    let k = truth_k().for_frame(width, width * 3 / 4);
     (0..n)
         .map(|i| {
             let ts = T0 + i as i64 * FRAME_NS;
@@ -336,7 +341,7 @@ fn the_rolling_shutter_correction_flattens_a_fast_sweep() {
             eprintln!("{line}");
             table.push(line);
         }
-        eprintln!("exposure {:>2} ms, blur limit 3 px: {} of {} posed frames refused as blurred", exposure_ns / 1_000_000, gated.blurred, gated.posed);
+        eprintln!("exposure {:>2} ms, blur limit 8 px: {} of {} posed frames refused as blurred", exposure_ns / 1_000_000, gated.blurred, gated.posed);
         let (none, off, on, track) = (&runs[0].1, &runs[1].1, &runs[2].1, &runs[3].1);
         // without the metadata, and with it but uncorrected, the engine runs as before it had any — the
         // gyroscope calibrated in both, on the offset each kind of frame time has
@@ -344,9 +349,9 @@ fn the_rolling_shutter_correction_flattens_a_fast_sweep() {
         assert_eq!((none.gyro_calibrated, off.gyro_calibrated), (frames.len(), frames.len()));
         assert!(runs.iter().all(|(_, m)| m.gyro_saved == 0 && !m.gyro_file_changed));
         if exposure_ns > 10_000_000 {
-            // ~10 px of blur at 30°/s: the board's corners themselves give out, and the blur gate
-            // refuses most of what is left
-            assert!(gated.blurred * 2 > gated.posed, "{} of {} refused as blurred", gated.blurred, gated.posed);
+            // ~15 px of blur at 30°/s: the board's corners themselves give out, and the blur gate
+            // refuses a good part of what is left
+            assert!(gated.blurred * 3 >= gated.posed, "{} of {} refused as blurred", gated.blurred, gated.posed);
             continue;
         }
         assert!(on.points > 500 && off.points > 500, "{} and {} points on the top", on.points, off.points);
@@ -359,23 +364,40 @@ fn the_rolling_shutter_correction_flattens_a_fast_sweep() {
     }
 }
 
-/// The blur gate at its default limit, 3 px, on a sweep the speed gate lets
-/// through (8°/s, 30 mm/s): a short exposure passes, a dim scene's long one
-/// does not.
+/// The blur gate at its default limit, 8 px of a 1280-px frame, on a sweep
+/// the speed gate lets through (8°/s, 30 mm/s): a short exposure is never
+/// refused; a dim scene's 30 ms (up to ~10 px) only around the sweep's
+/// fastest, where a run of blurred frames closes the gate for a few more,
+/// and the scan of what it lets through is as good. The same frames
+/// rendered half as wide are judged alike.
 #[test]
-fn a_long_exposure_on_the_move_is_refused_as_blurred() {
+fn the_blur_gate_refuses_only_what_blurs_beyond_its_limit() {
     let sw = Sweep::new(8.0, 30.0);
     let mut seen = Vec::new();
     for exposure_ns in [4_000_000, 30_000_000] {
-        let frames = render(&sw, rolling(exposure_ns), 40);
-        let m = scan(&frames, &sw, rolling(exposure_ns), reported(rolling(exposure_ns)), VARIANTS[2], serde_json::json!({}));
-        eprintln!("8°/s, 30 mm/s, exposure {} ms: {} of {} posed frames refused as blurred, {} accepted", exposure_ns / 1_000_000, m.blurred, m.posed, m.accepted);
-        seen.push(m);
+        let (sh, meta) = (rolling(exposure_ns), reported(rolling(exposure_ns)));
+        let frames = render(&sw, sh, 40);
+        let m = scan(&frames, &sw, sh, meta, VARIANTS[2], serde_json::json!({}));
+        let all = scan(&frames, &sw, sh, meta, VARIANTS[2], serde_json::json!({"max_blur_px": 1e3}));
+        eprintln!(
+            "8°/s, 30 mm/s, exposure {:>2} ms: {} of {} posed frames refused as blurred, {} accepted (without the blur gate {}); top {} pts rms {:.3} mm worst {:.2} mm (without {:.3}, {:.2})",
+            exposure_ns / 1_000_000, m.blurred, m.posed, m.accepted, all.accepted, m.points, m.top_rms, m.top_worst, all.top_rms, all.top_worst
+        );
+        seen.push((m, all));
     }
-    assert!(seen[0].posed >= 38 && seen[1].posed >= 30);
-    assert_eq!(seen[0].blurred, 0, "a 4 ms exposure is refused");
-    assert!(seen[0].accepted >= 20, "{} accepted", seen[0].accepted);
-    assert!(seen[1].blurred >= 15 && seen[1].accepted < seen[0].accepted / 2, "{} refused, {} accepted", seen[1].blurred, seen[1].accepted);
+    let ((short, _), (long, long_all)) = (&seen[0], &seen[1]);
+    assert!(short.posed >= 38 && long.posed >= 38, "{} and {} posed", short.posed, long.posed);
+    assert_eq!(short.blurred, 0, "a 4 ms exposure is refused");
+    assert!(short.accepted >= 15, "{} accepted", short.accepted);
+    // the long exposure: refused around the sweep's fastest only, the gate open for the rest
+    assert!(long.blurred > 0 && long.blurred * 2 < long.posed, "{} of {} refused", long.blurred, long.posed);
+    assert!(long.accepted * 3 >= long_all.accepted, "{} of {} accepted", long.accepted, long_all.accepted);
+    assert!(long.top_rms < 0.15 && long.top_worst < 0.6, "{:.3} mm, worst {:.2} mm", long.top_rms, long.top_worst);
+    // half as wide: half the pixels of blur, the same share of the image, the same verdicts
+    let sh = rolling(30_000_000);
+    let half = scan(&render_at(&sw, sh, 40, W as u32 / 2), &sw, sh, reported(sh), VARIANTS[2], serde_json::json!({}));
+    eprintln!("8°/s, 30 mm/s, exposure 30 ms, 640 px wide: {} of {} posed frames refused as blurred, {} accepted", half.blurred, half.posed, half.accepted);
+    assert!(half.posed >= 30 && half.blurred.abs_diff(long.blurred) <= 3, "{} refused at 640 px, {} at 1280", half.blurred, long.blurred);
 }
 
 /// The laser plane calibrated on frames taken while the phone turns at
