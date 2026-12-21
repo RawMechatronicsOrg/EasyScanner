@@ -865,6 +865,13 @@ complete.
     `result_latency_ms`, `decode_ms`, `engine_ms`.
   - Frames the phone sent after the host's `END` and before its side
     closed are written into the capture and given to the engine.
+  - A `HELLO`'s `key_frame_interval_s` that is no time to wait for (a
+    negative one, Android's "a key frame at the start only", or none) is
+    taken as 1 s where the capture cuts the IMU and clock files of a
+    stalled video. `--chunk-s` must be above 0.
+  - When a thread of the host's own fails (its ingest or its engine
+    panics), the stream ends: the host's `END` says why, and `run.json`'s
+    `outcome` is `failed`.
 
 ### Engine (Rust)
 

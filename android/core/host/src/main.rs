@@ -317,7 +317,13 @@ fn record_options(args: &[String]) -> Result<RecordOptions, String> {
 fn common(a: &str, value: &mut dyn FnMut(&str) -> Result<String, String>, o: &mut LiveOptions) -> Result<bool, String> {
     match a {
         "--out" => o.out = PathBuf::from(value("--out")?),
-        "--chunk-s" => o.chunk_s = number("--chunk-s", value("--chunk-s")?)?,
+        "--chunk-s" => {
+            let v: f64 = number("--chunk-s", value("--chunk-s")?)?;
+            if !(v.is_finite() && v > 0.0) {
+                return Err(format!("--chunk-s {v}: a time above 0"));
+            }
+            o.chunk_s = v;
+        }
         "--max-side" => o.max_side = Some(number("--max-side", value("--max-side")?)?),
         "--quiet" => o.print = false,
         "--config" => {

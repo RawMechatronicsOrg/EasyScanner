@@ -38,6 +38,7 @@ use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
@@ -287,6 +288,8 @@ enum Input {
     Command(i32, String),
     /// A line for `stream.jsonl`.
     Log(Value),
+    /// The host cannot go on with the stream, for this reason: it ends, failed.
+    Failed(String),
 }
 
 /// A frame fed to the decoder, by its unit number.
@@ -394,6 +397,11 @@ impl Shared {
             self.input(Input::Log(Value::Object(log_line("key_frame", &self.clock, json!({"why": why})))));
         }
     }
+}
+
+/// What a panic said.
+fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "a panic".into())
 }
 
 fn log_line(k: &str, clock: &RefClock, rest: Value) -> Map<String, Value> {
@@ -534,6 +542,9 @@ impl Stream {
     /// starts its threads; its connections are given with
     /// [`Stream::attach`].
     pub fn create(o: &LiveOptions, role: Role, capture_id: &str, clock: &RefClock, opening: Opening) -> Result<Arc<Stream>, String> {
+        if !(o.chunk_s.is_finite() && o.chunk_s > 0.0) {
+            return Err(format!("chunk_s {}: a time above 0 is needed", o.chunk_s));
+        }
         let hj = opening.hello.json.clone();
         let capture_dir = o.out.join(capture_id);
         let engine_dir = o.out.join(format!("{capture_id}.engine"));
@@ -575,7 +586,17 @@ impl Stream {
             notes.push("the HELLO's camera has no video_size".into());
             [0, 0]
         });
-        let key_s = camera.get("key_frame_interval_s").and_then(Value::as_f64).unwrap_or(1.0);
+        // Android's encoder takes a negative interval for key frames at the start only: the stall's cut counts 1 s
+        let key_s = match camera.get("key_frame_interval_s").filter(|v| !v.is_null()) {
+            Some(v) => match v.as_f64().filter(|k| k.is_finite() && *k > 0.0 && *k <= 3600.0) {
+                Some(k) => k,
+                None => {
+                    notes.push(format!("the HELLO's key_frame_interval_s {v} is no interval to wait for: taken as 1 s"));
+                    1.0
+                }
+            },
+            None => 1.0,
+        };
         let stills = opening.hello.accepts.contains(ty::STILL_REQUEST);
         let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
         let meta = stream_meta(&opening, o.chunk_s, clock.boot, &names, complete, stills);
@@ -646,7 +667,11 @@ impl Stream {
         let engine_thread = std::thread::Builder::new()
             .name("stream-engine".into())
             .spawn(move || {
-                let r = run_engine(&eng_sh, engine, plan);
+                // a panic of the engine's ends the stream, failed, its capture written
+                let r = panic::catch_unwind(AssertUnwindSafe(|| run_engine(&eng_sh, engine, plan))).unwrap_or_else(|p| {
+                    eng_sh.input(Input::Failed(format!("the engine failed: {}", panic_text(&*p))));
+                    EngineReport::default()
+                });
                 // the ingest thread's summary takes these up
                 let mut d = lock(&eng_sh.done);
                 let s = d.get_or_insert_with(StreamSummary::default);
@@ -680,6 +705,7 @@ impl Stream {
             key_seen: false,
             print,
             give_up: o.give_up,
+            failed: None,
             engine_thread: Some(engine_thread),
             started: Instant::now(),
             ticks: 0,
@@ -805,6 +831,8 @@ struct Ingest {
     key_seen: bool,
     print: bool,
     give_up: Duration,
+    /// Why the host could not go on with the stream.
+    failed: Option<String>,
     engine_thread: Option<JoinHandle<()>>,
     started: Instant,
     ticks: u64,
@@ -815,23 +843,60 @@ impl Ingest {
         let mut next_tick = Instant::now() + Duration::from_secs(1);
         loop {
             let wait = next_tick.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(wait) {
-                Ok(i) => {
-                    if self.input(i) {
-                        break;
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            let over = match rx.recv_timeout(wait) {
+                Ok(i) => self.guarded(|me| me.input(i)),
+                Err(mpsc::RecvTimeoutError::Timeout) => false,
+                Err(mpsc::RecvTimeoutError::Disconnected) => true,
+            };
+            if over {
+                break;
             }
             if Instant::now() >= next_tick {
                 next_tick += Duration::from_secs(1);
-                if self.tick() {
+                if self.guarded(Ingest::tick) {
                     break;
                 }
             }
         }
-        self.finish(rx);
+        let sh = self.sh.clone();
+        if let Err(p) = panic::catch_unwind(AssertUnwindSafe(move || self.finish(rx))) {
+            // whoever waits for the stream learns it is over
+            let mut d = lock(&sh.done);
+            let s = d.get_or_insert_with(StreamSummary::default);
+            s.stream_id = sh.stream_id.clone();
+            s.capture = sh.capture_dir.clone();
+            s.engine_dir = sh.engine_dir.clone();
+            s.role = Some(sh.role);
+            s.outcome = "failed".into();
+            s.notes.push(format!("the host failed as it finished the capture: {}", panic_text(&*p)));
+            drop(d);
+            sh.done_cv.notify_all();
+        }
+    }
+
+    /// `f`, a panic in it the stream's failure; true when the stream is over.
+    fn guarded(&mut self, f: impl FnOnce(&mut Ingest) -> bool) -> bool {
+        match panic::catch_unwind(AssertUnwindSafe(|| f(self))) {
+            Ok(over) => over,
+            Err(p) => {
+                self.fail(format!("the host failed: {}", panic_text(&*p)));
+                true
+            }
+        }
+    }
+
+    /// The host cannot go on: the phone is told why in the host's `END`,
+    /// and the stream ends, failed.
+    fn fail(&mut self, why: String) {
+        self.note(why.clone());
+        if self.end.is_none() {
+            self.end = Some(End::Host(why.clone()));
+        }
+        if let Some(l) = self.link.take() {
+            *lock(&self.sh.sender) = None;
+            l.end(&why);
+        }
+        self.failed.get_or_insert(why);
     }
 
     fn note(&mut self, n: String) {
@@ -950,6 +1015,10 @@ impl Ingest {
                 return true;
             }
             Input::Command(code, arg) => self.control(Control::Host(code, arg)),
+            Input::Failed(why) => {
+                self.fail(why);
+                return true;
+            }
         }
         false
     }
@@ -1323,7 +1392,7 @@ impl Ingest {
         });
         let mut run = Map::new();
         run.insert("ended_utc".into(), json!(utc(SystemTime::now())));
-        let ok = complete && notes.iter().all(|n| !n.contains("not written"));
+        let ok = complete && self.failed.is_none() && notes.iter().all(|n| !n.contains("not written"));
         run.insert("outcome".into(), json!(if ok { "done" } else { "failed" }));
         run.insert("reason".into(), json!(if ok { String::new() } else { format!("{}: {}", end.word(), end.reason()) }));
         run.insert("engine_frames".into(), json!(done.frames_processed));

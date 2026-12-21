@@ -88,6 +88,11 @@ impl StreamCapture {
         key_interval_s: f64,
         imu_head: Value,
     ) -> Result<StreamCapture, String> {
+        if !(chunk_s.is_finite() && chunk_s > 0.0) {
+            return Err(format!("chunk_s {chunk_s}: a time above 0 is needed"));
+        }
+        // no interval to count with (a phone's encoder may be told to make key frames at the start only): 1 s
+        let key_interval_s = if key_interval_s.is_finite() && key_interval_s > 0.0 { key_interval_s } else { 1.0 };
         for (name, bytes) in calibration {
             w.calibration(name, bytes)?;
         }
@@ -274,7 +279,7 @@ impl StreamCapture {
 
     /// The video stalled: the IMU and clock files are cut on their own.
     pub fn tick(&mut self) -> Result<(), String> {
-        let stall = Duration::from_secs_f64(self.chunk_s + self.key_interval_s);
+        let stall = Duration::try_from_secs_f64(self.chunk_s + self.key_interval_s).unwrap_or(Duration::MAX);
         if self.last_cut.elapsed() >= stall && (self.imu.is_some() || self.clock.is_some()) {
             self.cut_series()?;
         }

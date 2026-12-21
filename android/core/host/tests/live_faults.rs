@@ -242,3 +242,43 @@ fn hosted_the_host_connects_again_once_and_not_while_connected() {
     assert_eq!(s.end, Some(End::Host("done".into())), "{s}");
 }
 
+// ── values from a phone that no host takes as they are ──────────────────────
+
+/// A key frame interval the phone's encoder may be given (negative: key
+/// frames only at the start, on Android), or none a host can count with:
+/// the stream runs and ends as any other.
+#[test]
+fn a_key_frame_interval_no_host_counts_with_stops_nothing() {
+    for (name, v) in [("negative", json!(-100)), ("huge", json!(1e300))] {
+        let o = options(root(&format!("key-interval-{name}")));
+        let hello = phone_hello_with(STREAM_ID, camera(v.clone()));
+        let st = new_stream(&o, &hello);
+        let _phone = connect(&st, &hello);
+        // two ticks: each cuts the IMU and clock files of a stalled video by this interval
+        thread::sleep(Duration::from_millis(2500));
+        assert!(!st.is_done(), "{name}: the stream goes on");
+        st.end("done");
+        let s = st.wait(Duration::from_secs(10)).unwrap_or_else(|| panic!("{name}: the stream never ended"));
+        assert_eq!(s.outcome, "done", "{name}: {s}");
+    }
+}
+
+#[test]
+fn a_chunk_length_that_is_no_time_is_refused() {
+    for chunk_s in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+        let mut o = options(root("chunk-s"));
+        o.chunk_s = chunk_s;
+        let h = checked(&phone_hello(STREAM_ID));
+        let opening = Opening { hello: h, address: "tcp://127.0.0.1:1".into(), open: None, calibration: None, status_device: None };
+        let r = Stream::create(&o, Role::PhoneLed, "c", &RefClock::new(), opening);
+        assert!(r.is_err(), "chunk_s {chunk_s} taken");
+    }
+    for v in ["0", "-1", "nan", "inf"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_easyscanner-host"))
+            .args(["serve", "--out", root("chunk-s-cli").to_str().unwrap(), "--bind", "127.0.0.1", "--port", "0"])
+            .args(["--chunk-s", v, "--seconds", "0.2", "--no-stdin"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "--chunk-s {v}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
