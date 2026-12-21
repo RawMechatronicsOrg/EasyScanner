@@ -68,7 +68,7 @@ struct Synth {
 static SYNTH: OnceLock<Synth> = OnceLock::new();
 
 fn root() -> PathBuf {
-    std::env::temp_dir().join("easyscanner-host-e2e")
+    std::env::temp_dir().join(format!("easyscanner-host-e2e-{}", std::process::id()))
 }
 
 /// The board seen while the laser plane is calibrated: varied tilts.
@@ -482,6 +482,8 @@ fn the_film_replays_close_to_the_truth_needs_ffmpeg() {
         outside * 100.0
     );
     assert_poses(&p, logged);
+    // the film's frames give the engine nearly what the phone's raw frames gave it
+    assert!(p.live_rms < 0.3 && p.live_worst < 3.0, "from the phone's own poses: rms {:.3} mm, worst {:.3} mm", p.live_rms, p.live_worst);
     assert!(ang < 0.5 && dd < 1.5, "plane {ang}° {dd} mm");
     assert!(pts >= 1000, "{pts} points");
     assert!(z_worst < 1.5 && outside < 0.01, "height worst {z_worst:.2} mm, {outside} off the top");

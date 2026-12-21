@@ -34,10 +34,11 @@ fn step_at(e: &mut Engine, yuv: &Yuv, ts_ns: i64) -> Vec<f32> {
 }
 
 /// Where a test keeps its engine's files: in the system's temporary
-/// directory, never the source tree. Each test empties its own on start and
-/// leaves it for a look afterwards.
+/// directory, never the source tree, in a folder of this run's own (two runs
+/// at once do not share one). Each test empties its own on start and leaves
+/// it for a look afterwards.
 fn test_dir(name: &str) -> PathBuf {
-    std::env::temp_dir().join("easyscanner-e2e").join(name)
+    std::env::temp_dir().join(format!("easyscanner-e2e-{}", std::process::id())).join(name)
 }
 
 fn engine(name: &str, guess: Intrinsics) -> (Engine, PathBuf) {

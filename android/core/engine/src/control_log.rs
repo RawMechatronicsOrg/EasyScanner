@@ -223,7 +223,7 @@ mod tests {
     use scan_algo::laser::YuvFrame;
 
     fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join("easyscanner-control-log").join(name);
+        let d = std::env::temp_dir().join(format!("easyscanner-control-log-{}", std::process::id())).join(name);
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

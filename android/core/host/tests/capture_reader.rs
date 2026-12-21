@@ -19,7 +19,7 @@ fn fixture() -> PathBuf {
 
 /// A copy of the fixture to spoil.
 fn copy(name: &str) -> PathBuf {
-    let to = std::env::temp_dir().join("easyscanner-host-reader").join(name).join("20261221-130500");
+    let to = std::env::temp_dir().join(format!("easyscanner-host-reader-{}", std::process::id())).join(name).join("20261221-130500");
     let _ = fs::remove_dir_all(&to);
     fn walk(from: &Path, to: &Path) {
         fs::create_dir_all(to).unwrap();
