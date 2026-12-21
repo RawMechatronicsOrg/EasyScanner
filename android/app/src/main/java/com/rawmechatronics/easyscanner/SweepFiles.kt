@@ -102,8 +102,6 @@ data class SweepFrame(
 
 object SweepFiles {
     const val RUN_JSON = "run.json"
-    /** The phone session's format, as the core writes it (`core/algo/src/photo_session.rs`). */
-    const val SESSION_SCHEMA = "orbiter.native.photo_session.v1"
     /** `bitrate_mode`: variable bitrate, or constant quality where the encoder has it. */
     const val MODE_VBR = "vbr"
     const val MODE_CQ = "cq"

@@ -20,7 +20,7 @@ class SettingsXmlTest {
 
     /**
      * tag key default dependency [extra...] — preferences.xml as of 086ae28, and
-     * the server camera and host keys as feat/normal-node had them (530fb03).
+     * the server camera's port as feat/normal-node had it (530fb03).
      */
     private val expected = """
         SwitchPreferenceCompat expert_mode false -
@@ -79,9 +79,6 @@ class SettingsXmlTest {
         SwitchPreferenceCompat draw_volume true -
         SwitchPreferenceCompat draw_cloud true -
         EditTextPreference node_port 8080 -
-        EditTextPreference host_address - -
-        EditTextPreference host_token - -
-        SwitchPreferenceCompat host_wifi_only true -
     """.trimIndent().lines().associate { line -> line.split(' ').let { it[1] to line } }
 
     private fun Element.attr(ns: String, name: String) = getAttributeNS(ns, name).ifEmpty { "-" }

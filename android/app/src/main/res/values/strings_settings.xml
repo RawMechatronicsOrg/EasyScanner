@@ -246,21 +246,13 @@
     <string name="pref_font_geist_mono" translatable="false">Geist Mono</string>
     <string name="pref_font_geist_mono_note">Data · SIL Open Font License 1.1</string>
     <string name="pref_licences_note">The fonts ship inside the app under the SIL Open Font License; tap one for its full text.</string>
-    <!-- Orbiter: the camera for the Orbiter server, the host scans are uploaded to -->
+    <!-- Orbiter: the camera for the Orbiter server -->
     <string name="pref_sec_orbiter">Orbiter</string>
     <string name="pref_node_open">Camera for the Orbiter server</string>
     <string name="pref_node_open_note">The server drives the rig; this phone, on the arm, is its camera: stills on request, the preview and the tilt, over Wi-Fi</string>
-    <string name="pref_screen_orbiter">Server camera &amp; host</string>
-    <string name="pref_screen_orbiter_note">The camera\'s port, where scans are uploaded</string>
+    <string name="pref_screen_orbiter">Server camera</string>
+    <string name="pref_screen_orbiter_note">The camera\'s port</string>
     <string name="pref_sec_server_camera">Camera for the server</string>
     <string name="pref_node_port">Camera port</string>
     <string name="pref_node_port_message">The port the phone listens on as the server\'s camera, 1024 to 65535. The camera URL to enter in the server is http://, the phone\'s address, a colon and this port.</string>
-    <string name="pref_sec_host">Host</string>
-    <string name="pref_host_address">Host address</string>
-    <string name="pref_host_address_message">Where scan sessions are sent in the background: the Orbiter server, like 192.168.1.10:8000 (port 8000 when none is given), or an https:// address. Empty: nothing is sent. Scans are always saved on the phone first.</string>
-    <string name="pref_host_scan_qr">Read the address from a QR code</string>
-    <string name="pref_host_scan_qr_note">Take a picture of the code the host shows; it sets the address and, if the code has one, the token</string>
-    <string name="pref_host_token">Host token (if it asks for one)</string>
-    <string name="pref_host_wifi_only">Upload on Wi-Fi only</string>
-    <string name="pref_host_wifi_only_note">Off: also over mobile data</string>
 </resources>

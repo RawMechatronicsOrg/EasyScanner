@@ -201,14 +201,14 @@
 
     <!-- camera for the server: the capture node -->
     <string name="node_title">Camera for the server</string>
-    <string name="node_intro">The Orbiter server drives the rig and uses this phone as its camera. While this is on, the app\'s own scan stands still, and nothing is uploaded. The phone listens on its Wi-Fi address only; there is no password — who is on this network can use the camera.</string>
+    <string name="node_intro">The Orbiter server drives the rig and uses this phone as its camera. While this is on, the app\'s own scan stands still. The phone listens on its Wi-Fi address only; there is no password — who is on this network can use the camera.</string>
     <string name="node_off">Off</string>
     <string name="node_start">Start serving the camera</string>
     <string name="node_stop">Stop</string>
     <string name="node_starting">Starting…</string>
     <string name="node_serving">Serving the camera at %1$s</string>
     <string name="node_no_wifi">Not on Wi-Fi: the camera is served on the Wi-Fi network only.</string>
-    <string name="node_port_busy">Port %1$d cannot be used (%2$s). Change it in Settings → Orbiter → Server camera &amp; host → Camera port.</string>
+    <string name="node_port_busy">Port %1$d cannot be used (%2$s). Change it in Settings → Orbiter → Server camera → Camera port.</string>
     <string name="node_scan_open">A scan is still open on this phone. Finish or discard it first.</string>
     <string name="node_camera_state">Camera %1$s · %2$s · %3$s</string>
     <string name="node_settled">settled</string>
@@ -233,29 +233,6 @@
     <string name="node_preview">The camera preview, as the server sees it</string>
     <string name="node_camera_failed">The camera cannot be used: %1$s</string>
     <string name="node_active">This phone is serving as the Orbiter server\'s camera. Stop that first.</string>
-
-    <!-- sending sessions to a host -->
-    <string name="upload_none">not uploaded</string>
-    <string name="upload_queued">upload queued</string>
-    <string name="upload_progress">uploading %1$d of %2$d</string>
-    <string name="upload_open">uploaded %1$d so far</string>
-    <string name="upload_waiting">upload waiting (%1$d of %2$d): %3$s</string>
-    <string name="upload_done">uploaded (%1$d)</string>
-    <string name="upload_failed">upload failed: %1$s</string>
-    <string name="upload_no_host">No host is set: Settings → Orbiter → Server camera &amp; host → Host address.</string>
-    <string name="act_upload">Upload</string>
-    <string name="act_upload_retry">Retry upload</string>
-    <string name="act_upload_again">Upload again</string>
-    <string name="host_bad_address">\"%1$s\" is not a host address: plain http only on the local network (like 192.168.1.10:8000), https anywhere.</string>
-    <string name="host_bad_token">A token is letters, digits and signs without spaces.</string>
-    <string name="host_token_set">set</string>
-    <string name="host_token_none">none</string>
-    <string name="host_qr_none">No host address found in that picture. The code holds the address, like http://192.168.1.10:8000, or {\"host\": …, \"token\": …}.</string>
-    <string name="host_qr_title">Use this host?</string>
-    <string name="host_qr_confirm">The code names the host\n\n%1$s\n\n%2$s. Scan sessions will be sent there.</string>
-    <string name="host_qr_with_token">It carries a token, which replaces the one in Settings</string>
-    <string name="host_qr_no_token">It carries no token; a token set for another host is cleared</string>
-    <string name="host_qr_failed">The picture could not be taken or read: %1$s</string>
 
     <!-- the camera for the server: the torch's state -->
     <string name="torch_on">on</string>

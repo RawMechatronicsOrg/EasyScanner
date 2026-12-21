@@ -23,8 +23,7 @@ import java.io.Writer
  *
  * A segment is closed every [segmentNs] on the phone's clock (the camera's)
  * and a new one begins with the next record: written as `.rig_NNNN.jsonl.part`
- * and renamed into place when closed, it is handed to [onSegment] for the
- * upload. A stretch in which nothing arrives writes no empty segment.
+ * and renamed into place when closed, it is handed to [onSegment]. A stretch in which nothing arrives writes no empty segment.
  *
  * It also follows the table for the run: the latest angles, and how far the
  * azimuth has turned since [mark], across the wrap at 360°.

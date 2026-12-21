@@ -1,39 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- One scan, portrait: the upload row, the cloud, its photos under it (the same ids as layout-land). -->
+<!-- One scan, portrait: the cloud on top, its photos under it (the same ids as layout-land). -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/rwm_bg_canvas"
     android:orientation="vertical">
-
-    <!-- where the session stands with the host, and a button to send it (again); shown by ScanViewActivity -->
-    <LinearLayout
-        android:id="@+id/uploadRow"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@color/rwm_bg_surface"
-        android:gravity="center_vertical"
-        android:minHeight="48dp"
-        android:orientation="horizontal"
-        android:paddingStart="12dp"
-        android:paddingEnd="4dp"
-        android:visibility="gone">
-
-        <TextView
-            android:id="@+id/uploadInfo"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:textAppearance="@style/TextAppearance.RWM.Meta"
-            android:textColor="@color/rwm_fg_secondary" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/uploadButton"
-            style="@style/Widget.RWM.Button.Text"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content" />
-    </LinearLayout>
 
     <FrameLayout
         android:id="@+id/cloudFrame"

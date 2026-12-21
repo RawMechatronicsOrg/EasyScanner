@@ -37,8 +37,7 @@ import java.net.InetAddress
  * It listens on the Wi-Fi interface's own address and nowhere else, and only
  * while the mode is on. The server's client sends no credentials, so there is
  * no token: who can reach the phone on that network can use its camera. It
- * needs no rig connection, and nothing is uploaded anywhere in this mode: the
- * app's own scan and the upload of sessions stand still while it runs
+ * needs no rig connection, and the app's own scan stands still while it runs
  * ([active]).
  */
 class CaptureNodeService : Service() {
@@ -116,8 +115,6 @@ class CaptureNodeService : Service() {
             return START_NOT_STICKY
         }
         instance = this
-        // nothing else of the app touches the camera or the network meanwhile
-        Uploads.paused = true
 
         val prefs = PreferenceManager.getDefaultSharedPreferences(this)
         port = prefs.getString("node_port", null)?.trim()?.toIntOrNull()?.takeIf { it in 1024..65535 } ?: CaptureNode.DEFAULT_PORT
@@ -239,10 +236,6 @@ class CaptureNodeService : Service() {
         address = null
         wake?.let { if (it.isHeld) it.release() }
         wifiLock?.let { if (it.isHeld) it.release() }
-        if (started) {
-            Uploads.paused = false
-            Uploads.kick(applicationContext)
-        }
         super.onDestroy()
     }
 

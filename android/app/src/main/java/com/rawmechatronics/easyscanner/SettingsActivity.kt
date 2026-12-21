@@ -1,6 +1,5 @@
 package com.rawmechatronics.easyscanner
 
-import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
@@ -10,12 +9,8 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
-import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.XmlRes
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
@@ -28,13 +23,6 @@ import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.PreferenceGroup
 import androidx.preference.SeekBarPreference
 import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import org.opencv.core.Mat
-import org.opencv.core.Size
-import org.opencv.imgcodecs.Imgcodecs
-import org.opencv.imgproc.Imgproc
-import org.opencv.objdetect.QRCodeDetector
-import java.io.File
 import java.util.Locale
 
 /**
@@ -275,124 +263,12 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
 
     class PerformanceScreen : Screen(R.xml.prefs_performance)
 
-    /**
-     * Orbiter → Server camera and host: what is typed is checked before
-     * it is stored, a change of host wakes the uploader at once, and the host's
-     * address (with its token) can be read off the QR code the host shows.
-     */
+    /** Orbiter → Server camera: the camera port is checked before it is stored. */
     class OrbiterScreen : Screen(R.xml.prefs_orbiter) {
-        /** Where the camera app writes the picture of the host's QR code. */
-        private val qrFile by lazy { File(requireContext().cacheDir, "qr/host.jpg") }
-
-        private val takeQr = registerForActivityResult(ActivityResultContracts.TakePicture()) { taken -> if (taken) readQr() }
-
-        // the manifest declares CAMERA, so the system asks for it before another app may take a picture for this one
-        private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) startQr() }
-
         override fun onScreenCreated() {
-            findPreference<EditTextPreference>("host_address")?.setOnPreferenceChangeListener { _, value ->
-                val text = value.toString().trim()
-                val ok = text.isEmpty() || HostAddress.baseUrl(text) != null
-                if (ok) uploadsChanged() else Toast.makeText(requireContext(), getString(R.string.host_bad_address, text), Toast.LENGTH_LONG).show()
-                ok
-            }
-            findPreference<EditTextPreference>("host_token")?.setOnPreferenceChangeListener { _, value ->
-                // what a header can carry; anything else could never be sent
-                val ok = value.toString().trim().all { it.code in 0x21..0x7E }
-                if (ok) uploadsChanged() else Toast.makeText(requireContext(), R.string.host_bad_token, Toast.LENGTH_LONG).show()
-                ok
-            }
-            findPreference<Preference>("host_wifi_only")?.setOnPreferenceChangeListener { _, _ -> uploadsChanged(); true }
             findPreference<EditTextPreference>("node_port")?.setOnPreferenceChangeListener { _, value ->
                 value.toString().trim().toIntOrNull()?.let { it in 1024..65535 } == true
             }
-            findPreference<Preference>("host_scan_qr")?.setOnPreferenceClickListener {
-                // the camera app would take the camera from the server in the middle of its scan
-                if (CaptureNodeService.active) Toast.makeText(requireContext(), R.string.node_active, Toast.LENGTH_LONG).show()
-                else if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startQr()
-                else askCamera.launch(Manifest.permission.CAMERA)
-                true
-            }
-        }
-
-        /** The new value is stored after the listener returns: the uploader looks once it is. */
-        private fun uploadsChanged() {
-            val app = requireContext().applicationContext
-            view?.post { Uploads.kick(app, now = true) }
-        }
-
-        private fun startQr() {
-            try {
-                qrFile.parentFile?.mkdirs()
-                qrFile.delete()
-                val ctx = requireContext()
-                takeQr.launch(FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", qrFile))
-            } catch (e: Exception) {
-                // no camera app, or the file could not be offered
-                Toast.makeText(requireContext(), getString(R.string.host_qr_failed, e.message ?: e.javaClass.simpleName), Toast.LENGTH_LONG).show()
-            }
-        }
-
-        /**
-         * Reads the QR code in the picture with OpenCV, which the app carries
-         * anyway for the board — no scanner library, no Play services. The code
-         * holds the host's address, alone or with its token ([HostAddress.fromQr]).
-         */
-        private fun readQr() {
-            val ctx = requireContext().applicationContext
-            val file = qrFile
-            Thread {
-                val result = runCatching {
-                    System.loadLibrary("opencv_java4")
-                    val full = Imgcodecs.imread(file.absolutePath, Imgcodecs.IMREAD_GRAYSCALE)
-                    if (full.empty()) throw IllegalStateException("no picture")
-                    // a phone's photograph is far larger than a code needs, and the detector slower for it
-                    val long = maxOf(full.cols(), full.rows())
-                    val gray = if (long > QR_LONG_SIDE) Mat().also {
-                        val k = QR_LONG_SIDE.toDouble() / long
-                        Imgproc.resize(full, it, Size(full.cols() * k, full.rows() * k), 0.0, 0.0, Imgproc.INTER_AREA)
-                    } else full
-                    HostAddress.fromQr(QRCodeDetector().detectAndDecode(gray))
-                }
-                // the picture has served, whether or not it held a code
-                file.delete()
-                view?.post {
-                    if (!isAdded) return@post
-                    val found = result.getOrNull()
-                    when {
-                        result.isFailure -> Toast.makeText(
-                            ctx, getString(R.string.host_qr_failed, result.exceptionOrNull()?.message ?: "?"), Toast.LENGTH_LONG,
-                        ).show()
-                        found == null -> Toast.makeText(ctx, R.string.host_qr_none, Toast.LENGTH_LONG).show()
-                        else -> {
-                            val (host, token) = found
-                            // asked first, with the address in sight: a code is easy to put in front of a camera
-                            MaterialAlertDialogBuilder(requireContext())
-                                .setTitle(R.string.host_qr_title)
-                                .setMessage(getString(R.string.host_qr_confirm, host, getString(if (token.isEmpty()) R.string.host_qr_no_token else R.string.host_qr_with_token)))
-                                .setNegativeButton(android.R.string.cancel, null)
-                                .setPositiveButton(android.R.string.ok) { _, _ ->
-                                    // the same rule as for a token typed in
-                                    if (!token.all { it.code in 0x21..0x7E }) {
-                                        Toast.makeText(ctx, R.string.host_bad_token, Toast.LENGTH_LONG).show()
-                                        return@setPositiveButton
-                                    }
-                                    val address = findPreference<EditTextPreference>("host_address")
-                                    val was = HostAddress.baseUrl(address?.text.orEmpty())
-                                    address?.text = host
-                                    // a token is one host's: it is never carried over to another
-                                    if (token.isNotEmpty() || was != host) findPreference<EditTextPreference>("host_token")?.text = token
-                                    Uploads.kick(ctx, now = true)
-                                }
-                                .show()
-                        }
-                    }
-                }
-            }.start()
-        }
-
-        private companion object {
-            const val QR_LONG_SIDE = 1600
         }
     }
 

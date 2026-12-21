@@ -164,8 +164,6 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         panel = ControlPanel(b) { renderPanel() }
 
         b.settingsButton.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
-        // uploads that were under way when the app was last closed carry on
-        Uploads.kick(this)
         b.libraryButton.setOnClickListener { startActivity(Intent(this, LibraryActivity::class.java)) }
         // only the expert modes are picked from the strip; the calibration's steps are a progress rule
         b.stepStrip.onSelect = { i -> if (expert) setMode(Mode.entries[i]) }
@@ -215,7 +213,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // the scan session stays open and carries on after the resume (unless the
         // settings change the board or the camera); its cloud goes to disk now,
         // in case the process does not come back
-        if (photoDir != null) processor.command(Cmd.CHECKPOINT) { Uploads.kick(this) }
+        if (photoDir != null) processor.command(Cmd.CHECKPOINT)
         camera.close()
         imu.stop()
         cameraStarted = false
@@ -227,10 +225,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         camera.quit()
         imu.quit()
         // The engine goes with this screen, after what is still waiting for it. Only when it is
-        // gone does a session it had open get nothing more: then it is closed for the uploader.
+        // gone does a session it had open get nothing more: then it is closed.
         val dir = photoDir
-        val app = applicationContext
-        processor.release { dir?.let { Uploads.closed(app, it) } }
+        processor.release { dir?.let { OpenSessions.closed(it) } }
         super.onDestroy()
     }
 
@@ -343,8 +340,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         }
         val arg = JSONObject().put("file", file.absolutePath).put("ts", s.timestampNs)
             .put("w", s.width).put("h", s.height)
-        // once the core has named the photograph and written its row, it can go to the host
-        processor.command(Cmd.PHOTO_ADD, arg.toString()) { Uploads.kick(this) }
+        processor.command(Cmd.PHOTO_ADD, arg.toString())
     }
 
     /**
@@ -469,7 +465,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             // its files are kept: hand them to Download right away rather than at the next start
             dir?.let {
                 exportClosed(it)
-                Uploads.closed(this, it)
+                OpenSessions.closed(it)
             }
         }
         calibActive = newCalib
@@ -711,8 +707,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     // the session is closed and kept, like a Finish without the Saved step
                     processor.command(Cmd.PHOTOS_STOP) {
                         exportClosed(dir)
-                        // the core has written the session's last files: only now is it closed for the uploader
-                        Uploads.closed(this, dir)
+                        // the core has written the session's last files: only now is it closed
+                        OpenSessions.closed(dir)
                     }
                     endPhotos()
                 }
@@ -1059,8 +1055,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val dir = photoDir ?: return
         processor.command(Cmd.PHOTOS_STOP) {
             exportSession(dir)
-            // the core has written the session's last files: only now is it closed for the uploader
-            Uploads.closed(this, dir)
+            // the core has written the session's last files: only now is it closed
+            OpenSessions.closed(dir)
         }
         endPhotos()
         copied = null
@@ -1079,7 +1075,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 processor.command(Cmd.CLOUD_CLEAR)
                 processor.command(Cmd.PHOTOS_STOP) {
                     dir?.let {
-                        // out of the uploader's hands before its files go, and until they are gone
+                        // marked as going before its files go, and until they are gone
                         OpenSessions.discarding(it)
                         Thread {
                             it.deleteRecursively()
@@ -1251,7 +1247,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun stopPhotos() {
         val dir = photoDir
         processor.command(Cmd.PHOTOS_STOP) { msg ->
-            dir?.let { Uploads.closed(this, it) }
+            dir?.let { OpenSessions.closed(it) }
             renderPanel()
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         }

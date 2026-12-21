@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- One scan, landscape: the upload row and the cloud on the left (dominant), its photos in a pane on the right. -->
+<!-- One scan, landscape: the cloud on the left (dominant), its photos in a pane on the right. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -7,126 +7,91 @@
     android:background="@color/rwm_bg_canvas"
     android:orientation="horizontal">
 
-    <LinearLayout
+    <FrameLayout
+        android:id="@+id/cloudFrame"
         android:layout_width="0dp"
         android:layout_height="match_parent"
-        android:layout_weight="3"
-        android:orientation="vertical">
+        android:layout_weight="3">
 
-        <!-- where the session stands with the host, and a button to send it (again); shown by ScanViewActivity -->
+        <com.rawmechatronics.easyscanner.CloudView
+            android:id="@+id/cloud"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <TextView
+            android:id="@+id/cloudInfo"
+            style="@style/Widget.RWM.Chip.Media"
+            android:layout_gravity="top|start"
+            android:layout_margin="8dp"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:text="@string/cloud_loading" />
+
         <LinearLayout
-            android:id="@+id/uploadRow"
-            android:layout_width="match_parent"
+            android:id="@+id/cloudTools"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="@color/rwm_bg_surface"
+            android:layout_gravity="bottom|start"
+            android:layout_margin="8dp"
             android:gravity="center_vertical"
-            android:minHeight="48dp"
             android:orientation="horizontal"
-            android:paddingStart="12dp"
-            android:paddingEnd="4dp"
-            android:visibility="gone">
+            android:visibility="invisible">
 
-            <TextView
-                android:id="@+id/uploadInfo"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:textAppearance="@style/TextAppearance.RWM.Meta"
-                android:textColor="@color/rwm_fg_secondary" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/uploadButton"
-                style="@style/Widget.RWM.Button.Text"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content" />
-        </LinearLayout>
-
-        <FrameLayout
-            android:id="@+id/cloudFrame"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1">
-
-            <com.rawmechatronics.easyscanner.CloudView
-                android:id="@+id/cloud"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent" />
-
-            <TextView
-                android:id="@+id/cloudInfo"
-                style="@style/Widget.RWM.Chip.Media"
-                android:layout_gravity="top|start"
-                android:layout_margin="8dp"
-                android:ellipsize="end"
-                android:maxLines="2"
-                android:text="@string/cloud_loading" />
-
-            <LinearLayout
-                android:id="@+id/cloudTools"
+            <com.google.android.material.button.MaterialButtonToggleGroup
+                android:id="@+id/colouring"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_gravity="bottom|start"
-                android:layout_margin="8dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:visibility="invisible">
+                android:contentDescription="@string/viewer_colour_group"
+                app:selectionRequired="true"
+                app:singleSelection="true">
 
-                <com.google.android.material.button.MaterialButtonToggleGroup
-                    android:id="@+id/colouring"
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/byHeight"
+                    style="@style/Widget.RWM.Button.Toggle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:contentDescription="@string/viewer_colour_group"
-                    app:selectionRequired="true"
-                    app:singleSelection="true">
+                    android:contentDescription="@string/viewer_colour_height_desc"
+                    android:text="@string/viewer_colour_height" />
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/byHeight"
-                        style="@style/Widget.RWM.Button.Toggle"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:contentDescription="@string/viewer_colour_height_desc"
-                        android:text="@string/viewer_colour_height" />
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/byOwn"
+                    style="@style/Widget.RWM.Button.Toggle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:contentDescription="@string/viewer_colour_own_desc"
+                    android:text="@string/viewer_colour_own" />
+            </com.google.android.material.button.MaterialButtonToggleGroup>
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/byOwn"
-                        style="@style/Widget.RWM.Button.Toggle"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:contentDescription="@string/viewer_colour_own_desc"
-                        android:text="@string/viewer_colour_own" />
-                </com.google.android.material.button.MaterialButtonToggleGroup>
+            <!-- the height ramp and the range it spans -->
+            <LinearLayout
+                android:id="@+id/legend"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/rwm_chip_bg"
+                android:gravity="center_vertical"
+                android:minHeight="28dp"
+                android:orientation="horizontal"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp">
 
-                <!-- the height ramp and the range it spans -->
-                <LinearLayout
-                    android:id="@+id/legend"
+                <View
+                    android:id="@+id/legendRamp"
+                    android:layout_width="48dp"
+                    android:layout_height="6dp" />
+
+                <TextView
+                    android:id="@+id/legendRange"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="8dp"
-                    android:background="@drawable/rwm_chip_bg"
-                    android:gravity="center_vertical"
-                    android:minHeight="28dp"
-                    android:orientation="horizontal"
-                    android:paddingStart="10dp"
-                    android:paddingEnd="10dp">
-
-                    <View
-                        android:id="@+id/legendRamp"
-                        android:layout_width="48dp"
-                        android:layout_height="6dp" />
-
-                    <TextView
-                        android:id="@+id/legendRange"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:maxLines="1"
-                        android:textAllCaps="true"
-                        android:textAppearance="@style/TextAppearance.RWM.Meta"
-                        android:textColor="@color/rwm_fg_primary" />
-                </LinearLayout>
+                    android:maxLines="1"
+                    android:textAllCaps="true"
+                    android:textAppearance="@style/TextAppearance.RWM.Meta"
+                    android:textColor="@color/rwm_fg_primary" />
             </LinearLayout>
-        </FrameLayout>
-    </LinearLayout>
+        </LinearLayout>
+    </FrameLayout>
 
     <View
         android:id="@+id/divider"

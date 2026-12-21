@@ -4,16 +4,15 @@
     <uses-permission android:name="android.permission.CAMERA" />
 
     <!--
-      Two things in the app use the network: the camera for the server (CaptureNodeService) and
-      the upload of scan sessions to a host (Uploads); the scan itself uses none.
+      Only the camera for the server (CaptureNodeService) uses the network; the scan itself uses
+      none.
       INTERNET                     any socket at all: the camera's listener and its HTTP to the rig
-                                   on the local network; HTTP(S) to the host. Targeting API 36 it
-                                   also covers local-network access; targeting 37 will need
+                                   on the local network. Targeting API 36 it also covers
+                                   local-network access; targeting 37 will need
                                    ACCESS_LOCAL_NETWORK.
       ACCESS_NETWORK_STATE         to find the Wi-Fi network, listen on it and send the rig's
                                    requests over it: on a Wi-Fi without internet, Android would
-                                   otherwise route them to mobile data. Also for the upload job to
-                                   wait for a network (JobScheduler asks for it).
+                                   otherwise route them to mobile data.
       Both are granted at install; neither shows a prompt.
 
       "Camera for the server" (CaptureNodeService) holds the camera and listens on the Wi-Fi
@@ -77,23 +76,6 @@
             android:name=".CaptureNodeService"
             android:exported="false"
             android:foregroundServiceType="camera" />
-
-        <!-- the background upload of scan sessions; only the system's JobScheduler may bind it -->
-        <service
-            android:name=".UploadJobService"
-            android:exported="false"
-            android:permission="android.permission.BIND_JOB_SERVICE" />
-
-        <!-- hands the camera app a file for the picture of a host's QR code (Settings → Orbiter → Server camera &amp; host) -->
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.files"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>
 
         <activity
             android:name=".LibraryActivity"

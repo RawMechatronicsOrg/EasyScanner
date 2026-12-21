@@ -43,8 +43,6 @@ class LibraryActivity : AppCompatActivity() {
     private var index: Map<String, Uri> = emptyMap()
     private var displayDegrees = 0
     private val adapter = Cards()
-    /** What is said about each session's upload, by its directory; read from its state file off the main thread. */
-    private var labels: Map<String, String?> = emptyMap()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,39 +77,8 @@ class LibraryActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * An upload moved on: the lines on the cards are read again. Not on [io], where a copy to
-     * Download may be under way: a state file is read in a moment.
-     */
-    private var labelsTurn = 0
-    private val uploadsChanged: () -> Unit = {
-        val shown = adapter.currentList
-        val app = applicationContext
-        val turn = ++labelsTurn
-        Thread {
-            val read = uploadLabels(app, shown)
-            runOnUiThread {
-                // a read that was overtaken by a later one says nothing any more
-                if (!alive() || shown !== adapter.currentList || turn != labelsTurn) return@runOnUiThread
-                if (read != labels) {
-                    labels = read
-                    adapter.notifyItemRangeChanged(0, adapter.itemCount)
-                }
-            }
-        }.start()
-    }
-
-    private fun uploadLabels(app: android.content.Context, of: List<ScanLibrary.Item>): Map<String, String?> =
-        of.mapNotNull { it.dir }.associate { it.absolutePath to Uploads.label(app, it) }
-
-    override fun onPause() {
-        super.onPause()
-        Uploads.removeListener(uploadsChanged)
-    }
-
     override fun onResume() {
         super.onResume()
-        Uploads.addListener(uploadsChanged)
         reload()   // a scan copied or shared from the viewer comes back changed
     }
 
@@ -134,15 +101,10 @@ class LibraryActivity : AppCompatActivity() {
         io.execute {
             val idx = ScanShare.downloads(app)
             val found = ScanLibrary.list(files, ScanShare.exportNames(idx))
-            val read = uploadLabels(app, found)
             runOnUiThread {
                 if (!alive()) return@runOnUiThread
                 index = idx
-                labelsTurn++
-                if (read != labels) {
-                    labels = read
-                    adapter.submitList(found) { adapter.notifyItemRangeChanged(0, adapter.itemCount) }
-                } else adapter.submitList(found)
+                adapter.submitList(found)
                 b.empty.visibility = if (found.isEmpty()) View.VISIBLE else View.GONE
                 b.list.visibility = if (found.isEmpty()) View.GONE else View.VISIBLE
             }
@@ -158,7 +120,7 @@ class LibraryActivity : AppCompatActivity() {
     }
 
     private fun confirmDelete(item: ScanLibrary.Item) {
-        // the scan screen still has it open (paused): the core writes into it, the uploader waits on it
+        // the scan screen still has it open (paused): the core writes into it
         if (item.dir?.name?.let(OpenSessions::isOpen) == true) {
             Toast.makeText(this, R.string.node_scan_open, Toast.LENGTH_LONG).show()
             return
@@ -227,7 +189,6 @@ class LibraryActivity : AppCompatActivity() {
                     else -> getString(R.string.library_cloud)
                 },
                 if (item.photos.isNotEmpty()) resources.getQuantityString(R.plurals.photos, item.photos.size, item.photos.size) else null,
-                item.dir?.let { labels[it.absolutePath] },
             ).joinToString(sep)
             v.age.text = DateUtils.getRelativeTimeSpanString(item.captured, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
             // read out as its texts; a double tap "opens"
