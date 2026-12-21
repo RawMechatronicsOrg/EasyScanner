@@ -26,14 +26,18 @@ internal object NativeLib {
 
     /**
      * Process one YUV_420_888 frame in place ([timestampNs]: its sensor
-     * timestamp). Returns the number of floats written to [out], or `-needed`
-     * when [out] is too small.
+     * timestamp) with what its capture result reported (the engine's
+     * `FrameMeta::from_ns`):
+     * [exposureNs], [skewNs] and [durationNs], each −1 when not reported;
+     * three −1s run the frame on its timestamp alone. Returns the number of
+     * floats written to [out], or `-needed` when [out] is too small.
      */
     @JvmStatic external fun nativeProcess(
         handle: Long,
         y: ByteBuffer, yStride: Int,
         u: ByteBuffer, v: ByteBuffer, uvStride: Int, uvPixelStride: Int,
         width: Int, height: Int, timestampNs: Long,
+        exposureNs: Long, skewNs: Long, durationNs: Long,
         out: FloatArray,
     ): Int
 }

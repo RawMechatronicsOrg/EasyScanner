@@ -117,7 +117,9 @@ class FrameProcessor(
                 handle,
                 p[0].buffer, p[0].rowStride,
                 p[1].buffer, p[2].buffer, p[1].rowStride, p[1].pixelStride,
-                img.width, img.height, img.timestamp, out.data,
+                img.width, img.height, img.timestamp,
+                -1L, -1L, -1L,
+                out.data,
             )
             out.procMs = (System.nanoTime() - t0) / 1e6
             if (n < 0) {

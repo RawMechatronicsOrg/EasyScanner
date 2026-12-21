@@ -9,7 +9,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
-use easyscanner_engine::{Engine, YuvFrame};
+use easyscanner_engine::{Engine, FrameMeta, YuvFrame};
 use jni::JNIEnv;
 use jni::objects::{JByteBuffer, JClass, JFloatArray, JLongArray, JString};
 use jni::sys::{jint, jlong, jstring};
@@ -152,9 +152,13 @@ pub extern "system" fn Java_com_rawmechatronics_easyscanner_NativeLib_nativeImu<
     })
 }
 
-/// Process one YUV_420_888 frame (`timestamp_ns`: its sensor timestamp).
-/// Returns the number of floats written to `out`, or `-needed` when `out` is
-/// too small (nothing written).
+/// Process one YUV_420_888 frame (`timestamp_ns`: its sensor timestamp) with
+/// what its capture result reported: `exposure_ns` (`SENSOR_EXPOSURE_TIME`),
+/// `skew_ns` (`SENSOR_ROLLING_SHUTTER_SKEW`), `duration_ns`
+/// (`SENSOR_FRAME_DURATION`), each −1 when not reported
+/// (`FrameMeta::from_ns`); with three −1s the frame runs on its timestamp
+/// alone, as `Engine::process` runs it. Returns the number of floats
+/// written to `out`, or `-needed` when `out` is too small (nothing written).
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_com_rawmechatronics_easyscanner_NativeLib_nativeProcess<'l>(
@@ -170,6 +174,9 @@ pub extern "system" fn Java_com_rawmechatronics_easyscanner_NativeLib_nativeProc
     width: jint,
     height: jint,
     timestamp_ns: jlong,
+    exposure_ns: jlong,
+    skew_ns: jlong,
+    duration_ns: jlong,
     out: JFloatArray<'l>,
 ) -> jint {
     guard(&mut env, 0, |env| {
@@ -184,7 +191,8 @@ pub extern "system" fn Java_com_rawmechatronics_easyscanner_NativeLib_nativeProc
             uv_stride: uv_stride as usize,
             uv_pixel_stride: uv_pixel_stride as usize,
         };
-        let data = unsafe { engine(handle) }?.process(&frame, timestamp_ns)?;
+        let meta = FrameMeta::from_ns(exposure_ns, skew_ns, duration_ns);
+        let data = unsafe { engine(handle) }?.process_with(&frame, timestamp_ns, &meta, "analysis")?;
         let cap = env.get_array_length(&out).map_err(|e| e.to_string())? as usize;
         if data.len() > cap {
             return Ok(-(data.len() as jint));
