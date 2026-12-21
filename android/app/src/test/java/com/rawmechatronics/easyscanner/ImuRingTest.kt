@@ -262,4 +262,31 @@ class ImuRingTest {
         assertEquals(listOf(5000), hw.periods(1))
         assertEquals(emptyList<Int>(), hw.periods(4))
     }
+
+    /**
+     * The scan's local engine and a phone-led stream on the same source: the
+     * stream drains its own cursor (kinds 1 and 2 at 200 Hz, as `PhoneLed`
+     * opens it), and the scan's samples stay for the scan.
+     */
+    @Test
+    fun aStreamsCursorLeavesTheScansSamplesToTheScan() {
+        val hw = FakeSensors()
+        val src = ImuSource(hw)
+        val stream = src.cursor(listOf(ImuSource.KIND_GYRO, ImuSource.KIND_ACCEL), owner = this)
+        src.start()
+        stream.listen(ImuSource.REQUESTED_HZ)
+        hw.both(1L..5L)
+        assertEquals(listOf(1, 2), stream.sensors.map { it.kind })
+        assertEquals(mapOf(1 to (1L..5L).toList(), 2 to (1L..5L).toList()), stream.take())
+        assertEquals(mapOf(1 to (1L..5L).toList(), 2 to (1L..5L).toList()), src.take())
+        // the stream pauses (the screen): the scan goes on alone, and the stream listens again from now
+        stream.stopListening()
+        hw.both(6L..8L)
+        assertEquals(mapOf(1 to (6L..8L).toList(), 2 to (6L..8L).toList()), src.take())
+        stream.listen(ImuSource.REQUESTED_HZ)
+        hw.both(9L..9L)
+        assertEquals(listOf(9L), stream.take()[1])
+        assertEquals(0L, stream.dropped)
+        assertEquals(0L, src.dropped)
+    }
 }
