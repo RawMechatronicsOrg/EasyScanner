@@ -119,3 +119,72 @@ class StillPairing<S : Any, J : Any>(private val strayNs: Long) {
         const val MAX_EARLY = 4
     }
 }
+
+/**
+ * The scan camera's stills from request to answer (`docs/SENSOR_HEAD.md`,
+ * step 5): each shot's capture result and its JPEG paired by
+ * [StillPairing] — by time, or by order on a camera whose JPEGs carry no
+ * sensor timestamp — and each shot answered once: with its [Still], which
+ * has the result's timestamp and record, the request's tag and how it was
+ * paired, or with why it failed.
+ *
+ * Not thread-safe: the camera's thread owns it. No Android classes.
+ */
+class StillShots(
+    strayNs: Long,
+    private val onStill: (Still) -> Unit,
+    private val onFailed: (tag: String?, why: String) -> Unit,
+) {
+    /** One still asked of the camera; [tag] names the request it answers ([CameraController.captureStill]). */
+    class Shot internal constructor(val tag: String?) {
+        internal var record: FilmFrame? = null
+        internal var done = false
+    }
+
+    private class Jpeg(val bytes: ByteArray, val width: Int, val height: Int, val timestampNs: Long)
+
+    private val pairing = StillPairing<Shot, Jpeg>(strayNs)
+
+    /** A still was handed to the camera at [nowNs]. */
+    fun submitted(tag: String?, nowNs: Long): Shot = Shot(tag).also { pairing.submitted(it, nowNs) }
+
+    /** [shot]'s exposure is over: [record] is its capture result's, null when that had no timestamp. */
+    fun exposed(shot: Shot, record: FilmFrame?, nowNs: Long) {
+        if (shot.done) return
+        shot.record = record
+        deliver(pairing.exposed(shot, record?.tsNs ?: 0L, nowNs))
+    }
+
+    /** A JPEG arrived at [nowNs], stamped [timestampNs] (0: the camera stamps none). */
+    fun jpeg(bytes: ByteArray, width: Int, height: Int, timestampNs: Long, nowNs: Long) {
+        deliver(pairing.jpeg(Jpeg(bytes, width, height, timestampNs), timestampNs, nowNs))
+    }
+
+    /** [shot] ends without a photograph; with [imageMayCome] its JPEG may still arrive ([StillPairing.ended]). */
+    fun ended(shot: Shot, why: String, imageMayCome: Boolean, nowNs: Long) {
+        if (shot.done) return
+        shot.done = true
+        pairing.ended(shot, imageMayCome, nowNs)
+        onFailed(shot.tag, why)
+    }
+
+    /** The still stream went (a rebuilt session, the camera closed): each shot on its way fails with [why]. */
+    fun clear(why: String) {
+        for (shot in pairing.clear()) {
+            if (shot.done) continue
+            shot.done = true
+            onFailed(shot.tag, why)
+        }
+    }
+
+    private fun deliver(pairs: List<Pair<Shot, Jpeg>>) {
+        for ((shot, j) in pairs) {
+            if (shot.done) continue
+            shot.done = true
+            // a camera that stamps its JPEGs is paired by time from the first one on; else only by order
+            val paired = if (pairing.sameClock) "timestamp" else "order"
+            // the exposure's time is the result's: a JPEG paired by order carries none, or another clock's
+            onStill(Still(j.bytes, shot.record?.tsNs ?: j.timestampNs, j.width, j.height, shot.record, shot.tag, paired))
+        }
+    }
+}

@@ -116,13 +116,12 @@ class DeviceCapture private constructor(
      * capture's thread sets up (the encoder takes a while; the screen does
      * not wait for it).
      */
-    private fun start(processor: FrameProcessor, stillSizesAsked: Boolean) {
+    private fun start(processor: FrameProcessor) {
         if (imu != null) {
             imuFiles = ImuChunks(dir, (CHUNK_S * 1e9).toLong(), { n ->
                 ImuFiles.header(n, ImuSource.REQUESTED_HZ, timestampSource, bootMinusMono, imu.sensors, imu.dropped - droppedAtOpen)
             })
         }
-        camera.stillResultsWanted = stillSizesAsked
         camera.expectFilm()
         onIo {
             try {
@@ -289,7 +288,6 @@ class DeviceCapture private constructor(
     fun close(processor: FrameProcessor, discard: Boolean = false) {
         if (closing) return
         closing = true
-        camera.stillResultsWanted = false
         // posted by the processing thread once the IMU copies have stopped: after every batch it handed over,
         // and on the capture's thread after the film was set up and handed to the camera
         processor.closeLog { answer ->
@@ -420,7 +418,7 @@ class DeviceCapture private constructor(
             )
             live[session.name] = c
             try {
-                c.start(processor, stills)
+                c.start(processor)
             } catch (e: Exception) {
                 Log.w(TAG, "capture ${dir.name} not opened", e)
                 c.close(processor, discard = true)

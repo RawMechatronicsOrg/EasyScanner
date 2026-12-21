@@ -88,7 +88,6 @@ class PhoneLed(
     fun open(camera: CameraController, info: CameraInfo, chars: CameraCharacteristics, size: Size, st: AppSettings) {
         if (key != null) return
         key = Key(info.id, size, st.targetFps)
-        camera.stillResultsWanted = true
         try {
             wifiLock?.acquire()
         } catch (e: RuntimeException) {
