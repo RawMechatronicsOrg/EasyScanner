@@ -181,7 +181,12 @@ The phone's `END` for `/stream/close` has the reason `close`.
   other answers with its own `HELLO` at once. Nothing else goes before both.
   A `HELLO` that is missing, late, of another `stream_id` (hosted) or of an
   unknown `schema` ends the connection; a side that refuses says why in its
-  own `HELLO` (`refused`) and closes.
+  own `HELLO` (`refused`) and closes. A `HELLO` is at most 64 KiB: the phone
+  reads no more of a connection's first message, and the 2 s are for the
+  whole of it, however slowly its bytes come. Hosted, at most 4 connections
+  wait for their `HELLO` at once (the host's, its next one after a drop, and
+  two to spare); one more is closed as it comes. A connection still waiting
+  for its `HELLO` when the stream ends is closed with it.
 - **One connection per stream.** A second connection for a stream that has
   one is refused, unless the first has been silent for 2 s: then the new one
   takes its place (a connection left half-open by a Wi-Fi drop does not lock
