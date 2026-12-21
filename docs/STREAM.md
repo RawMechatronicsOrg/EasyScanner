@@ -495,7 +495,8 @@ The header's one-shot events (`EVENTS`) are the host's business: it sends
 them; it acts on none.
 
 A result reaches the phone 100–200 ms after its exposure: the phone draws the
-newest it has over its live picture, and knows how old it is by `ts_ns`.
+newest it has over its live picture, and knows how old it is by `ts_ns`. It
+draws none that needs more than 512 Ki floats (2 MiB).
 
 ### `CLOUD` (68)
 
@@ -514,7 +515,7 @@ the colours of android/README.md, "Voxel consensus"). A `CLOUD` replaces the
 one before it whole; `n` 0 empties it. Sent when the engine samples its
 preview anew, about every 10 frames. `RESULT` already has these dots
 projected into the frame (layer kinds 13–16); `CLOUD` is for a view of its
-own, turned freely.
+own, turned freely. The phone draws none of more than 4000 dots.
 
 ### `MESSAGES` (71)
 
@@ -522,7 +523,8 @@ The engine's status lines, the JSON object `Engine::messages` returns
 (`calib`, `plane`, `scan`, `photos`, `imu`, `intrinsics`, …), as the phone's
 `FrameProcessor.Listener.onMessages` gets them from its own engine. Sent after
 every `CONFIG` and `COMMAND`, and after a frame whose `EVENTS` has the flag
-`MESSAGES` (1). The flags are `frame_out::ev`'s values.
+`MESSAGES` (1). The flags are `frame_out::ev`'s values. The phone shows none
+longer than 64 KiB, nor one that is not a JSON object.
 
 ### `CALIBRATION` (72)
 
@@ -534,7 +536,9 @@ host's engine saved, after a frame whose `EVENTS` has the flag
 files directory, through a temporary name, as its own engine would have
 saved it: the phone's next scan, on the phone or streamed, starts from it.
 `content` `null`: the host's engine deleted the file (`FORGET_INTRINSICS`,
-`FORGET_PLANE`), and the phone deletes its own.
+`FORGET_PLANE`), and the phone deletes its own. A `CALIBRATION` without
+`content` is neither, and one longer than 1 MiB is not kept: a calibration
+file is a few kB.
 
 `name` is one of the three names above, or the phone ignores the message:
 it never writes a file of another name. The phone accepts `CALIBRATION`

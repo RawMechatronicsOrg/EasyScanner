@@ -317,6 +317,8 @@ class RemoteEngineTest {
         pc.json(StreamProtocol.CALIBRATION, JSONObject().put("name", "laser_plane.json").put("content", JSONObject().put("n", JSONArray(listOf(0, 0, 1)))))
         pc.json(StreamProtocol.CALIBRATION, JSONObject().put("name", "imu_calib.json").put("content", JSONObject().put("offset_ns", 1200)))
         pc.json(StreamProtocol.CALIBRATION, JSONObject().put("name", "live_intrinsics.json").put("content", JSONObject.NULL))
+        // one longer than a calibration file ever is: not kept, and no event
+        pc.json(StreamProtocol.CALIBRATION, JSONObject().put("name", "live_intrinsics.json").put("content", JSONObject().put("pad", "x".repeat(StreamProtocol.MAX_CALIBRATION_LENGTH))))
         pc.json(StreamProtocol.CALIBRATION, JSONObject().put("name", "../evil.json").put("content", JSONObject()))
         until("kept") { kept["imu_calib.json"] != null && kept["live_intrinsics.json"] == "null" }
         pc.send(result(106))
@@ -330,7 +332,8 @@ class RemoteEngineTest {
         assertTrue(r.header[H.VOXELS_CARVED].isNaN())
         assertEquals(60, e.hostHeader)
 
-        // the engine's status lines, as the phone's own engine gives them
+        // the engine's status lines, as the phone's own engine gives them; ones longer than the engine's ever are not shown
+        pc.json(StreamProtocol.MESSAGES, JSONObject().put("calib", "x".repeat(StreamProtocol.MAX_MESSAGES_LENGTH)))
         pc.json(StreamProtocol.MESSAGES, JSONObject().put("calib", "SAVED | fx 1002").put("scan", ""))
         assertEquals("SAVED | fx 1002", JSONObject(screen.messages.poll(5, TimeUnit.SECONDS)!!).getString("calib"))
         pc.json(StreamProtocol.HOST_STATUS, JSONObject().put("frames_received", 40).put("frames_processed", 38))

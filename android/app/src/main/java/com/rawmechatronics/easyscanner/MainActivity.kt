@@ -476,6 +476,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         renderPanel()
     }
 
+    override fun onMessages(json: JSONObject) {
+        messages = json
+        renderPanel()
+    }
+
     override fun onError(msg: String) {
         status(msg)
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()

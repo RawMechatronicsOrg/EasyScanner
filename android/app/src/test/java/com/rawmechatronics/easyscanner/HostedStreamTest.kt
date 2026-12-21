@@ -480,13 +480,16 @@ class HostedStreamTest {
         host.send(StreamMessage.KeyFrame)
         until("KEY_FRAME reaches the encoder") { video.keyFrames.get() == asked + 1 }
 
-        // the calibrations its engine saved, under the three names only
+        // the calibrations its engine saved, under the three names only; one without content is neither saved nor deleted, one too long is not kept
+        host.json(StreamProtocol.CALIBRATION, JSONObject().put("name", "imu_calib.json"))
+        host.json(StreamProtocol.CALIBRATION, JSONObject().put("name", "imu_calib.json").put("content", JSONObject().put("pad", "x".repeat(StreamProtocol.MAX_CALIBRATION_LENGTH))))
         host.json(StreamProtocol.CALIBRATION, JSONObject().put("name", "live_intrinsics.json").put("content", JSONObject().put("fx", 999.5)))
         host.json(StreamProtocol.CALIBRATION, JSONObject().put("name", "laser_plane.json").put("content", JSONObject.NULL))
         host.json(StreamProtocol.CALIBRATION, JSONObject().put("name", "../evil.json").put("content", JSONObject()))
         until("the calibrations are kept") { video.kept.size == 2 }
         assertEquals(999.5, JSONObject(video.kept.getValue("live_intrinsics.json")).getDouble("fx"), 0.0)
         assertEquals("null", video.kept.getValue("laser_plane.json"))
+        assertFalse(video.kept.containsKey("imu_calib.json"))
 
         // the host is done: the phone closes the stream as /stream/close would, its END last
         host.end("done")

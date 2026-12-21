@@ -328,7 +328,7 @@ class RemoteEngine(
             m is StreamMessage.Result -> drawResult(m)
             m !is StreamMessage.Json -> Unit
             m.type == StreamProtocol.COMMAND_ANSWER -> answered(m)
-            m.type == StreamProtocol.MESSAGES -> main(Runnable { listener.onMessages(m.text) })
+            m.type == StreamProtocol.MESSAGES -> messages(m)
             m.type == StreamProtocol.STILL_REQUEST -> stillAsked(m)
             m.type == StreamProtocol.CALIBRATION -> calibration(m)
             m.type == StreamProtocol.HOST_STATUS -> {
@@ -448,8 +448,24 @@ class RemoteEngine(
         listener.onStillAsked(tag)
     }
 
-    /** A calibration the host's engine saved or deleted: kept, and the guided flow's event for it goes with the next result. */
+    /** The engine's status lines, parsed here, off the main thread; too long, or not an object, they are not shown. */
+    private fun messages(m: StreamMessage.Json) {
+        if (m.text.length > StreamProtocol.MAX_MESSAGES_LENGTH) return
+        val o = try {
+            m.obj()
+        } catch (_: Exception) {
+            return
+        }
+        main(Runnable { listener.onMessages(o) })
+    }
+
+    /**
+     * A calibration the host's engine saved or deleted: kept, and the guided
+     * flow's event for it goes with the next result. One longer than
+     * [StreamProtocol.MAX_CALIBRATION_LENGTH] is not kept.
+     */
     private fun calibration(m: StreamMessage.Json) {
+        if (m.text.length > StreamProtocol.MAX_CALIBRATION_LENGTH) return
         val o = try {
             m.obj()
         } catch (_: Exception) {

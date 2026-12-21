@@ -633,19 +633,24 @@ class HostedStreamer(
 
         // ── calibration ────────────────────────────────────────────────────
 
-        /** A calibration the host's engine saved, kept only when the open asked for it, and only under one of the three names. */
+        /**
+         * A calibration the host's engine saved (`content` an object) or
+         * deleted (`null`), kept only when the open asked for it, only under
+         * one of the three names, and only at most [StreamProtocol.MAX_CALIBRATION_LENGTH]
+         * long; one without `content` is neither, as for [RemoteEngine].
+         */
         private fun calibration(m: StreamMessage.Json) {
-            if (!film.calibration) return
+            if (!film.calibration || m.text.length > StreamProtocol.MAX_CALIBRATION_LENGTH) return
             val o = try {
                 m.obj()
             } catch (_: Exception) {
                 return
             }
             val name = o.opt("name") as? String ?: return
-            if (name !in StreamProtocol.CALIBRATION_FILES) return
+            if (name !in StreamProtocol.CALIBRATION_FILES || !o.has("content")) return
             val content = when (val c = o.opt("content")) {
                 is JSONObject -> c
-                JSONObject.NULL, null -> null
+                JSONObject.NULL -> null
                 else -> return
             }
             quietly { video.keepCalibration(name, content) }
