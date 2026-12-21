@@ -41,6 +41,15 @@ host, the JVM and the emulator; v0.5 as a whole has not run on a phone yet.
 v0.6 gives the hosted mode and the scan session formats of the app's own
 ([docs/HOSTED.md](docs/HOSTED.md), [docs/SCAN_SESSION.md](docs/SCAN_SESSION.md)),
 also not yet run on a phone.
+v0.7 makes the phone a sensor head that a PC can think for: a scan can keep
+its raw capture ([docs/CAPTURE.md](docs/CAPTURE.md)), the phone can stream
+its camera, motion sensors and photos live to a PC that runs the same engine
+and sends the results and the cloud back ([docs/STREAM.md](docs/STREAM.md)),
+and the scan screen can run its engine on that PC. The PC's side is
+`easyscanner-host`, for Linux ([android/README.md](android/README.md#the-host-on-a-pc)).
+The engine also uses each frame's exposure and rolling-shutter readout. This
+is tested on the host, the JVM and between the app's code and the real host;
+not yet on a phone.
 
 ## Required setup
 
@@ -201,13 +210,20 @@ phone speaks the `easyscanner.hosted` protocol, version 1, specified in
 [docs/HOSTED.md](docs/HOSTED.md); how to switch the mode on and what it
 holds on the phone: [android/README.md](android/README.md#hosted-mode).
 
+The heavy lifting can move to a PC as well. `easyscanner-host` runs the
+phone's engine on Linux: it replays a raw capture, records one from a phone
+in hosted mode, takes a phone's live stream and answers with the results and
+the cloud (`live`), or waits for phones that bring their own scan to it
+(`serve`, Settings → Advanced → Engine on the phone). How to build and run it:
+[android/README.md](android/README.md#the-host-on-a-pc).
+
 ## Repository map
 
 ```
 EasyScanner/
 ├── README.md        ← you are here
 ├── LICENSE          ← Apache-2.0 (default for source code)
-├── android/         ← the Android app: Kotlin UI + Rust core (OpenCV ChArUco, laser, geometry)
+├── android/         ← the Android app: Kotlin UI + Rust core (OpenCV ChArUco, laser, geometry); easyscanner-host, the engine on a PC
 ├── cad/             ← printable parts, CadQuery sources + STL
 │   ├── LICENSE      ← CERN-OHL-S-2.0 (hardware)
 │   ├── assembly/    ← the whole scanner: STEP, FreeCAD, glTF, render script
@@ -215,7 +231,7 @@ EasyScanner/
 │       └── LICENSE  ← CC BY-NC-SA 4.0
 ├── charuco/         ← ChArUco board generator and ready PDFs (A4–A0)
 ├── markers/         ← ring marker sheet and code table
-└── docs/            ← ring-marker pose, the core shared with iOS, the hosted mode's protocol, the scan session format; images/: renders used here
+└── docs/            ← ring-marker pose, the core shared with iOS, the hosted mode's protocol, the scan session, raw capture and live stream formats; images/: renders used here
 ```
 
 ## License

@@ -1384,7 +1384,7 @@ published.
   and a guided scan leaves an `easyscanner.scan.v1` session
   ([`../docs/SCAN_SESSION.md`](../docs/SCAN_SESSION.md)). JVM and host tests
   pass; not yet run on a phone.
-- After v0.6.0: Settings → Keep raw data writes a
+- v0.7.0: Settings → Keep raw data writes a
   [device capture](#keeping-raw-data-the-device-capture) beside every scan
   session. JVM tests pass; not yet run on a phone.
 - `easyscanner-host` (2026-12-21, on Linux in WSL, OpenCV 4.14.0, FFmpeg 6.1):
@@ -1407,7 +1407,7 @@ published.
   0.005° / 0.06 mm, the block's top within 0.21 mm; the clock fit within
   24 µs of the fake phone's true clock over a recording on one machine. Not
   yet run against a phone.
-- After v0.6.0: the [live stream](#live-stream) both ways: a PC streams from
+- v0.7.0: the [live stream](#live-stream) both ways: a PC streams from
   the phone in hosted mode and the hosted screen draws its results and its
   cloud; the scan screen runs its [engine on a PC](#the-engine-on-a-pc). JVM
   tests pass, also against the Rust echo host; not yet run on a phone.
@@ -1431,7 +1431,7 @@ published.
   run. It found that the host asked for a key frame every second of a clean
   stream (FFmpeg's muxer warning taken for a decoder error; fixed). Not yet
   run against a phone.
-- After v0.6.0: [frame metadata](#frame-metadata-rolling-shutter-and-motion-blur).
+- v0.7.0: [frame metadata](#frame-metadata-rolling-shutter-and-motion-blur).
   The engine takes each frame's exposure, rolling-shutter skew and duration
   (host tests on frames rendered row by row, above), and
   [the phone's engine](#the-phones-side) gets them from each analysis frame's
