@@ -120,6 +120,9 @@ interface HostedStreamVideo {
     /** The phone's calibration files ([CaptureFiles.CALIBRATION_FILES]) it has, by name, each as its JSON object. */
     fun calibrationFiles(): JSONObject = JSONObject()
 
+    /** `video_color` from the encoder's output format ([CameraBlock.color]); null until the encoder has given its format, which it does once it is fed. */
+    fun color(): JSONObject? = null
+
     /** A calibration the host's engine saved ([content]) or deleted (null), kept as the phone's own engine would keep it. */
     fun keepCalibration(name: String, content: JSONObject?) {}
 }
@@ -353,13 +356,16 @@ class HostedStreamer(
                 val accepts = StreamProtocol.PHONE_ACCEPTS.filter {
                     (film.results || (it != StreamProtocol.RESULT && it != StreamProtocol.CLOUD)) && (film.calibration || it != StreamProtocol.CALIBRATION)
                 }
-                val extra = JSONObject()
-                    .put("device", deviceJson()).put("video", videoJson()).put("clocks", clocksJson())
-                    .put("camera", cameraJson()).put("imu", imuJson() ?: JSONObject.NULL)
-                    .put("engine_camera", spec.engineCamera).put("calibration", video.calibrationFiles())
+                // made for each connection: from the second one the encoder has given its format, and `camera.video_color` is in it
+                val hello = {
+                    val extra = JSONObject()
+                        .put("device", deviceJson()).put("video", videoJson()).put("clocks", clocksJson())
+                        .put("camera", cameraJson()).put("imu", imuJson() ?: JSONObject.NULL)
+                        .put("engine_camera", spec.engineCamera).put("calibration", video.calibrationFiles())
+                    StreamProtocol.phoneHello(id, appVersion, accepts, extra)
+                }
                 screen.begin(video.clock)
-                val hello = StreamProtocol.phoneHello(id, appVersion, accepts, extra)
-                val s = uplink.open(id, { hello }, this, timing, tickMs, "stream-tick")
+                val s = uplink.open(id, hello, this, timing, tickMs, "stream-tick")
                 hosted = HostedStream(s, server).start()
                 answer = JSONObject().put("stream_id", id).put("port", server.localPort).put("state", "listening")
                     .put("video", videoJson()).put("clocks", clocksJson()).put("camera", cameraJson()).put("imu", imuJson() ?: JSONObject.NULL)
@@ -393,7 +399,7 @@ class HostedStreamer(
             } catch (_: RuntimeException) {
                 null
             }
-            return CaptureFiles.camera(spec.film, intrinsics, monotonic, autoExposure = false, focusLocked = true, videoColor = null)
+            return CaptureFiles.camera(spec.film, intrinsics, monotonic, autoExposure = false, focusLocked = true, videoColor = video.color())
                 .put("chunk_s", JSONObject.NULL)
         }
 
@@ -449,6 +455,7 @@ class HostedStreamer(
             val device = camera.device()
             device.remove("storage_free_bytes")
             return uplink.status(counters, screen.latencyMs(), feedFailure ?: video.failure, device)
+                .also { s -> video.color()?.let { s.put("video_color", it) } }
         }
 
         override fun closed(why: String) {

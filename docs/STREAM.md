@@ -454,6 +454,7 @@ Counters run from the stream's open, across connections.
 | `results` | `RESULT`s received in the last second |
 | `result_latency_ms` | Median over the last second, from a drawn `RESULT`'s `ts_ns` to when it was drawn, on the camera clock; `null` without results |
 | `encoder_failure` | Why the video broke off; `null` |
+| `video_color` | A hosted phone only, once its encoder has given its output format: the camera block's [`video_color`](CAPTURE.md#camerajson), which the phone's first `HELLO` could not have (the encoder is fed only after a host connects). Absent before; a later `HELLO` of the same stream (a reconnection) has it in `camera` |
 | `device` | As `/status` has it: `battery_pct`, `charging`, `battery_temp_c`, `thermal` |
 
 ### `STILL_REQUEST` (69) and `STILL` (8)

@@ -60,6 +60,11 @@ internal class FakeStreamVideo(
 
     override fun bootMinusMonoNs() = bootMinusMono
 
+    /** What the encoder's output format says, once it has one. */
+    @Volatile var color: JSONObject? = null
+
+    override fun color() = color
+
     override fun open(film: StreamFilm, sink: StreamVideoSink): StreamVideoSpec {
         openFails?.let { throw HostedCameraException(it) }
         opened = film

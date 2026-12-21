@@ -842,6 +842,7 @@ The `camera` of a record answer: how the film is made, fixed at the open.
 | `intrinsics` | The app's [calibration](#intrinsics) when it holds at `focus_diopters`, else `null` |
 | `boot_minus_mono_ns` | Added within version 1: `elapsedRealtimeNanos − System.nanoTime()` read once at the open, the IMU header's key, meaning and value; absent on a recording an earlier version left. A stream's `/stream/open` answer has the same value as `clocks.boot_minus_mono_ns` |
 | `geometry` | The camera's geometry as the phone reports it, below |
+| `video_color` | Added within version 1: the encoder's output colour, `{"range", "standard"}` ([CAPTURE.md](CAPTURE.md#camerajson)). A stream's `/stream/open` answer and first `HELLO` do not have it (the encoder is fed only after a host connects); its `STATUS` has it as `video_color` once the encoder has given its format, and a later `HELLO` of the same stream has it here |
 
 `geometry`: a starting point; the host calibrates its own. Each value comes
 from the camera's characteristics, or, where they lack it, from the first

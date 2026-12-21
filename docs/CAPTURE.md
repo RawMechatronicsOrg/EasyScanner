@@ -286,7 +286,7 @@ it):
 | `focus_diopters` | `null` when the focus was not locked (autofocus ran): each frame's own is in its record |
 | `chunk_s` | `null` in a stream's `HELLO` (the host cuts the chunks); a number in every `capture.json` |
 | `quality` | As in hosted v1: present with `bitrate_mode` `cq` |
-| `video_color` | New: `{"range": "full" or "limited", "standard": "bt601", "bt709" or "bt2020"}`, as the encoder's output format says (`KEY_COLOR_RANGE`, `KEY_COLOR_STANDARD`); a value it does not give is `null`. Absent where the writer does not know it (a hosted capture, until the phone gives it in its answers) |
+| `video_color` | New: `{"range": "full" or "limited", "standard": "bt601", "bt709" or "bt2020"}`, as the encoder's output format says (`KEY_COLOR_RANGE`, `KEY_COLOR_STANDARD`); a value it does not give is `null`. Absent where the writer does not know it. A hosted stream's first `HELLO` does not have it: the encoder gives its format only once it is fed, after a host connects. The phone then sends it as `video_color` in `STATUS`, and a later `HELLO` of the stream (a reconnection) has it in `camera` |
 
 Every other key keeps its hosted v1 type and meaning.
 
