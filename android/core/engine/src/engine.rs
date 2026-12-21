@@ -589,7 +589,7 @@ impl Engine {
         {
             let corners = self.tracker.matched();
             if let Some((mut pose, mut rms)) = motion.and_then(|m| rolling::refine_pose(&k, &corners, &p.pose, &m, meta, f.height, y_ref)) {
-                let before = self.moved_from.and_then(|m| Some((m.t_ns, m.refined?)));
+                let before = self.moved_from.and_then(|m| m.refined.map(|r| (m.t_ns, r)));
                 if let Some(m2) = before.and_then(|from| motion_from(Some(from), &pose))
                     && let Some((pose2, rms2)) = rolling::refine_pose(&k, &corners, &pose, &m2, meta, f.height, y_ref)
                     && rms2 <= rms

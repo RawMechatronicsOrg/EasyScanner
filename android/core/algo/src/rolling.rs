@@ -142,7 +142,7 @@ impl Motion {
     /// The constant rates that carry pose `a` into pose `b`, `dt_s` later.
     /// `None` for a `dt_s` that is not positive.
     pub fn between(a: &Pose, b: &Pose, dt_s: f64) -> Option<Motion> {
-        if !(dt_s > 0.0) {
+        if dt_s.is_nan() || dt_s <= 0.0 {
             return None;
         }
         let turn = mat_mul(&a.r, &transpose(&b.r));
@@ -296,7 +296,7 @@ pub fn refine_pose(
 fn solve6(mut a: [[f64; 6]; 6], mut b: [f64; 6]) -> Option<[f64; 6]> {
     for c in 0..6 {
         let p = (c..6).max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))?;
-        if !(a[p][c].abs() > 1e-300) {
+        if !a[p][c].is_finite() || a[p][c].abs() <= 1e-300 {
             return None;
         }
         a.swap(c, p);
