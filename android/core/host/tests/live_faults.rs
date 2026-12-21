@@ -1,0 +1,244 @@
+//! The live host when things go wrong (docs/STREAM.md): connections that
+//! drop and come back, values from a phone that no host should take as
+//! they are, more connections than it should serve. A phone here speaks the
+//! protocol over real TCP connections but films nothing unless a test needs
+//! frames (then FFmpeg's libx264 makes a few, and the test says so and
+//! passes without it).
+
+use std::fs;
+use std::io::BufReader;
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use easyscanner_host::http::{Answer, Request, Server};
+use easyscanner_host::live::{self, End, HostedOptions, LiveOptions, Opening, Role, Stream};
+use easyscanner_stream::clock::RefClock;
+use easyscanner_stream::framing::{Reader, Writer};
+use easyscanner_stream::hello::{self, Expect, Hello};
+use easyscanner_stream::message::{Json, Message, Side};
+use serde_json::{Map, Value, json};
+
+const STREAM_ID: &str = "5f1c2a9e0b7d";
+
+fn root(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("easyscanner-live-faults-{}", std::process::id())).join(name);
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// A live host's options for a test: no line a second, no script.
+fn options(out: PathBuf) -> LiveOptions {
+    let mut o = LiveOptions::new(out);
+    o.print = false;
+    o.script = Vec::new();
+    o
+}
+
+fn camera(key_frame_interval_s: Value) -> Value {
+    json!({"camera_id": "0", "timestamp_source": "realtime", "video_pts": "sensor_timestamp_us", "video_size": [320, 240],
+           "fps": 30, "codec": "video/avc", "key_frame_interval_s": key_frame_interval_s, "chunk_s": null})
+}
+
+fn phone_hello_with(stream_id: &str, camera: Value) -> Json {
+    let mut extra = Map::new();
+    extra.insert("device".into(), json!({"platform": "android", "manufacturer": "synth", "model": "faults", "sdk": 34}));
+    extra.insert("clocks".into(), json!({"timestamp_source": "realtime", "video_timebase": "sensor", "boot_minus_mono_ns": 0}));
+    extra.insert("camera".into(), camera);
+    hello::phone_hello(stream_id, "0.7.0+test", &[64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74], extra)
+}
+
+fn phone_hello(stream_id: &str) -> Json {
+    phone_hello_with(stream_id, camera(json!(1)))
+}
+
+fn checked(j: &Json) -> Hello {
+    Hello::check(j, &Expect { from: Side::Phone, stream_id: None }).unwrap()
+}
+
+/// A stream made as `serve` makes one, without a connection yet.
+fn new_stream(o: &LiveOptions, hello: &Json) -> Arc<Stream> {
+    let h = checked(hello);
+    let clock = RefClock::new();
+    let id = live::new_capture_id(&o.out, &h.stream_id);
+    let opening = Opening { hello: h, address: "tcp://127.0.0.1:1".into(), open: None, calibration: None, status_device: None };
+    Stream::create(o, Role::PhoneLed, &id, &clock, opening).unwrap()
+}
+
+/// A connection over the loopback interface: the phone's end, the host's.
+fn pair() -> (TcpStream, TcpStream) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let phone = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    let (host, _) = l.accept().unwrap();
+    (phone, host)
+}
+
+/// A connection handed to the stream as `serve` hands one after the `HELLO`s; the phone's end.
+fn connect(st: &Stream, hello: &Json) -> TcpStream {
+    let (phone, host) = pair();
+    let r = Reader::new(BufReader::new(host.try_clone().unwrap()), Side::Phone);
+    st.attach(r, &host, &checked(hello), "tcp://127.0.0.1:2".into()).unwrap();
+    phone
+}
+
+fn until(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
+    let t = Instant::now();
+    while t.elapsed() < timeout {
+        if f() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    f()
+}
+
+// ── a connection that drops and comes back ──────────────────────────────────
+
+/// The second connection of a stream is its connection: the stream is not
+/// given up while it is up, and its end is the host's, not a loss.
+#[test]
+fn a_stream_that_reconnected_is_connected_and_not_given_up() {
+    let mut o = options(root("reconnected"));
+    o.give_up = Duration::from_millis(1500);
+    let hello = phone_hello(STREAM_ID);
+    let st = new_stream(&o, &hello);
+    let first = connect(&st, &hello);
+    assert!(st.is_connected());
+    // the Wi-Fi drops: the phone's end is gone without END
+    first.shutdown(Shutdown::Both).unwrap();
+    assert!(until(Duration::from_secs(3), || !st.is_connected()), "the loss is seen");
+    let second = connect(&st, &hello);
+    assert!(until(Duration::from_secs(1), || st.is_connected()));
+    // past the give-up time, one tick after it
+    thread::sleep(o.give_up + Duration::from_millis(1200));
+    assert!(st.is_connected(), "the second connection is the stream's");
+    assert!(!st.is_done(), "a connected stream is not given up");
+    st.end("done");
+    let s = st.wait(Duration::from_secs(10)).expect("the stream ends");
+    assert_eq!(s.end, Some(End::Host("done".into())), "{s}");
+    assert_eq!((s.connections, s.outcome.as_str()), (2, "done"), "{s}");
+    let lines = fs::read_to_string(s.capture.join("stream.jsonl")).unwrap();
+    let lost: Vec<&str> = lines.lines().filter(|l| l.contains("\"k\":\"lost\"")).collect();
+    assert_eq!(lost.len(), 1, "one loss, the first connection's: {lost:?}");
+    assert!(!lost[0].contains("took the stream over"), "{lost:?}");
+    drop(second);
+}
+
+/// A connection that takes the place of one gone silent: the stream stays
+/// connected, and the old one is the one lost.
+#[test]
+fn a_connection_that_takes_over_a_silent_one_is_the_streams() {
+    let mut o = options(root("taken-over"));
+    o.give_up = Duration::from_millis(1500);
+    let hello = phone_hello(STREAM_ID);
+    let st = new_stream(&o, &hello);
+    let _first = connect(&st, &hello);
+    // silent for the takeover time (2 s), still open
+    assert!(until(Duration::from_secs(4), || st.may_take_over()));
+    let _second = connect(&st, &hello);
+    thread::sleep(o.give_up + Duration::from_millis(1200));
+    assert!(st.is_connected() && !st.is_done());
+    st.end("done");
+    let s = st.wait(Duration::from_secs(10)).expect("the stream ends");
+    assert_eq!((s.connections, s.outcome.as_str()), (2, "done"), "{s}");
+    let lines = fs::read_to_string(s.capture.join("stream.jsonl")).unwrap();
+    assert_eq!(lines.lines().filter(|l| l.contains("took the stream over")).count(), 1, "{lines}");
+}
+
+// ── hosted: the host connects again only while it has no connection ────────
+
+/// A phone in hosted mode whose stream port counts the connections it
+/// gets: the first is dropped after a moment, the ones after it stay until
+/// the host's `END`.
+struct FakePhone {
+    server: Server,
+    url: String,
+    connections: Arc<AtomicU32>,
+}
+
+impl FakePhone {
+    fn start() -> FakePhone {
+        let connections = Arc::new(AtomicU32::new(0));
+        let stream_port: Arc<Mutex<Option<u16>>> = Arc::new(Mutex::new(None));
+        let (c, sp) = (connections.clone(), stream_port.clone());
+        let handler = move |r: &Request| -> Answer {
+            match (r.method.as_str(), r.path.as_str()) {
+                ("GET", "/status") => Answer::json(
+                    200,
+                    &json!({"app": "easyscanner", "protocol": "easyscanner.hosted", "protocol_version": 1, "app_version": "0.7.0+test",
+                            "state": "ready", "mode": "locked", "camera_id": "0", "device": {"model": "faults"}}),
+                ),
+                ("GET", "/capabilities") => Answer::json(
+                    200,
+                    &json!({"camera_id": "0", "record": null, "record_refusal": "a stream only",
+                            "stream": {"version": 1, "schema": "easyscanner.stream.v1", "routes": ["POST /stream/open", "POST /stream/close"],
+                                       "port": 8081, "video_timebase": "sensor", "imu": {"kinds": [], "max_hz": 0}},
+                            "stream_refusal": null}),
+                ),
+                ("POST", "/stream/open") => {
+                    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+                    *sp.lock().unwrap() = Some(l.local_addr().unwrap().port());
+                    let c = c.clone();
+                    thread::spawn(move || {
+                        for s in l.incoming().map_while(Result::ok) {
+                            let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                            thread::spawn(move || phone_side(s, n));
+                        }
+                    });
+                    let port = sp.lock().unwrap().unwrap();
+                    Answer::json(200, &json!({"stream_id": STREAM_ID, "port": port, "state": "listening", "camera": camera(json!(1))}))
+                }
+                ("POST", "/stream/close") => Answer::json(200, &json!({"stream_id": STREAM_ID, "state": "closed", "reason": "close"})),
+                _ => Answer::error(404, "no route"),
+            }
+        };
+        let server = Server::start(TcpListener::bind("127.0.0.1:0").unwrap(), Arc::new(handler)).unwrap();
+        FakePhone { url: format!("http://127.0.0.1:{}", server.addr().port()), server, connections }
+    }
+}
+
+impl Drop for FakePhone {
+    fn drop(&mut self) {
+        self.server.stop();
+    }
+}
+
+/// The phone's end of hosted connection `n`: the host's `HELLO` answered;
+/// the first dropped after 300 ms, the others read until the host's `END`.
+fn phone_side(s: TcpStream, n: u32) {
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut r = Reader::new(BufReader::new(s.try_clone().unwrap()), Side::Host);
+    let mut w = Writer::new(s.try_clone().unwrap());
+    if hello::answer(&mut r, &mut w, &Expect { from: Side::Host, stream_id: Some(STREAM_ID) }, |_| Ok(phone_hello(STREAM_ID))).is_err() {
+        return;
+    }
+    if n == 1 {
+        thread::sleep(Duration::from_millis(300));
+        let _ = s.shutdown(Shutdown::Both);
+        return;
+    }
+    while let Ok(Some(m)) = r.read() {
+        if matches!(m, Message::HostEnd(_)) {
+            let _ = w.send(&Message::End(Json::from_value(json!({"reason": "close"})).unwrap()));
+            let _ = w.flush();
+            break;
+        }
+    }
+    let _ = s.shutdown(Shutdown::Both);
+}
+
+#[test]
+fn hosted_the_host_connects_again_once_and_not_while_connected() {
+    let fake = FakePhone::start();
+    let o = options(root("hosted-again"));
+    let ho = HostedOptions { lock: None, open: json!({}), seconds: Some(4.0), stdin: false };
+    let s = live::live(&fake.url, &o, &ho).unwrap();
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 2, "one connection, then one again after the drop: {s}");
+    assert_eq!((s.connections, s.outcome.as_str()), (2, "done"), "{s}");
+    assert_eq!(s.end, Some(End::Host("done".into())), "{s}");
+}
+

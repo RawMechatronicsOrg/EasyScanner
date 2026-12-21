@@ -39,6 +39,7 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -85,6 +86,8 @@ pub struct LiveOptions {
     pub photos: bool,
     /// A line a second on the standard output.
     pub print: bool,
+    /// A stream with no connection this long ends ([`life::GIVE_UP`]).
+    pub give_up: Duration,
 }
 
 impl LiveOptions {
@@ -97,6 +100,7 @@ impl LiveOptions {
             script: vec![Step::Calib, Step::Plane, Step::Scan],
             photos: false,
             print: true,
+            give_up: life::GIVE_UP,
         }
     }
 }
@@ -356,6 +360,8 @@ struct Shared {
     engine_cv: Condvar,
     fit: Mutex<Option<Fit>>,
     liveness: Mutex<Liveness>,
+    /// The newest connection attached, set under `liveness`'s lock.
+    latest: AtomicU32,
     done: Mutex<Option<StreamSummary>>,
     done_cv: Condvar,
 }
@@ -609,6 +615,7 @@ impl Stream {
             engine_cv: Condvar::new(),
             fit: Mutex::new(None),
             liveness: Mutex::new(Liveness::new(now)),
+            latest: AtomicU32::new(0),
             done: Mutex::new(None),
             done_cv: Condvar::new(),
         });
@@ -672,6 +679,7 @@ impl Stream {
             hello_at: None,
             key_seen: false,
             print,
+            give_up: o.give_up,
             engine_thread: Some(engine_thread),
             started: Instant::now(),
             ticks: 0,
@@ -714,7 +722,6 @@ impl Stream {
             *c += 1;
             n
         };
-        lock(&self.sh.liveness).connected(Instant::now());
         let sh = self.sh.clone();
         let link = HostLink::start(reader, stream, peer.accepts, self.sh.clock.clone(), move |ev, _tx| {
             let i = match ev {
@@ -725,6 +732,12 @@ impl Stream {
             sh.input(i);
         })
         .map_err(|e| format!("the connection's threads: {e}"))?;
+        // connected under the lock a loss is judged under: an older connection's loss, read after this, does not undo it
+        {
+            let mut live = lock(&self.sh.liveness);
+            live.connected(Instant::now());
+            self.sh.latest.store(n, Ordering::SeqCst);
+        }
         self.sh.input(Input::Link(n, link, address));
         Ok(())
     }
@@ -791,6 +804,7 @@ struct Ingest {
     hello_at: Option<Instant>,
     key_seen: bool,
     print: bool,
+    give_up: Duration,
     engine_thread: Option<JoinHandle<()>>,
     started: Instant,
     ticks: u64,
@@ -835,12 +849,10 @@ impl Ingest {
         if n <= self.current {
             return;
         }
-        if self.current > 0 {
-            // taken over: the old connection is gone
-            if let Some(l) = self.link.take() {
-                l.abort();
-            }
-            self.lose("another connection took the stream over".into());
+        // taken over: the connection still up is gone (one lost was counted when it was)
+        if let Some(l) = self.link.take() {
+            l.abort();
+            self.closed("another connection took the stream over".into());
         }
         self.current = n;
         self.connections += 1;
@@ -853,10 +865,21 @@ impl Ingest {
         self.log(if c == 1 { "connected" } else { "reconnected" }, json!({"connection": c}));
     }
 
-    /// The connection is lost: its chunk ends, its decoder finishes.
+    /// The connection is lost: the stream's 60 s begin, unless a newer
+    /// connection is attached already.
     fn lose(&mut self, why: String) {
+        {
+            let mut live = lock(&self.sh.liveness);
+            if self.sh.latest.load(Ordering::SeqCst) <= self.current {
+                live.lost(Instant::now());
+            }
+        }
+        self.closed(why);
+    }
+
+    /// The connection is over: its chunk ends, its decoder finishes.
+    fn closed(&mut self, why: String) {
         *lock(&self.sh.sender) = None;
-        lock(&self.sh.liveness).lost(Instant::now());
         if let Err(e) = self.cap.lost() {
             self.note(e);
         }
@@ -1199,10 +1222,15 @@ impl Ingest {
         if self.link.is_some() {
             self.sh.send(Message::HostStatus(Json::from_value(status).expect("an object")));
         }
-        let live = lock(&self.sh.liveness);
-        if live.gave_up(now) {
+        // the link decides: a stream whose connection is up is connected, and is not given up
+        let up = self.link.as_ref().is_some_and(|l| !l.is_over());
+        let mut live = lock(&self.sh.liveness);
+        if up && !live.is_connected() {
+            live.connected(now);
+        }
+        if !up && live.gave_up_after(now, self.give_up) {
             drop(live);
-            self.end = Some(End::Lost(format!("no connection for {} s", life::GIVE_UP.as_secs())));
+            self.end = Some(End::Lost(format!("no connection for {} s", self.give_up.as_secs_f64())));
             return true;
         }
         false
