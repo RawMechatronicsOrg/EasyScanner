@@ -12,7 +12,9 @@ import android.util.Log
  * configuration and commands all run here, in order, so the engine needs no
  * locks. Results go to the UI through a [TripleBuffer]: the camera never
  * waits for drawing and drawing never waits for the camera. The [imu]'s
- * samples are handed over here too, right before each frame.
+ * samples are handed over here too, right before each frame; while a device
+ * capture is open its IMU files get a copy of each batch ([ImuFanOut]), and
+ * the engine logs its inputs into it ([openLog], [closeLog]).
  */
 class FrameProcessor(
     filesDir: String,
@@ -40,9 +42,9 @@ class FrameProcessor(
     private var handle = 0L
     private var loggedW = 0
     private var loggedH = 0
-    private val imuSink = { kind: Int, n: Int, ts: LongArray, xyz: FloatArray ->
-        NativeLib.nativeImu(handle, kind, n, ts, xyz)
-    }
+    private val imuOut = ImuFanOut { kind, n, ts, xyz -> NativeLib.nativeImu(handle, kind, n, ts, xyz) }
+    /** The engine was told LOG_OPEN, knows it, and has not been told LOG_CLOSE. */
+    private var logOpen = false
 
     init {
         handler.post {
@@ -91,7 +93,7 @@ class FrameProcessor(
                     "uv stride ${p[1].rowStride} pixel stride ${p[1].pixelStride}")
             }
             // the gyro up to now: the frame's rotation is checked against it
-            imu?.drain(imuSink)
+            imu?.let(imuOut::drain)
             val out = results.writeBuffer()
             val t0 = System.nanoTime()
             var n = NativeLib.nativeProcess(
@@ -122,6 +124,56 @@ class FrameProcessor(
         }
     }
 
+    /**
+     * A device capture opens (`docs/CAPTURE.md`): the engine is told
+     * LOG_OPEN with [arg] (`{"path", "app_version"}`) ahead of whatever is
+     * posted after this, and from then on [tap] gets a copy of every IMU
+     * batch the engine gets, whatever the engine answered. [done] hears the
+     * answer on this thread: `ok`, or why not (`unknown command 22` from an
+     * engine without the log).
+     */
+    fun openLog(arg: String, tap: ImuFanOut.Tap?, done: (String) -> Unit) {
+        val posted = handler.post {
+            if (handle == 0L) {
+                done("the engine is not running")
+                return@post
+            }
+            val msg = try {
+                NativeLib.nativeCommand(handle, Cmd.LOG_OPEN.code, arg)
+            } catch (e: RuntimeException) {
+                e.message ?: "LOG_OPEN failed"
+            }
+            // an engine that knows the command is told LOG_CLOSE in the end, whatever it answered
+            logOpen = !msg.startsWith("unknown command")
+            imuOut.tap = tap
+            done(msg)
+        }
+        if (!posted) done("the engine is gone")
+    }
+
+    /**
+     * The capture closes: no more IMU copies, and the engine is told
+     * LOG_CLOSE after whatever was posted before this. [done] hears its
+     * answer on this thread, null when no log was open or the engine is gone.
+     */
+    fun closeLog(done: (String?) -> Unit) {
+        val posted = handler.post {
+            imuOut.tap = null
+            done(closeLogNow())
+        }
+        if (!posted) done(null)
+    }
+
+    private fun closeLogNow(): String? {
+        if (!logOpen || handle == 0L) return null
+        logOpen = false
+        return try {
+            NativeLib.nativeCommand(handle, Cmd.LOG_CLOSE.code, null)
+        } catch (e: RuntimeException) {
+            e.message ?: "LOG_CLOSE failed"
+        }
+    }
+
     private fun pullMessages() {
         val json = try {
             NativeLib.nativeMessages(handle)
@@ -140,6 +192,9 @@ class FrameProcessor(
      */
     fun release(released: (() -> Unit)? = null) {
         handler.post {
+            // a log still open is closed before its engine goes
+            imuOut.tap = null
+            closeLogNow()
             if (handle != 0L) NativeLib.nativeDestroy(handle)
             handle = 0L
             released?.let { main.post(it) }
