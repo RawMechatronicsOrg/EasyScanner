@@ -121,10 +121,13 @@ impl Colour {
     }
 }
 
-/// Turn `f` from `from` into the camera's full-range BT.601, in place: each
-/// pixel to RGB (its block's chroma), clipped, back to Y; the block's
-/// chroma from the mean of its four RGB values, as a camera subsamples. A
-/// frame already in the camera's colours is left as it is.
+/// Turn `f` from `from` into the camera's full-range BT.601, in place: a
+/// linear map of each pixel's Y'CbCr (its block's chroma) to the camera's,
+/// through R'G'B' that is never clipped, so a colour outside the RGB cube
+/// (as a lossy film makes at a stripe's edge) keeps its luma and chroma;
+/// the block's chroma from the mean of its four pixels, as a camera
+/// subsamples. Values are clamped only where they are quantised to 8 bits.
+/// A frame already in the camera's colours is left as it is.
 pub fn to_camera(f: &mut I420, from: Colour) {
     if from == Colour::CAMERA {
         return;
@@ -149,9 +152,9 @@ pub fn to_camera(f: &mut I420, from: Colour) {
             for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
                 let i = (2 * cy + dy) * w + 2 * cx + dx;
                 let yy = (f.y[i] as f32 - y_off) * y_scale;
-                let r = (yy + 2.0 * (1.0 - kr) * cr).clamp(0.0, 1.0);
-                let b = (yy + 2.0 * (1.0 - kb) * cb).clamp(0.0, 1.0);
-                let g = ((yy - kr * r - kb * b) / kg).clamp(0.0, 1.0);
+                let r = yy + 2.0 * (1.0 - kr) * cr;
+                let b = yy + 2.0 * (1.0 - kb) * cb;
+                let g = (yy - kr * r - kb * b) / kg;
                 f.y[i] = q(255.0 * (dkr * r + dkg * g + dkb * b));
                 sum[0] += r;
                 sum[1] += g;
@@ -383,6 +386,32 @@ mod tests {
                 assert!((got[i] - want[i]).abs() <= 2.0, "{rgb:?}: {got:?} vs {want:?}");
             }
             assert!(f.y.iter().all(|&y| y == f.y[0]));
+        }
+    }
+
+    /// The conversion is the linear map limited BT.709 Y'CbCr → full BT.601
+    /// Y'CbCr, in double precision here, clamped only at the end: also for
+    /// values whose R'G'B' lies outside the cube.
+    #[test]
+    fn the_conversion_is_linear_and_clamps_only_when_it_quantises() {
+        let to_rgb = |y: f64, cb: f64, cr: f64, kr: f64, kb: f64| {
+            let r = y + 2.0 * (1.0 - kr) * cr;
+            let b = y + 2.0 * (1.0 - kb) * cb;
+            [r, (y - kr * r - kb * b) / (1.0 - kr - kb), b]
+        };
+        let (dkr, dkb) = (0.299, 0.114);
+        // a stripe's edge after a lossy encode: strong chroma on dark and light luma
+        for (y, u, v) in [(16u8, 60u8, 230u8), (40, 200, 220), (235, 30, 40), (120, 16, 240), (90, 128, 128), (180, 240, 16)] {
+            let mut f = flat(2, 2, [y as f64, u as f64, v as f64]);
+            to_camera(&mut f, Colour { range: Range::Limited, matrix: Matrix::Bt709 });
+            let [r, g, b] = to_rgb((y as f64 - 16.0) / 219.0, (u as f64 - 128.0) / 224.0, (v as f64 - 128.0) / 224.0, 0.2126, 0.0722);
+            let yy = dkr * r + (1.0 - dkr - dkb) * g + dkb * b;
+            let want = [255.0 * yy, 128.0 + 255.0 * (b - yy) / (2.0 * (1.0 - dkb)), 128.0 + 255.0 * (r - yy) / (2.0 * (1.0 - dkr))]
+                .map(|x: f64| x.round().clamp(0.0, 255.0));
+            let got = [f.y[0], f.u[0], f.v[0]].map(f64::from);
+            for i in 0..3 {
+                assert!((got[i] - want[i]).abs() <= 1.0, "Y'CbCr {:?}: {got:?} vs {want:?}", (y, u, v));
+            }
         }
     }
 
