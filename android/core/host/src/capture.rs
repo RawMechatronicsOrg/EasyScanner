@@ -24,10 +24,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use easyscanner_stream::clock::Exchange;
+use easyscanner_stream::records::whole;
+/// The records of the film's sidecars and of `stills.jsonl`, shared with
+/// the stream and, later, an iOS writer.
+pub use easyscanner_stream::records::{FrameRecord, Sidecar, Still};
 use scan_algo::imu_record::{self, Record};
 use scan_algo::rolling::FrameMeta;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const SCHEMA: &str = "easyscanner.capture.v1";
@@ -36,16 +40,6 @@ pub const ENGINE_LOG: &str = "engine.jsonl";
 pub const STILLS: &str = "stills.jsonl";
 pub const RUN_JSON: &str = "run.json";
 pub const CALIBRATION_DIR: &str = "calibration";
-
-/// A number as JSON has it, a whole one without its `.0`: what the phone
-/// writes as an integer (a frame rate, an ISO) is written back as one.
-fn whole<S: Serializer>(v: &Option<f64>, s: S) -> Result<S::Ok, S::Error> {
-    match v {
-        Some(x) if x.fract() == 0.0 && x.abs() < 9.0e15 => s.serialize_i64(*x as i64),
-        Some(x) => s.serialize_f64(*x),
-        None => s.serialize_none(),
-    }
-}
 
 /// A name a capture's folder, a recording or a scan session may have: a
 /// letter or digit, then up to 79 of `A-Z a-z 0-9 _ -`.
@@ -174,41 +168,6 @@ pub struct CalibrationInfo {
 
 // ── the film's sidecars ─────────────────────────────────────────────────────
 
-/// `video_NNNN.json`: one record per frame of its MP4, in the MP4's order.
-#[derive(Deserialize, Clone, Debug, Default)]
-#[serde(default)]
-pub struct Sidecar {
-    pub chunk: u32,
-    pub file: String,
-    pub codec: Option<String>,
-    pub size: Option<[u32; 2]>,
-    pub frames: Vec<FrameRecord>,
-}
-
-#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
-#[serde(default)]
-pub struct FrameRecord {
-    /// `SENSOR_TIMESTAMP`, camera clock.
-    pub ts_ns: i64,
-    pub frame_number: Option<i64>,
-    pub exposure_ns: Option<i64>,
-    pub iso: Option<f64>,
-    pub skew_ns: Option<i64>,
-    pub duration_ns: Option<i64>,
-    pub focus_diopters: Option<f64>,
-    pub physical_id: Option<String>,
-    pub focal_length_mm: Option<f64>,
-    pub lens_state: Option<String>,
-    pub intrinsic: Option<[f64; 5]>,
-}
-
-impl FrameRecord {
-    /// What the engine is given of the record ([`easyscanner_engine::Engine::process_with`]).
-    pub fn meta(&self) -> FrameMeta {
-        FrameMeta { exposure_ns: self.exposure_ns, skew_ns: self.skew_ns, duration_ns: self.duration_ns }
-    }
-}
-
 /// One chunk of the film: its number, its MP4 (when it is there) and its
 /// sidecar (when it is there).
 #[derive(Clone, Debug)]
@@ -222,36 +181,6 @@ impl Chunk {
     pub fn records(&self) -> &[FrameRecord] {
         self.sidecar.as_ref().map_or(&[], |s| &s.frames)
     }
-}
-
-// ── stills ──────────────────────────────────────────────────────────────────
-
-/// One line of `stills.jsonl`.
-#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
-#[serde(default)]
-pub struct Still {
-    pub n: u32,
-    pub file: String,
-    pub ts_ns: i64,
-    pub w: u32,
-    pub h: u32,
-    pub bytes: Option<u64>,
-    pub sha256: Option<String>,
-    pub exposure_ns: Option<i64>,
-    #[serde(serialize_with = "whole")]
-    pub iso: Option<f64>,
-    pub focus_diopters: Option<f64>,
-    pub physical_id: Option<String>,
-    /// `timestamp` or `order`.
-    pub paired: Option<String>,
-    pub same_request: Option<bool>,
-    pub id: Option<String>,
-    /// Absent where the app's calibration does not hold at the still's focus.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub intrinsics: Option<Value>,
-    /// Hosted: the shot record as the phone gave it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub shot: Option<Value>,
 }
 
 // ── engine.jsonl ────────────────────────────────────────────────────────────

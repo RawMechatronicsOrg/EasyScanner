@@ -867,7 +867,7 @@ impl Replay<'_> {
             };
             // asked for: the capture result's numbers from the film's record of the frame, raw or not
             let record = self.film.as_ref().filter(|_| self.sidecar_meta).and_then(|fm| fm.record(ts));
-            let meta = record.map(|r| r.meta()).unwrap_or_default();
+            let meta = record.map(|r| FrameMeta { exposure_ns: r.exposure_ns, skew_ns: r.skew_ns, duration_ns: r.duration_ns }).unwrap_or_default();
             let o = self.step(ts, &f, src, &meta)?;
             let e = o[h::EVENTS] as u32;
             let done = match steps.get(at) {
