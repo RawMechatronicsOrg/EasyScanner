@@ -121,6 +121,10 @@ class PhoneLed(
             keyFrame = { enc.requestSyncFrame() },
             bootMinusMono = { CaptureFiles.bootMinusMono(boot, mono) },
             failure = { film?.refusal ?: enc.failure },
+            exposureNs = {
+                val now = AppSettings.load(ctx)
+                if (now.manualExposure && info.manualSensor) now.exposureUs * 1000L else 0L
+            },
         )
         val session = engine.open(streamId, hello, video)
         enc.stream(engine)

@@ -66,6 +66,8 @@ class RemoteEngineTest {
         val results = LinkedBlockingQueue<Drawn>()
         val messages = LinkedBlockingQueue<String>()
         val photosDue = LinkedBlockingQueue<Int>()
+        /** The tags of the stills the PC asked for, as the camera would be given them. */
+        val stillTags = LinkedBlockingQueue<String>()
         private val due = AtomicInteger()
 
         override fun onResult(r: FrameResult) {
@@ -74,9 +76,17 @@ class RemoteEngineTest {
 
         override fun onMessages(json: String) = messages.put(json)
         override fun onPhotoDue() = photosDue.put(due.incrementAndGet())
+
+        override fun onStillAsked(tag: String) {
+            stillTags.put(tag)
+            onPhotoDue()
+        }
+
         override fun onError(msg: String) {}
 
         fun next(): Drawn = results.poll(5, TimeUnit.SECONDS) ?: throw AssertionError("no result")
+
+        fun tag(): String = stillTags.poll(5, TimeUnit.SECONDS) ?: throw AssertionError("no still asked for")
     }
 
     /** A PC of the tests: the host's side, made with the app's own codec. Its engine answers each command with [answer]. */
@@ -187,9 +197,9 @@ class RemoteEngineTest {
     private val keyFrames = AtomicInteger()
     private val imu = FakeImu()
 
-    private fun engine(screen: Screen) = RemoteEngine(
+    private fun engine(screen: Screen, stillWaitMs: Long = RemoteEngine.STILL_WAIT_MS) = RemoteEngine(
         screen, { it.run() }, imu, keep = { n, c -> kept[n] = c?.toString() ?: "null" },
-        device = { JSONObject().put("battery_pct", 64) }, tickMs = 10,
+        device = { JSONObject().put("battery_pct", 64) }, tickMs = 10, stillWaitMs = stillWaitMs,
     )
 
     private fun video() = RemoteEngine.Video(
@@ -343,10 +353,10 @@ class RemoteEngineTest {
 
         // the PC's engine wants a photo: the screen takes it, and it goes after the FRAME of its exposure
         pc.json(StreamProtocol.STILL_REQUEST, JSONObject().put("id", "p0001").put("meta", JSONObject().put("n", 1)))
-        assertEquals(1, screen.photosDue.poll(5, TimeUnit.SECONDS))
+        val tag1 = screen.tag()
         val jpeg = byteArrayOf(-1, -40, 7, 7, -1, -39)
         val t1 = t0 + 33_000_000
-        e.still(Still(jpeg, t1, 4080, 3060, film(t1, 1001)))
+        e.still(Still(jpeg, t1, 4080, 3060, film(t1, 1001), tag1))
         Thread.sleep(50)
         e.result(film(t1, 1001))
         e.output(t1 / 1000, false, ByteBuffer.wrap(byteArrayOf(0, 0, 0, 1, 0x02, 1, 1)))
@@ -370,14 +380,17 @@ class RemoteEngineTest {
 
         // one the camera cannot take is answered with why; a still nobody asked for goes nowhere
         pc.json(StreamProtocol.STILL_REQUEST, JSONObject().put("id", "p0002"))
-        assertEquals(2, screen.photosDue.poll(5, TimeUnit.SECONDS))
-        e.stillFailed("no still stream")
+        val tag2 = screen.tag()
+        e.stillFailed(tag2, "no still stream")
         val failed = JSONObject(pc.next<StreamMessage.Still>(StreamProtocol.STILL).json)
         assertEquals("p0002", failed.getString("id"))
         assertEquals("no still stream", failed.getString("error"))
         assertTrue(failed.isNull("ts_ns"))
-        e.stillFailed("nobody asked")
-        e.still(Still(jpeg, t1 + 1, 4080, 3060))
+        // answered once: the camera's second word on a request, or a still of no request, goes nowhere
+        e.stillFailed(tag2, "again")
+        e.stillFailed(null, "nobody asked")
+        e.still(Still(jpeg, t1 + 1, 4080, 3060, tag = tag1))
+        e.still(Still(jpeg, t1 + 2, 4080, 3060))
 
         // the sensors, about every tick
         imu.push(1, t1, 0.01f, 0.02f, 0.03f)
@@ -402,6 +415,96 @@ class RemoteEngineTest {
         assertEquals(2L, status.getLong("frames_sent"))
         // only the still the PC asked for, and the one that failed, went
         assertEquals(2L, status.getLong("stills_sent"))
+        Thread.sleep(100)
+        assertNull(generateSequence { pc.received.poll() }.firstOrNull { it is StreamMessage.Still })
+    }
+
+    @Test
+    fun stillRequestsALostConnectionLeftDoNotHoldUpTheNextOne() {
+        val screen = Screen()
+        val e = engine(screen)
+        val pc = Pc()
+        connect(e, pc.port)
+        pc.hellos.poll(5, TimeUnit.SECONDS)!!
+        until("connected") { e.link is RemoteEngine.Link.Connected }
+        for (n in 1..4) pc.json(StreamProtocol.STILL_REQUEST, JSONObject().put("id", "a$n"))
+        for (n in 1..4) assertEquals(n, screen.photosDue.poll(5, TimeUnit.SECONDS))
+        // the connection goes before the camera took any of them
+        pc.drop()
+        pc.hellos.poll(5, TimeUnit.SECONDS)!!
+        until("connected again") { e.link is RemoteEngine.Link.Connected }
+        // the host asks again: none of the four the loss forgot is in the way
+        for (n in 1..4) pc.json(StreamProtocol.STILL_REQUEST, JSONObject().put("id", "b$n"))
+        for (n in 5..8) assertEquals(n, screen.photosDue.poll(5, TimeUnit.SECONDS))
+        Thread.sleep(100)
+        val busy = generateSequence { pc.received.poll() }.filterIsInstance<StreamMessage.Still>().map { JSONObject(it.json) }.firstOrNull { it.optString("error") == "busy" }
+        assertNull("answered busy: $busy", busy)
+    }
+
+    @Test
+    fun aStillTakenLateForALostConnectionAnswersNothingOfTheNext() {
+        val screen = Screen()
+        val e = engine(screen)
+        val pc = Pc()
+        connect(e, pc.port)
+        pc.hellos.poll(5, TimeUnit.SECONDS)!!
+        until("connected") { e.link is RemoteEngine.Link.Connected }
+        pc.json(StreamProtocol.STILL_REQUEST, JSONObject().put("id", "p0001"))
+        val old = screen.tag()
+        pc.drop()
+        pc.hellos.poll(5, TimeUnit.SECONDS)!!
+        until("connected again") { e.link is RemoteEngine.Link.Connected }
+        // a host that started again counts its requests from the start
+        pc.json(StreamProtocol.STILL_REQUEST, JSONObject().put("id", "p0001"))
+        val new = screen.tag()
+        val jpeg = byteArrayOf(-1, -40, 1, -1, -39)
+        // the camera answers the first request late, then the second
+        e.still(Still(jpeg, 1_000L, 2, 2, tag = old))
+        e.stillFailed(old, "late too")
+        e.still(Still(jpeg, 2_000L, 2, 2, tag = new))
+        val s = JSONObject(pc.next<StreamMessage.Still>(StreamProtocol.STILL).json)
+        assertEquals("p0001", s.getString("id"))
+        assertEquals("the second request's own still", 2_000L, s.getLong("ts_ns"))
+        Thread.sleep(100)
+        assertNull("one STILL", generateSequence { pc.received.poll() }.firstOrNull { it is StreamMessage.Still })
+    }
+
+    @Test
+    fun eachStillAnswersItsOwnRequestWhateverTheOrderTheCameraAnswersIn() {
+        val screen = Screen()
+        val e = engine(screen)
+        val pc = Pc()
+        connect(e, pc.port)
+        until("connected") { e.link is RemoteEngine.Link.Connected }
+        for (id in listOf("p1", "p2", "p3")) pc.json(StreamProtocol.STILL_REQUEST, JSONObject().put("id", id))
+        val (t1, t2, t3) = listOf(screen.tag(), screen.tag(), screen.tag())
+        val jpeg = byteArrayOf(-1, -40, 2, -1, -39)
+        // the camera took the third first; the first failed after the second was taken
+        e.still(Still(jpeg, 3_000L, 2, 2, tag = t3))
+        e.still(Still(jpeg, 2_000L, 2, 2, tag = t2))
+        e.stillFailed(t1, "still capture failed (reason 0)")
+        val got = (1..3).map { JSONObject(pc.next<StreamMessage.Still>(StreamProtocol.STILL).json) }.associateBy { it.getString("id") }
+        assertEquals(3_000L, got.getValue("p3").getLong("ts_ns"))
+        assertEquals(2_000L, got.getValue("p2").getLong("ts_ns"))
+        assertTrue(got.getValue("p1").isNull("ts_ns"))
+        assertEquals("still capture failed (reason 0)", got.getValue("p1").getString("error"))
+    }
+
+    @Test
+    fun aStillTheCameraSaysNothingMoreAboutFailsInTime() {
+        val screen = Screen()
+        val e = engine(screen, stillWaitMs = 200)
+        val pc = Pc()
+        connect(e, pc.port)
+        until("connected") { e.link is RemoteEngine.Link.Connected }
+        pc.json(StreamProtocol.STILL_REQUEST, JSONObject().put("id", "p0009"))
+        val tag = screen.tag()
+        // its JPEG went with a rebuilt session: the request is answered all the same
+        val failed = JSONObject(pc.next<StreamMessage.Still>(StreamProtocol.STILL, timeoutS = 3).json)
+        assertEquals("p0009", failed.getString("id"))
+        assertEquals("the camera delivered no photograph within 200 ms", failed.getString("error"))
+        // and a JPEG that comes after it goes nowhere
+        e.still(Still(byteArrayOf(-1, -40, -1, -39), 9_000L, 2, 2, tag = tag))
         Thread.sleep(100)
         assertNull(generateSequence { pc.received.poll() }.firstOrNull { it is StreamMessage.Still })
     }

@@ -189,7 +189,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             onError = { msg -> main.post { onError(msg) } },
             onSizeFailed = { size -> main.post { fallBackFrom(size) } },
             onStill = ::onStill,
-            onStillFailed = { msg, fatal -> main.post { onStillFailed(msg, fatal) } },
+            onStillFailed = { msg, fatal, tag -> main.post { onStillFailed(msg, fatal, tag) } },
         )
         b.overlay.source = processor.results
         AppSettings.dropRemoved(this)
@@ -412,9 +412,14 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         camera.captureStill()
     }
 
+    /** The PC's engine asked for a still: it is taken for that request, and goes back as its answer whatever else the camera does meanwhile. */
+    override fun onStillAsked(tag: String) {
+        camera.captureStill(tag)
+    }
+
     /** A still is back (still thread): onto disk, then to the core to be posed and named. */
     private fun onStill(s: Still) {
-        // the PC's engine asked for it: it goes there, and the PC poses and names it (docs/STREAM.md, STILL)
+        // the PC's engine asked for it: it goes there as its request's answer, and the PC poses and names it (docs/STREAM.md, STILL)
         remote?.let {
             it.engine.still(s)
             return
@@ -424,7 +429,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         try {
             file.writeBytes(s.jpeg)
         } catch (e: IOException) {
-            main.post { onStillFailed("photo not written: ${e.message}", false) }
+            main.post { onStillFailed("photo not written: ${e.message}", false, s.tag) }
             return
         }
         val arg = JSONObject().put("file", file.absolutePath).put("ts", s.timestampNs)
@@ -436,10 +441,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      * A still did not happen: the core backs off (and stops the photos after a
      * few); when none is possible at all the session carries on without photos.
      */
-    private fun onStillFailed(msg: String, fatal: Boolean) {
-        // the PC's engine hears of it from the STILL's error; no still stream at all also stops its photos
+    private fun onStillFailed(msg: String, fatal: Boolean, tag: String?) {
+        // the PC's engine hears of it from its request's STILL error; no still stream at all also stops its photos
         remote?.let {
-            it.engine.stillFailed(msg)
+            it.engine.stillFailed(tag, msg)
             if (fatal && photoDir != null) {
                 status(msg)
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show()

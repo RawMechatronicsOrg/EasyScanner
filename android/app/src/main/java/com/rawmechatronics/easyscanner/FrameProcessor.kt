@@ -33,6 +33,14 @@ class FrameProcessor(
         /** The core wants a photo keyframe now (called on the processing thread). */
         fun onPhotoDue()
 
+        /**
+         * A PC's engine wants a photo keyframe for its request [tag]
+         * ([RemoteEngine], called on a stream thread): the still taken for it
+         * carries [tag] ([CameraController.captureStill], [Still.tag]), and so
+         * does its failure.
+         */
+        fun onStillAsked(tag: String) = onPhotoDue()
+
         fun onError(msg: String)
     }
 
