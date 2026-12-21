@@ -24,6 +24,7 @@ use std::path::Path;
 
 use easyscanner_stream::clock::{Exchange, Fit};
 use easyscanner_stream::message::{Frame, FrameOut, Json, Message};
+use easyscanner_stream::records::FrameRecord;
 use serde_json::{Map, Value, json};
 
 use crate::stats::{Spread, latency_ms, r2, spread_json};
@@ -42,7 +43,7 @@ pub struct FrameRow {
     pub exposure_ns: Option<i64>,
     pub skew_ns: Option<i64>,
     pub duration_ns: Option<i64>,
-    pub iso: Option<i64>,
+    pub iso: Option<f64>,
     /// When its first byte was read, PC clock (µs of the probe's reference).
     pub t_first_us: i64,
     /// When its last byte was read.
@@ -50,21 +51,23 @@ pub struct FrameRow {
 }
 
 impl FrameRow {
-    pub fn new(f: &Frame, ts_ns: i64, conn: u32, t_first_us: i64, t_arrival_us: i64) -> FrameRow {
-        FrameRow {
+    /// `f` as it came, its record read as a sidecar's ([`FrameRecord`]).
+    pub fn new(f: &Frame, conn: u32, t_first_us: i64, t_arrival_us: i64) -> Result<FrameRow, String> {
+        let r: FrameRecord = serde_json::from_str(f.record.text()).map_err(|e| e.to_string())?;
+        Ok(FrameRow {
             conn,
-            frame_number: f.record.i64("frame_number"),
-            ts_ns,
+            frame_number: r.frame_number,
+            ts_ns: r.ts_ns,
             pts_us: f.pts_us,
             key: f.is_key(),
             au_bytes: f.access_unit.len(),
-            exposure_ns: f.record.i64("exposure_ns"),
-            skew_ns: f.record.i64("skew_ns"),
-            duration_ns: f.record.i64("duration_ns"),
-            iso: f.record.i64("iso"),
+            exposure_ns: r.exposure_ns,
+            skew_ns: r.skew_ns,
+            duration_ns: r.duration_ns,
+            iso: r.iso,
             t_first_us,
             t_arrival_us,
-        }
+        })
     }
 
     /// From the start of the first row's exposure to the end of the last
@@ -233,10 +236,6 @@ impl Recorder {
     pub fn message(&mut self, m: Message, conn: u32, t_first_us: i64, t_us: i64, echo_results: bool) -> Option<Message> {
         match m {
             Message::Frame(f) => {
-                let Some(ts) = f.ts_ns() else {
-                    self.notes.push(format!("a FRAME without ts_ns at {t_us} us"));
-                    return None;
-                };
                 if let Some(v) = &mut self.video_out {
                     v.started |= f.is_key();
                     if v.started {
@@ -246,7 +245,18 @@ impl Recorder {
                         let _ = v.file.write_all(&f.access_unit);
                     }
                 }
-                self.frames.push(FrameRow::new(&f, ts, conn, t_first_us, t_us));
+                let row = match FrameRow::new(&f, conn, t_first_us, t_us) {
+                    Ok(row) => row,
+                    Err(e) => {
+                        // a phone whose every record fails says so a few times, not thirty a second
+                        if self.notes.len() < 20 {
+                            self.notes.push(format!("a FRAME left out, its record does not read ({e}): {}", f.record.text()));
+                        }
+                        return None;
+                    }
+                };
+                let ts = row.ts_ns;
+                self.frames.push(row);
                 let size = self.video_size?;
                 // the phone draws a result only with its frame's size (FRAME_W, FRAME_H); the rest is NaN, nothing to draw
                 echo_results.then(|| Message::Result(FrameOut { ts_ns: ts, header_len: 2, floats: vec![size[0] as f32, size[1] as f32] }))
@@ -483,7 +493,7 @@ impl Recorder {
                 opt(f.exposure_ns),
                 opt(f.skew_ns),
                 opt(f.duration_ns),
-                opt(f.iso),
+                f.iso.map_or(String::new(), |x| x.to_string()),
                 f.t_first_us,
                 f.t_arrival_us,
                 ms(d.exp_to_first_ms),
@@ -606,7 +616,7 @@ mod tests {
 
     /// A fit with no drift: the PC's clock is the camera's plus `offset_ns`.
     fn fit(offset_ns: f64) -> Fit {
-        Fit { t_ref_ns: 0, offset_ns, drift: 0.0, rms_us: 0.0, min_rtt_us: 0.0, exchanges: 10, used: 10 }
+        Fit { boot: Some(1), t_ref_ns: 0, offset_ns, drift: 0.0, rms_us: 0.0, min_rtt_us: 0.0, exchanges: 10, used: 10 }
     }
 
     fn frame(n: i64, ts_ns: i64, key: bool, bytes: usize) -> Frame {
@@ -703,6 +713,11 @@ mod tests {
         r.message(Message::End(obj(json!({"reason": "close"}))), conn, 2, 2, false);
         // no echo without the flag
         assert!(r.message(Message::Frame(frame(1, 5, true, 10)), conn, 3, 3, false).is_none());
+        // a record that does not read as a sidecar's is left out, and said
+        let odd = Frame { record: obj(json!({"ts_ns": 9, "iso": "high"})), ..frame(2, 9, false, 10) };
+        assert!(r.message(Message::Frame(odd), conn, 4, 4, true).is_none());
+        assert_eq!(r.frames.len(), 1);
+        assert!(r.notes[0].contains("left out"), "{:?}", r.notes);
         let s = r.summary(None, "hosted", 1.0);
         assert_eq!(s["phone"]["last_status"]["frames_dropped"], 3);
         assert_eq!(s["phone_end"], "close");

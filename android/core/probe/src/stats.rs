@@ -3,17 +3,15 @@
 use easyscanner_stream::clock::{self, Exchange, Fit};
 use serde_json::{Value, json};
 
-/// The fit's bins: in each second of camera time the exchange with the
-/// shortest round trip counts (`easyscanner_stream::clock::fit`), as the host's.
-pub const BIN_NS: i64 = 1_000_000_000;
 /// The fit holds once it has this many exchanges, as the host's.
 pub const MIN_EXCHANGES: usize = 10;
 
-/// The PC's clock as a line of the camera clock: the lower-envelope fit of
-/// the exchanges of the last reference (the probe has one), or `None` with
-/// fewer than [`MIN_EXCHANGES`].
+/// The PC's clock as a line of the camera clock: `easyscanner_stream::clock`'s
+/// lower-envelope fit (in each second of camera time the exchange with the
+/// shortest round trip) of the last reference's exchanges (the probe has
+/// one), or `None` with fewer than [`MIN_EXCHANGES`].
 pub fn clock_fit(xs: &[Exchange]) -> Option<Fit> {
-    clock::segments(xs).last().filter(|s| s.len() >= MIN_EXCHANGES).and_then(|s| clock::fit(s, BIN_NS))
+    clock::fits(xs).pop().filter(|f| f.exchanges >= MIN_EXCHANGES)
 }
 
 /// From camera time `cam_ns` to PC time `t_us` (the reference clock the
