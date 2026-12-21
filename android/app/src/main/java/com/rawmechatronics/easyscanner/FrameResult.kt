@@ -148,6 +148,7 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val RECOVERING = 11
         const val IMPRECISE = 12
         const val TILTED = 13
+        const val BLURRED = 14
     }
 
     /** Event bits in [H.EVENTS], mirroring `frame_out::ev`. */

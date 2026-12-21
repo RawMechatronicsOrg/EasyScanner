@@ -283,6 +283,13 @@ class CameraController(
      * failure, which fails each tagged request waiting on its own.
      */
     private val onStillFailed: (msg: String, fatal: Boolean, tag: String?) -> Unit,
+    /**
+     * The phone's engine pairs each analysis frame with its capture result
+     * here ([FrameProcessor.frameMeta]): every request that feeds the
+     * analysis stream adds its result (camera thread). Null: the frames go
+     * to a PC's engine, whose stream carries their results.
+     */
+    private val frameMeta: FrameMetaStore? = null,
 ) {
     private val thread = HandlerThread("es-camera").apply { start() }
     private val handler = Handler(thread.looper)
@@ -354,7 +361,11 @@ class CameraController(
 
     private val frameCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-            (request.tag as? CaptureFilm)?.let { f -> filmed(f, frameRecord(result), result) }
+            val film = request.tag as? CaptureFilm
+            // one record for the film and the engine's frame: filmFrame reads the keys
+            val frame = if (film != null || frameMeta != null) frameRecord(result) else null
+            frame?.let { frameMeta?.add(it) }
+            film?.let { f -> filmed(f, frame, result) }
             val af = result.get(CaptureResult.CONTROL_AF_STATE)
             focusDiopters = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
             focusSettled = request.get(CaptureRequest.CONTROL_AF_MODE) == CameraMetadata.CONTROL_AF_MODE_OFF ||
@@ -528,8 +539,9 @@ class CameraController(
             s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
                     val film = request.tag as? CaptureFilm
-                    // the record only for a film or a capture's stills: an ordinary still needs none
-                    val frame = if (film != null || stillResultsWanted) frameRecord(result) else null
+                    // the record for a film, a capture's stills, and the engine: the request feeds the analysis stream too
+                    val frame = if (film != null || stillResultsWanted || frameMeta != null) frameRecord(result) else null
+                    frame?.let { frameMeta?.add(it) }
                     // the still's request feeds the film too: its frame is in the film like any other
                     film?.let { f -> filmed(f, frame, result) }
                     // the JPEG carries the exposure's timestamp: by it the still finds its request

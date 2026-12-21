@@ -184,10 +184,11 @@ class FilmSidecars(
 }
 
 /**
- * Capture results by a time key, to join an encoder's outputs to them: a
- * film's sidecars ([FilmSidecars], by microseconds of the film's clock) and a
- * stream's frames ([StreamPairing], by nanoseconds of the camera clock).
- * Not thread-safe: its owner locks.
+ * Capture results by a time key, to join frames to them: an encoder's
+ * outputs for a film's sidecars ([FilmSidecars], by microseconds of the
+ * film's clock) and a stream's frames ([StreamPairing], by nanoseconds of the
+ * camera clock), and the analysis frames for the phone's engine
+ * ([FrameMetaStore], the same). Not thread-safe: its owner locks.
  */
 class FrameResults {
     private val byTime = TreeMap<Long, FilmFrame>()

@@ -69,6 +69,7 @@ object Hud {
         Gate.JUMP -> "pose jumped"
         Gate.IMPRECISE -> "too few ring markers for a tight pose"
         Gate.TILTED -> "pose disagrees with gravity (was the board moved?)"
+        Gate.BLURRED -> "moved while the shutter was open"
         Gate.RECOVERING -> "steadying %d/%d".format(goodRun, recoverFrames)
         else -> "?"
     }

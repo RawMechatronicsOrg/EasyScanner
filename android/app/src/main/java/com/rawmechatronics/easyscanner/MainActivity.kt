@@ -191,6 +191,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             onSizeFailed = { size -> main.post { fallBackFrom(size) } },
             onStill = ::onStill,
             onStillFailed = { msg, fatal, tag -> main.post { onStillFailed(msg, fatal, tag) } },
+            frameMeta = local?.frameMeta,
         )
         b.overlay.source = processor.results
         AppSettings.dropRemoved(this)
