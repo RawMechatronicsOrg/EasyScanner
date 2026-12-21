@@ -124,7 +124,7 @@ pub struct Clocks {
 }
 
 /// The camera block (`docs/HOSTED.md`, "Camera block"), with what a capture
-/// adds; the keys a replay uses, typed, and the whole block in `raw`.
+/// adds: the keys a replay uses, typed; the reader keeps no more of it.
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Camera {
@@ -474,6 +474,8 @@ pub struct RunJson {
     pub yuv_frames: Option<u64>,
     pub boot_minus_mono_ns_end: Option<i64>,
     pub stream: Option<Value>,
+    /// Sentences for a person: what the writer had to give up by the close.
+    pub notes: Vec<String>,
 }
 
 // ── the capture ─────────────────────────────────────────────────────────────
@@ -660,6 +662,15 @@ impl Capture {
         } else if !c.complete() {
             c.notes.push(format!("{RUN_JSON} counts files that are not there"));
         }
+        if let (Some(open), Some(end)) = (c.meta.clocks.boot_minus_mono_ns, c.run.as_ref().and_then(|r| r.boot_minus_mono_ns_end))
+            && (end - open).abs() > 1_000_000
+        {
+            c.notes.push(format!(
+                "the phone slept during the capture (boot minus monotonic {:+.1} ms from the open to the close): \
+                 monotonic camera and film times cannot be joined to the IMU across the sleep",
+                (end - open) as f64 * 1e-6
+            ));
+        }
         Ok(c)
     }
 
@@ -719,12 +730,16 @@ pub fn jsonl(path: &Path, notes: &mut Vec<String>) -> Result<Vec<Value>, String>
     if complete.len() < text.len() {
         notes.push(format!("{}: a last line without its end, dropped", file_name(path)));
     }
-    complete
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-        .map(|(i, l)| serde_json::from_str(l).map_err(|e| format!("{} line {}: {e}", path.display(), i + 1)))
-        .collect()
+    let mut out = Vec::new();
+    for (i, l) in complete.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+        match serde_json::from_str::<Value>(l) {
+            Ok(v) if v.is_object() => out.push(v),
+            // a line spoiled in the middle: the rest is still good
+            Ok(_) => notes.push(format!("{} line {}: not a JSON object, skipped", file_name(path), i + 1)),
+            Err(e) => notes.push(format!("{} line {}: {e}, skipped", file_name(path), i + 1)),
+        }
+    }
+    Ok(out)
 }
 
 fn file_name(p: &Path) -> String {
@@ -765,7 +780,15 @@ pub fn numbered(dir: &Path, prefix: &str, ext: &str, notes: &mut Vec<String>) ->
             (ok && plain_file(&e)).then(|| Some((digits.parse().ok()?, e.path())))?
         })
         .collect();
-    found.sort_by_key(|(n, _)| *n);
+    // the canonical name of a number first (four digits or as few as it needs), then any other
+    found.sort_by_key(|(n, p)| (*n, p.file_name().map(|f| f.len()).unwrap_or(0)));
+    found.dedup_by(|b, a| {
+        let dup = a.0 == b.0;
+        if dup {
+            notes.push(format!("{} and {} have one number: the first kept", file_name(&a.1), file_name(&b.1)));
+        }
+        dup
+    });
     for (i, (n, _)) in found.iter().enumerate() {
         if *n != i as u32 + 1 {
             notes.push(format!("{prefix}_NNNN.{ext}: number {n} where {} was due", i + 1));
@@ -827,13 +850,14 @@ mod tests {
         let d = std::env::temp_dir().join(format!("es-host-numbered-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
-        for n in ["video_0001.mp4", "video_0002.mp4", "video_10000.mp4", ".video_0003.mp4.part", "video_001.mp4", "video_0004.mp4x"] {
+        for n in ["video_0001.mp4", "video_0002.mp4", "video_10000.mp4", ".video_0003.mp4.part", "video_001.mp4", "video_0004.mp4x", "video_00002.mp4"] {
             fs::write(d.join(n), b"").unwrap();
         }
         let mut notes = Vec::new();
-        let found: Vec<u32> = numbered(&d, "video", "mp4", &mut notes).into_iter().map(|(n, _)| n).collect();
-        assert_eq!(found, [1, 2, 10000]);
-        assert_eq!(notes, ["video_NNNN.mp4: number 10000 where 3 was due"]);
+        let found: Vec<(u32, PathBuf)> = numbered(&d, "video", "mp4", &mut notes);
+        assert_eq!(found.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [1, 2, 10000]);
+        assert!(found[1].1.ends_with("video_0002.mp4"), "the canonical name kept");
+        assert_eq!(notes, ["video_0002.mp4 and video_00002.mp4 have one number: the first kept", "video_NNNN.mp4: number 10000 where 3 was due"]);
         fs::remove_dir_all(&d).unwrap();
     }
 }

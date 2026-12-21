@@ -111,13 +111,16 @@ and IMU only) is a capture.
   A folder that exists is never written into.
 - Numbered files (`video_`, `imu_`, `clock_`, `still_`, `yuv_`) are numbered
   from `0001`, at least four digits, each series on its own and without gaps.
+  A reader notes a gap, and a number two files claim (`video_0001.mp4` and
+  `video_00001.mp4`), of which it keeps the canonical name.
 - A numbered file and `run.json` are written as `.<name>.part` and renamed
   when complete; a file with its final name never changes. `capture.json` is
   written once, the same way, at the open, and never changes either: what the
   capture came to is in `run.json`.
 - `stills.jsonl`, `engine.jsonl` and `stream.jsonl` grow line by line under
   their final names. Every line ends with `\n`; a reader drops a last line
-  without one (the writer died while writing it).
+  without one (the writer died while writing it), and skips with a note a
+  line that is not a JSON object (spoiled in the middle).
 - Not part of the capture, and skipped by readers: names that begin with `.`
   (a file being written, the phone's own `.recording.json`), symbolic links
   (a capture's files are its own), and anything a reader does not know.
@@ -560,6 +563,9 @@ this, keeping every value: the replay builds a `YuvFrame` with
 `uv_pixel_stride` 1. Each frame has its own head, so a size may change between
 frames.
 
+A reader skips, with a note, a file whose header is over 64 KiB or of
+another `schema`, and a frame over 16384 pixels a side.
+
 Header keys: `schema` (`easyscanner.yuv.v1`), `chunk` (the file's number),
 `source` (`analysis`: the engine's stream), `camera_id`, `range` (`full`),
 `standard` (`bt601`).
@@ -579,8 +585,9 @@ Written at the close, last: the keys of a hosted recording's
 | `stills` | Stills written |
 | `engine_frames` | `frame` lines in `engine.jsonl`; absent without a log |
 | `yuv_chunks`, `yuv_frames` | Raw frame files and frames; absent without them |
-| `boot_minus_mono_ns_end` | Read again at the close ([Clocks](#clocks)) |
+| `boot_minus_mono_ns_end` | Read again at the close ([Clocks](#clocks)); a reader notes a sleep when it differs from the open's by more than 1 ms |
 | `stream` | Stream captures: what the host saw, [STREAM.md](STREAM.md#the-capture-the-host-writes) |
+| `notes` | Sentences for a person, as `record.notes`: what the writer had to give up by the close. Written when there is something to say; a reader prints them and the `record.notes` |
 
 In a hosted capture `run.json` is the phone's, as fetched.
 

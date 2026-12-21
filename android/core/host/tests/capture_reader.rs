@@ -224,3 +224,27 @@ fn a_capture_whose_writer_died_is_read_as_far_as_it_got() {
         assert!(c.notes.iter().any(|m| m == n), "{n:?} not in {:#?}", c.notes);
     }
 }
+
+#[test]
+fn a_spoiled_line_a_sleep_and_the_writers_notes_are_said() {
+    let d = copy("spoiled");
+    // a line spoiled in the middle of the clock log: the lines around it are read
+    let clock = fs::read_to_string(d.join("clock_0001.jsonl")).unwrap();
+    let (first, rest) = clock.split_once('\n').unwrap();
+    fs::write(d.join("clock_0001.jsonl"), format!("{first}\n{{\"k\":\"x\",\"t1_ns\":\n[1,2]\n{rest}")).unwrap();
+    // the phone slept 5 ms of monotonic time, and its writer had something to say
+    let mut run: serde_json::Value = serde_json::from_str(&fs::read_to_string(d.join("run.json")).unwrap()).unwrap();
+    run["boot_minus_mono_ns_end"] = json!(1_234_567_890_123i64 + 5_000_000);
+    run["notes"] = json!(["the IMU stopped for 2 s"]);
+    fs::write(d.join("run.json"), run.to_string()).unwrap();
+    let full = Capture::open(&fixture()).unwrap();
+    let c = Capture::open(&d).unwrap();
+    assert_eq!(c.clock, full.clock, "every good line read");
+    assert_eq!(c.run.as_ref().unwrap().notes, ["the IMU stopped for 2 s"]);
+    for n in ["clock_0001.jsonl line 2: EOF while parsing a value at line 1 column 17, skipped", "clock_0001.jsonl line 3: not a JSON object, skipped"] {
+        assert!(c.notes.iter().any(|m| m == n), "{n:?} not in {:#?}", c.notes);
+    }
+    assert!(c.notes.iter().any(|m| m.starts_with("the phone slept during the capture (boot minus monotonic +5.0 ms")), "{:#?}", c.notes);
+    // the fixture itself: 876 ns apart at the close, no sleep
+    assert!(!full.notes.iter().any(|m| m.contains("slept")));
+}

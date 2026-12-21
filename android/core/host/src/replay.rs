@@ -35,9 +35,9 @@ use scan_algo::imu_record::Record;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::capture::{Capture, LogCmd, LogFrame, LogLine, fit_clock};
+use crate::capture::{CAPTURE_JSON, Capture, LogCmd, LogFrame, LogLine, RUN_JSON, fit_clock};
 use crate::film::Film;
-use crate::yuv::{Clips, I420};
+use crate::yuv::{Clips, I420, MAX_SIDE};
 
 /// The IMU samples a frame is given without a log: up to this long past
 /// its time (about what a phone has been given when it processes a frame).
@@ -391,6 +391,9 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         fs::copy(f, &to).map_err(|e| format!("{}: {e}", f.display()))?;
     }
     let mut notes = cap.notes.clone();
+    // what the writer had to give up, in its own words
+    notes.extend(cap.meta.record.notes.iter().map(|n| format!("{CAPTURE_JSON}: {n}")));
+    notes.extend(cap.run.iter().flat_map(|r| r.notes.iter()).map(|n| format!("{RUN_JSON}: {n}")));
     // configured before it reads the calibrations, so it reads them once, for the capture's camera
     let mut engine = match &start {
         Some(cfg) => match Engine::with_config(engine_dir.clone(), cfg) {
@@ -631,6 +634,11 @@ impl Replay<'_> {
     }
 
     fn logged_frame(&mut self, fl: &LogFrame) -> Result<(), String> {
+        if !(16..=MAX_SIDE).contains(&fl.w) || !(16..=MAX_SIDE).contains(&fl.h) {
+            self.s.differ(format!("frame {}: logged as {}x{}, not a frame's size: skipped", fl.ts_ns, fl.w, fl.h));
+            self.s.skipped.push(fl.ts_ns);
+            return Ok(());
+        }
         // the phone took a solve's outcome up at this frame (a log of an engine
         // before `solve` was logged says so only for a calibration saved or verified)
         self.release_due |= fl.solve.is_some() || fl.ev & (ev::INTRINSICS_SAVED | ev::INTRINSICS_VERIFIED) != 0;
@@ -853,8 +861,7 @@ impl Replay<'_> {
                     return;
                 }
                 Step::Plane => {
-                    let m: Value = serde_json::from_str(&self.engine.messages()).unwrap_or_default();
-                    if m["plane_file"] == "laser plane loaded" {
+                    if self.engine.has_usable_plane() {
                         self.s.steps[*at].1 = Some(frame);
                         *at += 1;
                         continue;

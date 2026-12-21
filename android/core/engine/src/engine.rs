@@ -788,6 +788,12 @@ impl Engine {
         self.last_solve
     }
 
+    /// A laser plane is loaded that fits the camera in use: a scan can use it
+    /// without calibrating one.
+    pub fn has_usable_plane(&self) -> bool {
+        self.usable_plane().is_some()
+    }
+
     /// The last result reached the app: its one-shot events are delivered.
     pub fn clear_events(&mut self) {
         self.events = 0;

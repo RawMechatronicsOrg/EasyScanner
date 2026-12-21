@@ -175,6 +175,10 @@ pub const YUV_SCHEMA: &str = "easyscanner.yuv.v1";
 /// `layout` 1: I420.
 pub const LAYOUT_I420: u32 = 1;
 const HEAD_BYTES: usize = 24;
+/// No header is larger: a few keys of JSON.
+const MAX_HEADER: usize = 64 * 1024;
+/// No frame is wider or taller.
+pub const MAX_SIDE: usize = 16_384;
 
 fn pad8(n: usize) -> usize {
     n.div_ceil(8) * 8
@@ -214,9 +218,17 @@ impl Clips {
                 return Err(format!("{}: not a raw frame file", path.display()));
             }
             let n = u32::from_le_bytes(head[8..12].try_into().unwrap()) as usize;
+            if n > MAX_HEADER || 12 + n as u64 > len {
+                c.notes.push(format!("{}: a header of {n} bytes: not a raw frame file, skipped", path.display()));
+                continue;
+            }
             let mut text = vec![0u8; n];
             f.read_exact(&mut text).map_err(err)?;
             let header: Value = serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            if header["schema"] != YUV_SCHEMA {
+                c.notes.push(format!("{}: schema {}, this reader knows {YUV_SCHEMA}: skipped", path.display(), header["schema"]));
+                continue;
+            }
             c.headers.push(header);
             let mut at = 12 + n as u64;
             loop {
@@ -238,7 +250,8 @@ impl Clips {
                     c.notes.push(format!("{}: the frame at {ts} cut short", path.display()));
                     break;
                 }
-                if layout == LAYOUT_I420 && bytes == I420::bytes(w, h) && w % 2 == 0 && h % 2 == 0 {
+                let sized = (2..=MAX_SIDE).contains(&w) && (2..=MAX_SIDE).contains(&h) && w % 2 == 0 && h % 2 == 0;
+                if layout == LAYOUT_I420 && sized && bytes == I420::bytes(w, h) {
                     c.frames.insert(ts, Loc { file: fi, offset: planes, w, h });
                 } else {
                     c.notes.push(format!("{}: frame {ts}: layout {layout}, {w}x{h}, {bytes} bytes: skipped", path.display()));
@@ -425,6 +438,36 @@ mod tests {
         let mut g = I420 { w: 2, h: 2, y: vec![0, 50, 100, 255], u: vec![128], v: vec![128] };
         to_camera(&mut g, Colour { range: Range::Full, matrix: Matrix::Bt709 });
         assert_eq!((g.y.clone(), g.u[0], g.v[0]), (vec![0, 50, 100, 255], 128, 128));
+    }
+
+    #[test]
+    fn a_raw_frame_file_out_of_bounds_is_skipped() {
+        let d = std::env::temp_dir().join(format!("es-host-yuv-bounds-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        // a header that says it is 4 GiB long, another schema, and a frame of an absurd size
+        let mut huge = YUV_MAGIC.to_vec();
+        huge.extend_from_slice(&u32::MAX.to_le_bytes());
+        fs::write(d.join("yuv_0001.bin"), &huge).unwrap();
+        let mut other = ClipWriter::create(&d.join("yuv_0002.bin"), &serde_json::json!({"chunk": 2})).unwrap();
+        other.write(1, &I420 { w: 16, h: 16, y: vec![0; 256], u: vec![0; 64], v: vec![0; 64] }).unwrap();
+        other.finish().unwrap();
+        let bytes = fs::read(d.join("yuv_0002.bin")).unwrap();
+        let text = String::from_utf8_lossy(&bytes).replace("easyscanner.yuv.v1", "easyscanner.yuv.v9");
+        fs::write(d.join("yuv_0002.bin"), text.as_bytes()).unwrap();
+        let mut big = ClipWriter::create(&d.join("yuv_0003.bin"), &serde_json::json!({"chunk": 3})).unwrap();
+        big.write(2, &I420 { w: 16, h: 16, y: vec![0; 256], u: vec![0; 64], v: vec![0; 64] }).unwrap();
+        big.finish().unwrap();
+        let mut b = fs::read(d.join("yuv_0003.bin")).unwrap();
+        let n = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize;
+        b[12 + n + 8..12 + n + 12].copy_from_slice(&100_000u32.to_le_bytes());
+        fs::write(d.join("yuv_0003.bin"), &b).unwrap();
+        let files: Vec<PathBuf> = (1..=3).map(|i| d.join(format!("yuv_{i:04}.bin"))).collect();
+        let c = Clips::index(&files).unwrap();
+        assert!(c.is_empty(), "{:?}", c.notes);
+        assert_eq!(c.notes.len(), 3, "{:?}", c.notes);
+        assert!(c.notes[0].contains("a header of 4294967295 bytes") && c.notes[1].contains("easyscanner.yuv.v9") && c.notes[2].contains("100000x16"));
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
