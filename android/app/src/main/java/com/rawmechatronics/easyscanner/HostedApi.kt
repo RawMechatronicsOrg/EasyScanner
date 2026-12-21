@@ -405,6 +405,14 @@ interface HostedCamera {
 
     /** Why this camera cannot stream; null when it can. */
     fun streamRefusal(): String? = null
+
+    /**
+     * [shoot], told how the JPEG was paired with its capture result (`timestamp`
+     * or `order`; null where the camera does not say). A camera that knows
+     * overrides it; the default does not say.
+     */
+    fun shootPaired(onExposed: (HostedFrame) -> Unit, onJpeg: (jpeg: ByteArray, width: Int, height: Int, paired: String?) -> Unit, onFailed: (String) -> Unit) =
+        shoot(onExposed, { jpeg, w, h -> onJpeg(jpeg, w, h, null) }, onFailed)
 }
 
 /**
@@ -436,6 +444,10 @@ class HostedApi(
     streamTiming: StreamTiming = StreamTiming(),
     /** A scan of the app's own is open: no stream is opened beside it. */
     private val appScanOpen: () -> Boolean = { false },
+    /** The app's files directory: where `live_intrinsics.json`, `laser_plane.json` and `imu_calib.json` are kept; null: the node serves no calibration files. */
+    private val calibrationDir: File? = null,
+    /** `/status`'s `device` additions: what the phone is. */
+    private val deviceInfo: () -> JSONObject = { buildInfo() },
 ) {
     private class Shot(val id: String, val meta: Any?, val createdMs: Long, val profile: HostedProfile) {
         @Volatile var state = QUEUED
@@ -448,6 +460,8 @@ class HostedApi(
         var size = 0L
         var width = 0
         var height = 0
+        /** How the JPEG was paired with its capture result: `timestamp`, `order`, or null when not known. */
+        var paired: String? = null
         /** The app's calibration where it holds at the still's focus. */
         var intrinsics: JSONObject? = null
     }
@@ -539,6 +553,9 @@ class HostedApi(
                 path == "/shots" && post -> shoot(body(request))
                 path == "/shots" && get -> json(200, list(request.query["state"]))
                 path.startsWith("/shots/") -> shot(request.method, path.substring("/shots/".length), request.query)
+                path == "/calibration" && get -> json(200, calibrationList())
+                path.startsWith("/calibration/") && get -> calibrationFile(path.substring("/calibration/".length))
+                path == "/calibration" || path.startsWith("/calibration/") -> error(405, "${request.method} is not for $path")
                 path == "/preview" && get -> HostedResponse.Stream("multipart/x-mixed-replace; boundary=$BOUNDARY", ::preview)
                 path == "/tilt" && get -> json(200, camera.tilt())
                 path.startsWith("/record") -> record(request.method, path, request)
@@ -615,6 +632,7 @@ class HostedApi(
                 .put("files", JSONArray(listOf("video_NNNN.mp4", "video_NNNN.json", "imu_NNNN.bin", "clock_NNNN.jsonl", "run.json")))
                 .put("imu", imu ?: JSONObject.NULL)
         }
+        o.put("calibration", calibrationDir?.let { JSONObject().put("routes", JSONArray(CALIBRATION_ROUTES)).put("names", JSONArray(CaptureFiles.CALIBRATION_FILES)) } ?: JSONObject.NULL)
         o.put("record", record ?: JSONObject.NULL)
         // why not, where the phone has a video side it cannot time; every /record route says the same
         o.put("record_refusal", if (record == null) camera.videoRefusal() ?: JSONObject.NULL else JSONObject.NULL)
@@ -622,6 +640,36 @@ class HostedApi(
         o.put("stream_refusal", streamer.refusal() ?: JSONObject.NULL)
         return o
     }
+
+    // ── calibration ─────────────────────────────────────────────────────────
+
+    /** The calibration files the app holds, read-only: `[{name, size, sha256}]` for the names of [CaptureFiles.CALIBRATION_FILES] that exist. */
+    private fun calibrationList(): JSONArray {
+        val out = JSONArray()
+        for (name in CaptureFiles.CALIBRATION_FILES) {
+            val bytes = calibrationBytes(name) ?: continue
+            out.put(JSONObject().put("name", name).put("size", bytes.size).put("sha256", sha256(bytes)))
+        }
+        return out
+    }
+
+    private fun calibrationFile(name: String): HostedResponse {
+        // only the three names: nothing else is looked up on the disk
+        if (name !in CaptureFiles.CALIBRATION_FILES) return error(404, "no calibration file $name")
+        val bytes = calibrationBytes(name) ?: return error(404, "the phone holds no $name")
+        return HostedResponse.Bytes(200, "application/json", bytes, mapOf("X-Sha256" to sha256(bytes), "Cache-Control" to "no-store"))
+    }
+
+    private fun calibrationBytes(name: String): ByteArray? {
+        val f = File(calibrationDir ?: return null, name)
+        return try {
+            if (f.isFile) f.readBytes() else null
+        } catch (e: IOException) {
+            null
+        }
+    }
+
+    private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     /** Why no stream can be opened beside what the node does now; null when one can. */
     private fun streamBusy(): String? = when {
@@ -654,6 +702,9 @@ class HostedApi(
             .put("stream", streamer.status() ?: JSONObject.NULL)
         val device = camera.device()
         if (device.has("storage_free_bytes")) o.put("storage_free_bytes", device.remove("storage_free_bytes"))
+        // what the phone is, next to what it reports of its state
+        val info = deviceInfo()
+        for (k in info.keys()) device.put(k, info.get(k))
         return o.put("device", device)
     }
 
@@ -732,7 +783,7 @@ class HostedApi(
 
     private fun start(shot: Shot) {
         try {
-            camera.shoot(
+            camera.shootPaired(
                 onExposed = { frame ->
                     val intrinsics = try {
                         HostedCalibration.at(camera.calibration(), frame.focusDiopters?.toDouble())
@@ -749,7 +800,7 @@ class HostedApi(
                         }
                     }
                 },
-                onJpeg = { jpeg, width, height ->
+                onJpeg = { jpeg, width, height, paired ->
                     val task = Runnable {
                         // written before it is announced: a shot that says "stored" has its file
                         val file = File(store, "${shot.id}.jpg")
@@ -776,6 +827,7 @@ class HostedApi(
                                 shot.sha256 = sha
                                 shot.width = width
                                 shot.height = height
+                                shot.paired = paired
                                 shot.storedMs = nowMs()
                                 shot.state = STORED
                             }
@@ -889,6 +941,8 @@ class HostedApi(
                 .put("to_stored", s.storedMs?.let { it - s.createdMs } ?: JSONObject.NULL))
             .put("width", s.width).put("height", s.height).put("bytes", s.size)
             .put("sha256", s.sha256 ?: JSONObject.NULL)
+            // how the JPEG met its capture result; null until stored, or where the camera does not say
+            .put("paired", s.paired ?: JSONObject.NULL)
         // the app's calibration, only where it holds for this still
         s.intrinsics?.let { o.put("intrinsics", it) }
         return o
@@ -938,7 +992,14 @@ class HostedApi(
         const val STORED = "stored"
         const val FAILED = "failed"
         private val STATES = listOf(QUEUED, EXPOSED, STORED, FAILED)
-        private val ROUTES = setOf("/status", "/capabilities", "/lock", "/profile", "/unlock", "/shots", "/preview", "/tilt", "/healthz", "/stream/open", "/stream/close")
+        private val ROUTES = setOf("/status", "/capabilities", "/lock", "/profile", "/unlock", "/shots", "/preview", "/tilt", "/healthz", "/stream/open", "/stream/close", "/calibration")
+        private val CALIBRATION_ROUTES = listOf("GET /calibration", "GET /calibration/{name}")
+
+        /** `/status`'s `device.manufacturer`, `model` and `sdk_int`. */
+        fun buildInfo(): JSONObject = JSONObject()
+            .put("manufacturer", android.os.Build.MANUFACTURER ?: JSONObject.NULL)
+            .put("model", android.os.Build.MODEL ?: JSONObject.NULL)
+            .put("sdk_int", android.os.Build.VERSION.SDK_INT)
         private val ID = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
         /** Below this much free storage no new still is taken. */
         const val MIN_FREE_BYTES = 200L * 1024 * 1024

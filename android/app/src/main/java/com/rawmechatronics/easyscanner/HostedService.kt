@@ -156,6 +156,7 @@ class HostedService : Service() {
                         java.net.ServerSocket(p, 1, InetAddress.getByName(at))
                     },
                     appScanOpen = OpenSessions::anyOpen,
+                    calibrationDir = filesDir,
                 )
                 cam.open()
             }

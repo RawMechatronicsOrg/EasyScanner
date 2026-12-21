@@ -81,7 +81,8 @@ A host recognises the phone by `/status` and polls it every few seconds.
   "recording": null,
   "stream": null,
   "storage_free_bytes": 52000000000,
-  "device": {"battery_pct": 81, "charging": true, "battery_temp_c": 31.5, "thermal": "none"}
+  "device": {"battery_pct": 81, "charging": true, "battery_temp_c": 31.5, "thermal": "none",
+             "manufacturer": "samsung", "model": "SM-S918B", "sdk_int": 34}
 }
 ```
 
@@ -104,7 +105,7 @@ A host recognises the phone by `/status` and polls it every few seconds.
 | `recording` | The open recording, `{"rec_id", "state"}`, or `null` |
 | `stream` | The open [stream](#stream-post-streamopen-post-streamclose), `{"stream_id", "connected"}` (`connected`: a host is on it now), or `null` |
 | `storage_free_bytes` | Free bytes on the phone's storage |
-| `device` | `battery_pct` (0–100), `charging`, `battery_temp_c`, `thermal` (Android's thermal status: `none`, `light`, `moderate`, `severe`, `critical`, `emergency`, `shutdown`). A value the phone does not give is left out |
+| `device` | `battery_pct` (0–100), `charging`, `battery_temp_c`, `thermal` (Android's thermal status: `none`, `light`, `moderate`, `severe`, `critical`, `emergency`, `shutdown`). A value the phone does not give is left out. Also what the phone is, added within version 1: `manufacturer`, `model` (`Build.MANUFACTURER`, `Build.MODEL`) and `sdk_int` (`Build.VERSION.SDK_INT`), always present |
 
 Code: `HostedApi.status()`, `HostedCamera2.state()`, `HostedCamera2.device()`;
 the version string in `HostedService.onStartCommand`.
@@ -141,7 +142,9 @@ What the open camera is and can do.
   "stream": {"version": 1, "schema": "easyscanner.stream.v1",
              "routes": ["POST /stream/open", "POST /stream/close"], "port": 8081,
              "video_timebase": "sensor", "imu": {"kinds": [1, 2, 3, 4], "max_hz": 500}},
-  "stream_refusal": null
+  "stream_refusal": null,
+  "calibration": {"routes": ["GET /calibration", "GET /calibration/{name}"],
+                  "names": ["live_intrinsics.json", "laser_plane.json", "imu_calib.json"]}
 }
 ```
 
@@ -158,6 +161,7 @@ What the open camera is and can do.
 | `still_sizes` | JPEG sizes with the sensor's aspect, `[w, h]`, largest first |
 | `still_size` | The one in use: the largest the camera takes next to the preview |
 | `preview_size` | The [preview](#preview-get-preview)'s size |
+| `calibration` | Added within version 1: the [calibration files](#calibration-get-calibration) the node serves, `routes` and `names`. Absent on a phone from before it, so a host looks for the key |
 | `intrinsics` | The app's calibration of this camera, [below](#intrinsics); `null` when it holds none |
 | `record` | What a [recording](#recording) can do; `null` when this phone cannot record |
 | `record_refusal` | Why not, when `record` is `null` (a phone below Android 13 whose camera stamps `REALTIME`); every `/record` route then answers `503` with the same text. `null` otherwise |
@@ -206,6 +210,30 @@ the focus the still or the film was shot at.
 Code: `core/algo/src/config.rs` (`IntrinsicsFile`, `INTRINSICS_FILE`),
 `core/algo/src/geom.rs` (`Intrinsics`, `Intrinsics::for_frame`),
 `HostedCamera2.calibration()`, `HostedCalibration` (`block`, `at`).
+
+### Calibration: `GET /calibration`
+
+Added within version 1. The calibration files the app holds in its files
+directory, the three names of [CAPTURE.md](CAPTURE.md#calibration-snapshot-calibration),
+so a host can write `calibration/` complete. Read-only, and answered whatever
+else the node does: a recording or a stream open, a shot under way.
+
+`GET /calibration` lists the files the phone has (none: `[]`):
+
+```json
+[{"name": "live_intrinsics.json", "size": 412, "sha256": "4be1…"},
+ {"name": "laser_plane.json", "size": 187, "sha256": "9f2c…"}]
+```
+
+`GET /calibration/{name}` answers `200` with the file's bytes
+(`application/json`) and `X-Sha256`, the same lower-case hex as the list's.
+Only `live_intrinsics.json`, `laser_plane.json` and `imu_calib.json` are
+served: any other name, a path, and a file the phone does not hold are `404`.
+Other methods are `405`. A file is read whole when asked, so its `X-Sha256`
+is that of the bytes in the body even if the app saved a new one since the
+list.
+
+Code: `HostedApi.calibrationList`, `calibrationFile`.
 
 ## Profile
 
@@ -345,7 +373,7 @@ its exposure.
             "focus_diopters": 2.2, "physical_camera_id": null},
   "latency_ms": {"to_exposed": 180, "to_stored": 640},
   "width": 4080, "height": 3060, "bytes": 3123456,
-  "sha256": "9f2c…",
+  "sha256": "9f2c…", "paired": "timestamp",
   "intrinsics": {"...": "..."}
 }
 ```
@@ -360,6 +388,7 @@ its exposure.
 | `deviations` | Where it was not, e.g. `exposure_ns 4000000 -> 4400000` |
 | `latency_ms` | From the request to the exposure and to the stored file |
 | `width`, `height`, `bytes`, `sha256` | The JPEG, once stored; `sha256` in lower-case hex |
+| `paired` | Added within version 1: how the JPEG was paired with its capture result, `timestamp` (both carried the sensor timestamp) or `order` (a camera that does not stamp its JPEGs, with nothing to confuse); `null` until stored. [CAPTURE.md](CAPTURE.md#stills-stills-jsonl-still_nnnnjpg)'s `stills.jsonl` has it under the same name and meaning. A host that reads a record without the key (a phone from before it) takes `null` |
 | `intrinsics` | The app's [calibration](#intrinsics), only when it is for this camera and `frame.focus_diopters` is within 0.1 dpt of its `focus_diopters`; absent otherwise |
 
 The JPEG and the capture result arrive on two paths and are paired by the
@@ -806,6 +835,7 @@ The `camera` of a record answer: how the film is made, fixed at the open.
 | `ois` | `true`: optical stabilisation stays on, the camera cannot switch it off |
 | `zoom` | 1.0 |
 | `intrinsics` | The app's [calibration](#intrinsics) when it holds at `focus_diopters`, else `null` |
+| `boot_minus_mono_ns` | Added within version 1: `elapsedRealtimeNanos − System.nanoTime()` read at the open, the IMU header's key and meaning; absent on a recording an earlier version left. A stream's `/stream/open` answer has the same value as `clocks.boot_minus_mono_ns` |
 | `geometry` | The camera's geometry as the phone reports it, below |
 
 `geometry`: a starting point; the host calibrates its own. Each value comes
@@ -999,6 +1029,19 @@ the old wire needs.
 | Record files | `X-File-Sha256` | `X-Sha256` |
 | `run.json` | `rig_segments`, `rings: []` | `clock_chunks`; no `rings` |
 | `imu.bin` (core) | `clock` a sentence; `sensors` an object by name; no `requested_hz` | as the recording's files |
+
+### Added within version 1
+
+Backward-compatible additions to version 1; nothing is removed or redefined, a
+host that does not know them ignores them, and a host that wants them checks
+for the key (a phone from before them lacks it).
+
+| Where | Addition |
+|---|---|
+| `GET /calibration`, `GET /calibration/{name}` | The [calibration files](#calibration-get-calibration); `capabilities.calibration` lists them |
+| Shot record | `paired` |
+| `/status` `device` | `manufacturer`, `model`, `sdk_int` |
+| Camera block (`/record/open` and every record answer) | `boot_minus_mono_ns` |
 
 Unchanged: the routes of profile, shots and recording other than those
 above, their bodies, statuses and states; the shot record otherwise; the

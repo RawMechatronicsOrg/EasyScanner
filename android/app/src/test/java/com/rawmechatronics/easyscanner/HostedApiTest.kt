@@ -99,6 +99,12 @@ class HostedApiTest {
             }
         }
 
+        /** How the fake says it paired a JPEG with its capture result. */
+        @Volatile var paired: String? = "timestamp"
+
+        override fun shootPaired(onExposed: (HostedFrame) -> Unit, onJpeg: (ByteArray, Int, Int, String?) -> Unit, onFailed: (String) -> Unit) =
+            shoot(onExposed, { j, w, h -> onJpeg(j, w, h, paired) }, onFailed)
+
         fun frameOf(n: Int): HostedFrame {
             val p = profile!!
             return HostedFrame(1_000_000_000L * (n + 1), actualExposureNs ?: p.exposureNs, p.iso, actualFocus ?: p.focusDiopters, null)
@@ -128,7 +134,11 @@ class HostedApiTest {
 
     private val camera = FakeCamera()
     private val store: File = Files.createTempDirectory("easyscanner-node").toFile()
-    private val node = HostedApi(camera, store, appVersion = "0.3.1", settleWaitMs = 1500, previewStallMs = 300)
+    private val calibrationDir: File = Files.createTempDirectory("easyscanner-files").toFile()
+    private val node = HostedApi(
+        camera, store, appVersion = "0.3.1", settleWaitMs = 1500, previewStallMs = 300, calibrationDir = calibrationDir,
+        deviceInfo = { JSONObject().put("manufacturer", "Acme").put("model", "Phone 1").put("sdk_int", 34) },
+    )
     private val server = HostedHttpServer(InetAddress.getLoopbackAddress(), 0) { node.handle(it) }
     private val base = "http://127.0.0.1:${server.port}"
 
@@ -137,6 +147,7 @@ class HostedApiTest {
         node.close()
         server.close()
         store.deleteRecursively()
+        calibrationDir.deleteRecursively()
     }
 
     private class Reply(val code: Int, val bytes: ByteArray, val headers: Map<String, String>) {
@@ -209,6 +220,74 @@ class HostedApiTest {
         // this camera has no video side: no recording, and no reason it cannot be timed
         assertTrue(caps.isNull("record"))
         assertTrue(caps.isNull("record_refusal"))
+    }
+
+    @Test
+    fun statusSaysWhatThePhoneIsNextToItsState() {
+        val d = call("GET", "/status").json.getJSONObject("device")
+        assertEquals("Acme", d.getString("manufacturer"))
+        assertEquals("Phone 1", d.getString("model"))
+        assertEquals(34, d.getInt("sdk_int"))
+        // what it had stays
+        assertEquals(80, d.getInt("battery_pct"))
+        assertTrue(d.getBoolean("charging"))
+    }
+
+    @Test
+    fun aShotRecordSaysHowItsJpegWasPaired() {
+        assertEquals(201, trigger("p1").code)
+        assertEquals(200, fetch("p1").code)
+        assertEquals("timestamp", call("GET", "/shots/p1").json.getString("paired"))
+        camera.paired = "order"
+        trigger("p2")
+        fetch("p2")
+        assertEquals("order", call("GET", "/shots/p2").json.getString("paired"))
+        // a camera that does not say
+        camera.paired = null
+        trigger("p3")
+        fetch("p3")
+        assertTrue(call("GET", "/shots/p3").json.isNull("paired"))
+        // before the JPEG is stored there is nothing to say
+        camera.automatic = false
+        assertTrue(call("POST", "/shots", """{"id":"p4","wait":"none"}""").json.isNull("paired"))
+    }
+
+    @Test
+    fun theCalibrationFilesAreListedAndFetchedWithTheirHashes() {
+        val caps = call("GET", "/capabilities").json.getJSONObject("calibration")
+        assertEquals("[\"GET /calibration\",\"GET /calibration/{name}\"]", caps.getJSONArray("routes").toString())
+        assertEquals("[\"live_intrinsics.json\",\"laser_plane.json\",\"imu_calib.json\"]", caps.getJSONArray("names").toString())
+        // the phone holds none yet
+        assertEquals(0, call("GET", "/calibration").bytes.let { JSONArray(String(it)) }.length())
+        assertEquals(404, call("GET", "/calibration/live_intrinsics.json").code)
+
+        val intr = """{"fx":3000.5,"camera_id":"0"}""".toByteArray()
+        val plane = """{"a":1}""".toByteArray()
+        File(calibrationDir, "live_intrinsics.json").writeBytes(intr)
+        File(calibrationDir, "laser_plane.json").writeBytes(plane)
+        // not a calibration file: never listed, never served
+        File(calibrationDir, "settings.json").writeText("{}")
+        File(calibrationDir.parentFile, "secret.txt").writeText("x")
+
+        val list = JSONArray(String(call("GET", "/calibration").bytes))
+        assertEquals(2, list.length())
+        assertEquals("live_intrinsics.json", list.getJSONObject(0).getString("name"))
+        assertEquals(intr.size, list.getJSONObject(0).getInt("size"))
+        assertEquals(sha256(intr), list.getJSONObject(0).getString("sha256"))
+        assertEquals("laser_plane.json", list.getJSONObject(1).getString("name"))
+
+        val got = call("GET", "/calibration/live_intrinsics.json")
+        assertEquals(200, got.code)
+        assertArrayEquals(intr, got.bytes)
+        assertEquals(sha256(intr), got.headers["x-sha256"])
+        assertEquals(404, call("GET", "/calibration/imu_calib.json").code)
+        for (bad in listOf("settings.json", "..%2Fsecret.txt", "../secret.txt", "%2e%2e/secret.txt", "live_intrinsics.json/x")) {
+            assertEquals(bad, 404, call("GET", "/calibration/$bad").code)
+        }
+        assertEquals(405, call("POST", "/calibration").code)
+        assertEquals(405, call("DELETE", "/calibration/live_intrinsics.json").code)
+        // read-only: the file is as it was
+        assertArrayEquals(intr, File(calibrationDir, "live_intrinsics.json").readBytes())
     }
 
     @Test
