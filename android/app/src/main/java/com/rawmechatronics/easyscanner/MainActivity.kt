@@ -7,7 +7,6 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.SurfaceTexture
-import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
 import android.hardware.camera2.CameraManager
 import android.net.Uri
@@ -33,6 +32,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.widget.TextViewCompat
+import androidx.lifecycle.Lifecycle
 import androidx.preference.PreferenceManager
 import com.rawmechatronics.easyscanner.FrameResult.Calib
 import com.rawmechatronics.easyscanner.FrameResult.Ev
@@ -81,8 +81,21 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     /** The stream to the PC is over and this phone's engine was offered: once per screen. */
     private var pcGoneOffered = false
     private lateinit var camera: CameraController
-    /** Gyroscope + accelerometer, running while the camera does. */
+    /** Gyroscope + accelerometer, running while the camera does: the process's ([SensorHead.imu]). */
     private lateinit var imu: ImuSource
+    /** This screen's hold on the camera ([SensorHead.lease]), from its open to its close (main thread). */
+    private var hold: CameraLease.Hold? = null
+    /** A thread waits for the camera's last holder to close it; [startCamera] runs again once it has. */
+    private var leaseWaiting = false
+    /** Hosted mode asks for the camera: this screen closes it and gives it up. */
+    private val giveUp: (CameraLease.Hold) -> Unit = { h ->
+        main.post {
+            if (hold === h) {
+                releaseCamera()
+                status(getString(R.string.node_active))
+            }
+        }
+    }
     private val main = Handler(Looper.getMainLooper())
 
     @Volatile private var info: CameraInfo? = null
@@ -171,7 +184,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // the bars hide (hideSystemBars); what stays is the camera cut-out, kept clear of the panel
         padBelowBars(b.root)
         mgr = getSystemService(CameraManager::class.java)
-        imu = ImuSource(getSystemService(SensorManager::class.java))
+        imu = SensorHead.imu(this)
         val at = AppSettings.load(this).engineAt
         engineAt = at
         if (at == null) {
@@ -249,10 +262,50 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // settings change the board or the camera); its cloud goes to disk now,
         // in case the process does not come back
         if (photoDir != null) processor.command(Cmd.CHECKPOINT)
+        releaseCamera()
+        super.onPause()
+    }
+
+    /** Close the camera and give it up: the lease passes on once the camera is free ([SensorHead.releaseWhenClosed]). */
+    private fun releaseCamera() {
         camera.close()
         imu.stop()
         cameraStarted = false
-        super.onPause()
+        hold?.let {
+            hold = null
+            SensorHead.releaseWhenClosed(this, it, info?.id)
+        }
+    }
+
+    /**
+     * The camera for this screen ([SensorHead.lease]); true when it holds
+     * it. Else a thread waits for the last holder (hosted mode, stopping) to
+     * close it, then runs [startCamera] again, so the two never have the
+     * camera open at once (R7).
+     */
+    private fun holdCamera(): Boolean {
+        if (hold != null) return true
+        SensorHead.lease.tryAcquire(SCAN_SCREEN, giveUp)?.let {
+            hold = it
+            return true
+        }
+        if (leaseWaiting) return false
+        leaseWaiting = true
+        Thread({
+            val h = SensorHead.lease.acquire(SCAN_SCREEN, giveUp)
+            main.post {
+                leaseWaiting = false
+                h.late?.let { Log.w(TAG, it) }
+                // paused, hosted mode on again, or asked for it already: not this screen's to open
+                if (isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || HostedService.active || h.revoked) {
+                    h.release()
+                } else {
+                    hold = h
+                    startCamera()
+                }
+            }
+        }, "scan-camera-lease").start()
+        return false
     }
 
     override fun onDestroy() {
@@ -265,7 +318,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // stream ends (END), and the encoder goes once the camera no longer feeds it
         r?.close(camera) { dir?.let { OpenSessions.closed(it) } }
         camera.quit()
-        imu.quit()
+        // the IMU is the process's (SensorHead): onPause stopped it, the next screen starts it again
         // the capture closes with the screen, its engine log before the engine goes
         capture?.let {
             capture = null
@@ -284,6 +337,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             recreate()
             return
         }
+        // the camera is the process's: hosted mode, stopping, may have it open still
+        if (!holdCamera()) return
         cameraStarted = true
         settings = st
         applyInterface()
@@ -1578,6 +1633,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         const val KV_COLUMN = 11
         /** See [uiReview]. */
         const val EXTRA_UI_REVIEW = "ui_review"
+        /** Who this screen is to the camera's lease. */
+        const val SCAN_SCREEN = "the scan screen"
         /** How a command's answer begins when the engine, or the way to a PC's, did not run it (`docs/STREAM.md`, COMMAND_ANSWER). */
         const val REFUSED = "refused:"
     }
