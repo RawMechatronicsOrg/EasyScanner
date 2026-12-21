@@ -8,9 +8,10 @@
 //! The decoder runs as a child process writing raw frames to a pipe, one
 //! chunk at a time, so a long film never sits in memory.
 
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
 
 use serde_json::Value;
 
@@ -50,34 +51,41 @@ impl Probe {
     }
 }
 
+/// A record and a frame's time are the same frame within this: the MP4
+/// keeps µs, and a frame whose capture result never came has the MP4's time
+/// in its record (HOSTED.md, `video_NNNN.json`), a µs or, through the
+/// monotonic timebase, a few µs off its sensor time.
+pub const TS_TOLERANCE_NS: i64 = 5_000;
+
+/// `-i file:<absolute path>` as an input FFmpeg reads as a file and nothing
+/// else: no other protocol, an MP4's demuxer, no rotation by its metadata.
+fn input(cmd: &mut Command, mp4: &Path, ffmpeg: bool) -> Result<(), String> {
+    let abs = std::path::absolute(mp4).map_err(|e| format!("{}: {e}", mp4.display()))?;
+    cmd.args(["-protocol_whitelist", if ffmpeg { "file,pipe" } else { "file" }, "-f", "mov"]);
+    if ffmpeg {
+        cmd.arg("-noautorotate");
+    }
+    let mut arg = std::ffi::OsString::from("file:");
+    arg.push(abs.as_os_str());
+    cmd.arg("-i").arg(arg);
+    Ok(())
+}
+
 pub fn probe(mp4: &Path) -> Result<Probe, String> {
-    let out = Command::new("ffprobe")
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
+    let mut cmd = Command::new("ffprobe");
+    cmd.args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
         .arg("stream=codec_name,width,height,pix_fmt,color_range,color_space,time_base:packet=pts")
-        .args(["-of", "json"])
-        .arg(mp4)
-        .output()
-        .map_err(|e| format!("ffprobe: {e}"))?;
+        .args(["-of", "json"]);
+    input(&mut cmd, mp4, false)?;
+    let out = cmd.output().map_err(|e| format!("ffprobe: {e}"))?;
     if !out.status.success() {
         return Err(format!("ffprobe {}: {}", mp4.display(), String::from_utf8_lossy(&out.stderr).trim()));
     }
     let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("ffprobe {}: {e}", mp4.display()))?;
     let s = v["streams"].get(0).ok_or_else(|| format!("{}: no video stream", mp4.display()))?;
     let text = |k: &str| s[k].as_str().filter(|t| !t.is_empty() && *t != "unknown").map(str::to_string);
-    let (num, den) = text("time_base")
-        .and_then(|t| {
-            let (a, b) = t.split_once('/')?;
-            Some((a.parse::<i128>().ok()?, b.parse::<i128>().ok()?))
-        })
-        .filter(|&(_, d)| d > 0)
-        .ok_or_else(|| format!("{}: no time base", mp4.display()))?;
-    let mut pts_ns: Vec<i64> = v["packets"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| p["pts"].as_i64())
-        .map(|p| (p as i128 * num * 1_000_000_000 / den) as i64)
-        .collect();
+    let (num, den) = text("time_base").and_then(|t| ratio(&t)).ok_or_else(|| format!("{}: no time base", mp4.display()))?;
+    let mut pts_ns: Vec<i64> = v["packets"].as_array().into_iter().flatten().filter_map(|p| p["pts"].as_i64()).map(|p| to_ns(p, num, den)).collect();
     pts_ns.sort_unstable();
     Ok(Probe {
         codec: text("codec_name").unwrap_or_default(),
@@ -90,58 +98,97 @@ pub fn probe(mp4: &Path) -> Result<Probe, String> {
     })
 }
 
-/// For each decoded frame (presentation times `pts`), the index of its
-/// record (sensor times `rec`): times relative to the first frame equal
-/// within `tol`. A container or decoder that rebased the times changes
-/// nothing; one that dropped or repeated a frame is re-aligned by time.
-/// `absolute`: `rec = pts + absolute` where the container kept the times the
-/// phone wrote (`video_timebase`), tried first; without it a first frame
-/// that was dropped cannot be told from times shifted by a frame.
-pub fn align(rec: &[i64], pts: &[i64], tol: i64, absolute: Option<i64>) -> Vec<Option<usize>> {
-    let mut best = vec![None; pts.len()];
-    let mut best_n = 0;
-    if rec.is_empty() || pts.is_empty() {
-        return best;
-    }
-    // or anchor one of the first decoded frames on one of the first records
-    let anchors = (0..pts.len().min(4)).map(|a| rec[0] - pts[a]).chain((1..rec.len().min(4)).map(|b| rec[b] - pts[0]));
-    for shift in absolute.into_iter().chain(anchors) {
-        let (mut m, mut j, mut n) = (vec![None; pts.len()], 0, 0);
-        for (i, &p) in pts.iter().enumerate() {
-            let t = p + shift;
-            while j < rec.len() && rec[j] < t - tol {
-                j += 1;
-            }
-            if j < rec.len() && (rec[j] - t).abs() <= tol {
-                m[i] = Some(j);
-                j += 1;
-                n += 1;
-            }
-        }
-        if n > best_n {
-            (best, best_n) = (m, n);
-        }
-    }
-    best
+/// `a/b` with `b` > 0.
+fn ratio(t: &str) -> Option<(i128, i128)> {
+    let (a, b) = t.trim().split_once('/')?;
+    let (a, b) = (a.trim().parse::<i128>().ok()?, b.trim().parse::<i128>().ok()?);
+    (b > 0).then_some((a, b))
 }
 
-/// One chunk being decoded.
+fn to_ns(pts: i64, num: i128, den: i128) -> i64 {
+    (pts as i128 * num * 1_000_000_000 / den) as i64
+}
+
+/// The shift from presentation times `pts` to record times `rec` that
+/// matches the most frames: times relative to the first frame equal within
+/// `tol`. A container or decoder that rebased the times changes nothing; one
+/// that dropped or repeated a frame is re-aligned by time. `absolute`:
+/// `rec = pts + absolute` where the container kept the times the phone
+/// wrote (`video_timebase`), tried first; without it a first frame that was
+/// dropped cannot be told from times shifted by a frame.
+pub fn best_shift(rec: &[i64], pts: &[i64], tol: i64, absolute: Option<i64>) -> Option<i64> {
+    if rec.is_empty() || pts.is_empty() {
+        return absolute;
+    }
+    let anchors = (0..pts.len().min(4)).map(|a| rec[0] - pts[a]).chain((1..rec.len().min(4)).map(|b| rec[b] - pts[0]));
+    let mut best: Option<(usize, i64)> = None;
+    for shift in absolute.into_iter().chain(anchors) {
+        let n = align_by(rec, pts, tol, shift).iter().flatten().count();
+        if best.is_none_or(|(b, _)| n > b) {
+            best = Some((n, shift));
+        }
+    }
+    best.map(|(_, s)| s)
+}
+
+fn align_by(rec: &[i64], pts: &[i64], tol: i64, shift: i64) -> Vec<Option<usize>> {
+    let (mut m, mut j) = (vec![None; pts.len()], 0);
+    for (i, &p) in pts.iter().enumerate() {
+        let t = p + shift;
+        while j < rec.len() && rec[j] < t - tol {
+            j += 1;
+        }
+        if j < rec.len() && (rec[j] - t).abs() <= tol {
+            m[i] = Some(j);
+            j += 1;
+        }
+    }
+    m
+}
+
+/// For each frame (presentation times `pts`), the index of its record
+/// (sensor times `rec`), by [`best_shift`].
+pub fn align(rec: &[i64], pts: &[i64], tol: i64, absolute: Option<i64>) -> Vec<Option<usize>> {
+    match best_shift(rec, pts, tol, absolute) {
+        Some(shift) => align_by(rec, pts, tol, shift),
+        None => vec![None; pts.len()],
+    }
+}
+
+/// What the decoder said of a frame: its presentation time, ns.
+type Shown = Option<i64>;
+
+/// One chunk being decoded: frames from the decoder's output, each with the
+/// presentation time the decoder itself gave it (FFmpeg's `showinfo`, read
+/// from its log in step), so a packet that did not decode shifts nothing.
 struct Decoder {
     child: Child,
     out: BufReader<ChildStdout>,
+    shown: mpsc::Receiver<Shown>,
+    /// What FFmpeg said at the error level.
+    errors: Arc<Mutex<Vec<String>>>,
+    mp4: PathBuf,
     w: usize,
     h: usize,
     colour: Colour,
-    /// The record time of each decoded frame, in order; `None`: no record.
-    ts: Vec<Option<i64>>,
-    /// The next decoded frame's index.
-    next: usize,
+    /// The chunk's records' times.
+    rec: Vec<i64>,
+    shift: Option<i64>,
+    tol: i64,
+    /// Records already handed out or passed.
+    used: Vec<bool>,
+    /// The highest record index met so far.
+    passed: Option<usize>,
+    /// A frame decoded ahead of the one asked for: its record and planes.
+    pending: Option<(Option<usize>, Vec<u8>)>,
+    packets: usize,
+    decoded: usize,
+    done: bool,
 }
 
 impl Decoder {
-    fn open(mp4: &Path, chunk: &Chunk, size: Option<(usize, usize)>, film: &Film) -> Result<(Decoder, Vec<String>), String> {
+    fn open(mp4: &Path, chunk: &Chunk, size: Option<(usize, usize)>, film: &Film) -> Result<Decoder, String> {
         let p = probe(mp4)?;
-        let mut notes = Vec::new();
         let recs = chunk.records();
         let tol = recs
             .first()
@@ -150,50 +197,134 @@ impl Decoder {
             .map(|d| d / 4)
             .or(film.fps.map(|f| (250e6 / f) as i64))
             .unwrap_or(8_000_000);
-        let rec_ts: Vec<i64> = recs.iter().map(|r| r.ts_ns).collect();
-        let matched = align(&rec_ts, &p.pts_ns, tol, film.absolute);
-        let ts: Vec<Option<i64>> = matched.iter().map(|m| m.map(|j| rec_ts[j])).collect();
-        let found = ts.iter().flatten().count();
-        if found != recs.len() || found != p.pts_ns.len() {
-            notes.push(format!(
-                "{}: {} frames, {} records, {found} matched by time",
-                mp4.display(),
-                p.pts_ns.len(),
-                recs.len()
-            ));
-        }
+        let rec: Vec<i64> = recs.iter().map(|r| r.ts_ns).collect();
+        let shift = best_shift(&rec, &p.pts_ns, tol, film.absolute);
         let (w, h) = size.unwrap_or((p.w, p.h));
         // decoded as it is: only a full-range stream says so in its format
         let pix_fmt = if p.pix_fmt.starts_with("yuvj") { "yuvj420p" } else { "yuv420p" };
         let mut cmd = Command::new("ffmpeg");
-        cmd.args(["-nostdin", "-v", "error", "-i"]).arg(mp4).args(["-map", "0:v:0", "-fps_mode", "passthrough"]);
-        if (w, h) != (p.w, p.h) {
-            cmd.args(["-vf", &format!("scale={w}:{h}:flags=area")]);
-        }
-        cmd.args(["-pix_fmt", pix_fmt, "-f", "rawvideo", "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped());
+        cmd.args(["-nostdin", "-hide_banner", "-nostats", "-loglevel", "info"]);
+        input(&mut cmd, mp4, true)?;
+        cmd.args(["-map", "0:v:0", "-fps_mode", "passthrough"]);
+        let scale = if (w, h) != (p.w, p.h) { format!("scale={w}:{h}:flags=area,") } else { String::new() };
+        cmd.args(["-vf", &format!("{scale}showinfo")]);
+        cmd.args(["-pix_fmt", pix_fmt, "-f", "rawvideo", "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("ffmpeg: {e}"))?;
         let out = BufReader::with_capacity(1 << 22, child.stdout.take().expect("piped"));
-        Ok((Decoder { child, out, w, h, colour: p.colour(film.fallback), ts, next: 0 }, notes))
+        let err = BufReader::new(child.stderr.take().expect("piped"));
+        let (tx, shown) = mpsc::channel();
+        let errors = Arc::new(Mutex::new(Vec::new()));
+        let errs = errors.clone();
+        std::thread::spawn(move || {
+            let mut base: Option<(i128, i128)> = None;
+            for line in err.lines().map_while(Result::ok) {
+                let Some(at) = line.find("[Parsed_showinfo") else {
+                    if line.contains("rror") || line.contains("nvalid") {
+                        errs.lock().expect("not poisoned").push(line.trim().to_string());
+                    }
+                    continue;
+                };
+                let info = line[at..].split_once("] ").map_or("", |(_, r)| r);
+                if let Some(tb) = info.strip_prefix("config in time_base:") {
+                    base = ratio(tb.split(',').next().unwrap_or(""));
+                } else if info.starts_with("n:") {
+                    let pts = info.split_whitespace().skip_while(|t| *t != "pts:").nth(1).and_then(|t| t.parse::<i64>().ok());
+                    let ns = match (pts, base) {
+                        (Some(p), Some((n, d))) => Some(to_ns(p, n, d)),
+                        _ => None,
+                    };
+                    if tx.send(ns).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        Ok(Decoder {
+            child,
+            out,
+            shown,
+            errors,
+            mp4: mp4.to_path_buf(),
+            w,
+            h,
+            colour: p.colour(film.fallback),
+            used: vec![false; rec.len()],
+            rec,
+            shift,
+            tol,
+            passed: None,
+            pending: None,
+            packets: p.pts_ns.len(),
+            decoded: 0,
+            done: false,
+        })
     }
 
-    /// The next decoded frame's planes into `buf`; false at the end.
-    fn read(&mut self, buf: &mut Vec<u8>) -> io::Result<bool> {
-        buf.resize(I420::bytes(self.w, self.h), 0);
-        match self.out.read_exact(buf) {
+    /// The record of a frame the decoder showed at `pts`: the nearest
+    /// unused one within the tolerance, after the shift.
+    fn record_of(&mut self, pts: Shown) -> Option<usize> {
+        let t = pts? + self.shift?;
+        let j = self.rec.partition_point(|r| *r < t - self.tol);
+        let k = (j..self.rec.len()).take_while(|&k| self.rec[k] <= t + self.tol).filter(|&k| !self.used[k]).min_by_key(|&k| (self.rec[k] - t).abs())?;
+        self.used[k] = true;
+        Some(k)
+    }
+
+    /// The next decoded frame's record and planes; `None` at the end.
+    fn next(&mut self, notes: &mut Vec<String>) -> io::Result<Option<(Option<usize>, Vec<u8>)>> {
+        if let Some(p) = self.pending.take() {
+            return Ok(Some(p));
+        }
+        if self.done {
+            return Ok(None);
+        }
+        let mut buf = vec![0u8; I420::bytes(self.w, self.h)];
+        match self.out.read_exact(&mut buf) {
             Ok(()) => {
-                self.next += 1;
-                Ok(true)
+                self.decoded += 1;
+                let pts = self.shown.recv().unwrap_or(None);
+                let k = self.record_of(pts);
+                if let Some(k) = k {
+                    self.passed = Some(self.passed.map_or(k, |p| p.max(k)));
+                }
+                Ok(Some((k, buf)))
             }
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                self.done = true;
+                self.finish(notes);
+                Ok(None)
+            }
             Err(e) => Err(e),
+        }
+    }
+
+    /// The decoder ended: its exit status, its errors, and its frames
+    /// against the chunk's packets, noted where they are not right.
+    fn finish(&mut self, notes: &mut Vec<String>) {
+        let status = self.child.wait();
+        let errors = self.errors.lock().expect("not poisoned").clone();
+        let name = self.mp4.display();
+        match status {
+            Ok(s) if s.success() => {}
+            Ok(s) => notes.push(format!("{name}: ffmpeg exited with {s}: {}", errors.join("; "))),
+            Err(e) => notes.push(format!("{name}: ffmpeg: {e}")),
+        }
+        if self.decoded != self.packets {
+            notes.push(format!("{name}: {} packets, {} frames decoded", self.packets, self.decoded));
+        }
+        let unmatched = self.used.iter().filter(|u| !**u).count();
+        if unmatched > 0 {
+            notes.push(format!("{name}: {unmatched} of {} records have no decoded frame", self.rec.len()));
         }
     }
 }
 
 impl Drop for Decoder {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if !self.done {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 
@@ -201,12 +332,13 @@ impl Drop for Decoder {
 /// frame of a sensor time, decoding from the chunk that holds it.
 pub struct Film {
     chunks: Vec<(PathBuf, Chunk)>,
+    /// Chunks FFmpeg could not read: skipped.
+    bad: Vec<bool>,
     fallback: Colour,
     fps: Option<f64>,
     /// `record time = presentation time + absolute` if the container kept them.
     absolute: Option<i64>,
     cur: Option<(usize, Decoder)>,
-    buf: Vec<u8>,
     /// What the decoding found wrong, for a person.
     pub notes: Vec<String>,
 }
@@ -223,13 +355,14 @@ impl Film {
                 range: vc.range.as_deref().and_then(Colour::range_named).unwrap_or(Colour::FILM_DEFAULT.range),
                 matrix: vc.standard.as_deref().and_then(Colour::matrix_named).unwrap_or(Colour::FILM_DEFAULT.matrix),
             });
-        let chunks = c.film.iter().filter_map(|ch| Some((ch.mp4.clone()?, ch.clone()))).filter(|(_, ch)| ch.sidecar.is_some()).collect();
+        let chunks: Vec<(PathBuf, Chunk)> =
+            c.film.iter().filter_map(|ch| Some((ch.mp4.clone()?, ch.clone()))).filter(|(_, ch)| ch.sidecar.is_some()).collect();
         let absolute = match c.meta.clocks.video_timebase.as_deref() {
             Some("sensor") => Some(0),
             Some("monotonic") => c.meta.clocks.boot_minus_mono_ns,
             _ => None,
         };
-        Film { chunks, fallback, fps: c.fps(), absolute, cur: None, buf: Vec::new(), notes: Vec::new() }
+        Film { bad: vec![false; chunks.len()], chunks, fallback, fps: c.fps(), absolute, cur: None, notes: Vec::new() }
     }
 
     /// Every sensor time the film has a record for, in order.
@@ -238,54 +371,70 @@ impl Film {
     }
 
     pub fn holds(&self, ts_ns: i64) -> bool {
-        self.chunk_of(ts_ns).is_some()
+        self.record_at(ts_ns).is_some()
     }
 
     /// The film's size at `ts_ns`: its sidecar's, as the decoder gives it.
     pub fn size(&self, ts_ns: i64) -> Option<(usize, usize)> {
-        let (_, c) = &self.chunks[self.chunk_of(ts_ns)?];
-        c.sidecar.as_ref()?.size.map(|[w, h]| (w as usize, h as usize))
+        let (k, _) = self.record_at(ts_ns)?;
+        self.chunks[k].1.sidecar.as_ref()?.size.map(|[w, h]| (w as usize, h as usize))
     }
 
-    fn chunk_of(&self, ts_ns: i64) -> Option<usize> {
-        self.chunks.iter().position(|(_, c)| c.records().iter().any(|r| r.ts_ns == ts_ns))
+    /// The chunk and record of `ts_ns`, within the MP4's precision.
+    fn record_at(&self, ts_ns: i64) -> Option<(usize, usize)> {
+        self.chunks.iter().enumerate().find_map(|(k, (_, c))| {
+            let r = c.records();
+            let i = r.partition_point(|x| x.ts_ns < ts_ns - TS_TOLERANCE_NS);
+            (i..r.len()).take_while(|&i| r[i].ts_ns <= ts_ns + TS_TOLERANCE_NS).min_by_key(|&i| (r[i].ts_ns - ts_ns).abs()).map(|i| (k, i))
+        })
     }
 
     /// The frame of sensor time `ts_ns` at `size` (the film's own when
     /// `None`), in the camera's colours. `None`: no frame of that time was
     /// decoded. Frames are read forward; asking for an earlier one than the
-    /// last decodes its chunk again.
+    /// last decodes its chunk again. A chunk FFmpeg cannot read is noted and
+    /// skipped.
     pub fn frame(&mut self, ts_ns: i64, size: Option<(usize, usize)>) -> Result<Option<I420>, String> {
-        let Some(k) = self.chunk_of(ts_ns) else { return Ok(None) };
+        let Some((k, ri)) = self.record_at(ts_ns) else { return Ok(None) };
+        if self.bad[k] {
+            return Ok(None);
+        }
         let reopen = match &self.cur {
-            Some((c, d)) => {
-                // another chunk, another size, or a frame already passed
-                *c != k || size.is_some_and(|s| s != (d.w, d.h)) || d.ts[..d.next.min(d.ts.len())].contains(&Some(ts_ns))
-            }
+            // another chunk, another size, or a frame already passed
+            Some((c, d)) => *c != k || size.is_some_and(|s| s != (d.w, d.h)) || d.passed.is_some_and(|p| p >= ri) && !d.pending.as_ref().is_some_and(|(r, _)| *r == Some(ri)),
             None => true,
         };
         if reopen {
             self.cur = None;
             let (mp4, chunk) = &self.chunks[k];
-            let (d, notes) = Decoder::open(mp4, chunk, size, self)?;
-            self.notes.extend(notes);
-            self.cur = Some((k, d));
+            match Decoder::open(mp4, chunk, size, self) {
+                Ok(d) => self.cur = Some((k, d)),
+                Err(e) => {
+                    self.notes.push(format!("{e}: the chunk is skipped"));
+                    self.bad[k] = true;
+                    return Ok(None);
+                }
+            }
         }
         let (_, d) = self.cur.as_mut().expect("opened above");
-        if !d.ts[d.next.min(d.ts.len())..].contains(&Some(ts_ns)) {
-            // its record is there, but no decoded frame matched it
-            return Ok(None);
-        }
         loop {
-            let at = d.ts.get(d.next).copied().flatten();
-            if !d.read(&mut self.buf).map_err(|e| format!("ffmpeg: {e}"))? {
+            let Some((r, planes)) = d.next(&mut self.notes).map_err(|e| format!("ffmpeg: {e}"))? else {
                 self.notes.push(format!("the film's frame at {ts_ns} did not decode"));
                 return Ok(None);
-            }
-            if at == Some(ts_ns) {
-                let mut f = I420::from_planes(d.w, d.h, &self.buf).ok_or("ffmpeg: a frame of an odd size")?;
-                to_camera(&mut f, d.colour);
-                return Ok(Some(f));
+            };
+            match r {
+                Some(r) if r == ri => {
+                    let mut f = I420::from_planes(d.w, d.h, &planes).ok_or("ffmpeg: a frame of an odd size")?;
+                    to_camera(&mut f, d.colour);
+                    return Ok(Some(f));
+                }
+                // a later frame: the one asked for did not decode; this one waits for its turn
+                Some(r) if r > ri => {
+                    d.pending = Some((Some(r), planes));
+                    self.notes.push(format!("the film's frame at {ts_ns} did not decode"));
+                    return Ok(None);
+                }
+                _ => {}
             }
         }
     }
@@ -311,6 +460,30 @@ mod tests {
         // a frame twice: the second has no record of its own
         let pts = [0, 33_333_333, 33_333_333, 66_666_666];
         assert_eq!(align(&rec, &pts, 8_000_000, None), [Some(0), Some(1), None, Some(2)]);
+    }
+
+    #[test]
+    fn a_time_finds_its_record_within_the_mp4s_precision() {
+        use crate::capture::{FrameRecord, Sidecar};
+        // the second frame's capture result never came: its record has the MP4's time, cut to µs
+        let frames = [1_000_000_000_640i64, 1_000_033_333_000, 1_000_066_667_306]
+            .map(|ts_ns| FrameRecord { ts_ns, ..FrameRecord::default() })
+            .to_vec();
+        let chunk = Chunk { n: 1, mp4: None, sidecar: Some(Sidecar { chunk: 1, frames, ..Sidecar::default() }) };
+        let film = Film {
+            chunks: vec![(PathBuf::from("video_0001.mp4"), chunk)],
+            bad: vec![false],
+            fallback: Colour::FILM_DEFAULT,
+            fps: Some(30.0),
+            absolute: Some(0),
+            cur: None,
+            notes: Vec::new(),
+        };
+        assert_eq!(film.record_at(1_000_000_000_640), Some((0, 0)));
+        assert_eq!(film.record_at(1_000_033_333_640), Some((0, 1)), "640 ns off: the same frame");
+        assert_eq!(film.record_at(1_000_066_670_000), Some((0, 2)), "a few µs off on the monotonic timebase");
+        assert_eq!(film.record_at(1_000_033_343_000), None, "10 µs off: another frame");
+        assert!(film.holds(1_000_000_000_000));
     }
 
     #[test]

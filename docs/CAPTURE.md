@@ -289,6 +289,11 @@ and the reader re-aligns by time. With `video_timebase` `monotonic` the
 absolute presentation time is `(ts_ns − boot_minus_mono_ns) / 1000`; the
 relative check is the same.
 
+A record and a frame's time elsewhere (an `engine.jsonl` frame, a still) are
+the same frame within the MP4's precision, 5 µs: a frame whose capture
+result never came has the MP4's presentation time in its record, cut to µs
+(and, through the monotonic timebase, a few µs off its sensor time).
+
 A host that writes a stream's film times it from the records: presentation
 time `ts_ns / 1000`, absolute, as `MediaMuxer` writes a phone's, so its
 captures always say `sensor`.
@@ -672,8 +677,16 @@ reference), `record`, and the binary.
   Frames are matched to records by time relative to the chunk's first frame;
   where `video_timebase` says the container's times are the phone's, the
   absolute times are tried first, since relative times alone cannot tell a
-  first frame dropped from times shifted by a frame. What the reader reads
-  past (a gap in a series, a cut last line, a missing close line) is a note.
+  first frame dropped from times shifted by a frame. The shift is found on
+  the packets' times (`ffprobe`); each decoded frame is then matched by the
+  time the decoder itself gives it (FFmpeg's `showinfo`, read from its log
+  in step with the frames), so a packet that does not decode shifts no
+  later frame. The decoder's exit status and errors, and its frames against
+  the chunk's packets, are checked and noted; a chunk FFmpeg cannot read is
+  noted and skipped. FFmpeg gets a chunk as `file:<absolute path>`, the MP4
+  demuxer forced, no protocol but `file` (and `pipe`), no rotation by its
+  metadata. What the reader reads past (a gap in a series, a cut last line,
+  a missing close line) is a note.
 - **Replay** of `engine.jsonl` as [above](#replaying-a-log); without a log, every
   frame in order (the raw frames and the film's, as `--source` allows), with
   the IMU samples up to 50 ms past the frame's time on the IMU clock (about
