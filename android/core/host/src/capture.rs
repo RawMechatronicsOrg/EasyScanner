@@ -24,8 +24,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use scan_algo::imu_record::{self, Record};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
 pub const SCHEMA: &str = "easyscanner.capture.v1";
@@ -34,6 +34,16 @@ pub const ENGINE_LOG: &str = "engine.jsonl";
 pub const STILLS: &str = "stills.jsonl";
 pub const RUN_JSON: &str = "run.json";
 pub const CALIBRATION_DIR: &str = "calibration";
+
+/// A number as JSON has it, a whole one without its `.0`: what the phone
+/// writes as an integer (a frame rate, an ISO) is written back as one.
+fn whole<S: Serializer>(v: &Option<f64>, s: S) -> Result<S::Ok, S::Error> {
+    match v {
+        Some(x) if x.fract() == 0.0 && x.abs() < 9.0e15 => s.serialize_i64(*x as i64),
+        Some(x) => s.serialize_f64(*x),
+        None => s.serialize_none(),
+    }
+}
 
 // ── capture.json ────────────────────────────────────────────────────────────
 
@@ -55,13 +65,15 @@ pub struct CaptureJson {
 }
 
 /// `record`: how the capture was made.
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct RecordInfo {
     /// `device`, `hosted` or `stream`.
     pub mode: String,
     pub writer: Writer,
+    #[serde(serialize_with = "whole")]
     pub chunk_s: Option<f64>,
+    #[serde(serialize_with = "whole")]
     pub fps: Option<f64>,
     pub imu_hz: Option<u32>,
     pub film: bool,
@@ -76,14 +88,14 @@ pub struct RecordInfo {
     pub notes: Vec<String>,
 }
 
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Writer {
     pub app: String,
     pub version: Option<String>,
 }
 
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Device {
     pub platform: Option<String>,
@@ -93,7 +105,7 @@ pub struct Device {
     pub app_version: Option<String>,
 }
 
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Clocks {
     /// `realtime` or `unknown`.
@@ -137,14 +149,14 @@ pub struct VideoColor {
     pub standard: Option<String>,
 }
 
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct ImuInfo {
     pub requested_hz: Option<u32>,
     pub sensors: Vec<Value>,
 }
 
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct CalibrationInfo {
     pub files: Vec<String>,
@@ -305,7 +317,7 @@ fn fit_one(xs: &[ClockExchange]) -> Option<ClockFit> {
 // ── stills ──────────────────────────────────────────────────────────────────
 
 /// One line of `stills.jsonl`.
-#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Still {
     pub n: u32,
@@ -316,6 +328,7 @@ pub struct Still {
     pub bytes: Option<u64>,
     pub sha256: Option<String>,
     pub exposure_ns: Option<i64>,
+    #[serde(serialize_with = "whole")]
     pub iso: Option<f64>,
     pub focus_diopters: Option<f64>,
     pub physical_id: Option<String>,
@@ -323,7 +336,11 @@ pub struct Still {
     pub paired: Option<String>,
     pub same_request: Option<bool>,
     pub id: Option<String>,
+    /// Absent where the app's calibration does not hold at the still's focus.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub intrinsics: Option<Value>,
+    /// Hosted: the shot record as the phone gave it.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub shot: Option<Value>,
 }
 
