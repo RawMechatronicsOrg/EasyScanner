@@ -317,8 +317,12 @@ frame's time either way.
 
 The encoder's surface is in the same repeating request as the engine's
 analysis stream, so every film frame has an analysis twin with the same
-`ts_ns`, and every frame the engine processed is in the film (the engine skips
-some; the film skips none). The film is the analysis stream's size: some HALs
+`ts_ns`, and every frame the engine processed once the film runs is in the
+film (the engine skips some; the film skips none). The first frames of a
+log may have no film twin: the log opens just before `PHOTOS_START`, and
+the encoder joins only once the camera session is rebuilt with it, so one
+to three frames are logged before the film's first frame. A replay skips
+them and reports them as frames in no file. The film is the analysis stream's size: some HALs
 cut the smaller streams of a session from a corner of the largest
 (`CameraInfo.previewFor`), so no stream may be larger than the analysis one,
 and a film of the same size is the same view. A replay then gives the engine
@@ -401,7 +405,7 @@ its JPEG has its final name, in the order the stills were taken.
 | `w`, `h` | The JPEG's size |
 | `bytes`, `sha256` | The file; `sha256` lower-case hex |
 | `exposure_ns`, `iso`, `focus_diopters`, `physical_id` | The capture result's; `null` where it reported nothing |
-| `paired` | How the JPEG was paired with its capture result: `timestamp` (both carried it) or `order` (a camera that does not stamp its JPEGs, with nothing to confuse) ([HOSTED.md](HOSTED.md#shot-record)) |
+| `paired` | How the JPEG was paired with its capture result: `timestamp` (both carried it) or `order` (a camera that does not stamp its JPEGs, with nothing to confuse) ([HOSTED.md](HOSTED.md#shot-record)); `null` when it is not known: no capture result came within 300 ms on the phone, or a hosted shot record, which does not say |
 | `same_request` | `true`: taken in one request with the film's and the analysis stream's frame of the same `ts_ns`, as the app's photo keyframes are. `false`: taken on its own (a hosted shot, between stretches of film) |
 | `id` | The name the still was asked for under: a hosted shot's `id`, a stream's `STILL_REQUEST` `id`; `null` when none |
 | `intrinsics` | The app's [calibration](HOSTED.md#intrinsics) when it holds at the still's focus; absent otherwise |
