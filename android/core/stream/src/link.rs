@@ -129,7 +129,8 @@ impl HostLink {
                         let t2 = sh.clock.now_us();
                         let mut s = sh.lock();
                         s.pings += 1;
-                        if !s.over {
+                        // nothing goes after the host's END
+                        if !s.over && !s.sealed {
                             s.queue.push(Message::ClockPong(pong(&p, t2, sh.clock.boot)));
                             sh.cv.notify_all();
                         }
