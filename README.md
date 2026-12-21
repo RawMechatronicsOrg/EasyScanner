@@ -1,5 +1,11 @@
 # Easy Scanner
 
+![Status: under active development](https://img.shields.io/badge/status-under%20active%20development-orange)
+
+> **Under active development.** Things change from one release to the next,
+> and the newest parts have not all run on a real phone yet — see the
+> status below and each [release's notes](https://github.com/RawMechatronicsOrg/EasyScanner/releases).
+
 A hand-held laser line scanner built around an Android phone: the phone's
 camera, a cheap line laser clamped next to it, and a printed ChArUco board as
 the world anchor. The phone finds its own pose from the board, triangulates
