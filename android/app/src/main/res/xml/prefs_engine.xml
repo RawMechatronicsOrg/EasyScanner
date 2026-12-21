@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Settings → Advanced → Engine: where the scan screen's engine runs. On a
+  PC, the phone streams its camera and sensors to easyscanner-host there
+  and drives the engine on it (docs/STREAM.md, "Phone-led"; PhoneLed).
+  EngineScreen checks the address as StreamClient.parse reads it.
+-->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <PreferenceCategory android:title="@string/pref_sec_engine">
+        <SwitchPreferenceCompat
+            android:key="engine_on_pc"
+            android:title="@string/pref_engine_on_pc"
+            android:summary="@string/pref_engine_on_pc_note"
+            android:defaultValue="false" />
+        <EditTextPreference
+            android:key="engine_pc"
+            android:title="@string/pref_engine_pc"
+            android:summary="@string/pref_engine_pc_note"
+            android:dialogMessage="@string/pref_engine_pc_message"
+            android:dependency="engine_on_pc" />
+    </PreferenceCategory>
+</PreferenceScreen>

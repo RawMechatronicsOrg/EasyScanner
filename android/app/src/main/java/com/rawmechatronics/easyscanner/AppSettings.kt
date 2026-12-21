@@ -47,7 +47,17 @@ data class AppSettings(
     val keepRaw: Boolean,
     /** [board] as last confirmed in the guided Board step, or null. */
     val boardConfirmed: String?,
+    /**
+     * The scan screen's engine runs on a PC at [enginePc] (Settings →
+     * Advanced → Engine, `docs/STREAM.md` "Phone-led"), not on this phone.
+     */
+    val engineOnPc: Boolean = false,
+    /** The PC's address as typed, `<ip>[:<port>]` ([StreamClient.parse]); empty when none was given. */
+    val enginePc: String = "",
 ) {
+    /** Where the engine runs: null on this phone, else the PC's host and port; a PC with no good address is ("", 0). */
+    val engineAt: Pair<String, Int>? get() = if (!engineOnPc) null else StreamClient.parse(enginePc) ?: ("" to 0)
+
     data class Board(val squaresX: Int, val squaresY: Int, val squareMm: Double, val markerMm: Double, val dict: Int) {
         /** Identifies the board, so changing any number un-confirms it. */
         val key get() = "${squaresX}x$squaresY/$squareMm/$markerMm/$dict"
@@ -273,6 +283,8 @@ data class AppSettings(
                 expertMode = p.getBoolean("expert_mode", false),
                 keepRaw = p.getBoolean("keep_raw", false),
                 boardConfirmed = p.getString("board_confirmed", null),
+                engineOnPc = p.getBoolean("engine_on_pc", false),
+                enginePc = str("engine_pc", "").trim(),
             )
         }
 

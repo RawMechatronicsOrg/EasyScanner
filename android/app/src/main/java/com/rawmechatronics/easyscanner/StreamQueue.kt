@@ -64,6 +64,9 @@ class StreamQueue(private val maxVideoUs: Long = MAX_QUEUED_VIDEO_US) {
     var bytesSent = 0L
         get() = synchronized(lock) { field }
         private set
+    /** `STILL`s waiting to be written. */
+    val stillsWaiting: Int get() = synchronized(lock) { items.count { it.type == StreamProtocol.STILL } }
+
     /** `STILL`s written. */
     var stillsSent = 0L
         get() = synchronized(lock) { field }

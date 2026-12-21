@@ -57,6 +57,12 @@ import kotlin.math.roundToInt
  * calibration, laser-plane calibration and scanning. The panel's look lives
  * in [ControlPanel] and [StepStrip], the read-outs in [Hud], the picture's
  * geometry in [PreviewGeometry]; this class holds the state and the actions.
+ *
+ * The engine runs on this phone ([FrameProcessor]), or with Settings →
+ * Advanced → Engine on a PC ([PhoneLed], `docs/STREAM.md` "Phone-led"):
+ * the screen then streams the camera and the sensors to the PC and drives
+ * its engine through the same calls, the PC's results drawn and acted on
+ * as the phone's own; a chip says how the PC is reached.
  */
 class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
@@ -64,7 +70,16 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     private lateinit var b: ActivityMainBinding
     private lateinit var mgr: CameraManager
-    private lateinit var processor: FrameProcessor
+    /** The engine the screen drives: this phone's ([local]) or the PC's ([remote]). */
+    private lateinit var processor: ScanEngine
+    /** This phone's engine, when it runs here; a device capture logs into it. */
+    private var local: FrameProcessor? = null
+    /** The stream to the PC whose engine the screen drives; null when the engine is this phone's. */
+    private var remote: PhoneLed? = null
+    /** Where this screen's engine runs ([AppSettings.engineAt]): another place in the settings makes a new screen. */
+    private var engineAt: Pair<String, Int>? = null
+    /** The stream to the PC is over and this phone's engine was offered: once per screen. */
+    private var pcGoneOffered = false
     private lateinit var camera: CameraController
     /** Gyroscope + accelerometer, running while the camera does. */
     private lateinit var imu: ImuSource
@@ -157,9 +172,20 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         padBelowBars(b.root)
         mgr = getSystemService(CameraManager::class.java)
         imu = ImuSource(getSystemService(SensorManager::class.java))
-        processor = FrameProcessor(filesDir.absolutePath, this, imu)
+        val at = AppSettings.load(this).engineAt
+        engineAt = at
+        if (at == null) {
+            processor = FrameProcessor(filesDir.absolutePath, this, imu).also { local = it }
+        } else {
+            val r = PhoneLed(this, at.first, at.second, this, imu)
+            remote = r
+            processor = r.engine
+            r.engine.onChange = { renderLink() }
+            // the PC's results are timed to when they are drawn (STATUS result_latency_ms)
+            b.overlay.onDrawn = { r.engine.drawn(it) }
+        }
         camera = CameraController(
-            mgr, processor.handler, processor,
+            mgr, local?.handler ?: remote!!.frames, local ?: remote!!.dropFrames,
             onError = { msg -> main.post { onError(msg) } },
             onSizeFailed = { size -> main.post { fallBackFrom(size) } },
             onStill = ::onStill,
@@ -234,20 +260,28 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // the capture closes with the screen, its engine log before the engine goes
         capture?.let {
             capture = null
-            it.close(processor)
+            it.close(local!!)
         }
         // The engine goes with this screen, after what is still waiting for it. Only when it is
         // gone does a session it had open get nothing more: then it is closed.
         val dir = photoDir
-        processor.release { dir?.let { OpenSessions.closed(it) } }
+        val r = remote
+        // the PC's: the stream ends (END), and the encoder goes once the camera no longer feeds it
+        if (r != null) r.close(camera) { dir?.let { OpenSessions.closed(it) } }
+        else processor.release { dir?.let { OpenSessions.closed(it) } }
         super.onDestroy()
     }
 
     /** (Re)read the settings and (re)open the camera with them. */
     private fun startCamera() {
         if (cameraStarted || !b.texture.isAvailable || !hasCameraPermission() || HostedService.active) return
-        cameraStarted = true
         val st = AppSettings.load(this)
+        if (st.engineAt != engineAt) {
+            // the engine moved between this phone and a PC (Settings → Advanced → Engine): a new screen for it
+            recreate()
+            return
+        }
+        cameraStarted = true
         settings = st
         applyInterface()
         val ids = CameraInfo.backCameraIds(mgr)
@@ -261,6 +295,12 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
         processor.configure(st.nativeConfig(inf, imu))
         if (st.imu.wanted) imu.start() else imu.stop()
+        remote?.let {
+            openForPc(it, inf, st)
+            renderPanel()
+            renderLink()
+            return
+        }
         val sizes = inf.analysisSizes
         // a device capture films at the size it opened with: the camera comes back at it
         val first = capture?.analysis?.takeIf { it in sizes } ?: sizes.first()
@@ -273,8 +313,36 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         offerPending()
     }
 
+    /**
+     * The camera for the PC's engine: at the size the stream films, which
+     * stays for the screen's life (no resolution governor: the film's size
+     * is the stream's). Another camera or frame rate in the settings needs
+     * another stream, and so a new screen.
+     */
+    private fun openForPc(r: PhoneLed, inf: CameraInfo, st: AppSettings) {
+        governor = null
+        val k = r.key
+        if (k != null && (k.cameraId != inf.id || k.fps != st.targetFps || k.size !in inf.analysisSizes)) {
+            recreate()
+            return
+        }
+        val chars = mgr.getCameraCharacteristics(inf.id)
+        val size = k?.size ?: r.size(inf, chars, st.targetFps)
+        if (size == null) {
+            r.engine.cannotOpen(getString(R.string.pc_no_encoder, st.targetFps))
+            return
+        }
+        camera.open(inf, b.texture.surfaceTexture!!, size, st)
+        r.open(camera, inf, chars, size, st)
+    }
+
     /** The camera refused [size]: continue one size smaller and never retry it. */
     private fun fallBackFrom(size: android.util.Size) {
+        if (remote != null) {
+            // the stream films one size: the camera said why the film stopped (its encoder_failure)
+            onError("camera refused ${size.width}x${size.height} for the stream to the PC")
+            return
+        }
         val sizes = info?.analysisSizes ?: return
         val next = sizes.indexOf(size) + 1
         if (next <= 0 || next > sizes.lastIndex) {
@@ -282,7 +350,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             return
         }
         status("camera refused ${size.width}x${size.height}, using ${sizes[next].width}x${sizes[next].height}")
-        processor.handler.post { governor?.limitTo(next, System.nanoTime()) }
+        local?.handler?.post { governor?.limitTo(next, System.nanoTime()) }
         camera.setAnalysisSize(sizes[next])
     }
 
@@ -346,6 +414,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     /** A still is back (still thread): onto disk, then to the core to be posed and named. */
     private fun onStill(s: Still) {
+        // the PC's engine asked for it: it goes there, and the PC poses and names it (docs/STREAM.md, STILL)
+        remote?.let {
+            it.engine.still(s)
+            return
+        }
         val file = photoDir?.let { File(it, "photos/.pending_${s.timestampNs}.jpg") } ?: return
         capture?.still(s)
         try {
@@ -364,6 +437,17 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      * few); when none is possible at all the session carries on without photos.
      */
     private fun onStillFailed(msg: String, fatal: Boolean) {
+        // the PC's engine hears of it from the STILL's error; no still stream at all also stops its photos
+        remote?.let {
+            it.engine.stillFailed(msg)
+            if (fatal && photoDir != null) {
+                status(msg)
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                processor.command(Cmd.PHOTOS_OFF, msg) { renderPanel() }
+                camera.setStills(emptyList())
+            }
+            return
+        }
         if (photoDir == null) return
         status(msg)
         if (fatal) {
@@ -465,7 +549,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             b.hud.setIfChanged(Hud.full(r, Hud.Context(
                 fps.fps, governor?.status, messages.optString("intrinsics", "?"),
                 st?.gate?.enabled != false, st?.gate?.recoverFrames ?: 0, modeLine,
-            )))
+            )) + (remote?.let { pcLines(it) } ?: ""))
         }
         renderChips(r)
         val photoState = r[H.PHOTO_STATE].toInt()
@@ -517,6 +601,55 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             R.color.rwm_warning)
         b.chipFps.setIfChanged(getString(R.string.chip_fps, fps.fps, r[H.FRAME_W].toInt(), r[H.FRAME_H].toInt()))
         b.legend.visibility = if (cloud != null) View.VISIBLE else View.GONE
+    }
+
+    /** The PC's lines under the full read-out: its status, and a note when its engine is another version. */
+    private fun pcLines(r: PhoneLed): String = listOfNotNull(
+        StreamResults.hostLine(r.engine.hostStatus),
+        StreamResults.versionNote(r.engine.hostHeader),
+    ).joinToString("") { "\n" + it }
+
+    /**
+     * The chip of the PC whose engine the screen drives: connecting, how old
+     * its results are when drawn, reconnecting (with why on the panel), or
+     * gone; a stream that is over offers this phone's engine.
+     */
+    private fun renderLink() {
+        val r = remote ?: return
+        if (isFinishing || isDestroyed) return
+        when (val l = r.engine.link) {
+            RemoteEngine.Link.Connecting -> chip(b.chipPc, getString(R.string.chip_pc_connecting), R.color.rwm_fg_muted)
+            is RemoteEngine.Link.Connected -> {
+                if (b.chipPc.tag == R.color.rwm_warning) status("")
+                if (l.engine == null) chip(b.chipPc, getString(R.string.chip_pc_no_engine), R.color.rwm_danger)
+                else chip(b.chipPc, r.engine.latencyMs()?.let { getString(R.string.chip_pc_latency, it) } ?: getString(R.string.chip_pc), R.color.rwm_success)
+            }
+            is RemoteEngine.Link.Lost -> {
+                chip(b.chipPc, getString(R.string.chip_pc_lost), R.color.rwm_warning)
+                status(getString(R.string.pc_lost, l.why))
+            }
+            is RemoteEngine.Link.Closed -> {
+                chip(b.chipPc, getString(R.string.chip_pc_closed), R.color.rwm_danger)
+                offerPhoneEngine(l.why)
+            }
+        }
+    }
+
+    /** The stream to the PC is over: this phone's engine instead, or the PC once more (a new screen either way). */
+    private fun offerPhoneEngine(why: String) {
+        status(getString(R.string.pc_gone_body, why))
+        if (pcGoneOffered) return
+        pcGoneOffered = true
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.pc_gone_title)
+            .setMessage(getString(R.string.pc_gone_body, why) + "\n\n" + getString(R.string.pc_gone_ask))
+            .setPositiveButton(R.string.act_use_phone) { _, _ ->
+                prefs().edit().putBoolean("engine_on_pc", false).apply()
+                recreate()
+            }
+            .setNeutralButton(R.string.act_pc_again) { _, _ -> recreate() }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun chip(v: TextView, text: String, dotColor: Int) {
@@ -643,7 +776,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         processor.command(Cmd.EXPORT_PLY, file.absolutePath) { msg ->
             renderPanel()
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-            if (msg.startsWith("exported")) shareScan(file)   // engine.rs export_ply
+            // the PC's engine wrote it on the PC: there is nothing here to share
+            if (msg.startsWith("exported") && remote == null) shareScan(file)   // engine.rs export_ply
         }
     }
 
@@ -1070,8 +1204,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     /** Close the session (the core stops the scan and writes its clouds) and copy it to Download. */
     private fun finishScan() {
         val dir = photoDir ?: return
-        processor.command(Cmd.PHOTOS_STOP) {
-            exportSession(dir)
+        processor.command(Cmd.PHOTOS_STOP) { msg ->
+            // the PC's engine wrote the session on the PC: the Saved step says where
+            if (remote != null) savedOnPc(dir, msg) else exportSession(dir)
             // the core has written the session's last files: only now is it closed
             OpenSessions.closed(dir)
         }
@@ -1128,6 +1263,14 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         }
     }.start()
 
+    /** The Saved step of a scan the PC's engine wrote: [answer] is its PHOTOS_STOP's, with the session's place on the PC. */
+    private fun savedOnPc(dir: File, answer: String) {
+        if (isFinishing || isDestroyed || exporting != dir) return
+        copied = null
+        copyNote = getString(R.string.done_on_pc, answer)
+        renderWizard()
+    }
+
     private fun savedText(c: SessionExport.Copied): String {
         val parts = listOfNotNull(
             SessionExport.SCAN_PLY.takeIf { it in c.names },
@@ -1141,6 +1284,15 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     /** The core closed the session mid-scan; its files go to Download now, with a note. */
     private fun exportClosed(dir: File) = Thread {
+        // the PC's engine keeps its session's files on the PC: the note says so
+        if (remote != null) {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val why = messages.optString("photos", "")
+                Toast.makeText(this, getString(R.string.closed_on_pc) + if (why.isEmpty()) "" else "\n$why", Toast.LENGTH_LONG).show()
+            }
+            return@Thread
+        }
         if (!dir.exists()) return@Thread
         val res = runCatching { SessionExport.copyToDownloads(this, dir) }
         runOnUiThread {
@@ -1244,10 +1396,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         OpenSessions.opened(dir)
         val serial = ++photoSerial
         val st = settings
-        if (st?.keepRaw == true) {
+        // with the engine on a PC, the PC writes the capture of the stream (docs/STREAM.md): none here
+        if (st?.keepRaw == true && remote == null) {
             // ahead of PHOTOS_START: the engine's log opens before the session's first command
             capture = DeviceCapture.open(
-                this, dir, camera, processor, inf, mgr.getCameraCharacteristics(inf.id), st,
+                this, dir, camera, local!!, inf, mgr.getCameraCharacteristics(inf.id), st,
                 camera.analysis ?: inf.analysisSizes.first(), imu.takeIf { st.imu.wanted }, photos,
             )
             if (capture == null) Toast.makeText(this, R.string.capture_failed, Toast.LENGTH_LONG).show()
@@ -1289,7 +1442,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         photoDir = null
         capture?.let {
             capture = null
-            it.close(processor, discard)
+            it.close(local!!, discard)
         }
         camera.setStills(emptyList())
         renderPanel()

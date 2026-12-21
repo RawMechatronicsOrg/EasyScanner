@@ -170,6 +170,79 @@ class StreamCrossTest {
     }
 
     /**
+     * The scan screen's engine on a PC, as the app drives it ([RemoteEngine],
+     * `docs/STREAM.md`, "Phone-led"), against the echo host, which runs no
+     * engine: the screen's CONFIG and COMMAND reach it and the command's
+     * answer reaches the screen, the encoder's outputs go paired with their
+     * capture results, its RESULTs are drawn (a frame of n × bytes, a header
+     * of 2), the still it asks for goes back, and the screen's END closes it.
+     */
+    @Test
+    fun phoneLedTheRemoteEngineDrivesTheRustHost() {
+        val echo = Echo("listen")
+        val port = echo.line("listening ").trim().toInt()
+        val drawn = LinkedBlockingQueue<Long>()
+        val due = LinkedBlockingQueue<Int>()
+        val screen = object : FrameProcessor.Listener {
+            override fun onResult(r: FrameResult) = drawn.put(r.timestampNs)
+            override fun onMessages(json: String) {}
+            override fun onPhotoDue() = due.put(1)
+            override fun onError(msg: String) {}
+        }
+        val e = RemoteEngine(screen, { it.run() }, tickMs = 10)
+        e.configure("""{"board":{"squares_x":8}}""")
+        val video = RemoteEngine.Video(::camera, 30, "video/hevc", null, {}, { 0L }, { null })
+        val s = e.open(id, StreamProtocol.phoneHello(id, "cross-test", RemoteEngine.ACCEPTS), video, StreamTiming(closeWaitMs = 3000))
+        StreamClient(s, "127.0.0.1", port).start()
+        val until = System.nanoTime() + 10_000_000_000L
+        while (e.link !is RemoteEngine.Link.Connected && System.nanoTime() < until) Thread.sleep(5)
+        assertTrue(e.link.toString(), e.link is RemoteEngine.Link.Connected)
+        val answers = LinkedBlockingQueue<String>()
+        e.command(Cmd.SCAN_START) { answers.put(it) }
+        assertEquals("refused: the echo host runs no engine", answers.poll(10, TimeUnit.SECONDS))
+
+        e.codecConfig(byteArrayOf(0, 0, 0, 1, 0x40, 1, 0x0C))
+        val sent = ArrayList<Long>()
+        for (i in 0 until 6) {
+            val ts = camera()
+            e.result(FilmFrame(ts, 2000L + i, 4_000_000, 200, 16_500_000, 33_333_333, 3.0f, null, 5.4f, "stationary"))
+            e.output(ts / 1000, i == 0, ByteBuffer.wrap(byteArrayOf(0, 0, 0, 1, if (i == 0) 0x26 else 0x02, 1, i.toByte())))
+            sent += ts
+            if (i == 2) {
+                // the echo host asks for a still after its second frame: the screen takes it
+                assertEquals(1, due.poll(5, TimeUnit.SECONDS))
+                e.still(Still(byteArrayOf(-1, -40, -1, -39), sent[1], 2, 2))
+            }
+            Thread.sleep(20)
+        }
+        // the last results come back
+        Thread.sleep(300)
+        val released = CountDownLatch(1)
+        e.release { released.countDown() }
+        assertTrue(released.await(10, TimeUnit.SECONDS))
+        val summary = JSONObject(echo.line("summary "))
+        assertTrue(echo.process.waitFor(10, TimeUnit.SECONDS))
+        assertEquals(0, echo.process.exitValue())
+
+        assertEquals(id, summary.getString("stream_id"))
+        assertEquals(1, summary.getInt("configs"))
+        assertEquals(1, summary.getInt("commands"))
+        assertEquals(6, summary.getInt("frames"))
+        assertEquals(1, summary.getInt("still_requests"))
+        assertEquals(1, summary.getInt("stills"))
+        assertEquals(RemoteEngine.END_REASON, summary.getString("end"))
+        assertTrue(summary.isNull("lost"))
+        val times = summary.getJSONArray("frame_ts_ns")
+        assertEquals(sent, (0 until times.length()).map { times.getLong(it) })
+        // every result drawn is one of the frames sent; the ones not drawn were replaced by a newer one on the host
+        val got = generateSequence { drawn.poll() }.toList()
+        assertTrue(got.isNotEmpty())
+        assertTrue(sent.containsAll(got))
+        assertEquals(6, got.size + summary.getJSONArray("replaced").getInt(0))
+        assertTrue(e.link is RemoteEngine.Link.Closed)
+    }
+
+    /**
      * The whole hosted way, as `easyscanner-host` will drive it: `POST
      * /stream/open` over HTTP to a node whose camera is [FakeStreamVideo]
      * (a frame every 20 ms while fed, its result paired with its output,

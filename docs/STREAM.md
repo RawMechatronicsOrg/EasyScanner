@@ -36,13 +36,23 @@ encoder for a sync frame, the IMU at the asked rate, stills taken with the
 next frame on `STILL_REQUEST`, the app's keys in `STATUS`, `CALIBRATION`
 kept when asked. It is tested on the JVM over HTTP and the loopback
 interface with a fake camera and encoder, also against the echo host
-(`HostedStreamTest`, `StreamPairingTest`, `StreamCrossTest`). The phone counts
-the host's `RESULT`s and measures how old they arrive, but draws neither
-`RESULT` nor `CLOUD` yet, and shows no `MESSAGES`. Not yet: the drawing,
-the phone-led way on the app's own scan screen, and `easyscanner-host`'s
-client, capture writer, decoder and engine thread. Nothing of it has run on
-a phone: the camera and encoder side (`HostedCamera2`, `FilmEncoder`) runs on
-a phone only.
+(`HostedStreamTest`, `StreamPairingTest`, `StreamCrossTest`).
+
+The phone draws what the host's engine makes. Hosted, the hosted screen
+draws each `RESULT` over its preview, turns the `CLOUD` in a small view of
+its own, and shows `MESSAGES` and `HOST_STATUS` in its lines
+(`app/StreamResults.kt`, `StreamScreen`; `result_latency_ms` is measured to
+the draw). Phone-led, the app's own scan screen runs with its engine on a PC
+(Settings → Advanced → Engine): `app/RemoteEngine.kt` drives the host's
+engine with `CONFIG` and `COMMAND` as `FrameProcessor` drives the phone's,
+and the screen runs from `RESULT`, `MESSAGES`, `COMMAND_ANSWER`,
+`STILL_REQUEST` and `CALIBRATION` as from its own engine; `app/PhoneLed.kt`
+films the scan camera for it and connects (`RemoteEngineTest`,
+`StreamResultsTest`, `StreamCrossTest` against the echo host). Not yet:
+`easyscanner-host`'s client, capture writer, decoder and engine thread.
+Nothing of it has run on a phone: the camera and encoder side
+(`HostedCamera2`, `FilmEncoder`, `PhoneLed`) and the screens run on a phone
+only.
 
 Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
 `core/` is `android/core/`. Code is cited by file and function, not by line.
@@ -749,17 +759,30 @@ complete.
 - **`ImuSource.drain`** every 20 ms into `IMU` messages; `ImuFiles.header`
   for the `HELLO`'s `imu`. Done.
 - **Drawing**: a `RESULT`'s floats go into a `FrameResult` of the
-  `TripleBuffer`, as `nativeProcess`'s do, and `OverlayView` draws them, on
-  the scan screen (phone-led) and over the hosted screen's picture (hosted).
-  `CLOUD` to `CloudView`; `MESSAGES` to `onMessages`. Still to come; hosted,
-  `CALIBRATION` already goes into the files directory, for the three names
-  only, when the open asked for it.
+  `TripleBuffer`, as `nativeProcess`'s do (`StreamResults.fill`: the header
+  slot by slot whatever `header_len`, slots the host lacks NaN, the layers up
+  to the first that is not one), and `OverlayView` draws them, on the scan
+  screen (phone-led) and over the hosted screen's picture (hosted), timing
+  each to its draw for `result_latency_ms`. Hosted, `CLOUD` to a small
+  `CloudView`, `MESSAGES` and `HOST_STATUS` to the screen's lines
+  (`StreamScreen`); phone-led, `MESSAGES` to `onMessages`, and the phone
+  accepts no `CLOUD` (the scan screen draws the cloud's dots from the
+  results, as with its own engine). `CALIBRATION` goes into the files
+  directory, for the three names only: hosted when the open asked for it,
+  phone-led always. Done.
 - **`HELLO`'s `engine_camera`**: what `AppSettings.nativeConfig` puts under
   `camera`; the hosted camera takes the guess from its own `CameraInfo`
   (`HostedCamera2.engineCamera`), and the locked profile's focus.
-- **Phone-led**: a `RemoteEngine` with `FrameProcessor`'s `configure`,
-  `command` and result API, so `MainActivity` drives either engine; the
-  host's address in Settings.
+- **Phone-led**: `RemoteEngine`, a `ScanEngine` as `FrameProcessor` is
+  (`configure`, `command` and its answer, the results), so `MainActivity`
+  drives either engine; `PhoneLed` films the scan camera with the encoder in
+  stream mode as a device capture's film, pairs each output with its capture
+  result, sends the `HELLO` and connects with `StreamClient`; the host's
+  address in Settings → Advanced → Engine. The phone acts on no `EVENTS` of a
+  result: the guided flow's are made from `CALIBRATION` (the three `_SAVED`)
+  and from `CALIB_STATE` turning to verified. A command without a connection,
+  or whose connection is lost before its answer, is answered `refused: …` on
+  the phone. Done, not run on a phone.
 
 ### Host (Rust, `easyscanner-host`)
 

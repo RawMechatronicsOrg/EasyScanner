@@ -72,6 +72,8 @@
     <string name="pref_screen_calibration_note">How much the camera and laser calibrations collect</string>
     <string name="pref_screen_performance">Performance</string>
     <string name="pref_screen_performance_note">Frame rate and analysis resolution</string>
+    <string name="pref_screen_engine">Engine</string>
+    <string name="pref_screen_engine_note">Where the scan\'s engine runs: this phone, or a PC on this Wi-Fi</string>
 
     <string name="pref_about">About Easy Scanner</string>
     <string name="pref_about_value">%1$s · RawMechatronics</string>
@@ -258,5 +260,13 @@
     <string name="pref_node_port">Port</string>
     <string name="pref_node_port_message">The port the phone listens on while a PC controls it, 1024 to 65535. The PC reaches the phone at http://, the phone\'s address, a colon and this port.</string>
     <string name="pref_node_stream_port">Stream port</string>
+    <!-- Engine: the scan screen's engine on a PC (docs/STREAM.md, "Phone-led") -->
+    <string name="pref_sec_engine">Engine</string>
+    <string name="pref_engine_on_pc">Run the engine on a PC</string>
+    <string name="pref_engine_on_pc_note">Off: this phone runs the engine. On: the scan screen streams the camera and the motion sensors to easyscanner-host on a PC on this Wi-Fi, which runs the engine and writes the capture; the phone shows its results and keeps the calibrations it saves</string>
+    <string name="pref_engine_pc">The PC\'s address</string>
+    <string name="pref_engine_pc_note">The address easyscanner-host shows, on this network</string>
+    <string name="pref_engine_pc_message">The PC\'s address on this Wi-Fi: an IP address, or a name ending in .local, then a colon and the port, which is 8090 when it is left out. For example 192.168.0.215:8090.</string>
+    <string name="pref_engine_pc_bad">Not a PC on this network: an address such as 192.168.0.215:8090</string>
     <string name="pref_node_stream_port_message">The port a PC connects to for a live stream of the camera, 1024 to 65535. Never the port above: when they are the same, the next one is used.</string>
 </resources>

@@ -3,6 +3,8 @@ package com.rawmechatronics.easyscanner
 import java.io.IOException
 import java.net.ServerSocket
 import java.net.SocketException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The hosted side of a stream (`docs/STREAM.md`, "Hosted"): the phone
@@ -13,10 +15,15 @@ import java.net.SocketException
  * left half-open by a Wi-Fi drop does not lock the stream. A host that lost
  * its connection connects again with the same `stream_id`. A stream with no
  * host connected for [StreamTiming.giveUpMs] is closed as `/stream/close`
- * closes it, without `END`. The socket closes with the stream.
+ * closes it, without `END`. The socket closes with the stream. At most
+ * [MAX_HANDSHAKES] connections wait for their `HELLO` at once (each for
+ * [StreamTiming.helloWaitMs] at most); one more is closed as it comes, so
+ * peers that connect and say nothing hold no more than that.
  */
 class HostedStream(val session: StreamSession, private val server: ServerSocket) {
     @Volatile private var lastHostNs = System.nanoTime()
+    /** Connections whose `HELLO`s are not over. */
+    private val handshakes = AtomicInteger()
 
     /** The port the host connects to. */
     val port: Int get() = server.localPort
@@ -44,8 +51,24 @@ class HostedStream(val session: StreamSession, private val server: ServerSocket)
             } catch (_: IOException) {
                 continue
             }
+            if (handshakes.incrementAndGet() > MAX_HANDSHAKES) {
+                handshakes.decrementAndGet()
+                try {
+                    socket.close()
+                } catch (_: IOException) {
+                }
+                continue
+            }
+            val shaken = AtomicBoolean(false)
+            val over = { if (shaken.compareAndSet(false, true)) handshakes.decrementAndGet() }
             // the HELLO and the connection on a thread of their own: a host that says nothing holds up no other
-            Thread({ session.serve(socket, opener = false) }, "stream-read").apply { isDaemon = true }.start()
+            Thread({
+                try {
+                    session.serve(socket, opener = false, shaken = over)
+                } finally {
+                    over()
+                }
+            }, "stream-read").apply { isDaemon = true }.start()
         }
     }
 
@@ -68,5 +91,10 @@ class HostedStream(val session: StreamSession, private val server: ServerSocket)
             server.close()
         } catch (_: IOException) {
         }
+    }
+
+    companion object {
+        /** Connections that may wait for their `HELLO` at once: the host's, its next after a drop, and two to spare. */
+        const val MAX_HANDSHAKES = 4
     }
 }

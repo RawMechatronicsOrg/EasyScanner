@@ -55,6 +55,9 @@ class HostedService : Service() {
         private set
 
     private var node: HostedApi? = null
+
+    /** What the screen shows of a live stream while one is open ([HostedStreamer]); null while the node is not up. */
+    val streamScreen: StreamScreen? get() = node?.streamScreen
     private var server: HostedHttpServer? = null
     private var wake: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -182,6 +185,8 @@ class HostedService : Service() {
         if (ip?.hostAddress == address && server != null) return
         server?.close()
         server = null
+        // a stream listens on the address it opened on: it ends, and the PC opens one on the new address
+        if (address != null) Thread({ runCatching { n.endStream("the phone's Wi-Fi address changed") } }, "node-stream-end").start()
         address = null
         if (ip == null) {
             problem = getString(R.string.node_no_wifi)

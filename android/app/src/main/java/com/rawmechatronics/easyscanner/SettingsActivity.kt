@@ -9,6 +9,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import android.widget.Toast
 import androidx.annotation.XmlRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -262,6 +263,18 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
     class CalibrationScreen : Screen(R.xml.prefs_calibration)
 
     class PerformanceScreen : Screen(R.xml.prefs_performance)
+
+    /** Advanced → Engine: the PC's address is checked as the scan screen will read it ([StreamClient.parse]). */
+    class EngineScreen : Screen(R.xml.prefs_engine) {
+        override fun onScreenCreated() {
+            findPreference<EditTextPreference>("engine_pc")?.setOnPreferenceChangeListener { _, value ->
+                val text = value.toString().trim()
+                (text.isEmpty() || StreamClient.parse(text) != null).also { ok ->
+                    if (!ok) Toast.makeText(requireContext(), R.string.pref_engine_pc_bad, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
 
     /** Hosted mode → Connection: the ports are checked before they are stored. */
     class HostedScreen : Screen(R.xml.prefs_hosted) {

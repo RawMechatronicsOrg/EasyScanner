@@ -134,14 +134,24 @@ class DeviceCapture private constructor(
         camera.stillResultsWanted = stillSizesAsked
         camera.expectFilm()
         onIo {
-            calibration = CaptureFiles.snapshot(files, dir)
-            intrinsics = try {
-                File(files, CaptureFiles.CALIBRATION_FILES[0]).takeIf { it.isFile }?.let { HostedCalibration.block(it.readText(), info.id) }
-            } catch (e: IOException) {
-                null
-            }
             try {
-                startFilm()
+                // a full disk or a refused rename here is a note, never the end of the app
+                calibration = try {
+                    CaptureFiles.snapshot(files, dir)
+                } catch (e: Exception) {
+                    notes += "the calibration was not copied: ${e.message ?: e.javaClass.simpleName}"
+                    emptyList()
+                }
+                intrinsics = try {
+                    File(files, CaptureFiles.CALIBRATION_FILES[0]).takeIf { it.isFile }?.let { HostedCalibration.block(it.readText(), info.id) }
+                } catch (e: Exception) {
+                    null
+                }
+                try {
+                    startFilm()
+                } catch (e: Exception) {
+                    notes += "no film: ${e.message ?: e.javaClass.simpleName}"
+                }
             } finally {
                 // null: no film, and the stills' rebuild goes ahead without it
                 camera.setFilm(film)
@@ -389,9 +399,20 @@ class DeviceCapture private constructor(
         imuFiles?.abandon()
     }
 
-    /** [block] on the capture's thread; false once that is gone. */
+    /**
+     * [block] on the capture's thread; false once that is gone. Whatever it
+     * throws is logged and noted: on Android an uncaught throw on any thread
+     * ends the app, and the scan with it.
+     */
     private fun onIo(block: () -> Unit): Boolean = try {
-        io.execute(block)
+        io.execute {
+            try {
+                block()
+            } catch (e: Throwable) {
+                Log.e(TAG, "capture ${dir.name}: a write failed", e)
+                notes += "a write failed: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
         true
     } catch (e: RejectedExecutionException) {
         false
@@ -446,5 +467,8 @@ class DeviceCapture private constructor(
 
         /** A capture beside session [sessionId] is still being written: its session is open. */
         fun isOpen(sessionId: String) = live[sessionId]?.closing == false
+
+        /** A capture beside session [sessionId] is open or still closing: its files are not all there yet. */
+        fun isLive(sessionId: String) = live.containsKey(sessionId)
     }
 }

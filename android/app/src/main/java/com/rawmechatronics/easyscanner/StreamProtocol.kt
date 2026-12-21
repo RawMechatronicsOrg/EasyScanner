@@ -110,6 +110,8 @@ object StreamProtocol {
     const val HEAD_BYTES = 5
     /** The longest `length` of every message but a `STILL`. */
     const val MAX_LENGTH = 16 shl 20
+    /** The first message of a connection, the other side's `HELLO`: a few kB; no more is read before it is taken. */
+    const val MAX_HELLO_LENGTH = 64 shl 10
     /** The longest `length` of a `STILL`: a JPEG of 50 to 200 megapixels can pass 16 MiB. */
     const val MAX_STILL_LENGTH = 256 shl 20
 
@@ -495,20 +497,22 @@ class StreamReader(private val input: InputStream, val from: StreamSide) {
      * limit of its type (checked before the payload is waited for), and a
      * payload [StreamProtocol.decode] refuses throw
      * [StreamProtocolException]; the end inside a message is an
-     * [EOFException].
+     * [EOFException]. [maxLength]: no message longer than this, whatever
+     * its type (the first one, [StreamProtocol.MAX_HELLO_LENGTH]).
      */
-    fun next(): StreamMessage? {
+    fun next(maxLength: Int = Int.MAX_VALUE): StreamMessage? {
         while (true) {
             val got = readFully(head, 0, 4)
             if (got == 0) return null
             if (got < 4) throw EOFException("the connection ended inside a message")
             val length = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN).getInt(0).toLong() and 0xFFFF_FFFFL
             if (length == 0L) throw StreamProtocolException("a message of length 0")
-            if (length > StreamProtocol.MAX_STILL_LENGTH) throw StreamProtocolException("a message of length $length, over ${StreamProtocol.MAX_STILL_LENGTH}")
+            val most = minOf(StreamProtocol.MAX_STILL_LENGTH, maxLength)
+            if (length > most) throw StreamProtocolException("a message of length $length, over $most")
             if (readFully(head, 4, 1) < 1) throw EOFException("the connection ended inside a message")
             val type = head[4].toInt() and 0xFF
             val ours = from.sends(type)
-            val limit = if (ours) StreamProtocol.maxLength(type) else StreamProtocol.MAX_LENGTH
+            val limit = minOf(if (ours) StreamProtocol.maxLength(type) else StreamProtocol.MAX_LENGTH, maxLength)
             if (length > limit) throw StreamProtocolException("a message of type $type and length $length, over $limit")
             bytes += 4 + length
             val n = (length - 1).toInt()

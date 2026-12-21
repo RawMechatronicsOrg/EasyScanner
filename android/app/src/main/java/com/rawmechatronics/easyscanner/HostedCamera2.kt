@@ -202,6 +202,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     // ── a stream ───────────────────────────────────────────────────────────
     /** The open stream's: the film's capture results go to it, and the encoder's outputs. */
     @Volatile private var streamSink: StreamVideoSink? = null
+    /** The stream asked to be fed (a host is connected): a camera that comes back feeds it again. */
+    @Volatile private var streamFed = false
     /** Android 12 and a camera that stamps REALTIME: an encoder's frames come on the monotonic clock. */
     private val monotonicFilm = Build.VERSION.SDK_INT < 33 && realtime
 
@@ -416,10 +418,18 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
                     override fun onConfigured(s: CameraCaptureSession) {
                         if (device !== d) return
                         session = s
+                        // a stream whose host is still connected is fed again by the camera that came back
+                        val refeed = streamSink != null && streamFed && encoderSurface != null
+                        if (refeed) filming = true
                         if (repeat()) {
                             lastError = null
                             state = "ready"
                             reopenDelayMs = REOPEN_DELAY_MS
+                            if (refeed) {
+                                videoLost = null
+                                // the host decodes again from a key frame
+                                encoder?.requestSyncFrame()
+                            }
                         }
                     }
 
@@ -987,6 +997,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
 
         override fun open(film: HostedFilm, dir: File, closed: (File) -> Unit): FilmSpec = control("record") {
             requireManual()
+            encoderFree()
             val p = profile?.takeIf { mode == "locked" } ?: throw HostedCameraException("no locked profile")
             val still = stillSize ?: throw HostedCameraException("no still size")
             val choice = try {
@@ -1004,7 +1015,14 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
                     why = "the encoder cannot be set up for ${size.first}x${size.second}: ${e.message}"
                     continue
                 }
-                if (attach(setup.surface)) {
+                val attached = try {
+                    attach(setup.surface)
+                } catch (e: Exception) {
+                    // the camera went while the encoder was being joined to it: the encoder goes too
+                    enc.release()
+                    throw e
+                }
+                if (attached) {
                     this@HostedCamera2.film = film
                     try {
                         enc.begin(dir, film.chunkS, closed)
@@ -1081,6 +1099,16 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         }
     }
 
+    /**
+     * The camera has one encoder: a recording and a stream never share it.
+     * Starting it for one would release it under the other ([FilmEncoder.start]).
+     */
+    private fun encoderFree() {
+        if (streamSink != null || film != null || encoderSurface != null) {
+            throw HostedCameraException("the encoder is taken: a recording or a stream is open; close it first")
+        }
+    }
+
     private val streamSide = object : HostedStreamVideo {
         override val clock: () -> Long = this@HostedCamera2.clock
         override val videoTimebase: String = if (monotonicFilm) HostedStreamer.MONOTONIC else HostedStreamer.SENSOR
@@ -1098,6 +1126,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             } catch (e: Exception) {
                 null
             } ?: throw HostedCameraException("no encoder on this phone takes a video of the sensor's aspect at ${film.fps} fps and at most ${film.maxLongSide} px long")
+            encoderFree()
             val enc = encoder ?: FilmEncoder().also { encoder = it }
             videoLost = null
             var why = "it refused every video size"
@@ -1108,7 +1137,14 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
                     why = "the encoder cannot be set up for ${size.first}x${size.second}: ${e.message}"
                     continue
                 }
-                if (attach(setup.surface)) {
+                val attached = try {
+                    attach(setup.surface)
+                } catch (e: Exception) {
+                    // the camera went while the encoder was being joined to it: the encoder goes too
+                    enc.release()
+                    throw e
+                }
+                if (attached) {
                     val asFilm = HostedFilm(film.fps, film.bitrate, film.bitrateMode, 0.0, film.exposureNs, film.iso)
                     this@HostedCamera2.film = asFilm
                     streamSink = sink
@@ -1130,6 +1166,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         }
 
         override fun feed(on: Boolean) {
+            streamFed = on
             if (on && encoderSurface == null) throw HostedCameraException(failure ?: "the video is not part of the camera's session")
             val fed = onCamera {
                 filming = on
@@ -1139,6 +1176,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
                 filming = false
                 throw HostedCameraException("camera is $state" + (lastError?.let { ": $it" } ?: ""))
             }
+            // fed again: a camera lost before is not why the video stops any more
+            if (on) videoLost = null
         }
 
         override fun keyFrame() {

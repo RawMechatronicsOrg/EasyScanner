@@ -14,13 +14,14 @@ import android.util.Log
  * waits for drawing and drawing never waits for the camera. The [imu]'s
  * samples are handed over here too, right before each frame; while a device
  * capture is open its IMU files get a copy of each batch ([ImuFanOut]), and
- * the engine logs its inputs into it ([openLog], [closeLog]).
+ * the engine logs its inputs into it ([openLog], [closeLog]). The scan
+ * screen's engine when it runs on this phone ([ScanEngine]).
  */
 class FrameProcessor(
     filesDir: String,
     private val listener: Listener,
     private val imu: ImuSource? = null,
-) : ImageReader.OnImageAvailableListener {
+) : ImageReader.OnImageAvailableListener, ScanEngine {
 
     interface Listener {
         /** A new result is in [results] (called on the processing thread). */
@@ -38,7 +39,7 @@ class FrameProcessor(
     private val thread = HandlerThread("es-proc", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
     val handler = Handler(thread.looper)
     private val main = Handler(Looper.getMainLooper())
-    val results = TripleBuffer { FrameResult() }
+    override val results = TripleBuffer { FrameResult() }
     private var handle = 0L
     private var loggedW = 0
     private var loggedH = 0
@@ -56,25 +57,29 @@ class FrameProcessor(
         }
     }
 
-    fun configure(json: String) = handler.post {
-        if (handle == 0L) return@post
-        try {
-            NativeLib.nativeConfigure(handle, json)
-            pullMessages()
-        } catch (e: RuntimeException) {
-            report(e.message ?: "configure failed")
+    override fun configure(json: String) {
+        handler.post {
+            if (handle == 0L) return@post
+            try {
+                NativeLib.nativeConfigure(handle, json)
+                pullMessages()
+            } catch (e: RuntimeException) {
+                report(e.message ?: "configure failed")
+            }
         }
     }
 
-    fun command(cmd: Cmd, arg: String? = null, done: (String) -> Unit = {}) = handler.post {
-        if (handle == 0L) return@post
-        val msg = try {
-            NativeLib.nativeCommand(handle, cmd.code, arg)
-        } catch (e: RuntimeException) {
-            e.message ?: "command failed"
+    override fun command(cmd: Cmd, arg: String?, done: (String) -> Unit) {
+        handler.post {
+            if (handle == 0L) return@post
+            val msg = try {
+                NativeLib.nativeCommand(handle, cmd.code, arg)
+            } catch (e: RuntimeException) {
+                e.message ?: "command failed"
+            }
+            pullMessages()
+            main.post { done(msg) }
         }
-        pullMessages()
-        main.post { done(msg) }
     }
 
     override fun onImageAvailable(reader: ImageReader) {
@@ -190,7 +195,7 @@ class FrameProcessor(
      * it, which may still write files. [released] hears, on the main thread,
      * when it is gone and nothing more is written.
      */
-    fun release(released: (() -> Unit)? = null) {
+    override fun release(released: (() -> Unit)?) {
         handler.post {
             // a log still open is closed before its engine goes
             imuOut.tap = null

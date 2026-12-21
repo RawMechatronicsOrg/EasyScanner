@@ -454,9 +454,14 @@ class HostedStreamTest {
         assertTrue(f.isNull("ts_ns"))
         assertEquals(0, failed.jpeg.size)
 
-        // the host's results: counted, and how old they were on arrival
+        // the host's results: counted, on the screen, and how old they were when the overlay drew them
         host.send(StreamMessage.Result(made[5], 2, floatArrayOf(1f, 2f)))
         host.send(StreamMessage.Cloud(made[5], floatArrayOf(1f, 2f, 3f), byteArrayOf(1)))
+        val screen = node.streamScreen
+        until("the result and the cloud are on the screen") { screen.resultCount == 1L && screen.cloudCount == 1L }
+        assertEquals(made[5], screen.results.latest()!!.timestampNs)
+        assertTrue(screen.connected)
+        screen.drawn(screen.results.latest()!!)
         var status: JSONObject
         do {
             status = host.next<StreamMessage.Json>(StreamProtocol.STATUS).obj()
@@ -496,6 +501,71 @@ class HostedStreamTest {
         assertEquals("the host ended the stream: done", c.getString("reason"))
         assertEquals(7L, c.getLong("frames_sent"))
         assertEquals(2L, c.getLong("stills_sent"))
+    }
+
+    @Test
+    fun aHostThatTakesASilentConnectionsPlaceIsFedTheFrames() {
+        val o = open()
+        val id = o.getString("stream_id")
+        val port = o.getInt("port")
+        // a host says HELLO and then nothing: its connection goes silent, as one a Wi-Fi drop left
+        var silent = Host(port).also { it.hello(id) }
+        until("the camera feeds the encoder") { video.feeding }
+        repeat(3) { attempt ->
+            Thread.sleep(timing.takeoverMs + 100)
+            val next = Host(port)
+            next.hello(id)
+            // the silent one is dropped; its loss comes after the new one began, and must not stop the feed
+            silent.socket.soTimeout = 3000
+            try {
+                while (silent.reader.next() != null) Unit
+            } catch (_: IOException) {
+            }
+            Thread.sleep(100)
+            assertTrue("the camera feeds the encoder after takeover ${attempt + 1}", video.feeding)
+            assertTrue(call("GET", "/status").json.getJSONObject("stream").getBoolean("connected"))
+            assertTrue(node.streamScreen.connected)
+            video.frame(key = true)
+            // read without answering a ping: the new host goes silent in its turn
+            var m: StreamMessage?
+            do {
+                m = next.reader.next()
+            } while (m != null && m !is StreamMessage.Frame)
+            assertTrue((m as StreamMessage.Frame).key)
+            silent = next
+        }
+    }
+
+    @Test
+    fun aRecordingAndAStreamOpenedTogetherDoNotBothTakeTheEncoder() {
+        // a recording whose camera takes its time to set the encoder up
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val slow = object : HostedVideo by IdleVideo() {
+            override fun open(film: HostedFilm, dir: java.io.File, closed: (java.io.File) -> Unit): FilmSpec {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                return IdleVideo().open(film, dir, closed)
+            }
+        }
+        node.close()
+        node = node(FakeStreamCamera(video, imu, recording = slow))
+        base = serve(node)
+        val recording = java.util.concurrent.Executors.newSingleThreadExecutor().submit<Reply> {
+            call("POST", "/record/open", """{"rec_id":"r1","chunk_s":5,"fps":30,"bitrate":20000000}""")
+        }
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        // the stream is asked for while the recording is taking the encoder
+        val streaming = java.util.concurrent.Executors.newSingleThreadExecutor().submit<Reply> { call("POST", "/stream/open", "{}") }
+        Thread.sleep(200)
+        release.countDown()
+        val rec = recording.get(10, TimeUnit.SECONDS)
+        val stream = streaming.get(10, TimeUnit.SECONDS)
+        assertEquals(rec.text, 200, rec.code)
+        assertEquals(stream.text, 409, stream.code)
+        assertTrue(stream.error, stream.error.contains("recording r1 is open"))
+        assertNull(video.opened)
+        call("POST", "/record/close", "{}")
     }
 
     @Test

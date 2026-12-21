@@ -132,6 +132,13 @@
             android:summary="@string/pref_screen_performance_note"
             android:widgetLayout="@layout/pref_widget_chevron"
             app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$PerformanceScreen" />
+        <Preference
+            android:key="screen_engine"
+            android:persistent="false"
+            android:title="@string/pref_screen_engine"
+            android:summary="@string/pref_screen_engine_note"
+            android:widgetLayout="@layout/pref_widget_chevron"
+            app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$EngineScreen" />
     </PreferenceCategory>
 
     <PreferenceCategory android:title="@string/pref_sec_about">

@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.view.WindowManager
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -25,7 +26,10 @@ import org.json.JSONObject
  * doing, the preview as the PC sees it, Lock and Unlock (a scan needs a locked
  * camera), which of the phone's cameras the PC gets, and Stop. The mode is
  * switched here and nowhere else; while it is on, the scan screen sends the
- * user back here.
+ * user back here. While a PC streams from the phone (`docs/STREAM.md`,
+ * "Hosted"), its engine's results are drawn over the preview as the scan
+ * screen draws its own, its live cloud turns beside them, and its status
+ * lines are shown ([StreamScreen]).
  */
 class HostedActivity : AppCompatActivity() {
     private lateinit var b: ActivityHostedBinding
@@ -34,6 +38,12 @@ class HostedActivity : AppCompatActivity() {
     private var working = false
     /** The phone's back cameras, read when the screen comes up. */
     private var lenses: List<HostedLens> = emptyList()
+    /** The stream screen the overlay is bound to: the running node's. */
+    private var bound: StreamScreen? = null
+    /** The cloud shown: its count in the stream, and the stream's first frames it. */
+    private var shownClouds = 0L
+    /** The camera's turn to upright, read once per camera: the screen renders ten times a second while a stream is open. */
+    private var turnOf: Pair<HostedCamera2, Int>? = null
 
     private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) askNotifications() else b.nodeMessage.text = getString(R.string.need_camera)
@@ -64,6 +74,8 @@ class HostedActivity : AppCompatActivity() {
         b.nodeCamera.setOnClickListener { chooseCamera() }
         b.nodeLock.setOnClickListener { control(getString(R.string.node_locking)) { it.lock(JSONObject()) } }
         b.nodeUnlock.setOnClickListener { control(getString(R.string.node_unlocking)) { it.unlock() } }
+        // the cloud in the overlay's colours of the confirmation levels
+        b.nodeCloud.colouring = CloudView.Colouring.OWN
     }
 
     private fun askNotifications() {
@@ -148,6 +160,17 @@ class HostedActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         main.removeCallbacks(tick)
+        bind(null)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        b.nodeCloud.onResume()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        b.nodeCloud.onPause()
     }
 
     override fun onSupportNavigateUp(): Boolean {
@@ -158,7 +181,45 @@ class HostedActivity : AppCompatActivity() {
     private val tick = object : Runnable {
         override fun run() {
             render()
-            main.postDelayed(this, 500)
+            // the preview under a stream's results is refreshed as often as the camera makes it (10 a second)
+            main.postDelayed(this, if (bound?.open == true) STREAM_TICK_MS else TICK_MS)
+        }
+    }
+
+    /** The overlay draws [screen]'s results, and times them for the phone's STATUS; null: none. */
+    private fun bind(screen: StreamScreen?) {
+        if (screen === bound) return
+        bound?.onResult = null
+        bound = screen
+        b.nodeOverlay.source = screen?.results
+        b.nodeOverlay.onDrawn = screen?.let { s -> { r: FrameResult -> s.drawn(r) } }
+        screen?.onResult = { b.nodeOverlay.postInvalidateOnAnimation() }
+        shownClouds = 0
+    }
+
+    /** The stream's results over the preview, its cloud and its lines; all gone without a stream. */
+    private fun renderStream(screen: StreamScreen?, turn: Int) {
+        bind(screen)
+        val lines = screen?.lines()
+        b.nodeStreamRow.visibility = if (lines != null) View.VISIBLE else View.GONE
+        b.nodeStream.text = lines.orEmpty()
+        val drawing = screen != null && screen.open && screen.resultCount > 0
+        b.nodeOverlay.frameRotation = turn
+        b.nodeOverlay.visibility = if (drawing) View.VISIBLE else View.GONE
+        val cloud = screen?.cloud?.takeIf { screen.open }
+        b.nodeCloud.visibility = if (cloud != null) View.VISIBLE else View.GONE
+        if (cloud == null) {
+            shownClouds = 0
+            return
+        }
+        val n = screen.cloudCount
+        if (n != shownClouds) {
+            val colours = intArrayOf(R.color.cloud_level_0, R.color.cloud_level_1, R.color.cloud_level_2, R.color.cloud_level_3)
+                .map { ContextCompat.getColor(this, it) }.toIntArray()
+            val ply = StreamResults.cloud(cloud, colours)
+            // the first cloud of a stream is framed; the next ones keep the view as it was turned
+            b.nodeCloud.show(ply, ply.rgb, reframe = shownClouds == 0L)
+            shownClouds = n
         }
     }
 
@@ -180,12 +241,14 @@ class HostedActivity : AppCompatActivity() {
             b.nodeState.text = ""
             b.nodePreview.setImageDrawable(null)
             lastPreview = -1L
+            renderStream(null, 0)
             return
         }
         val address = service.address
         b.nodeAddress.text = if (address != null) "http://$address:${service.port}" else (service.problem ?: getString(R.string.node_starting))
         if (camera == null) {
             b.nodeState.text = service.problem.orEmpty()
+            renderStream(null, 0)
             return
         }
         val c = camera.state()
@@ -203,17 +266,24 @@ class HostedActivity : AppCompatActivity() {
         ).joinToString("\n")
 
         // the preview the PC sees, turned upright for the phone held in the hand
+        val turn = turnOf?.takeIf { it.first === camera }?.second
+            ?: camera.capabilities().optInt("sensor_orientation", 0).also { turnOf = camera to it }
+        renderStream(service.streamScreen, turn)
         val frame = camera.preview()
         if (frame != null && frame.first != lastPreview) {
             lastPreview = frame.first
             val bmp = BitmapFactory.decodeByteArray(frame.second, 0, frame.second.size)
             if (bmp != null) {
-                val turn = camera.capabilities().optInt("sensor_orientation", 0)
                 b.nodePreview.setImageBitmap(
                     if (turn == 0) bmp
                     else android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(turn.toFloat()) }, true)
                 )
             }
         }
+    }
+
+    private companion object {
+        const val TICK_MS = 500L
+        const val STREAM_TICK_MS = 100L
     }
 }

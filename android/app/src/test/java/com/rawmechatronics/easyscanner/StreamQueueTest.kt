@@ -108,7 +108,10 @@ class StreamQueueTest {
         val q = StreamQueue()
         q.offer(0, key = true)
         q.other(StreamProtocol.encode(StreamMessage.Still("{}", ByteArray(5))))
+        // a still not yet written counts against the host's still requests
+        assertEquals(1, q.stillsWaiting)
         for (item in q.drain()) q.sent(item)
+        assertEquals(0, q.stillsWaiting)
         assertEquals(1L, q.framesSent)
         assertEquals(1L, q.stillsSent)
         assertEquals(frame(0, true).size + 5L + 4 + 2 + 5, q.bytesSent)

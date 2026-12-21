@@ -208,6 +208,8 @@ class Still(val jpeg: ByteArray, val timestampNs: Long, val width: Int, val heig
  * twin in the film with the same timestamp. [ptsClock] is the clock of the
  * encoder's presentation times, [cameraClock] the camera's (they differ on
  * Android 12 with a REALTIME camera: the monotonic clock and the boot one).
+ * The scan screen's stream to a PC ([PhoneLed]) films the same way, its
+ * frames' capture results going to the stream ([results]).
  */
 class CaptureFilm(
     val encoder: FilmEncoder,
@@ -224,6 +226,8 @@ class CaptureFilm(
      * phone that slept since has another, and the film cannot go on.
      */
     val monotonicOffsetNs: Long? = null,
+    /** A stream's film: each frame's capture result goes here, not to the encoder's sidecars. */
+    val results: ((FilmFrame) -> Unit)? = null,
 ) {
     /** Why the camera does not film it any more; null while it does or may. */
     @Volatile var refusal: String? = null
@@ -371,13 +375,20 @@ class CameraController(
 
                 override fun onDisconnected(d: CameraDevice) {
                     d.close()
-                    if (device === d) device = null
+                    if (device === d) gone()
                 }
 
                 override fun onError(d: CameraDevice, error: Int) {
                     d.close()
-                    if (device === d) device = null
+                    if (device === d) gone()
                     onError("camera error $error")
+                }
+
+                /** The device went under the session: a film's stretch ends here, and the next session takes it up again. */
+                private fun gone() {
+                    device = null
+                    session = null
+                    pauseFilm()
                 }
             })
         } catch (e: Exception) {
@@ -442,14 +453,11 @@ class CameraController(
      */
     fun dropFilm(f: CaptureFilm, done: () -> Unit) {
         val posted = handler.post {
-            if (film !== f) {
-                done()
-                return@post
-            }
-            film = null
-            // a session that has it, or is being made with it, is made again without it
+            if (film === f) film = null
+            // a session that has it, or is being made with it, is made again without it, even when another
+            // film was asked for since: until then the camera still feeds f's surface, which done may release
             if (sessionFilm === f || pendingFilm === f) {
-                pauseFilm()
+                if (sessionFilm === f) pauseFilm()
                 rebuild(done)
             } else {
                 done()
@@ -503,9 +511,11 @@ class CameraController(
             b.set(CaptureRequest.JPEG_QUALITY, 95.toByte())
             s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                    val frame = frameRecord(result)
+                    val film = request.tag as? CaptureFilm
+                    // the record only for a film or a capture's stills: an ordinary still needs none
+                    val frame = if (film != null || stillResultsWanted) frameRecord(result) else null
                     // the still's request feeds the film too: its frame is in the film like any other
-                    (request.tag as? CaptureFilm)?.let { f -> filmed(f, frame, result) }
+                    film?.let { f -> filmed(f, frame, result) }
                     if (stillResultsWanted && frame != null) {
                         stillResults[frame.tsNs] = frame
                         // results of stills whose JPEG never came are not kept for ever
@@ -751,7 +761,10 @@ class CameraController(
     /** A request that fed [f] completed (camera thread). */
     private fun filmed(f: CaptureFilm, frame: FilmFrame?, result: CaptureResult) {
         f.latest = result
-        frame?.let(f.encoder::result)
+        if (frame != null) {
+            val toStream = f.results
+            if (toStream != null) toStream(frame) else f.encoder.result(frame)
+        }
         // an encoder that broke may stop taking frames, and its stream shares every request with the analysis
         val broke = f.encoder.failure
         if (broke != null && f.refusal == null) {
