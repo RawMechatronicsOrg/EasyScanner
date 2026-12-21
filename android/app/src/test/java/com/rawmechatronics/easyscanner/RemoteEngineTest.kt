@@ -510,6 +510,22 @@ class RemoteEngineTest {
     }
 
     @Test
+    fun aStreamThatCannotGoOnOnceOpenIsClosedForTheScreen() {
+        val screen = Screen()
+        val e = engine(screen)
+        val s = e.open(id, StreamProtocol.phoneHello(id, "test", RemoteEngine.ACCEPTS), video(), timing)
+        toClose += AutoCloseable { s.abandon("the test ended") }
+        // set up after the stream opened, the connection could not be (an address that is no PC's)
+        e.cannotOpen("no PC address")
+        until("closed") { e.link is RemoteEngine.Link.Closed }
+        assertEquals("no PC address", (e.link as RemoteEngine.Link.Closed).why)
+        assertTrue(s.isClosed)
+        val answers = LinkedBlockingQueue<String>()
+        e.command(Cmd.SCAN_START) { answers.put(it) }
+        assertEquals("refused: no connection to the PC", answers.poll(1, TimeUnit.SECONDS))
+    }
+
+    @Test
     fun theScreenEndsTheStreamWhenItGoes() {
         val screen = Screen()
         val e = engine(screen)

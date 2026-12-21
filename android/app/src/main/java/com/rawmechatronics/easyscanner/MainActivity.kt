@@ -321,6 +321,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      */
     private fun openForPc(r: PhoneLed, inf: CameraInfo, st: AppSettings) {
         governor = null
+        // no PC to connect to (Settings → Advanced → Engine left without an address): nothing opens for it
+        StreamClient.refusal(r.host, r.port)?.let {
+            r.engine.cannotOpen(getString(R.string.pc_no_address, it))
+            return
+        }
         val k = r.key
         if (k != null && (k.cameraId != inf.id || k.fps != st.targetFps || k.size !in inf.analysisSizes)) {
             recreate()

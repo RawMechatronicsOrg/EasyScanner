@@ -264,14 +264,25 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
 
     class PerformanceScreen : Screen(R.xml.prefs_performance)
 
-    /** Advanced → Engine: the PC's address is checked as the scan screen will read it ([StreamClient.parse]). */
+    /**
+     * Advanced → Engine: the PC's address is checked as the scan screen will
+     * read it ([StreamClient.parse]). It can be typed only with the engine on
+     * a PC, so an empty one is refused too; turned on without one, the switch
+     * says it is needed.
+     */
     class EngineScreen : Screen(R.xml.prefs_engine) {
         override fun onScreenCreated() {
             findPreference<EditTextPreference>("engine_pc")?.setOnPreferenceChangeListener { _, value ->
-                val text = value.toString().trim()
-                (text.isEmpty() || StreamClient.parse(text) != null).also { ok ->
+                (StreamClient.parse(value.toString().trim()) != null).also { ok ->
                     if (!ok) Toast.makeText(requireContext(), R.string.pref_engine_pc_bad, Toast.LENGTH_LONG).show()
                 }
+            }
+            findPreference<Preference>("engine_on_pc")?.setOnPreferenceChangeListener { _, value ->
+                val address = preferenceManager.sharedPreferences?.getString("engine_pc", null)?.trim().orEmpty()
+                if (value == true && StreamClient.parse(address) == null) {
+                    Toast.makeText(requireContext(), R.string.pref_engine_pc_needed, Toast.LENGTH_LONG).show()
+                }
+                true
             }
         }
     }

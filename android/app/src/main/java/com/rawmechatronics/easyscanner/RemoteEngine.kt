@@ -173,9 +173,14 @@ class RemoteEngine(
         return s
     }
 
-    /** The stream could not be set up (no encoder, the camera): closed for the screen with [why]. */
+    /**
+     * The stream could not be set up (no encoder, the camera, no PC to
+     * connect to), or cannot go on once open: closed for the screen with
+     * [why], an open one given up.
+     */
     fun cannotOpen(why: String) {
-        if (session == null) closed(why)
+        val s = session
+        if (s == null) closed(why) else s.abandon(why)
     }
 
     // ── the screen's engine ────────────────────────────────────────────────

@@ -98,6 +98,8 @@ class PhoneLed(
     }
 
     private fun start(camera: CameraController, info: CameraInfo, chars: CameraCharacteristics, size: Size, st: AppSettings, version: String) {
+        // no PC to connect to: nothing is set up for it
+        StreamClient.refusal(host, port)?.let { throw IOException(it) }
         val fps = st.targetFps
         val wh = size.width to size.height
         val choice = FilmEncoder.choose(chars, fps, wh) ?: throw IOException("no encoder on this phone takes ${size.width}x${size.height} at $fps fps")
@@ -127,6 +129,8 @@ class PhoneLed(
             },
         )
         val session = engine.open(streamId, hello, video)
+        // the address was checked above: from here on a failure closes the open stream (RemoteEngine.cannotOpen)
+        val client = StreamClient(session, host, port)
         enc.stream(engine)
         // the stream goes on across a sleep with the new offset (docs/STREAM.md, "Clocks"): no monotonic offset for the camera to refuse it by
         val f = CaptureFilm(
@@ -143,7 +147,7 @@ class PhoneLed(
             encoder = enc
             film = f
             camera.setFilm(f)
-            StreamClient(session, host, port).start()
+            client.start()
         }
     }
 

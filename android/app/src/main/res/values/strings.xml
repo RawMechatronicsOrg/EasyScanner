@@ -161,6 +161,7 @@
     <string name="act_use_phone">Use this phone</string>
     <string name="act_pc_again">Try the PC again</string>
     <string name="pc_no_encoder">no encoder on this phone films the camera at %1$d fps for the PC</string>
+    <string name="pc_no_address">there is no PC to connect to (%1$s). Give its address in Settings → Advanced → Engine</string>
     <string name="done_on_pc">The scan is saved on the PC, where its engine wrote it: %1$s</string>
     <string name="closed_on_pc">The PC\'s engine closed the scan session; its files are on the PC.</string>
     <string name="legend_title">Cloud</string>

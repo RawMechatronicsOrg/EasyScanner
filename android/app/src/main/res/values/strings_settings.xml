@@ -268,5 +268,6 @@
     <string name="pref_engine_pc_note">The address easyscanner-host shows, on this network</string>
     <string name="pref_engine_pc_message">The PC\'s address on this Wi-Fi: an IP address, or a name ending in .local, then a colon and the port, which is 8090 when it is left out. For example 192.168.0.215:8090.</string>
     <string name="pref_engine_pc_bad">Not a PC on this network: an address such as 192.168.0.215:8090</string>
+    <string name="pref_engine_pc_needed">Now give the PC\'s address below: without it the scan screen has no PC to connect to</string>
     <string name="pref_node_stream_port_message">The port a PC connects to for a live stream of the camera, 1024 to 65535. Never the port above: when they are the same, the next one is used.</string>
 </resources>

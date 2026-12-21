@@ -474,6 +474,10 @@ class StreamSessionTest {
         for (bad in listOf("8.8.8.8", "example.com:8090", "192.168.0.2:0", "192.168.0.2:65536", "192.168.0.2:", "192.168.0.2:x", "")) {
             assertNull(bad, StreamClient.parse(bad))
         }
+        // the engine on a PC with no good address (AppSettings.engineAt's ("", 0)): refused before anything is set up for it
+        assertEquals("no PC address is set", StreamClient.refusal("", 0))
+        assertEquals("8.8.8.8 is not a host on the local network", StreamClient.refusal("8.8.8.8", 8090))
+        assertNull(StreamClient.refusal("192.168.0.215", 8090))
         try {
             StreamClient(session(Recorder()).also { toClose += AutoCloseable { it.abandon("test") } }, "8.8.8.8", 8090)
             throw AssertionError("a public address taken")
