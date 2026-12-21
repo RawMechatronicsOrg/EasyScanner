@@ -369,6 +369,24 @@ B-frames). After a connection begins, and after the queue dropped frames, the
 first FRAME is a key frame. `frame_number` rises by one from frame to frame of
 the camera; a gap is a frame the phone did not send.
 
+After the sidecar's keys the Android phone adds its own times, on the camera
+clock (the clock of `ts_ns`, so they compare with it directly), to say where
+a frame's delay goes on the phone:
+
+| Key | When |
+|---|---|
+| `result_ns` | The frame's capture result reached the stream (the camera's thread called it); `null` when the output went without one |
+| `encoded_ns` | The encoder's output reached the stream (`onOutputBufferAvailable` on the encoder's thread) |
+| `queued_ns` | The two were paired and the `FRAME` queued: the later of the two, or the 100 ms wait's end |
+| `sent_ns` | The writer took the `FRAME` for the socket, stamped just before it writes it, as a ping's `t1_ns`. It is the record's last key, and its value may have blanks before it (the room is left when the record is made); `null` if it never went |
+
+From the end of the readout (`ts_ns + exposure_ns + skew_ns`) they cut the
+phone's part into the image processor and the camera's result
+(`result_ns`), the encoder (`encoded_ns`), the wait for the other half
+(`queued_ns`) and the queue (`sent_ns`); the host's arrival time through the
+clock fit gives the rest. A sidecar the host writes keeps them, as it keeps
+the record as it came. A reader that does not know them ignores them.
+
 ### `CODEC_CONFIG` (3)
 
 The encoder's codec-specific data (`BUFFER_FLAG_CODEC_CONFIG`): the
@@ -601,7 +619,7 @@ against a phone: there `latency_ms`, `clock.rms_us` and the same figures in
 
 | Field | Clock |
 |---|---|
-| `FRAME` record `ts_ns`, `STILL` `ts_ns`, `RESULT` and `CLOUD` `ts_ns` | Camera clock |
+| `FRAME` record `ts_ns`, `result_ns`, `encoded_ns`, `queued_ns`, `sent_ns`; `STILL` `ts_ns`, `RESULT` and `CLOUD` `ts_ns` | Camera clock |
 | `FRAME` `pts_us` | `video_timebase`: the camera clock on `sensor`, `CLOCK_MONOTONIC` on `monotonic` |
 | `IMU` `t_ns` | `CLOCK_BOOTTIME` |
 | `CLOCK_*` `t1_ns`, `t4_ns` | Camera clock |
@@ -659,7 +677,34 @@ decoding 3–8 ms, the engine 10–30 ms, the result back 5–15 ms: about
 70–150 ms. First measured on a Galaxy A23 5G (HEVC 1440x1080, the host in
 WSL), as the phone's own age of a result on its camera clock: 228 ms
 hosted over Wi-Fi (the ping to the phone 66–241 ms then), 222 ms phone-led
-over USB. Where those go is not yet measured.
+over USB.
+
+Where the phone's part goes, from the `FRAME` records' phone times
+(`easyscanner-probe`, `phone_split_ms`; the A23 hosted over Wi-Fi, HEVC
+20 Mbit/s at 30 fps, a locked 30 ms exposure with 20 ms of skew, 2026-12-21),
+in ms after the end of the readout, median / p95:
+
+| Stage | 1440x1080 | 960x720 |
+|---|---|---|
+| To the capture result | 41 / 95 | 37 / 88 |
+| To the encoder's output | 98 / 109 | 66 / 77 |
+| Waiting to be paired | 0 / 0 | 0 / 21 |
+| Queued to written | 1 / 3 | 1 / 4 |
+| Written to the first byte on the PC | 5 / 8 | 5 / 8 |
+| Exposure start to arrival on the PC | 160 / 182 | 130 / 152 |
+
+The encoder dominates, and its time scales with the picture. Asking it for
+four times the frame rate (`KEY_OPERATING_RATE`, which this Qualcomm encoder
+clocks itself by) brought the encoder's output to 73 / 82 and 56 / 63 ms,
+and exposure to arrival to 136 / 156 and 120 / 151 ms; the stream does so
+since. The capture results come in bursts: every 100 ms one comes 40–50 ms
+late and the next two queue behind it (results are delivered in order). It
+is the hosted preview: its image is turned into NV21 on the camera's thread
+every 100 ms (`HostedCamera2.onPreviewImage`). With that copy made once in
+10 s (an experiment, not kept) the results came steadily (to the capture
+result 36 / 42 and 29 / 34 ms), no output waited for its result, and
+exposure to arrival at 960x720 was 117 / 131 ms. With the faster encoder an
+output otherwise waits for its late result: that is the p95 of the wait.
 
 ## The capture the host writes
 
@@ -785,9 +830,13 @@ complete.
   `app/StreamClient.kt` (the phone-led side: connecting, again once a second,
   giving up), `app/StreamPairing.kt` (encoder outputs with capture results,
   on either timebase; `FrameResults` in `app/FilmVideo.kt` is the table of
-  results it shares with the sidecars), `app/HostedStreaming.kt`
-  (`HostedStreamer`: the routes' rules, the phone's `HELLO`, the IMU drained
-  every 20 ms into `IMU` messages, the stills, the app's `STATUS` keys;
+  results it shares with the sidecars), `app/StreamUplink.kt` (the phone's
+  half of a stream for both ways of connecting: the session, the pairing with
+  its sleep update and the phone's times in each record, `FRAME` and
+  `CODEC_CONFIG`, a `STILL` held behind its `FRAME`, the IMU drained every
+  20 ms into `IMU` messages, the app's `STATUS` keys; `HostedStreamer` and
+  `RemoteEngine` each hold one), `app/HostedStreaming.kt` (`HostedStreamer`:
+  the routes' rules, the phone's `HELLO`, the feed, the stills asked for;
   `HostedStreamVideo`, the camera's stream side behind an interface). Done.
 - **`HostedApi.handle`**: `POST /stream/open`, `/stream/close`;
   `capabilities.stream`, `stream_refusal`, `status.stream`; the `409`s while
