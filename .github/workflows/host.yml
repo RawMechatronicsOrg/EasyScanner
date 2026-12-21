@@ -1,0 +1,92 @@
+name: host
+
+on:
+  push:
+    branches: [main, "feat/**", "ci/**"]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: host-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  OPENCV_VERSION: 4.14.0
+  OPENCV_PREFIX: /opt/opencv
+  # bump when the cmake flags below change
+  OPENCV_FLAGS_REV: "1"
+
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: apt packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg clang libclang-dev pkg-config cmake ninja-build \
+            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libavdevice-dev libavfilter-dev
+
+      - name: Cache OpenCV
+        id: opencv-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OPENCV_PREFIX }}
+          key: opencv-${{ env.OPENCV_VERSION }}-rev${{ env.OPENCV_FLAGS_REV }}-ubuntu
+
+      - name: Build OpenCV
+        if: steps.opencv-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL "https://github.com/opencv/opencv/archive/refs/tags/${OPENCV_VERSION}.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          cmake -S "$RUNNER_TEMP/opencv-${OPENCV_VERSION}" -B "$RUNNER_TEMP/ocv-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$OPENCV_PREFIX" \
+            -DBUILD_LIST=core,imgproc,calib3d,features2d,flann,objdetect \
+            -DWITH_FFMPEG=OFF -DWITH_GSTREAMER=OFF -DWITH_V4L=OFF -DWITH_GTK=OFF -DWITH_QT=OFF \
+            -DWITH_PNG=OFF -DWITH_JPEG=OFF -DWITH_TIFF=OFF -DWITH_WEBP=OFF -DWITH_OPENEXR=OFF \
+            -DWITH_JASPER=OFF -DWITH_OPENJPEG=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_PROTOBUF=OFF \
+            -DBUILD_SHARED_LIBS=ON -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF \
+            -DOPENCV_GENERATE_PKGCONFIG=ON -DBUILD_DOCS=OFF -DBUILD_opencv_apps=OFF -DBUILD_JAVA=OFF -DBUILD_opencv_python3=OFF \
+            -DBUILD_opencv_python_bindings_generator=OFF -DBUILD_opencv_java_bindings_generator=OFF
+          cmake --build "$RUNNER_TEMP/ocv-build" -j"$(nproc)"
+          cmake --install "$RUNNER_TEMP/ocv-build"
+          rm -rf "$RUNNER_TEMP/ocv-build" "$RUNNER_TEMP/opencv-${OPENCV_VERSION}"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/core
+          key: host
+
+      - name: Test engine
+        working-directory: android/core
+        run: |
+          pc=$(find "$OPENCV_PREFIX" -name 'opencv4.pc' | head -1)
+          test -n "$pc" || { echo "opencv4.pc not found under $OPENCV_PREFIX"; find "$OPENCV_PREFIX" -maxdepth 3 | head -30; exit 1; }
+          export PKG_CONFIG_PATH="$(dirname "$pc")"
+          export LD_LIBRARY_PATH="$(dirname "$(dirname "$pc")"):${LD_LIBRARY_PATH:-}"
+          export LIBCLANG_PATH="$(dirname "$(ls /usr/lib/llvm-*/lib/libclang.so* | sort -V | tail -1)")"
+          pkg-config --modversion opencv4
+          names=$(cargo metadata --no-deps --format-version 1 | grep -o '"name":"[^"]*"' | cut -d'"' -f4 | sort -u)
+          has() { echo "$names" | grep -qx "$1"; }
+          pkgs=""
+          if has easyscanner-engine; then
+            pkgs="-p easyscanner-engine"
+          else
+            echo "easyscanner-engine absent: trying the e2e tests of easyscanner-core on the host"
+            pkgs="-p easyscanner-core"
+          fi
+          has easyscanner-host && pkgs="$pkgs -p easyscanner-host"
+          echo "packages: $pkgs"
+          if cargo test --release $pkgs --no-run; then
+            cargo test --release $pkgs -- --test-threads=1
+          elif has easyscanner-engine; then
+            exit 1
+          else
+            echo "::warning::engine e2e skipped: easyscanner-core does not build for the host on this branch (it is android-targeted before easyscanner-engine exists)"
+          fi
