@@ -5,10 +5,15 @@ import org.json.JSONObject
 import java.io.IOException
 import java.math.BigInteger
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLConnection
 import java.util.Locale
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /*
  * The clock reference of a hosted recording (`docs/HOSTED.md`, "Clock"): a
@@ -76,6 +81,10 @@ class ClockClient(
     private val open: (URL) -> URLConnection = { it.openConnection() },
     private val connectTimeoutMs: Int = 2500,
     private val readTimeoutMs: Int = 3000,
+    /** The whole exchange, connect to last byte: a reference that trickles or streams is cut off at this. */
+    private val deadlineMs: Long = DEADLINE_MS,
+    /** Resolves a `*.local` name: the bound network's `getAllByName`, so the answer is checked before it is used. */
+    private val resolve: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) },
 ) {
     /**
      * One exchange: `GET` [url]. [clock] is the camera's: `t1` is taken once
@@ -87,8 +96,24 @@ class ClockClient(
     fun exchange(clock: () -> Long): ClockExchange {
         var connected = false
         var conn: HttpURLConnection? = null
+        val late = AtomicBoolean()
+        var watchdog: java.util.concurrent.ScheduledFuture<*>? = null
         try {
-            conn = open(URL(url)) as HttpURLConnection
+            val target = URL(url)
+            // a `.local` name is resolved here, on the bound network, and only an address on the local network is connected to
+            val host = target.host
+            val dial = if (host.lowercase(Locale.ROOT).endsWith(".local")) {
+                val ip = try {
+                    resolve(host).filterIsInstance<Inet4Address>().firstOrNull { LocalAddress.isLocal(it.hostAddress ?: "") }
+                } catch (e: IOException) {
+                    throw ClockException("cannot resolve $host (${e.message ?: e.javaClass.simpleName})", e)
+                } ?: throw ClockException("$host does not resolve to an IPv4 address on the local network")
+                URL(target.protocol, ip.hostAddress, target.port, target.file)
+            } else target
+            conn = open(dial) as HttpURLConnection
+            val c = conn
+            watchdog = WATCHDOG.schedule({ late.set(true); c.disconnect() }, deadlineMs, TimeUnit.MILLISECONDS)
+            if (dial !== target) conn.setRequestProperty("Host", if (target.port > 0) "$host:${target.port}" else host)
             conn.requestMethod = "GET"
             conn.connectTimeout = connectTimeoutMs
             conn.readTimeout = readTimeoutMs
@@ -103,7 +128,7 @@ class ClockClient(
             val t1 = clock()
             val code = conn.responseCode
             val stream = if (code >= 400) conn.errorStream else conn.inputStream
-            val body = stream?.use { it.readBytes() } ?: ByteArray(0)
+            val body = stream?.use { readCapped(it) } ?: ByteArray(0)
             val t4 = clock()
             if (code != 200) throw ClockException("the clock at $url answered HTTP $code")
             return try {
@@ -112,14 +137,37 @@ class ClockClient(
                 throw ClockException("the clock at $url: ${e.message}", e)
             }
         } catch (e: SocketTimeoutException) {
+            if (late.get()) throw ClockException("the clock at $url did not finish its answer within $deadlineMs ms", e)
             if (connected) throw ClockException("the clock at $url did not answer in time", e)
             throw ClockException("nothing answers at $url (connection timed out)", e)
         } catch (e: IOException) {
+            if (late.get()) throw ClockException("the clock at $url did not finish its answer within $deadlineMs ms", e)
             if (connected) throw ClockException("the connection to $url broke (${e.message ?: e.javaClass.simpleName})", e)
             throw ClockException("cannot reach $url (${e.message ?: e.javaClass.simpleName})", e)
         } finally {
+            watchdog?.cancel(false)
             conn?.disconnect()
         }
+    }
+
+    /** At most [MAX_ANSWER] bytes: a longer answer is no clock's. */
+    private fun readCapped(stream: java.io.InputStream): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        while (true) {
+            val n = stream.read(buf)
+            if (n < 0) break
+            if (out.size() + n > MAX_ANSWER) throw ClockException("the clock at $url: answer too large (over $MAX_ANSWER bytes)")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    companion object {
+        const val DEADLINE_MS = 3000L
+        const val MAX_ANSWER = 64 * 1024
+        private val WATCHDOG = ScheduledThreadPoolExecutor(1) { r -> Thread(r, "clock-deadline").apply { isDaemon = true } }
+            .apply { removeOnCancelPolicy = true }
     }
 }
 

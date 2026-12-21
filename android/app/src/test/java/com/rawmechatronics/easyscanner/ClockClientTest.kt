@@ -108,6 +108,38 @@ class ClockClientTest {
     }
 
     @Test
+    fun anAnswerThatNeverEndsOrIsTooLargeIsCutOff() {
+        ref.intercept = { _, _ -> FakeClock.Response(200, "", endless = true) }
+        val began = System.nanoTime()
+        val msg = fails { ClockClient(ref.url, connectTimeoutMs = 2000, readTimeoutMs = 2000, deadlineMs = 500).exchange(System::nanoTime) }
+        assertTrue(msg, msg.contains("too large") || msg.contains("within 500 ms"))
+        assertTrue((System.nanoTime() - began) / 1_000_000 < 2500)
+        // a big file with a length
+        ref.intercept = { _, _ -> FakeClock.Response(200, "y".repeat(ClockClient.MAX_ANSWER + 1)) }
+        assertTrue(fails { client().exchange(System::nanoTime) }.contains("too large"))
+    }
+
+    @Test
+    fun aLocalNameIsResolvedAndOnlyALocalAddressIsConnectedTo() {
+        val port = ref.url.substringAfter("127.0.0.1:").substringBefore('/')
+        val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        fun named(vararg ips: String) = ClockClient(
+            "http://pc.local:$port/clock?max=0", connectTimeoutMs = 2000, readTimeoutMs = 2000,
+            resolve = { h -> asked += h; ips.map { java.net.InetAddress.getByName(it) }.toTypedArray() },
+        )
+        // the first address on the local network is the one connected to
+        assertEquals(1_100_000L, named("8.8.8.8", "127.0.0.1").exchange(System::nanoTime).t2Us)
+        assertEquals(listOf("pc.local"), asked)
+        // a public address, or an IPv6 one, is no clock
+        assertTrue(fails { named("8.8.8.8").exchange(System::nanoTime) }.contains("local network"))
+        assertTrue(fails { named("::1").exchange(System::nanoTime) }.contains("local network"))
+        assertTrue(fails { named().exchange(System::nanoTime) }.contains("local network"))
+        // a name that does not resolve
+        val gone = ClockClient("http://pc.local:$port/clock", resolve = { throw java.net.UnknownHostException("pc.local") })
+        assertTrue(fails { gone.exchange(System::nanoTime) }.contains("cannot resolve"))
+    }
+
+    @Test
     fun onlyHttpUrlsOfLocalHostsAreClocks() {
         for (ok in listOf(
             "http://192.168.0.10:8000/clock", "http://192.168.1.42", "http://10.0.0.7:8080/", "http://172.16.5.5/poses?max=0",

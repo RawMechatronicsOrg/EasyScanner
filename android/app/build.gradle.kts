@@ -78,7 +78,7 @@ dependencies {
     implementation("androidx.preference:preference-ktx:1.2.1")
 
     testImplementation("junit:junit:4.13.2")
-    // android.jar's org.json is stubs on the host; the rig protocol tests parse real replies
+    // android.jar's org.json is stubs on the host; the clock tests parse real replies
     testImplementation("org.json:json:20240303")
 }
 

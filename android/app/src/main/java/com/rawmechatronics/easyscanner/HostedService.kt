@@ -151,7 +151,7 @@ class HostedService : Service() {
                     // the recordings are large, and kept until the PC has fetched them: not in the cache
                     recordings = File(getExternalFilesDir(null) ?: filesDir, "node-recordings"),
                     // the clock reference is on the Wi-Fi, which may have no internet: the exchanges go there, not to mobile data
-                    clockClient = { url -> ClockClient(url, open = { u -> bound?.openConnection(u) ?: u.openConnection() }) },
+                    clockClient = { url -> ClockClient(url, open = { u -> bound?.openConnection(u) ?: u.openConnection() }, resolve = { h -> bound?.getAllByName(h) ?: java.net.InetAddress.getAllByName(h) }) },
                 )
                 cam.open()
             }

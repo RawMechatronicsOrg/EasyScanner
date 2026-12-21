@@ -584,6 +584,10 @@ network (an IPv4 address in 10/8, 172.16/12, 192.168/16, 169.254/16 or 127/8,
 `localhost`, or an mDNS name ending in `.local`); an optional port, path and
 query; no user name, no fragment. Anything else is `400`.
 
+An mDNS name is resolved by the phone on the Wi-Fi network, and only an IPv4
+address that passes the same rule is connected to (the `Host` header keeps
+the name); a name that resolves to anything else is a failed exchange.
+
 The phone sends `GET` to the URL exactly as given. The reference answers
 `200` with a JSON object:
 
@@ -609,9 +613,13 @@ are ignored, and the host logs the machine's samples itself.
   connection is up, so the connection set-up is not part of the exchange.
 - `t4_ns`: the camera clock once the whole reply is read.
 - The requests go over the Wi-Fi network the phone listens on, also when it
-  has no internet. Connect timeout 2.5 s, read timeout 3 s.
+  has no internet. Connect timeout 2.5 s, read timeout 3 s, and 3 s for the
+  whole exchange, connect to last byte: a reference still sending after that
+  is cut off. An answer over 64 KB is no clock's: it is a failed exchange.
 - One exchange is made during the open (`502` when it fails: nothing is
-  filmed against a clock that does not answer). Then 20 at 25 ms intervals,
+  filmed against a clock that does not answer; it is bounded by the 3 s above,
+  and other `/record` calls wait for it). Then 20 attempts, worked or failed,
+  at 25 ms intervals,
   then one about every 100 ms until the close, between stretches too, and one
   at the close. Only "several a second while the recording is open" is part
   of the contract.

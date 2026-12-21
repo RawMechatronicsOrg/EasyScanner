@@ -16,7 +16,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * other path or method is `404`.
  */
 class FakeClock(private val path: String = "/clock") : Closeable {
-    class Response(val code: Int, val body: String)
+    class Response(val code: Int, val body: String, val endless: Boolean = false)
 
     private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
     val url = "http://127.0.0.1:${server.localPort}$path"
@@ -70,12 +70,23 @@ class FakeClock(private val path: String = "/clock") : Closeable {
             val r = intercept?.invoke(method, target) ?: answer(method, target)
             val bytes = r.body.toByteArray(Charsets.UTF_8)
             val out = socket.getOutputStream()
+            if (r.endless) {
+                // a stream with no end, like a camera's MJPEG: until the client hangs up
+                out.write("HTTP/1.1 200 X\r\nContent-Type: multipart/x-mixed-replace\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                val chunk = ByteArray(4096) { 'x'.code.toByte() }
+                while (true) {
+                    out.write(chunk)
+                    out.flush()
+                    Thread.sleep(5)
+                }
+            }
             out.write(
                 ("HTTP/1.1 ${r.code} X\r\nContent-Type: application/json\r\n" +
                     "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII)
             )
             out.write(bytes)
             out.flush()
+        } catch (_: InterruptedException) {
         } catch (_: java.io.IOException) {
             // the client hung up, or the reference was closed under the request
         }
