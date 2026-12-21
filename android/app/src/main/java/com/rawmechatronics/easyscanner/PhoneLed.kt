@@ -104,50 +104,51 @@ class PhoneLed(
         val wh = size.width to size.height
         val choice = FilmEncoder.choose(chars, fps, wh) ?: throw IOException("no encoder on this phone takes ${size.width}x${size.height} at $fps fps")
         val enc = FilmEncoder()
-        val setup = try {
-            enc.start(choice, wh, fps, BITRATE, FilmFiles.MODE_VBR, FilmEncoder.Live(KEY_FRAME_S, lowLatency = true))
+        // the encoder, its codec and its input surface go with whatever below fails: only once the camera has its film is it the film's
+        try {
+            val setup = enc.start(choice, wh, fps, BITRATE, FilmFiles.MODE_VBR, FilmEncoder.Live(KEY_FRAME_S, lowLatency = true))
+            // before Android 13 a REALTIME camera hands an encoder the monotonic clock (docs/STREAM.md, "Android 12")
+            val monotonic = Build.VERSION.SDK_INT < 33 && info.timestampRealtime
+            val boot = { SystemClock.elapsedRealtimeNanos() }
+            val mono = { System.nanoTime() }
+            val cameraClock = if (info.timestampRealtime) boot else mono
+            val bootMinusMono = CaptureFiles.bootMinusMono(boot, mono)
+            val streamId = StreamProtocol.newStreamId()
+            val hello = StreamProtocol.phoneHello(streamId, version, RemoteEngine.ACCEPTS, hello(info, chars, setup, st, version, monotonic, bootMinusMono))
+            val video = RemoteEngine.Video(
+                cameraClock, fps, setup.codec, if (monotonic) bootMinusMono else null,
+                keyFrame = { enc.requestSyncFrame() },
+                bootMinusMono = { CaptureFiles.bootMinusMono(boot, mono) },
+                failure = { film?.refusal ?: enc.failure },
+                exposureNs = {
+                    val now = AppSettings.load(ctx)
+                    if (now.manualExposure && info.manualSensor) now.exposureUs * 1000L else 0L
+                },
+            )
+            val session = engine.open(streamId, hello, video)
+            // the address was checked above: from here on a failure closes the open stream (RemoteEngine.cannotOpen)
+            val client = StreamClient(session, host, port)
+            enc.stream(engine)
+            // the stream goes on across a sleep with the new offset (docs/STREAM.md, "Clocks"): no monotonic offset for the camera to refuse it by
+            val f = CaptureFilm(
+                enc, setup.surface, info.id, size.width, size.height,
+                ptsClock = if (monotonic || !info.timestampRealtime) mono else boot, cameraClock = cameraClock,
+                results = engine::result,
+            )
+            synchronized(lock) {
+                if (closed) {
+                    // the screen went meanwhile: its release has ended the stream
+                    enc.quit()
+                    return
+                }
+                encoder = enc
+                film = f
+                camera.setFilm(f)
+                client.start()
+            }
         } catch (e: Exception) {
             enc.quit()
             throw e
-        }
-        // before Android 13 a REALTIME camera hands an encoder the monotonic clock (docs/STREAM.md, "Android 12")
-        val monotonic = Build.VERSION.SDK_INT < 33 && info.timestampRealtime
-        val boot = { SystemClock.elapsedRealtimeNanos() }
-        val mono = { System.nanoTime() }
-        val cameraClock = if (info.timestampRealtime) boot else mono
-        val bootMinusMono = CaptureFiles.bootMinusMono(boot, mono)
-        val streamId = StreamProtocol.newStreamId()
-        val hello = StreamProtocol.phoneHello(streamId, version, RemoteEngine.ACCEPTS, hello(info, chars, setup, st, version, monotonic, bootMinusMono))
-        val video = RemoteEngine.Video(
-            cameraClock, fps, setup.codec, if (monotonic) bootMinusMono else null,
-            keyFrame = { enc.requestSyncFrame() },
-            bootMinusMono = { CaptureFiles.bootMinusMono(boot, mono) },
-            failure = { film?.refusal ?: enc.failure },
-            exposureNs = {
-                val now = AppSettings.load(ctx)
-                if (now.manualExposure && info.manualSensor) now.exposureUs * 1000L else 0L
-            },
-        )
-        val session = engine.open(streamId, hello, video)
-        // the address was checked above: from here on a failure closes the open stream (RemoteEngine.cannotOpen)
-        val client = StreamClient(session, host, port)
-        enc.stream(engine)
-        // the stream goes on across a sleep with the new offset (docs/STREAM.md, "Clocks"): no monotonic offset for the camera to refuse it by
-        val f = CaptureFilm(
-            enc, setup.surface, info.id, size.width, size.height,
-            ptsClock = if (monotonic || !info.timestampRealtime) mono else boot, cameraClock = cameraClock,
-            results = engine::result,
-        )
-        synchronized(lock) {
-            if (closed) {
-                // the screen went meanwhile: its release has ended the stream
-                enc.quit()
-                return
-            }
-            encoder = enc
-            film = f
-            camera.setFilm(f)
-            client.start()
         }
     }
 
