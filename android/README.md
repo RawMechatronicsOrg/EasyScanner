@@ -242,7 +242,7 @@ real phone: a gated error source should cost about as much, not more.
 | gyro vs board rotation | ≤ 1° | the [gyroscope](#gyroscope-imu)'s check of this frame's board rotation; idle until the camera↔IMU calibration is accepted. Stricter than the gyro's own 2.5° trust threshold, because a cloud point is final |
 | tilt vs gravity | ≤ 5° | the accelerometer against where "down" was learned to be in the board's frame. It catches a wrong tilt the gyro has come to follow. Idle until the gyroscope is calibrated and while the phone is being pushed; a board that was moved is noticed after 2 s and learned again |
 | pose jump | ≤ 3 mm | the pose against a constant-velocity prediction from the posed frames of the last 250 ms (the pair of frames whose line explains the most of them, so a flipped frame in the history is outvoted), measured as the farthest any point of the working volume would move — max over its corners, which bounds every point inside. Catches single-frame flips and jitter that the 200 ms speed average smooths over |
-| blur | ≤ 3 px | with the frame's exposure known ([frame metadata](#frame-metadata-rolling-shutter-and-motion-blur)): the longest path a point of the board or the volume draws on the image while the shutter is open, from the gyro's turn and the pose track's speed. Idle without the exposure |
+| blur | ≤ 8 px of a 1280-px-wide frame | with the frame's exposure known ([frame metadata](#frame-metadata-rolling-shutter-and-motion-blur)): the longest path a point of the board or the volume that the image shows draws on it while the shutter is open, from the gyro's turn and the pose track's speed, scaled to a 1280-px width. A blurred frame is refused on its own; only three in a row close the gate for the hysteresis below. Idle without the exposure, a pose or the motion |
 | speed / turn | ≤ 50 mm/s, ≤ 10°/s | a rolling shutter reads the frame out over ~20 ms: 10 ms × 50 mm/s = 0.5 mm, and 0.1° at 300 mm is 0.5 mm. With the frame's skew known the engine corrects for it ([below](#frame-metadata-rolling-shutter-and-motion-blur)); the limits stay until real scans say how far that goes |
 | hysteresis | 5 frames | after any reject (a board loss included) the frame must pass 5 in a row before its points count: a pose coming back from a flip wobbles |
 
@@ -727,14 +727,21 @@ checked, and is recorded.
   `imu.boot_minus_mono_ns` and the core takes whichever guess puts the
   newest gyro sample just after the frame being processed (−0.5 … +2 s); if
   neither fits, the HUD says so and the gyro is not used. Either way a small
-  offset remains, and the calibration estimates it. A frame given with its
-  exposure is joined to the gyro at the middle of its board's exposure
-  ([frame metadata](#frame-metadata-rolling-shutter-and-motion-blur)), and
-  the offset is the sensor pipeline's delay alone. A frame without it is
-  joined at its timestamp, the start of the first row's exposure, and the
-  offset also holds half the exposure and the readout down to the board's
-  rows: it moves by half an exposure time when auto-exposure changes and
-  with where the board is in the frame — a few ms, ≈ 0.1° at 20 °/s.
+  offset remains, and the calibration estimates it. Frames are joined to the
+  gyro at one kind of time for the whole session (`Inertial::frame_time`):
+  their timestamps, the start of the first row's exposure, until the first
+  frame whose exposure is known
+  ([frame metadata](#frame-metadata-rolling-shutter-and-motion-blur)); from
+  then on the middle of the board's exposure, and the offset is the sensor
+  pipeline's delay alone — unless the calibration in use was solved on
+  timestamps without the frames' exposure, which has no offset for the
+  middle of it and keeps the session on timestamps. On timestamps the offset
+  also holds half the exposure and the readout down to the board's rows: it
+  moves by half an exposure time when auto-exposure changes and with where
+  the board is in the frame — a few ms, ≈ 0.1° at 20 °/s. A frame without
+  metadata in a mid-exposure session is taken at the last known time from
+  its timestamp to its board's mid-exposure; the kind never flips, and a
+  calibration is never put aside for it.
 - **Calibration** (`core/algo/src/imu.rs`, `Inertial`), automatic whenever
   the board is in view and this camera has none: good frames only (≥ 20
   corners, reprojection ≤ 1 px, IPPE margin ≥ 4) form pairs — a frame and the
@@ -766,13 +773,24 @@ checked, and is recorded.
   follows the OS's own re-calibrations and temperature drift.
 - **`imu_calib.json`** (app files dir), one entry per camera id:
   `{"cameras": {"0": {"q_ci_wxyz", "offset_ms", "gyro_bias_rad_s",
-  "rms_deg", "pairs", "spread_deg", "timestamp_source", "saved_unix_s",
-  "frame_time"}}}` with `v_cam = R_ci·v_imu` and `t_imu = t_cam + base +
-  offset`; `frame_time` is the frame times it was solved on, `sensor` (the
-  timestamps; an entry without the key) or `mid_exposure` (the middle of
-  the board's exposure). An entry solved with another timestamp source, or
-  implausible, is ignored; one solved on the other kind of frame time is put
-  aside when the frames come, and the gyro is calibrated again.
+  "rms_deg", "pairs", "spread_deg", "timestamp_source", "saved_unix_s"}}}`
+  with `v_cam = R_ci·v_imu` and `t_imu = t_cam + base + offset`.
+  `offset_ms` is always the offset on the frames' timestamps, as every
+  version of the app reads it. A calibration solved while the frames'
+  exposure was known also has `"mid_exposure_offset_ms"`, the offset on
+  the middle of the board's exposure; each is the other translated by the
+  mean time from a frame's timestamp to its board's mid-exposure over the
+  frames it was solved on (on simulated frames, 0.00 ms on mid-exposure
+  times translates to 21.97 ms on timestamps, where a solve on the
+  timestamps alone finds 22.00). A calibration solved without the exposure
+  is written exactly as before. Either kind is used by any session: one
+  with both offsets by the kind of time the session runs on, one with
+  `offset_ms` alone on timestamps. A calibration is replaced only by a
+  completed solve, and the host and the phone ([calibration
+  sync](../docs/STREAM.md#calibration-72)) never write one over for the
+  kind of their frames. An entry solved with another timestamp source, or
+  implausible, is ignored, as is one a development build wrote with a
+  mid-exposure offset alone (`"frame_time": "mid_exposure"`).
 
 Once calibrated:
 
@@ -811,7 +829,8 @@ offset 0   "ESIMU01\n"
 offset 8   u32 n, then n bytes of JSON header (space-padded: records start 8-aligned):
            schema, clock ("boottime"), requested_hz (200), camera_id,
            camera_timestamp_source, camera_to_imu_base_ns, boot_minus_mono_ns,
-           calibration, sensors (one object per kind), and sentences for a person
+           calibration (an imu_calib.json entry), sensors (one object per kind),
+           and sentences for a person
 then       24-byte records, little-endian: i64 t_ns | u32 kind (1 gyro rad/s, 2 accel m/s²) | f32 x y z
 ```
 
@@ -846,8 +865,9 @@ A phone's camera reads its sensor out row by row, the last row starting
 what each frame's capture result says of it —
 `Engine::process_with(frame, ts_ns, &FrameMeta { exposure_ns, skew_ns,
 duration_ns }, src)`, `core/algo/src/rolling.rs` — and uses it four ways.
-Without it (`process`, `process_from`, every frame of the phone's own engine
-today) the engine runs exactly as before.
+Without it (`process`, `process_from`) the engine runs exactly as before. A
+frame given none after frames given some (its capture result came late)
+takes the last frame's; a new frame size or camera forgets it.
 
 - **Times.** By Android's definitions `SENSOR_TIMESTAMP` is the start of the
   first row's exposure, `SENSOR_ROLLING_SHUTTER_SKEW` the time from there to
@@ -856,12 +876,18 @@ today) the engine runs exactly as before.
   sensor rows, so its light is centred at `ts + exposure/2 + skew·(y + ½)/H`.
   A frame's moment is that of the rows its board's corners lie on (their
   mean; for a pose of the ring markers alone, where it puts the board's
-  middle).
-- **The gyroscope** is joined at that moment when the exposure is known, and
-  its time offset is then the sensor pipeline's delay alone
-  ([above](#gyroscope-imu)). On simulated frames (12 ms exposure, 30 ms skew,
-  no delay) the calibration finds 0.00 ms; on the timestamps, 22.0 ms: half
-  the exposure and the readout to the board.
+  middle). Two assumptions the metadata cannot show: the image spans the
+  sensor's height (a crop — `SCALER_CROP_REGION`, a digital zoom,
+  stabilisation — would shift every row's time and shorten the skew; the
+  analysis stream is 4:3 like the sensor, with none of them asked for), and
+  image row 0 is read first. The guard below keeps a frame read out the
+  other way from being corrected (below); a crop was not simulated.
+- **The gyroscope** is joined at that moment from the session's first frame
+  whose exposure is known, and its time offset is then the sensor
+  pipeline's delay alone ([above](#gyroscope-imu): one kind of time per
+  session; a calibration of either kind is kept). On simulated frames (12 ms
+  exposure, 30 ms skew, no delay) the calibration finds 0.00 ms; on the
+  timestamps, 22.0 ms: half the exposure and the readout to the board.
 - **The board's pose** (`refine_pose`). A planar PnP takes the sheared board
   for a tilted one: at 30°/s and a 30 ms readout its camera is 18 mm rms off
   and the corners fit at 2 px. With the skew and the camera's motion — the
@@ -869,22 +895,45 @@ today) the engine runs exactly as before.
   pose track's velocity — the pose is solved again with each corner projected
   from its own row's pose (Levenberg–Marquardt from the PnP's). The velocity
   is taken only between two poses of one kind (both as PnP solved them, or
-  both solved again), whose errors are alike; a second pass with the velocity
-  between the refined poses is kept when it fits better.
-- **Stripe points** (`Shutter`). Each stripe pixel's point is mapped into the
-  board from its own row's pose; the laser is rigid with the camera, so its
-  camera coordinates stand and only the pose changes. For the scan and for
-  the laser plane's calibration (`stripe::on_board_at_rows`).
-- **Blur gate** (`gate.max_blur_px`, 3 px; reject 14, `blurred`): the
-  longest path the board's corners and the volume's probes draw on the image
-  over the exposure, from the camera's motion. At 8°/s and 30 mm/s a 4 ms
-  exposure passes and a 30 ms one is refused. `frames.jsonl` has `blur_px`
-  where it was measured.
+  both solved again; both of the board or both of the markers; one camera
+  model), whose errors are alike; a second pass with the velocity between the
+  refined poses is kept when it fits better. **Guard**: the refined pose is
+  taken only when its corners fit below 0.8 of the PnP's rms and it moves the
+  camera by at most 8 times what the camera moved over the readout (plus
+  0.1° and 1 mm). A shutter and a motion that explain the board's image take
+  out most of the shear (the ratio's median on the rendered sweeps: 0.38 at
+  8°/s, 0.21 at 30°/s); a skew claimed for a global shutter fitted worse on
+  every frame (median 2.6 at 8°/s, 8.8 at 30°/s), a readout running the
+  other way worse on all but one of 59 (1.7), a still camera exactly as well
+  (1.00).
+- **Stripe points** (`Shutter`), on frames whose refined pose was taken:
+  each stripe pixel's point is mapped into the board from its own row's
+  pose; the laser is rigid with the camera, so its camera coordinates stand
+  and only the pose changes. For the scan and for the laser plane's
+  calibration (`stripe::on_board_at_rows`). Other frames are triangulated
+  from their one pose, as without metadata.
+- **Blur gate** (`gate.max_blur_px`, 8 px of a 1280-px-wide frame; reject 14,
+  `blurred`): the longest path the board's corners and the volume's probes
+  draw over the exposure, from the camera's motion, at the points the image
+  shows (off the image a turn smears far more than anywhere in view),
+  scaled to a 1280-px width (`gate::BLUR_REF_WIDTH`) so the limit is the
+  same share of the image at any resolution. On rendered frames the scan's
+  error did not grow with blur up to ~10 px, and the board's corners gave out
+  from ~15 px. A blurred frame is refused on its own; fewer than three in a
+  row (`gate::BLUR_CLOSES_AFTER`) neither close the gate nor break a
+  recovering run. At 8°/s and 30 mm/s a 4 ms exposure is never refused; a
+  30 ms one (up to ~10 px) has 13 of 40 frames refused, around the sweep's
+  fastest, and 9 accepted of the 19 the other checks pass (it was 31 refused
+  and none accepted with the earlier 3 px over every point, off the image
+  too, and no hysteresis); the block's top of what it accepts is 0.093 mm
+  rms. `frames.jsonl` has `blur_px` where it was measured.
 
 `rolling_shutter.correct` (on) switches the pose and the stripe correction;
-the blur gate is the gate's. A replay gives each frame the `meta` its log
-line has (none for a line without), so it runs as the phone did; without a
-log, the sidecar record's; the live host, the `FRAME` record's.
+the blur gate is the gate's. A replay of a log gives each frame the `meta`
+its line has (none for a line without), so it runs as the phone did; a
+replay without a log gives none, as the capture's own engine had, unless
+`--sidecar-meta` asks for the film sidecar records'; the live host gives
+the `FRAME` record's.
 
 Measured on frames rendered row by row (`synth::Renderer::render_moving`,
 `core/engine/src/rolling_tests.rs`): a hand sweeping the phone to and fro
@@ -895,24 +944,48 @@ accepted in each run):
 | exposure | run | camera rms | block's top rms (worst) | points off the top |
 |---|---|---|---|---|
 | 5 ms | no metadata, or not corrected | 18.2 mm | 1.38 mm (3.04) | 43 % |
-| 5 ms | corrected, gyroscope | 5.0 mm | 0.14 mm (0.46) | 11 % |
-| 5 ms | corrected, pose track alone | 3.1 mm | 0.08 mm (0.22) | 10 % |
+| 5 ms | corrected, gyroscope | 5.3 mm | 0.14 mm (0.46) | 11 % |
+| 5 ms | corrected, pose track alone | 3.2 mm | 0.08 mm (0.22) | 10 % |
 | 10 ms | no metadata, or not corrected | 18.3 mm | 1.23 mm (3.14) | 50 % |
-| 10 ms | corrected, gyroscope | 5.3 mm | 0.18 mm (0.49) | 11 % |
+| 10 ms | corrected, gyroscope | 5.8 mm | 0.18 mm (0.55) | 12 % |
 | 10 ms | corrected, pose track alone | 3.1 mm | 0.09 mm (0.32) | 10 % |
 
 The camera's centre is what a planar pose knows worst (an error along its
 tilt-for-shift trade leaves the board's own points where they are); the
-block's top is what the scan gets. At 20 ms (~10 px of blur at 30°/s) the
+block's top is what the scan gets. At 20 ms (~15 px of blur at 30°/s) the
 board's corners give out in a quarter of the frames and the poses of the rest
-are refused, corrected or not; the blur gate refuses most of them first. The
+are refused, corrected or not; the blur gate refuses many of them first. The
 laser plane calibrated on frames each turning at 30°/s: not corrected, the
 poses are too loose to calibrate by and no plane is saved; corrected, 0.012°
 and 0.03 mm off. At 10°/s: 0.094° / 0.09 mm not corrected, 0.066° / 0.08 mm
-corrected. The correction is on by default: it was better in every run.
+corrected.
 
-**Not verified on a device**: the phone's engine is given no metadata yet
-(below), and no real capture with its sidecars has been replayed through it.
+Where the metadata does not fit the images, 60 frames at a 5 ms exposure:
+the block's top rms (worst), the camera rms and the points off the top,
+uncorrected, corrected before the guard and with it. Wherever the
+metadata is wrong the guarded run is the uncorrected one to the last
+digit:
+
+| case | uncorrected | corrected, before the guard | corrected, with the guard |
+|---|---|---|---|
+| global shutter, 30 ms skew claimed, 8°/s | 0.074 mm (0.24), 0.35 mm, 3.8 % | 0.145 mm (0.48), 3.51 mm, 3.8 % | 0.074 mm (0.24), 0.35 mm, 3.8 % |
+| the same at 30°/s | 0.074 mm (0.21), 0.33 mm, 7.6 % | 0.623 mm (1.63), 11.98 mm, 9.5 % | 0.074 mm (0.21), 0.33 mm, 7.6 % |
+| readout reversed, 30°/s | 1.262 mm (3.06), 18.52 mm, 58.7 % | 1.497 mm (3.58), 25.15 mm, 81.7 % | 1.262 mm (3.06), 18.50 mm, 58.7 % |
+| skew 0 claimed, 30°/s | 1.489 mm (3.04), 18.35 mm, 33.5 % | not corrected | 1.489 mm (3.04), 18.35 mm, 33.5 % |
+| still camera, 30 ms claimed | 0.064 mm (0.14), 0.30 mm, 4.7 % | the same | the same |
+| slow sweep, 2°/s (pose track's velocity mostly noise) | 0.095 mm (0.27), 1.43 mm, 1.4 % | 0.071 mm (0.23), 0.66 mm | 0.089 mm (0.27), 1.25 mm |
+
+(Corrected with the gyroscope; with the pose track alone the same within
+0.01 mm on the top, 0.082 mm at 2°/s.) The correction stays on by default:
+with the guard it is no worse than none in every case where the metadata
+does not fit, and as good as before at a sweep's speeds (the table above).
+At 2°/s the shutter's shear is about the size of the corners' noise: the
+guard takes few of those frames, and the correction gains less there than
+it did without the guard (0.089 against 0.071 mm) — the price of never
+taking a wrong one. A crop of the sensor's height was not simulated.
+
+**Not verified on a device**: no real capture with its metadata has been
+replayed through it, and no real phone's readout direction or crop checked.
 
 ### The phone's side: what the JNI call needs
 
@@ -937,10 +1010,11 @@ The engine's side is done; the phone's is one call and one lookup.
   (`nearest(ts, 1_000)` allows a rounding) — and passes what it finds. A
   result can come after its image; then pass the newest result's values
   (exposure and skew change slowly under auto-exposure, the skew not at all
-  within a sensor mode) rather than none: frames that alternate between
-  metadata and none alternate the gyro's frame time, and its calibration pairs
-  are forgotten at every change. The engine logs what it was given, so a
-  replay reproduces the run either way.
+  within a sensor mode), or none: the engine takes the last frame's for a
+  frame given none, and the first frames of a session, which can come
+  before any result, keep the gyroscope's calibration and leave its kind of
+  time undecided until a frame has its exposure. The engine logs what it was
+  given, so a replay reproduces the run either way.
 - **HUD**: `FrameResult.Gate` gains `BLURRED = 14` and `Hud.gateLabel` a line
   for it ("moved while the shutter was open"); until then a PC's engine that
   refuses a frame for blur shows `?` on the phone.
@@ -1098,7 +1172,10 @@ log it runs a script over every frame: check the capture's camera
 calibration (or solve one), calibrate the laser plane unless the engine
 has one, scan. Frames come from the raw frames where they hold them, else
 from the film (`--source raw` or `film` to choose; `film` measures what the
-film costs). It writes into a new folder (default `<capture>.replay`):
+film costs), without their capture metadata unless `--sidecar-meta` gives
+each its film sidecar record's exposure, skew and duration
+([frame metadata](#frame-metadata-rolling-shutter-and-motion-blur)). It
+writes into a new folder (default `<capture>.replay`):
 `engine/` (the calibrations at the start and what the engine saved),
 `engine.jsonl` (its own log), `results.jsonl` (one line per frame: pose,
 corners, gate, laser and cloud counts, events), `sessions/<name>/` (the scan

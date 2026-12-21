@@ -238,9 +238,9 @@ gates saw and decided. For diagnosis; rows may gain keys.
 | `jump_mm`, `jump_deg` | How far the pose is from the one predicted from the frames before |
 | `imu_disagree_deg` | The gyroscope against the pose's rotation |
 | `tilt_error_deg` | The pose's board against gravity |
-| `blur_px` | Motion blur over the exposure, px: the longest path the board's corners and the working volume draw on the image while the shutter is open. Present only where the frame's exposure was known |
+| `blur_px` | Motion blur over the exposure, in pixels of a frame 1280 wide (a frame of another width: its own pixels × 1280 / its width): the longest path the board's corners and the working volume draw on the image while the shutter is open, where the image shows them. Present only where the frame's exposure was known, and its pose and the camera's motion too: the gyroscope's turn once it is calibrated, else the pose track's, which needs a frame posed within 100 ms before |
 | `verdict` | `accept`, or why not: `no_pose`, `few_corners`, `pose_rms`, `ambiguous`, `imu_disagree`, `settling`, `moving`, `turning`, `unpredictable`, `jump`, `recovering`, `imprecise`, `tilted`, `blurred` |
-| `good_run` | Frames in a row that passed, this one included |
+| `good_run` | Frames in a row that passed, this one included; one or two `blurred` frames between them neither count nor break the run |
 | `stripe_px`, `in_volume` | Stripe pixels found, and of those triangulated into the working volume |
 | `points` | Where those went: `kept`, `frame_gated`, `too_near`, `too_far`, `grazing`, `faint` |
 | `scanning` | The scan was running: `points.kept` went into the cloud |
@@ -263,7 +263,13 @@ offset`). Settings `imu.record` off: no file.
 `imu_calib.json` is the calibration in use at the close:
 `{"cameras": {"<camera_id>": {"q_ci_wxyz", "offset_ms", "gyro_bias_rad_s",
 "rms_deg", "pairs", "spread_deg", "timestamp_source", "saved_unix_s"}}}`,
-with `v_cam = R_ci · v_imu` and the offset in the formula above.
+with `v_cam = R_ci · v_imu` and the offset in the formula above, for
+`t_cam` the photographs' clock (the sensor timestamps). A calibration solved
+while the frames' exposure was known also has `mid_exposure_offset_ms`: the
+offset for `t_cam` at the middle of the board's exposure
+(`ts + exposure/2 + skew·(y + ½)/H`, android/README.md → Frame metadata);
+`offset_ms` is then its translation to sensor timestamps. A reader of the
+timestamps uses `offset_ms` and may ignore the other key.
 
 Code: `core/algo/src/imu_record.rs`, `core/algo/src/imu.rs`
 (`start_recording`, `stop_recording`, `ImuCalib`, `save_imu_calib`).

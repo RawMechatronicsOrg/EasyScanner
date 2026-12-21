@@ -720,7 +720,9 @@ binary.
   the IMU samples up to 50 ms past the frame's time on the IMU clock (about
   what a phone has been given when it processes a frame; the clocks joined
   by `realtime` or `boot_minus_mono_ns`, without `imu_calib.json`'s offset),
-  and a script: check `calibration/`'s camera calibration (or solve one),
+  without its capture metadata (as the capture's own engine processed it;
+  `--sidecar-meta`: its film sidecar record's `exposure_ns`, `skew_ns` and
+  `duration_ns`, `Engine::process_with`), and a script: check `calibration/`'s camera calibration (or solve one),
   calibrate the laser plane unless the engine has one it can use, then scan
   into a session to the end. As implemented:
   - A logged frame whose pixels are in no file still gets its IMU samples,
