@@ -5,13 +5,42 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use easyscanner_host::record::{self, RecordOptions, Until};
 use easyscanner_host::replay::{self, Options, Source, Step};
 
 const USAGE: &str = "\
+easyscanner-host record <phone> --out <dir> (--seconds <s> | --until-enter) [options]
 easyscanner-host replay <capture> [options]
 
-Replays a capture (easyscanner.capture.v1) through EasyScanner's engine: by
-its engine.jsonl when it has one, else by a script over every frame.
+record: drives a phone in hosted mode (protocol easyscanner.hosted 1, the
+app's hosted mode switched on; <phone> is http://<ip>[:<port>], port 8080 by
+default) with this PC as the clock reference: locks the camera if asked,
+takes the stills asked for, films, fetches every file (each checked by size
+and SHA-256, then freed on the phone) and writes them as a capture,
+<dir>/<rec_id>/ (CAPTURE.md, record.mode hosted).
+
+  --seconds <s>      film this long
+  --until-enter      film until Enter
+  --lock             POST /lock first (else the camera must be locked)
+  --lock-iso <n>     the same, the ISO fixed beforehand
+  --stills <n>       stills before the film starts (default 0)
+  --fps <n>          default 30
+  --chunk-s <s>      default 5
+  --bitrate <bit/s>  default 40000000
+  --bitrate-mode <m> cq (default) or vbr
+  --exposure-ns <n>, --iso <n>
+                     the film's own exposure (default: the locked profile's)
+  --imu-hz <n>       default 200, or the phone's fastest where slower; 0: none
+  --rec-id <id>      default scan-<UTC time>-<6 hex>
+  --clock-ip <ip>    the address the clock reference listens on (default: the
+                     one this PC reaches the phone from; it must be one the
+                     phone can reach: on WSL 2, mirrored networking)
+  --keep-on-phone    do not free the files on the phone
+  --replay           replay the capture afterwards into <dir>/<rec_id>.replay
+
+replay: runs a capture (easyscanner.capture.v1) through EasyScanner's
+engine again: by its engine.jsonl when it has one, else by a script over
+every frame.
 
   --out <dir>        where the replay writes (default: <capture>.replay);
                      must not be inside the capture, and new or empty
@@ -58,6 +87,22 @@ fn main() -> ExitCode {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("record") => match record_options(&args[1..]) {
+            Ok(o) => match record::run(&o) {
+                Ok(s) => {
+                    println!("{s}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("easyscanner-host record: {e}");
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => {
+                eprintln!("easyscanner-host: {e}\n\n{USAGE}");
+                ExitCode::from(2)
+            }
+        },
         Some("replay") => match options(&args[1..]) {
             Ok(o) => match replay::run(&o) {
                 Ok(s) => {
@@ -136,5 +181,44 @@ fn options(args: &[String]) -> Result<Options, String> {
         name.push(".replay");
         o.capture.with_file_name(name)
     });
+    Ok(o)
+}
+
+fn record_options(args: &[String]) -> Result<RecordOptions, String> {
+    let mut phone: Option<String> = None;
+    let (mut out, mut until) = (None, None);
+    let mut o = RecordOptions::new("", PathBuf::new(), Until::Enter);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
+        fn num<T: std::str::FromStr>(name: &str, v: String) -> Result<T, String> {
+            v.parse().map_err(|_| format!("{name} {v:?}: not a number"))
+        }
+        match a.as_str() {
+            "--out" => out = Some(PathBuf::from(value("--out")?)),
+            "--seconds" => until = Some(Until::Seconds(num("--seconds", value("--seconds")?)?)),
+            "--until-enter" => until = Some(Until::Enter),
+            "--lock" => o.lock = Some(serde_json::json!({})),
+            "--lock-iso" => o.lock = Some(serde_json::json!({ "iso": num::<i64>("--lock-iso", value("--lock-iso")?)? })),
+            "--stills" => o.stills = num("--stills", value("--stills")?)?,
+            "--fps" => o.fps = num("--fps", value("--fps")?)?,
+            "--chunk-s" => o.chunk_s = num("--chunk-s", value("--chunk-s")?)?,
+            "--bitrate" => o.bitrate = num("--bitrate", value("--bitrate")?)?,
+            "--bitrate-mode" => o.bitrate_mode = value("--bitrate-mode")?,
+            "--exposure-ns" => o.exposure_ns = Some(num("--exposure-ns", value("--exposure-ns")?)?),
+            "--iso" => o.iso = Some(num("--iso", value("--iso")?)?),
+            "--imu-hz" => o.imu_hz = Some(num("--imu-hz", value("--imu-hz")?)?),
+            "--rec-id" => o.rec_id = Some(value("--rec-id")?),
+            "--clock-ip" => o.clock_ip = Some(num("--clock-ip", value("--clock-ip")?)?),
+            "--keep-on-phone" => o.keep_on_phone = true,
+            "--replay" => o.replay = true,
+            s if s.starts_with("--") => return Err(format!("no option {s}")),
+            s if phone.is_none() => phone = Some(s.to_string()),
+            s => return Err(format!("one phone at a time ({s:?})")),
+        }
+    }
+    o.phone = phone.ok_or("which phone? http://<ip>[:<port>]")?;
+    o.out = out.ok_or("--out: where the capture goes")?;
+    o.until = until.ok_or("how long: --seconds <s> or --until-enter")?;
     Ok(o)
 }
