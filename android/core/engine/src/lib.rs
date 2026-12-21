@@ -27,6 +27,12 @@
 //! [`cmd::LOG_CLOSE`]. [`Engine::command_from`] and [`Engine::process_from`]
 //! say who sent a command and where a frame came from, for the log.
 //!
+//! [`Engine::process_with`] takes a frame with what the camera reported of
+//! it, a [`FrameMeta`] (exposure, rolling-shutter skew, frame duration):
+//! the frame's moment is then the middle of its board's exposure, each
+//! stripe point is mapped from its own row's pose, and its motion blur is
+//! judged (`scan_algo::rolling`). Without it a frame is processed as before.
+//!
 //! Errors come back as text. Logging goes through the `log` crate: the host
 //! installs the logger.
 
@@ -41,8 +47,11 @@ pub mod synth;
 
 #[cfg(test)]
 mod e2e_tests;
+#[cfg(test)]
+mod rolling_tests;
 
 pub use engine::{Engine, PhotoAddArg, PhotosStartArg, cmd};
 pub use frame_out::{ev, h, layer, photo_state};
 pub use scan_algo::imu::{KIND_ACCEL, KIND_GYRO};
 pub use scan_algo::laser::YuvFrame;
+pub use scan_algo::rolling::FrameMeta;

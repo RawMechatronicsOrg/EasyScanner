@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use scan_algo::rolling::FrameMeta;
 use serde_json::Value;
 
 use crate::frame_out::h;
@@ -80,6 +81,9 @@ struct FrameLine<'a> {
     w: usize,
     h: usize,
     src: &'a str,
+    /// What the camera reported of the frame, when it was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    meta: Option<&'a FrameMeta>,
     imu: &'a ImuNewest,
     ev: u32,
     ms: Option<f64>,
@@ -97,6 +101,8 @@ struct FailedFrameLine<'a> {
     w: usize,
     h: usize,
     src: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    meta: Option<&'a FrameMeta>,
     imu: &'a ImuNewest,
     error: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -158,9 +164,20 @@ impl ControlLog {
         self.flush()
     }
 
-    /// A processed frame: `out` is its result, events not yet cleared;
-    /// `solve` the calibration outcome it took up.
-    pub fn frame(&mut self, ts_ns: i64, wh: (usize, usize), src: &str, imu: &ImuNewest, out: &[f32], solve: Option<&str>) -> io::Result<()> {
+    /// A processed frame: `meta` what it was given of its capture result,
+    /// `out` its result, events not yet cleared; `solve` the calibration
+    /// outcome it took up.
+    #[allow(clippy::too_many_arguments)]
+    pub fn frame(
+        &mut self,
+        ts_ns: i64,
+        wh: (usize, usize),
+        src: &str,
+        meta: Option<&FrameMeta>,
+        imu: &ImuNewest,
+        out: &[f32],
+        solve: Option<&str>,
+    ) -> io::Result<()> {
         let ms = out[h::T_TOTAL_MS] as f64;
         self.line(&FrameLine {
             k: "frame",
@@ -168,6 +185,7 @@ impl ControlLog {
             w: wh.0,
             h: wh.1,
             src,
+            meta,
             imu,
             ev: out[h::EVENTS] as u32,
             ms: ms.is_finite().then(|| (ms * 100.0).round() / 100.0),
@@ -186,8 +204,18 @@ impl ControlLog {
     }
 
     /// A frame the engine failed on: its `error`, and the outcome it took up before.
-    pub fn failed_frame(&mut self, ts_ns: i64, wh: (usize, usize), src: &str, imu: &ImuNewest, solve: Option<&str>, error: &str) -> io::Result<()> {
-        self.line(&FailedFrameLine { k: "frame", ts_ns, w: wh.0, h: wh.1, src, imu, error, solve })?;
+    #[allow(clippy::too_many_arguments)]
+    pub fn failed_frame(
+        &mut self,
+        ts_ns: i64,
+        wh: (usize, usize),
+        src: &str,
+        meta: Option<&FrameMeta>,
+        imu: &ImuNewest,
+        solve: Option<&str>,
+        error: &str,
+    ) -> io::Result<()> {
+        self.line(&FailedFrameLine { k: "frame", ts_ns, w: wh.0, h: wh.1, src, meta, imu, error, solve })?;
         self.frames += 1;
         self.flush()
     }
@@ -310,6 +338,31 @@ mod tests {
         assert_eq!((l[6]["src"].as_str(), l[6]["ev"].as_u64()), (Some("film"), Some(0)));
         assert_eq!((&l[7]["name"], &l[7]["answer"]), (&Value::Null, &json!("unknown command 99")));
         assert_eq!(l[8]["frames"], 2, "LOG_OPEN and LOG_CLOSE are not logged, a frame after the close is not");
+    }
+
+    #[test]
+    fn a_frames_metadata_is_logged_as_given() {
+        use scan_algo::rolling::FrameMeta;
+        let d = dir("meta");
+        let mut e = Engine::new(d.clone()).unwrap();
+        let path = d.join("engine.jsonl");
+        assert_eq!(e.command(cmd::LOG_OPEN, &json!({"path": path, "app_version": "t"}).to_string()), "ok");
+        let (y, uv) = (vec![128u8; 320 * 240], vec![128u8; 160 * 120]);
+        let f = YuvFrame { width: 320, height: 240, y: &y, y_stride: 320, u: &uv, v: &uv, uv_stride: 160, uv_pixel_stride: 1 };
+        let meta = FrameMeta { exposure_ns: Some(8_000_000), skew_ns: Some(16_500_000), duration_ns: None };
+        e.process_with(&f, 1_000, &meta, "film").unwrap();
+        e.process_with(&f, 34_000_000, &FrameMeta::default(), "film").unwrap();
+        let bad = YuvFrame { width: 8, ..f };
+        assert!(e.process_with(&bad, 67_000_000, &meta, "film").is_err());
+        e.command(cmd::LOG_CLOSE, "");
+        let l = lines(&path);
+        // what was reported, and no more; nothing given, no key: such a line is an old one
+        assert_eq!(l[1]["meta"], json!({"exposure_ns": 8_000_000, "skew_ns": 16_500_000}));
+        assert!(l[2].get("meta").is_none());
+        assert_eq!(keys(&l[2]), ["check", "ev", "h", "imu", "k", "ms", "src", "ts_ns", "w"]);
+        assert_eq!(serde_json::from_value::<FrameMeta>(l[1]["meta"].clone()).unwrap(), meta);
+        // a frame refused before the engine looked at it is not logged at all
+        assert_eq!(l.len(), 4);
     }
 
     #[test]

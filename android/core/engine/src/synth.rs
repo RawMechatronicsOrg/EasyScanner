@@ -4,6 +4,10 @@
 //! board for the laser to scan. Frames come as RGB or as camera-ISP-like YUV
 //! 4:2:0 (full-range BT.601, 2x2-averaged chroma), the engine's input.
 //!
+//! A frame is seen from one pose ([`Renderer::render`]) or, as a phone's
+//! rolling shutter sees a moving camera, each row from the pose of its own
+//! time and averaged over its exposure ([`Renderer::render_moving`]).
+//!
 //! The engine's end-to-end tests use it, and with the feature `synth` other
 //! crates' tests do too (the host's replay of a synthetic capture).
 
@@ -90,6 +94,14 @@ pub struct Block {
 }
 
 impl Block {
+    /// [`Block::hit`] for a camera at `c` (board frame) turned by `rt` (camera → board).
+    fn hit_from(&self, k: &Intrinsics, rt: &M3, c: V3, u: f64, v: f64) -> Option<[f64; 2]> {
+        let d = mat_vec(rt, [(u - k.cx) / k.fx, (v - k.cy) / k.fy, 1.0]);
+        let s = (-self.height_mm - c[2]) / d[2];
+        let (x, y) = (c[0] + s * d[0], c[1] + s * d[1]);
+        (s > 0.0 && (self.x[0]..=self.x[1]).contains(&x) && (self.y[0]..=self.y[1]).contains(&y)).then_some([x, y])
+    }
+
     /// Where the ray through pixel (`u`, `v`) meets the top: board x, y.
     fn hit(&self, k: &Intrinsics, pose: &Pose, u: f64, v: f64) -> Option<[f64; 2]> {
         let rt = scan_algo::geom::transpose(&pose.r);
@@ -226,6 +238,153 @@ impl Renderer {
         }
         rgb
     }
+}
+
+/// A rolling shutter: image row `y` of `H` is exposed for `exposure_ns`
+/// from `skew_ns·(y + ½)/H` after the frame's timestamp (`scan_algo::rolling`).
+#[derive(Clone, Copy, Debug)]
+pub struct Shutter {
+    pub exposure_ns: i64,
+    pub skew_ns: i64,
+}
+
+impl Shutter {
+    /// Exposure samples per row: one a millisecond (a camera turning 30°/s
+    /// moves the image ~0.5 px in one at f = 1000 px).
+    fn samples(&self) -> usize {
+        ((self.exposure_ns as f64 / 1e6).round() as usize).max(1)
+    }
+
+    /// Seconds after the timestamp of sample `j` of row `y`'s exposure.
+    fn time_s(&self, y: usize, h: usize, j: usize) -> f64 {
+        let n = self.samples();
+        (self.skew_ns as f64 * (y as f64 + 0.5) / h as f64 + self.exposure_ns as f64 * (j as f64 + 0.5) / n as f64) * 1e-9
+    }
+}
+
+/// What one pose of the camera needs to shade a pixel.
+struct View {
+    /// Frame px → board mm (homogeneous).
+    hinv: M3,
+    /// Camera → board, and the camera's centre in the board frame.
+    rt: M3,
+    c: V3,
+    /// The laser's line on the board, as in `render_rgb`.
+    line: Option<(f64, f64, f64, f64, f64)>,
+}
+
+impl View {
+    fn new(k: &Intrinsics, pose: &Pose, laser: Option<(V3, f64)>) -> View {
+        let kk: M3 = [[k.fx, 0.0, k.cx], [0.0, k.fy, k.cy], [0.0, 0.0, 1.0]];
+        let rt3: M3 = [
+            [pose.r[0][0], pose.r[0][1], pose.t[0]],
+            [pose.r[1][0], pose.r[1][1], pose.t[1]],
+            [pose.r[2][0], pose.r[2][1], pose.t[2]],
+        ];
+        let rt = scan_algo::geom::transpose(&pose.r);
+        let line = laser.map(|(n, d)| {
+            let a = dot(n, [pose.r[0][0], pose.r[1][0], pose.r[2][0]]);
+            let b = dot(n, [pose.r[0][1], pose.r[1][1], pose.r[2][1]]);
+            let up = dot(n, [pose.r[0][2], pose.r[1][2], pose.r[2][2]]);
+            (a, b, d - dot(n, pose.t), (a * a + b * b).sqrt(), up)
+        });
+        View { hinv: inv3(&mat_mul(&kk, &rt3)), rt, c: mat_vec(&rt, [-pose.t[0], -pose.t[1], -pose.t[2]]), line }
+    }
+}
+
+impl Renderer {
+    /// The frame a rolling shutter takes of a moving camera: row `y` is the
+    /// mean of its exposure's samples, each seen from `pose_at(s)`, `s` the
+    /// sample's time in seconds after the frame's timestamp ([`Shutter`]).
+    /// The board is sampled bilinearly as `render` warps it; the laser plane
+    /// moves with the camera.
+    pub fn render_moving(&self, k: &Intrinsics, pose_at: &(dyn Fn(f64) -> Pose + Sync), laser: Option<(V3, f64)>, sh: Shutter) -> Yuv {
+        Yuv::from_rgb(&self.render_moving_rgb(k, pose_at, laser, sh), k.width as usize, k.height as usize)
+    }
+
+    /// [`Renderer::render_moving`] as packed RGB.
+    pub fn render_moving_rgb(&self, k: &Intrinsics, pose_at: &(dyn Fn(f64) -> Pose + Sync), laser: Option<(V3, f64)>, sh: Shutter) -> Vec<u8> {
+        let (w, hh) = (k.width as usize, k.height as usize);
+        let mut rgb = vec![0u8; w * hh * 3];
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let rows_per = hh.div_ceil(threads);
+        let (board, block) = (self.board_img.data_typed::<u8>().unwrap(), self.block);
+        std::thread::scope(|scope| {
+            for (i, chunk) in rgb.chunks_mut(rows_per * w * 3).enumerate() {
+                scope.spawn(move || {
+                    let n = sh.samples();
+                    let mut acc = vec![[0.0f64; 3]; w];
+                    for (r, row) in chunk.chunks_mut(w * 3).enumerate() {
+                        let y = i * rows_per + r;
+                        acc.iter_mut().for_each(|a| *a = [0.0; 3]);
+                        for j in 0..n {
+                            let view = View::new(k, &pose_at(sh.time_s(y, hh, j)), laser);
+                            for (x, a) in acc.iter_mut().enumerate() {
+                                let px = shade(board, block, k, &view, x as f64, y as f64);
+                                for c in 0..3 {
+                                    a[c] += px[c];
+                                }
+                            }
+                        }
+                        for (x, a) in acc.iter().enumerate() {
+                            for c in 0..3 {
+                                row[x * 3 + c] = (a[c] / n as f64).round().clamp(0.0, 255.0) as u8;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        rgb
+    }
+}
+
+/// One pixel seen from one pose: what `render_rgb` draws there (`board`: the
+/// board image's pixels).
+fn shade(board: &[u8], block: Option<Block>, k: &Intrinsics, v: &View, x: f64, y: f64) -> [f64; 3] {
+    let s = BOARD_PX as f64 / spec().width_mm();
+    let top = block.and_then(|b| b.hit_from(k, &v.rt, v.c, x, y).map(|p| (p, b.height_mm)));
+    let q = mat_vec(&v.hinv, [x, y, 1.0]);
+    let p = [q[0] / q[2], q[1] / q[2]];
+    let g = match top {
+        Some(_) => BLOCK_GREY,
+        None => board_at(board, s * p[0], s * p[1]),
+    };
+    let mut px = [g, g, g];
+    if let Some((a, b, c, ab, up)) = v.line {
+        let seen = match top {
+            Some((p, height)) => Some((p, c + height * up)),
+            None => {
+                let on_board = (0.0..=spec().width_mm()).contains(&p[0]) && (0.0..=spec().height_mm()).contains(&p[1]);
+                on_board.then_some((p, c))
+            }
+        };
+        if let Some((p, c)) = seen {
+            let dmm = (a * p[0] + b * p[1] - c).abs() / ab;
+            if dmm < 4.0 {
+                let kk = (-0.5 * (dmm / 0.45).powi(2)).exp();
+                let laser = [255.0, 40.0, 70.0];
+                for i in 0..3 {
+                    px[i] = px[i] * (1.0 - 0.6 * kk) + laser[i] * kk;
+                }
+            }
+        }
+    }
+    px
+}
+
+/// The board image at (`u`, `v`) (its pixels, centres at whole numbers),
+/// bilinear; outside it the grey `render` fills in.
+fn board_at(img: &[u8], u: f64, v: f64) -> f64 {
+    let n = BOARD_PX as usize;
+    if !(u >= 0.0 && v >= 0.0 && u <= (n - 1) as f64 && v <= (n - 1) as f64) {
+        return 110.0;
+    }
+    let (x0, y0) = (u.floor() as usize, v.floor() as usize);
+    let (x1, y1) = ((x0 + 1).min(n - 1), (y0 + 1).min(n - 1));
+    let (fx, fy) = (u - x0 as f64, v - y0 as f64);
+    let at = |x: usize, y: usize| img[y * n + x] as f64;
+    (at(x0, y0) * (1.0 - fx) + at(x1, y0) * fx) * (1.0 - fy) + (at(x0, y1) * (1.0 - fx) + at(x1, y1) * fx) * fy
 }
 
 /// Camera-ISP-like YUV 4:2:0 (JFIF matrix, 2x2-averaged chroma).
