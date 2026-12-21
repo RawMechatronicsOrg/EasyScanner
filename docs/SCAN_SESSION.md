@@ -281,13 +281,13 @@ What app versions before 0.6.0 wrote differs from version 1 in three places:
 
 | Where | Before | Version 1 |
 |---|---|---|
-| `session.json` `schema` | `orbiter.native.photo_session.v1` | `easyscanner.scan.v1` |
+| `session.json` `schema` | Another program's schema name, which the format first followed | `easyscanner.scan.v1` |
 | `imu.bin` header `clock` | A sentence | `boottime` |
 | `imu.bin` header `sensors` | An object by sensor name: `{"period_us", "gyroscope": {…}, "accelerometer": {…}}` | An array by kind, as a recording's IMU files have it, and `requested_hz` (200) |
 
 Nothing else changed: the file names, the rows' keys and values, the frames.
 Sessions written before keep the old schema name, and their files are the
-same: a reader that accepts both names reads both.
+same: a reader that accepts the old name as well reads both.
 
 Kept from the layout the format began as, and free to go in a later
 version: `eyes` with its one `left` (the camera's block would move to the top
