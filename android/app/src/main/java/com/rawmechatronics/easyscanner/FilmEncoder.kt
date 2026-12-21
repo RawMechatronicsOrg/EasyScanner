@@ -136,7 +136,7 @@ class FilmEncoder {
         val bitrate: Int, val bitrateMode: String, val quality: Int?,
         /** `KEY_PREPEND_HEADER_TO_SYNC_FRAMES` was given (a stream). */
         val prependHeader: Boolean = false,
-        /** `KEY_LOW_LATENCY` was given (a stream, on a codec that has the feature). */
+        /** `KEY_LOW_LATENCY` was given (a stream, on a codec that has the feature), or the vendor's own low-latency mode was taken. */
         val lowLatency: Boolean = false,
     )
 
@@ -218,6 +218,9 @@ class FilmEncoder {
                 f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                 lowLatency = true
             }
+            // Qualcomm's own low-latency mode, which its encoders take without FEATURE_LowLatency:
+            // on the A23 (c2.qti.hevc, c2.qti.avc) each frame 6–8 ms sooner at 960x720 and 1440x1080 (docs/LATENCY.md)
+            if (live.lowLatency && choice.info.name.startsWith("c2.qti.")) f.setInteger(QTI_LOW_LATENCY, 1)
         }
         // no B-frames: the MP4's order is the order the frames were exposed in
         f.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
@@ -252,6 +255,9 @@ class FilmEncoder {
                     // what was asked, what the codec took, and the vendor's own keys it offers
                     Log.i(TAG, "stream encoder ${choice.info.name}: asked $f; input ${c.inputFormat}; output ${c.outputFormat}")
                     if (Build.VERSION.SDK_INT >= 31) Log.i(TAG, "vendor parameters of ${choice.info.name}: ${c.supportedVendorParameters}")
+                    // the vendor's low-latency mode counts where the codec says it took it (c2.qti lists it in its input format)
+                    val took = { m: MediaFormat -> m.containsKey(QTI_LOW_LATENCY) && m.getInteger(QTI_LOW_LATENCY) == 1 }
+                    if (f.containsKey(QTI_LOW_LATENCY) && runCatching { took(c.inputFormat) || took(c.outputFormat) }.getOrDefault(false)) lowLatency = true
                 }
                 val surface = c.createInputSurface()
                 c.start()
@@ -612,6 +618,8 @@ class FilmEncoder {
     companion object {
         const val KEY_FRAME_INTERVAL_S = 1
         private const val TAG = "FilmEncoder"
+        /** The low-latency mode of Qualcomm's Codec2 encoders (`MediaCodec.getSupportedVendorParameters`). */
+        private const val QTI_LOW_LATENCY = "vendor.qti-ext-enc-low-latency.enable"
         private const val VIDEO = "video"
         private const val WAIT_MS = 10_000L
 

@@ -151,7 +151,7 @@ Body, every key optional:
 | `fps`, `bitrate`, `bitrate_mode`, `exposure_ns`, `iso`, `imu_hz` | Ranges and refusals as for [`/record/open`](HOSTED.md#post-recordopen). Defaults: `fps` 30, `bitrate` 20 000 000, `bitrate_mode` `vbr`, `exposure_ns` and `iso` the locked profile's, `imu_hz` 200 where the phone has a gyroscope or an accelerometer, else 0 |
 | `max_long_side` | 160–4096, default 1920: the film is the largest size of the sensor's aspect the encoder takes at `fps`, no longer than this |
 | `key_frame_s` | Whole seconds, 1–60, default 1 |
-| `low_latency` | Default `true`: ask for `KEY_LOW_LATENCY` where the encoder has `FEATURE_LowLatency` |
+| `low_latency` | Default `true`: ask for `KEY_LOW_LATENCY` where the encoder has `FEATURE_LowLatency`, and on a Qualcomm encoder (`c2.qti.*`) for its own low-latency mode (`vendor.qti-ext-enc-low-latency.enable`) |
 | `results` | Default `true`: the phone draws the host's results; with `false` its `HELLO` does not accept `RESULT` and `CLOUD` |
 | `calibration` | Default `false`: the phone keeps the calibrations the host's engine saves (its `HELLO` accepts [`CALIBRATION`](#calibration-72)) only when asked. A host that configures its engine with settings of its own may solve what the phone's own engine would not |
 | `codec` | `hevc` or `avc`: that codec only. Default `null`: HEVC where an encoder takes the film, else AVC |
@@ -315,7 +315,7 @@ The phone's:
 | `app`, `app_version` | `easyscanner`, and its version as `/status` has it |
 | `accepts` | The types the phone reads |
 | `device` | As a capture's ([CAPTURE.md](CAPTURE.md#capturejson)) |
-| `video` | What the camera block does not say: the encoder's name; `prepend_header_requested` (the encoder was given `KEY_PREPEND_HEADER_TO_SYNC_FRAMES`; whether it obeys is `STATUS`'s `prepend_header_seen`); `low_latency` (`KEY_LOW_LATENCY` was given) |
+| `video` | What the camera block does not say: the encoder's name; `prepend_header_requested` (the encoder was given `KEY_PREPEND_HEADER_TO_SYNC_FRAMES`; whether it obeys is `STATUS`'s `prepend_header_seen`); `low_latency` (`KEY_LOW_LATENCY` was given, or the encoder took its vendor's low-latency mode) |
 | `clocks` | `timestamp_source`; `video_timebase` (`sensor` or `monotonic`: the clock of `FRAME`'s `pts_us`); `boot_minus_mono_ns`, read when the stream opened |
 | `camera` | The [camera block](HOSTED.md#camera-block) with the capture's additions ([CAPTURE.md](CAPTURE.md#capturejson)): codec, film size, frame rate, bitrate, key frame interval, exposure, focus, the app's calibration, the phone's geometry. `chunk_s` is `null`: the host cuts the chunks. `video_pts` agrees with `video_timebase` |
 | `imu` | The `easyscanner.imu.v1` header the IMU files would have, without `chunk` and `dropped`; `null` without `imu_hz` |
