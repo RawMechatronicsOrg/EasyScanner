@@ -386,6 +386,21 @@ class HostedStreamTest {
     // ── a host on the stream ────────────────────────────────────────────────
 
     @Test
+    fun theHelloHasTheEncodersColourOnceItHasOne() {
+        val o = open("{}")
+        val id = o.getString("stream_id")
+        // the encoder is fed only after a host connects: the first HELLO has no format to take it from
+        assertFalse(o.getJSONObject("camera").has("video_color"))
+        assertFalse(Host(o.getInt("port")).hello(id).obj().getJSONObject("camera").has("video_color"))
+        video.color = CaptureFiles.videoColor(2, 1)
+        // the first host went silent: a new one takes its place after the takeover wait
+        Thread.sleep(timing.takeoverMs + 100)
+        val c = Host(o.getInt("port")).hello(id).obj().getJSONObject("camera").getJSONObject("video_color")
+        assertEquals("limited", c.getString("range"))
+        assertEquals("bt709", c.getString("standard"))
+    }
+
+    @Test
     fun aHostGetsTheFramesWithTheirRecordsTheImuTheClockAndItsStillsAndEndsTheStream() {
         val o = open("""{"imu_hz":400,"calibration":true,"fps":30}""")
         val id = o.getString("stream_id")

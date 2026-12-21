@@ -1206,6 +1206,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             StreamVideoSpec(spec, setup.prependHeader, setup.lowLatency, engineCamera(p))
         }
 
+        override fun color(): JSONObject? = encoder?.outputFormat?.let(CameraBlock::color)
+
         override fun feed(on: Boolean) {
             streamFed = on
             if (on && encoderSurface == null) throw HostedCameraException(failure ?: "the video is not part of the camera's session")
