@@ -52,16 +52,9 @@ impl HostQueue {
                 self.pongs.push_back(m);
                 return true;
             }
-            Message::Result(_) => {
-                if self.remove(|x| matches!(x, Message::Result(_))) {
-                    self.results_replaced += 1;
-                }
-            }
-            Message::Cloud(_) => {
-                if self.remove(|x| matches!(x, Message::Cloud(_))) {
-                    self.clouds_replaced += 1;
-                }
-            }
+            // the one of its kind waiting, if any, gives way
+            Message::Result(_) if self.remove(|x| matches!(x, Message::Result(_))) => self.results_replaced += 1,
+            Message::Cloud(_) if self.remove(|x| matches!(x, Message::Cloud(_))) => self.clouds_replaced += 1,
             _ => {}
         }
         let w = m.weight();
