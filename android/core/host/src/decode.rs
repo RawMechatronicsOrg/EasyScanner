@@ -11,8 +11,8 @@
 //! decodes and filters each unit as it comes, but writes a frame out only
 //! when a later one has gone through its filters: normally the next one, so
 //! a frame comes out about one frame interval after its unit went in. On a
-//! loaded machine it can fall one frame further behind, and stays there for
-//! the rest of the stream (`tests/live_decode.rs`, `held_back`).
+//! loaded machine it can fall a frame or more further behind, and stays
+//! there for the rest of the stream (`tests/live_decode.rs`, `round_trip`).
 //!
 //! A frame is matched back to the unit it was decoded from by the time the
 //! decoder gives it, which is the unit's number (FFmpeg's `showinfo`, read

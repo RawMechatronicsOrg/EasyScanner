@@ -924,8 +924,8 @@ complete.
     comes but writes a frame out only when a later one has gone through
     its filters: decoding takes about one frame interval more than the
     decoder needs (38 ms median at 30 frames a second, 1280 x 960, on the
-    dev box), and on a loaded machine it can fall one frame further behind
-    for the rest of the stream (`host/tests/live_decode.rs`). A
+    dev box), and on a loaded machine it can fall a frame or more further
+    behind for the rest of the stream (`host/tests/live_decode.rs`). A
     unit fed before the decoder's first key frame is not fed: the host asks
     for a `KEY_FRAME` instead.
   - `KEY_FRAME` is asked (at most once a second) when no key frame came
