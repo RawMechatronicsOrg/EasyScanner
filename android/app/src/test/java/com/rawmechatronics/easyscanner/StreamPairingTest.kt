@@ -54,6 +54,28 @@ class StreamPairingTest {
     }
 
     @Test
+    fun withThePhonesTimesEachRecordSaysWhenItsResultAndOutputCameAndWhenItWasPaired() {
+        val p = StreamPairing(30, 0L, { pts, flags, record, au -> sent += Sent(pts, flags, record, ByteArray(au.remaining())) }, phoneTimes = true)
+        val t = ts(10)
+        // a result first, its output 30 ms later; then an output first, its result 7 ms later; then an output whose result never comes
+        p.result(result(ts(0), 1), t + 1_000_000)
+        p.output(ts(0) / 1000, StreamProtocol.FLAG_KEY, au(0), t + 31_000_000)
+        p.output(ts(1) / 1000, 0, au(1), t + 40_000_000)
+        p.result(result(ts(1), 2), t + 47_000_000)
+        p.output(ts(2) / 1000, 0, au(2), t + 80_000_000)
+        p.expire(t + 181_000_000)
+        val r = sent.map { it.record }
+        assertEquals(listOf(t + 1_000_000, t + 47_000_000), r.take(2).map { it.getLong("result_ns") })
+        assertTrue(r[2].isNull("result_ns"))
+        assertEquals(listOf(t + 31_000_000, t + 40_000_000, t + 80_000_000), r.map { it.getLong("encoded_ns") })
+        assertEquals(listOf(t + 31_000_000, t + 47_000_000, t + 181_000_000), r.map { it.getLong("queued_ns") })
+        // the sidecar's record first, as it is; sent_ns last, for the writer to stamp
+        assertTrue(sent[0].text.startsWith(FilmFiles.frameJson(result(ts(0), 1)).dropLast(1) + ",\"result_ns\":"))
+        assertTrue(r.all { it.isNull("sent_ns") })
+        assertTrue(sent[0].text.endsWith(",\"sent_ns\":" + " ".repeat((t + 31_000_000).toString().length - 4) + "null}"))
+    }
+
+    @Test
     fun anOutputThatCameFirstWaitsForItsResultAndItsBytesAreItsOwn() {
         val p = pairing()
         val buffer = au(0, 0, 1, 0x02, 9)

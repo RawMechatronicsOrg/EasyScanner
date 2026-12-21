@@ -212,6 +212,57 @@ object StreamProtocol {
     /** The `seq` of a [clockPing]. */
     fun pingSeq(ping: ByteArray): Long = ByteBuffer.wrap(ping).order(ByteOrder.LITTLE_ENDIAN).getInt(HEAD_BYTES).toLong() and 0xFFFF_FFFFL
 
+    /** The last key of a `FRAME`'s record with the phone's times ([phoneTimes]): stamped by the writer ([stampSent]). */
+    private val SENT_KEY = "\"sent_ns\":".toByteArray(Charsets.US_ASCII)
+
+    /**
+     * [record] (one object, a sidecar's record) with the phone's times
+     * after its keys (`docs/STREAM.md`, "FRAME"), on the camera clock:
+     * `result_ns`, when the frame's capture result reached the stream
+     * (`null`: none came); `encoded_ns`, when the encoder's output did;
+     * `queued_ns`, when the two were paired and the `FRAME` queued; and
+     * last `sent_ns`, `null` until the writer stamps it ([stampSent]). Its
+     * room is as wide as [queuedNs] is in digits, so the stamp seldom needs
+     * blanks before it.
+     */
+    fun phoneTimes(record: String, resultNs: Long?, encodedNs: Long, queuedNs: Long): String {
+        require(record.endsWith("}")) { "a record is one object" }
+        val width = maxOf(4, queuedNs.toString().length)
+        val sb = StringBuilder(record.length + 96).append(record, 0, record.length - 1)
+            .append(",\"result_ns\":").append(resultNs?.toString() ?: "null")
+            .append(",\"encoded_ns\":").append(encodedNs)
+            .append(",\"queued_ns\":").append(queuedNs)
+            .append(",\"sent_ns\":")
+        repeat(width - 4) { sb.append(' ') }
+        return sb.append("null}").toString()
+    }
+
+    /**
+     * Writes `sent_ns` into a whole `FRAME` [message] whose record ends with
+     * the room [phoneTimes] left for it, right before the writer writes it
+     * to the socket: [tNs] right-aligned in that room (`null` in the rare
+     * case it has more digits than the room). False, and nothing written,
+     * for a message without that room.
+     */
+    fun stampSent(message: ByteArray, tNs: Long): Boolean {
+        val start = HEAD_BYTES + FRAME_HEAD
+        if (message.size < start || message[4].toInt() != FRAME) return false
+        val r = ByteBuffer.wrap(message).order(ByteOrder.LITTLE_ENDIAN).getInt(HEAD_BYTES + 12)
+        val end = start + r - 1
+        if (r < 2 || end >= message.size || message[end] != '}'.code.toByte()) return false
+        // the value is the last one: digits, blanks or null, back to its colon
+        var colon = end - 1
+        while (colon > start && end - colon <= 24 && message[colon] != ':'.code.toByte()) colon--
+        val at = colon + 1 - SENT_KEY.size
+        if (message[colon] != ':'.code.toByte() || at < start) return false
+        for (i in SENT_KEY.indices) if (message[at + i] != SENT_KEY[i]) return false
+        val width = end - colon - 1
+        val digits = tNs.toString().takeIf { it.length <= width } ?: "null"
+        if (digits.length > width) return false
+        for (i in 0 until width) message[colon + 1 + i] = (if (i < width - digits.length) ' ' else digits[i - (width - digits.length)]).code.toByte()
+        return true
+    }
+
     /** The whole message of [m]. [IllegalArgumentException] for one a reader would refuse. */
     fun encode(m: StreamMessage): ByteArray = when (m) {
         is StreamMessage.Json -> json(m.type, m.text)

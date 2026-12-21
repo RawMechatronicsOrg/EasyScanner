@@ -233,6 +233,33 @@ class StreamProtocolTest {
     }
 
     @Test
+    fun aFramesSentTimeIsStampedAsItGoesWhereItsRecordHasRoom() {
+        val record = StreamProtocol.phoneTimes("""{"ts_ns":1,"physical_id":"a:b"}""", 218_000_000_100_000L, 218_000_000_200_000L, 218_000_000_300_000L)
+        val f = StreamProtocol.frame(1, 0, record, ByteBuffer.wrap(byteArrayOf(9, 9)))
+        // unstamped it reads as null
+        assertTrue(JSONObject((StreamProtocol.decode(StreamProtocol.FRAME, payload(f)) as StreamMessage.Frame).record).isNull("sent_ns"))
+        assertTrue(StreamProtocol.stampSent(f, 218_000_000_400_000L))
+        val m = StreamProtocol.decode(StreamProtocol.FRAME, payload(f)) as StreamMessage.Frame
+        assertEquals(record.length, m.record.length)
+        val o = JSONObject(m.record)
+        assertEquals(218_000_000_400_000L, o.getLong("sent_ns"))
+        assertEquals(218_000_000_300_000L, o.getLong("queued_ns"))
+        assertEquals("a:b", o.getString("physical_id"))
+        assertArrayEquals(byteArrayOf(9, 9), m.accessUnit)
+        // a shorter time leaves blanks before it; one longer than the room, null
+        assertTrue(StreamProtocol.stampSent(f, 7L))
+        assertEquals(7L, JSONObject((StreamProtocol.decode(StreamProtocol.FRAME, payload(f)) as StreamMessage.Frame).record).getLong("sent_ns"))
+        assertTrue(StreamProtocol.stampSent(f, Long.MAX_VALUE))
+        assertTrue(JSONObject((StreamProtocol.decode(StreamProtocol.FRAME, payload(f)) as StreamMessage.Frame).record).isNull("sent_ns"))
+        // a record without the room, and other messages, are left as they are
+        val plain = StreamProtocol.frame(1, 0, """{"ts_ns":1,"x":5}""", ByteBuffer.wrap(byteArrayOf(9)))
+        val copy = plain.copyOf()
+        assertFalse(StreamProtocol.stampSent(plain, 5L))
+        assertArrayEquals(copy, plain)
+        assertFalse(StreamProtocol.stampSent(StreamProtocol.clockPing(1), 5L))
+    }
+
+    @Test
     fun aGoodHelloIsTakenWithWhatItAccepts() {
         val id = "5f1c2a9e0b7d"
         val host = JSONObject().put("schema", StreamProtocol.SCHEMA).put("role", "host").put("stream_id", id)

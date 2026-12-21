@@ -741,6 +741,14 @@ A tenth of the bitrate, another key frame interval or a shorter exposure
 leave that 105 ms; 960 × 720 makes it 72, 640 × 480 57. The IMU
 comes 13 ms after its newest sample, the clock fit's round trip is 1.6 ms.
 
+Where the phone records its own times in each `FRAME` (`result_ns`,
+`encoded_ns`, `queued_ns`, `sent_ns`; docs/STREAM.md, "FRAME") the probe
+splits that part (`phone_split_ms` in `summary.json`, a line of the summary,
+columns of `frames.csv`): from the end of the readout to the capture result,
+to the encoder's output, the wait to be paired, the queue, and from the
+write to the first byte on the PC. On the A23 the encoder dominates
+(docs/STREAM.md, "Keeping the delay down").
+
 ## Gyroscope (IMU)
 
 A planar board pose is weakest in its rotation: near-frontal views tie the

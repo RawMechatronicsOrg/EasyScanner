@@ -6,9 +6,6 @@ import com.rawmechatronics.easyscanner.FrameResult.H
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -44,9 +41,10 @@ interface ScanEngine {
  * request's `STILL` ([still], [stillFailed]), in whatever order the camera
  * answers; one it has not answered within [stillWaitMs] and twice the
  * exposure fails, and so does each one a lost connection leaves. What
- * the camera gives comes in as a [StreamVideoSink], each encoder output
- * paired with its frame's capture result ([StreamPairing]) into a `FRAME`;
- * the sensors are drained into `IMU` messages every [tickMs].
+ * the camera gives comes in as a [StreamVideoSink] and goes on through the
+ * stream's [StreamUplink], as a hosted stream's does: each encoder output
+ * paired with its frame's capture result into a `FRAME`, the stills after
+ * their `FRAME`, the sensors drained into `IMU` messages every [tickMs].
  *
  * The phone acts on no `EVENTS` of a host's result: on the host a newer
  * result may replace one waiting to be sent. The events the guided flow
@@ -72,7 +70,7 @@ class RemoteEngine(
     private val keep: (name: String, content: JSONObject?) -> Unit = { _, _ -> },
     /** `STATUS`'s `device`: battery and thermal, as `/status` has them. */
     private val device: () -> JSONObject = { JSONObject() },
-    private val tickMs: Long = HostedStreamer.TICK_MS,
+    private val tickMs: Long = StreamUplink.TICK_MS,
     /** A still the camera says nothing more about fails after this plus twice its exposure (`docs/STREAM.md`, "STILL"). */
     private val stillWaitMs: Long = STILL_WAIT_MS,
 ) : ScanEngine, StreamListener, StreamVideoSink {
@@ -137,16 +135,12 @@ class RemoteEngine(
 
     @Volatile private var session: StreamSession? = null
     @Volatile private var video: Video? = null
-    @Volatile private var pairing: StreamPairing? = null
-    @Volatile private var ticker: ScheduledExecutorService? = null
-    /** The last `HELLO` sent told the host of the sensors (its `imu` is not null): `IMU` goes only then. */
-    @Volatile private var imuAnnounced = false
+    /** The phone's half of the stream, from the open on. */
+    @Volatile private var uplink: StreamUplink? = null
     /** The newest configuration: sent at once, and again at the start of every connection ([StreamSession.configure]). */
     private var config: String? = null
     /** One configuration at a time reaches the stream, the newest last. */
     private val configLock = Any()
-    @Volatile private var codecConfig: ByteArray? = null
-    @Volatile private var prependSeen = false
     @Volatile private var released = false
     /** The video broke off and the stream is ending for it. */
     private val videoFailed = AtomicBoolean(false)
@@ -169,9 +163,6 @@ class RemoteEngine(
     /** The requests waiting, by the tag the screen's still carries ([Still.tag]): one never answers another. */
     private val asked = HashMap<String, Asked>()
     private var nextTag = 0L
-    private class Waiting(val tsNs: Long, val still: StreamMessage.Still, val sinceNs: Long)
-    /** `STILL`s that wait for the `FRAME` of their exposure. */
-    private val stills = ArrayList<Waiting>()
 
     /**
      * The stream opens: [hello] makes the phone's `HELLO` for each
@@ -182,22 +173,25 @@ class RemoteEngine(
     fun open(streamId: String, hello: () -> String, video: Video, timing: StreamTiming = StreamTiming()): StreamSession {
         check(session == null) { "the stream is open already" }
         this.video = video
-        pairing = StreamPairing(video.fps, video.monotonicOffsetNs ?: 0L, ::sendFrame)
-        val s = StreamSession(streamId, {
+        val u = StreamUplink(video.clock, video.fps, { video.codec }, video.monotonicOffsetNs, video.bootMinusMono, imu)
+        // IMU goes only to a host whose HELLO from the phone told it of the sensors (its imu is not null)
+        u.imuAnnounced = false
+        uplink = u
+        val s = u.open(streamId, {
             hello().also { h ->
-                imuAnnounced = try {
+                u.imuAnnounced = try {
                     JSONObject(h).opt("imu") is JSONObject
                 } catch (_: Exception) {
                     false
                 }
             }
-        }, video.clock, this, timing)
+        }, this, timing, tickMs, "remote-tick") {
+            videoBroke()
+            expireAsked()
+        }
         synchronized(configLock) {
             session = s
             config?.let { s.configure(it) }
-        }
-        ticker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "remote-tick").apply { isDaemon = true } }.also {
-            it.scheduleWithFixedDelay({ tick() }, tickMs, tickMs, TimeUnit.MILLISECONDS)
         }
         if (released) s.end(END_REASON)
         return s
@@ -279,7 +273,7 @@ class RemoteEngine(
             null
         }
         // a device capture's stills.jsonl line, as the host writes it from this (StillRecord)
-        queueStill(s.timestampNs, StreamMessage.Still(StillRecord.of(id, s, k).json(), s.jpeg))
+        uplink?.still(s.timestampNs, StreamMessage.Still(StillRecord.of(id, s, k).json(), s.jpeg))
     }
 
     /** The still for the `STILL_REQUEST` [tag] names failed: answered with why, and the host's engine is told (`PHOTO_FAILED`). */
@@ -340,19 +334,14 @@ class RemoteEngine(
     }
 
     override fun closed(why: String) {
-        ticker?.shutdownNow()
+        uplink?.stop()
         forget("refused: the stream to the PC is over ($why)")
         changed(Link.Closed(why))
     }
 
     override fun status(counters: JSONObject): JSONObject {
-        val v = video
-        val b = v?.bootMinusMono?.invoke() ?: 0L
-        val p = pairing
-        // the phone slept: the encoder's monotonic times moved against the results' boot time
-        if (v?.monotonicOffsetNs != null && p != null && Math.abs(b - p.offsetNs) > HostedStreamer.SLEPT_NS) p.offsetNs = b
         val failure = try {
-            v?.failure?.invoke()
+            video?.failure?.invoke()
         } catch (_: Exception) {
             null
         }
@@ -361,35 +350,21 @@ class RemoteEngine(
         } catch (_: Exception) {
             JSONObject()
         }
-        return counters
-            .put("imu_dropped", imu?.dropped ?: 0L)
-            .put("prepend_header_seen", prependSeen)
-            .put("boot_minus_mono_ns", b)
-            .put("result_latency_ms", latencyMs() ?: JSONObject.NULL)
-            .put("encoder_failure", failure ?: JSONObject.NULL)
-            .put("device", d)
+        return uplink?.status(counters, latencyMs(), failure, d) ?: counters
     }
 
-    // ── the encoder's side ──────────────────────────────────────────────────
+    // ── the encoder's side: the uplink's ────────────────────────────────────
 
     override fun output(ptsUs: Long, key: Boolean, accessUnit: ByteBuffer) {
-        // frames while no host is connected go nowhere: the next connection starts at a key frame
-        if (session?.connected != true) return
-        val v = video ?: return
-        if (key && !prependSeen && StreamPairing.beginsWithParameterSets(accessUnit, v.codec)) prependSeen = true
-        pairing?.output(ptsUs, if (key) StreamProtocol.FLAG_KEY else 0, accessUnit, System.nanoTime())
+        uplink?.output(ptsUs, key, accessUnit)
     }
 
     override fun codecConfig(data: ByteArray) {
-        synchronized(this) {
-            if (codecConfig?.contentEquals(data) == true) return
-            codecConfig = data.copyOf()
-        }
-        session?.codecConfig(data)
+        uplink?.codecConfig(data)
     }
 
     override fun result(frame: FilmFrame) {
-        pairing?.result(frame, System.nanoTime())
+        uplink?.result(frame)
     }
 
     // ── what the host sends ─────────────────────────────────────────────────
@@ -484,50 +459,7 @@ class RemoteEngine(
         events.updateAndGet { it or ev }
     }
 
-    // ── frames, stills, sensors ─────────────────────────────────────────────
-
-    /** The pairing's frame, under its lock: to the queue, and the stills that waited for it after it. */
-    private fun sendFrame(ptsUs: Long, flags: Int, record: String, accessUnit: ByteBuffer) {
-        session?.frame(ptsUs, flags, record, accessUnit)
-        releaseStills()
-    }
-
-    private fun queueStill(tsNs: Long, still: StreamMessage.Still) {
-        synchronized(stills) {
-            if ((pairing?.lastSentNs ?: Long.MAX_VALUE) >= tsNs) session?.send(still)
-            else stills += Waiting(tsNs, still, System.nanoTime())
-        }
-    }
-
-    /** The stills whose `FRAME` has gone, or that waited too long for one that will not come. */
-    private fun releaseStills() {
-        synchronized(stills) {
-            if (stills.isEmpty()) return
-            val now = System.nanoTime()
-            val sent = pairing?.lastSentNs ?: Long.MAX_VALUE
-            val it = stills.iterator()
-            while (it.hasNext()) {
-                val w = it.next()
-                if (sent >= w.tsNs || now - w.sinceNs >= HostedStreamer.STILL_FRAME_WAIT_NS || session?.connected != true) {
-                    it.remove()
-                    session?.send(w.still)
-                }
-            }
-        }
-    }
-
-    /** Every [tickMs]: the video, the outputs that waited too long for their results, the stills, the requests the camera left unanswered, the sensors. */
-    private fun tick() {
-        try {
-            videoBroke()
-            pairing?.expire(System.nanoTime())
-            releaseStills()
-            expireAsked()
-            drainImu()
-        } catch (_: Exception) {
-            // the next tick tries again
-        }
-    }
+    // ── each tick, before the uplink's ──────────────────────────────────────
 
     /**
      * The video broke off for good (the camera refused the film, the
@@ -555,40 +487,6 @@ class RemoteEngine(
         for (a in late) failStill(a.id, "the camera delivered no photograph within ${a.waitMs} ms")
     }
 
-    /**
-     * What the sensors gave since the last tick, as one `IMU` message to the
-     * host that is connected, when the `HELLO` told it of them; nothing is
-     * kept for one that is not.
-     */
-    private fun drainImu() {
-        val i = imu ?: return
-        val t = ArrayList<LongArray>()
-        val k = ArrayList<Int>()
-        val v = ArrayList<FloatArray>()
-        var n = 0
-        i.drain { kind, count, ts, xyz ->
-            t += ts.copyOf(count)
-            k += kind
-            v += xyz.copyOf(3 * count)
-            n += count
-        }
-        if (n == 0) return
-        val s = session ?: return
-        if (!s.connected || !imuAnnounced) return
-        val times = LongArray(n)
-        val kinds = IntArray(n)
-        val values = FloatArray(3 * n)
-        var at = 0
-        for (b in t.indices) {
-            val c = t[b].size
-            System.arraycopy(t[b], 0, times, at, c)
-            kinds.fill(k[b], at, at + c)
-            System.arraycopy(v[b], 0, values, 3 * at, 3 * c)
-            at += c
-        }
-        s.send(StreamMessage.Imu(times, kinds, values))
-    }
-
     // ── the connection's end ────────────────────────────────────────────────
 
     /**
@@ -605,10 +503,7 @@ class RemoteEngine(
         for (done in waiting) main(Runnable { done(why) })
         val dropped = synchronized(asked) { asked.values.toList().also { asked.clear() } }
         for (a in dropped) failStill(a.id, "connection lost")
-        synchronized(stills) {
-            for (w in stills) session?.send(w.still)
-            stills.clear()
-        }
+        uplink?.forgetStills()
     }
 
     private fun changed(l: Link) {

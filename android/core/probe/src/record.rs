@@ -13,9 +13,12 @@
 //!   image processor, encoder, queue and the network took;
 //! - *receive*: from the first byte to the last, on the PC's clock alone.
 //!
-//! The `FRAME` record carries no time of the phone's own after the exposure
-//! (when the encoder gave the unit, when it was written to the socket), so
-//! the phone's part cannot be cut further here.
+//! A record with the phone's times (docs/STREAM.md, "FRAME": `result_ns`,
+//! `encoded_ns`, `queued_ns`, `sent_ns`, on the camera clock) cuts the
+//! phone's part ([`SPLIT`]): from the end of the readout to the capture
+//! result reaching the stream, to the encoder's output reaching it, from that
+//! output to the `FRAME` queued (the wait for its result), queued to written,
+//! and written to its first byte read here (through the fit).
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -48,7 +51,15 @@ pub struct FrameRow {
     pub t_first_us: i64,
     /// When its last byte was read.
     pub t_arrival_us: i64,
+    /// The phone's times, camera clock, where the record has them.
+    pub result_ns: Option<i64>,
+    pub encoded_ns: Option<i64>,
+    pub queued_ns: Option<i64>,
+    pub sent_ns: Option<i64>,
 }
+
+/// The stages of [`FrameRow::split_ms`], in order.
+pub const SPLIT: [&str; 5] = ["readout_to_result", "readout_to_encoded", "encoded_to_queued", "queued_to_sent", "sent_to_first_byte"];
 
 impl FrameRow {
     /// `f` as it came, its record read as a sidecar's ([`FrameRecord`]).
@@ -67,7 +78,25 @@ impl FrameRow {
             iso: r.iso,
             t_first_us,
             t_arrival_us,
+            result_ns: f.record.i64("result_ns"),
+            encoded_ns: f.record.i64("encoded_ns"),
+            queued_ns: f.record.i64("queued_ns"),
+            sent_ns: f.record.i64("sent_ns"),
         })
+    }
+
+    /// The phone's part from the end of the readout, ms, stage by stage
+    /// ([`SPLIT`]); the last through `fit`. `None` where the record lacks a time.
+    pub fn split_ms(&self, fit: Option<&Fit>) -> [Option<f64>; 5] {
+        let end = self.readout_ns().map(|r| self.ts_ns + r);
+        let ms = |a: Option<i64>, b: Option<i64>| a.zip(b).map(|(a, b)| (b - a) as f64 / 1e6);
+        [
+            ms(end, self.result_ns),
+            ms(end, self.encoded_ns),
+            ms(self.encoded_ns, self.queued_ns),
+            ms(self.queued_ns, self.sent_ns),
+            fit.zip(self.sent_ns).map(|(fit, s)| latency_ms(fit, s, self.t_first_us)),
+        ]
     }
 
     /// From the start of the first row's exposure to the end of the last
@@ -101,6 +130,8 @@ pub struct Derived {
     pub transit_delta_ms: Option<f64>,
     /// Frames the camera made between the one before it and this one that never came.
     pub missing_before: u64,
+    /// [`FrameRow::split_ms`].
+    pub split: [Option<f64>; 5],
 }
 
 pub fn derive(frames: &[FrameRow], i: usize, fit: Option<&Fit>) -> Derived {
@@ -120,6 +151,7 @@ pub fn derive(frames: &[FrameRow], i: usize, fit: Option<&Fit>) -> Derived {
             (Some(a), Some(b)) if b > a + 1 => (b - a - 1) as u64,
             _ => 0,
         },
+        split: f.split_ms(fit),
     }
 }
 
@@ -149,6 +181,8 @@ pub struct Analysis {
     /// From a batch's newest sample to its arrival, ms; and from its oldest.
     pub imu_late_newest: Option<Spread>,
     pub imu_late_oldest: Option<Spread>,
+    /// The phone's part, stage by stage ([`SPLIT`]).
+    pub split: [Option<Spread>; 5],
 }
 
 /// The film's elementary stream, Annex B, from the first key frame on.
@@ -359,6 +393,7 @@ impl Recorder {
             imu_rate_hz: imu_span.filter(|s| *s > 0.0).map(|s| imu_samples as f64 / s),
             imu_late_newest: imu_late(|x| x.newest_ns),
             imu_late_oldest: imu_late(|x| x.oldest_ns),
+            split: std::array::from_fn(|k| Spread::of(d.iter().filter_map(|d| d.split[k]))),
         }
     }
 
@@ -375,7 +410,7 @@ impl Recorder {
         let kb = |s: Option<Spread>| s.map_or("--".to_owned(), |s| format!("{:.0}k", s.median / 1000.0));
         let opt = |x: Option<f64>, digits: usize| x.map_or("--".to_owned(), |x| format!("{x:.digits$}"));
         format!(
-            "{elapsed_s:4.0} s  {} fps {} Mbit/s  frame {} key {} {}  exp>arrival {} ms (first byte {}, recv {}, after readout {})  jitter {} ms  imu {}/s late {} ms  phone queue {} ms dropped {}  clock rms {} us rtt {} ms",
+"{elapsed_s:4.0} s  {} fps {} Mbit/s  frame {} key {} {}  exp>arrival {} ms (first byte {}, recv {}, after readout {}: result {} enc {} pair {} queue {} net {})  jitter {} ms  imu {}/s late {} ms  phone queue {} ms dropped {}  clock rms {} us rtt {} ms",
             opt(a.fps, 1),
             opt(a.bitrate_bps.map(|b| b / 1e6), 1),
             kb(a.frame_bytes),
@@ -385,6 +420,11 @@ impl Recorder {
             med(a.exp_to_first),
             med(a.recv),
             med(a.after_readout),
+            med(a.split[0]),
+            med(a.split[1]),
+            med(a.split[2]),
+            med(a.split[3]),
+            med(a.split[4]),
             opt(a.jitter.map(|j| j.mean), 1),
             opt(a.imu_rate_hz, 0),
             med(a.imu_late_newest),
@@ -414,7 +454,10 @@ impl Recorder {
         if fit.is_none() {
             notes.push(format!("fewer than {} clock exchanges: no latency", crate::stats::MIN_EXCHANGES));
         }
-        notes.push("the FRAME record carries no phone-side time after the exposure: times stamped when the encoder gave the unit and when the writer took it would split after_readout into encode and queue".into());
+        if self.frames.iter().all(|f| f.sent_ns.is_none()) {
+            notes.push("the FRAME records carry no phone times (result_ns, encoded_ns, queued_ns, sent_ns): after_readout is not split".into());
+        }
+        let split: Map<String, Value> = SPLIT.iter().zip(a.split).map(|(k, s)| (k.to_string(), spread_json(s))).collect();
         json!({
             "mode": mode,
             "seconds": seconds,
@@ -441,6 +484,7 @@ impl Recorder {
                 "after_readout": spread_json(a.after_readout),
                 "receive": spread_json(a.recv),
             },
+            "phone_split_ms": split,
             "inter_arrival_ms": spread_json(a.inter_arrival),
             "jitter_ms": spread_json(a.jitter),
             "imu": {
@@ -477,13 +521,14 @@ impl Recorder {
         let mut w = BufWriter::new(File::create(dir.join("frames.csv"))?);
         writeln!(
             w,
-            "n,conn,frame_number,ts_ns,pts_us,key,au_bytes,exposure_ns,skew_ns,duration_ns,iso,t_first_us,t_arrival_us,exp_to_first_ms,exp_to_arrival_ms,after_readout_ms,recv_ms,inter_arrival_ms,transit_delta_ms,missing_before"
+            "n,conn,frame_number,ts_ns,pts_us,key,au_bytes,exposure_ns,skew_ns,duration_ns,iso,t_first_us,t_arrival_us,exp_to_first_ms,exp_to_arrival_ms,after_readout_ms,recv_ms,inter_arrival_ms,transit_delta_ms,missing_before,result_ns,encoded_ns,queued_ns,sent_ns,{}",
+            SPLIT.map(|k| format!("{k}_ms")).join(",")
         )?;
         for (i, f) in self.frames.iter().enumerate() {
             let d = derive(&self.frames, i, fit);
             writeln!(
                 w,
-                "{i},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{},{},{}",
+                "{i},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{},{},{},{},{},{},{},{}",
                 f.conn,
                 opt(f.frame_number),
                 f.ts_ns,
@@ -502,7 +547,12 @@ impl Recorder {
                 d.recv_ms,
                 ms(d.inter_arrival_ms),
                 ms(d.transit_delta_ms),
-                d.missing_before
+                d.missing_before,
+                opt(f.result_ns),
+                opt(f.encoded_ns),
+                opt(f.queued_ns),
+                opt(f.sent_ns),
+                d.split.map(ms).join(",")
             )?;
         }
         w.flush()?;
@@ -577,6 +627,7 @@ pub fn text(s: &Value) -> String {
         format!("exposure > first byte ms:  {}", sp(&l["exposure_to_first_byte"])),
         format!("after readout ms:          {}  (ISP, encoder, queue, network)", sp(&l["after_readout"])),
         format!("receive ms:                {}  (first to last byte)", sp(&l["receive"])),
+        format!("phone, from readout end:   {}", SPLIT.map(|k| format!("{k} {}", sp(&s["phone_split_ms"][k]))).join("; ")),
         format!("jitter |D| ms:             {}", sp(&s["jitter_ms"])),
         format!("inter-arrival ms:          {}", sp(&s["inter_arrival_ms"])),
         format!(
@@ -675,6 +726,32 @@ mod tests {
         // a window: only what arrived after its start
         let since = r.frames[20].t_arrival_us;
         assert_eq!(r.analyze(Some(&f), since).frames, r.frames.len() - 21);
+    }
+
+    #[test]
+    fn the_phones_times_split_its_part_after_the_readout() {
+        let mut r = Recorder::default();
+        let conn = r.connected("0123456789ab", &hello("realtime"));
+        // exposure 10 ms and skew 20 ms: the readout ends at 7.030 s; result 10 ms later, output 25 ms, paired 1 ms after it, written 2 ms after that, its first byte read 3 ms later
+        let ms = |x: i64| 7_000_000_000 + x * 1_000_000;
+        let record = obj(json!({"ts_ns": ms(0), "frame_number": 1, "exposure_ns": 10_000_000, "skew_ns": 20_000_000,
+                                "result_ns": ms(40), "encoded_ns": ms(55), "queued_ns": ms(56), "sent_ns": ms(58)}));
+        let f = Frame { pts_us: ms(0) / 1000, flags: 1, record, access_unit: vec![0; 100] };
+        let first_us = (ms(61) + 1_000_000_000_000) / 1000;
+        r.message(Message::Frame(f), conn, first_us, first_us + 1000, false);
+        let fit = fit(1e12);
+        let split = r.frames[0].split_ms(Some(&fit));
+        for (got, want) in split.iter().zip([10.0, 25.0, 1.0, 2.0, 3.0]) {
+            assert!((got.unwrap() - want).abs() < 1e-6, "{split:?}");
+        }
+        let s = r.summary(Some(&fit), "hosted", 1.0);
+        assert!((s["phone_split_ms"]["encoded_to_queued"]["median"].as_f64().unwrap() - 1.0).abs() < 1e-6, "{}", s["phone_split_ms"]);
+        assert!(!s["notes"].to_string().contains("no phone times"));
+        // a record without them: no split, and said
+        let mut old = recorder();
+        assert!(old.frames[0].split_ms(Some(&fit)).iter().all(Option::is_none));
+        old.frames.truncate(3);
+        assert!(old.summary(Some(&fit), "hosted", 1.0)["notes"].to_string().contains("no phone times"));
     }
 
     #[test]

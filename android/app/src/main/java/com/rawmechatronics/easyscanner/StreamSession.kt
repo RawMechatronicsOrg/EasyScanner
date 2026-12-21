@@ -512,7 +512,8 @@ class StreamSession(
      * The stream's one writer: the queue to the socket of the connection
      * that is in, flushed whenever the queue is empty and after each ping;
      * only what was queued for a connection goes to it. Each ping's `t1_ns`
-     * is stamped just before it is written.
+     * is stamped just before it is written, and so is a `FRAME`'s `sent_ns`
+     * where its record has the room ([StreamProtocol.stampSent]).
      */
     private fun write() {
         try {
@@ -538,6 +539,9 @@ class StreamSession(
                         val t1 = clock()
                         StreamProtocol.stampPing(item.bytes, t1)
                         pending[StreamProtocol.pingSeq(item.bytes)] = t1
+                    } else if (item.frame) {
+                        // a record with the phone's times says when it went (docs/STREAM.md, "FRAME")
+                        StreamProtocol.stampSent(item.bytes, clock())
                     }
                     c.out.write(item.bytes)
                     if (item.ping || queue.size == 0) c.out.flush()

@@ -1,6 +1,7 @@
 package com.rawmechatronics.easyscanner
 
 import java.nio.ByteBuffer
+import java.util.TreeMap
 
 /**
  * A stream's encoder outputs paired with their frames' capture results
@@ -26,17 +27,24 @@ import java.nio.ByteBuffer
  * order, and must not wait. An output that has to wait for its result is
  * copied: the encoder has its buffer back at once. Thread-safe; no Android
  * classes.
+ *
+ * With [phoneTimes] each record also says when its result and its output
+ * came and when it was paired ([StreamProtocol.phoneTimes]): the `nowNs`
+ * every call gives is then the camera clock.
  */
 class StreamPairing(
     fps: Int,
     offsetNs: Long,
     private val send: (ptsUs: Long, flags: Int, record: String, accessUnit: ByteBuffer) -> Unit,
     private val waitNs: Long = WAIT_NS,
+    private val phoneTimes: Boolean = false,
 ) {
     private class Waiting(val ptsUs: Long, val flags: Int, val bytes: ByteArray, val sinceNs: Long)
 
     private val lock = Any()
     private val results = FrameResults()
+    /** When each result in [results] came ([phoneTimes]), by its `ts_ns`. */
+    private val arrived = TreeMap<Long, Long>()
     private val waiting = ArrayDeque<Waiting>()
 
     /** A quarter of a frame interval, ns: how far apart an output and its result may be. */
@@ -62,7 +70,7 @@ class StreamPairing(
         if (waiting.isEmpty()) {
             val r = find(ptsUs)
             if (r != null) {
-                emit(ptsUs, flags, r, accessUnit)
+                emit(ptsUs, flags, r, accessUnit, nowNs, nowNs)
                 return
             }
         }
@@ -73,7 +81,7 @@ class StreamPairing(
         // a camera whose results stopped: the outputs do not pile up
         while (waiting.size > MAX_WAITING) {
             val w = waiting.removeFirst()
-            emit(w.ptsUs, w.flags, find(w.ptsUs), ByteBuffer.wrap(w.bytes))
+            emit(w.ptsUs, w.flags, find(w.ptsUs), ByteBuffer.wrap(w.bytes), w.sinceNs, nowNs)
         }
         drain(nowNs)
     }
@@ -81,9 +89,10 @@ class StreamPairing(
     /** One frame's capture result, from the camera's thread. */
     fun result(f: FilmFrame, nowNs: Long): Unit = synchronized(lock) {
         results.add(f.tsNs, f)
+        if (phoneTimes) arrived[f.tsNs] = nowNs
         drain(nowNs)
         // results no output claimed (frames the encoder dropped): kept for a while only
-        results.forgetBefore(results.newest - KEEP_NS)
+        forgetBefore(results.newest - KEEP_NS)
     }
 
     /** The outputs that have waited [waitNs] go without their result; called now and then. */
@@ -103,7 +112,7 @@ class StreamPairing(
                 if (!past && nowNs - w.sinceNs < waitNs) return
             }
             waiting.removeFirst()
-            emit(w.ptsUs, w.flags, r, ByteBuffer.wrap(w.bytes))
+            emit(w.ptsUs, w.flags, r, ByteBuffer.wrap(w.bytes), w.sinceNs, nowNs)
         }
     }
 
@@ -111,13 +120,20 @@ class StreamPairing(
 
     private fun find(ptsUs: Long): FilmFrame? = results.nearest(camera(ptsUs), toleranceNs)
 
-    private fun emit(ptsUs: Long, flags: Int, r: FilmFrame?, accessUnit: ByteBuffer) {
+    private fun forgetBefore(tsNs: Long) {
+        results.forgetBefore(tsNs)
+        arrived.headMap(tsNs).clear()
+    }
+
+    /** [outputNs]: when the output came; [nowNs]: now, as it goes. */
+    private fun emit(ptsUs: Long, flags: Int, r: FilmFrame?, accessUnit: ByteBuffer, outputNs: Long, nowNs: Long) {
         val f = r ?: FilmFrame(camera(ptsUs), null, null, null, null, null, null)
         if (r != null) paired++ else unmatched++
+        val record = FilmFiles.frameJson(f).let { if (phoneTimes) StreamProtocol.phoneTimes(it, r?.let { x -> arrived[x.tsNs] }, outputNs, nowNs) else it }
         // the outputs come in order: this frame's result, and any before it, are no later frame's
-        results.forgetBefore(f.tsNs + 1)
+        forgetBefore(f.tsNs + 1)
         lastSentNs = f.tsNs
-        send(ptsUs, flags, FilmFiles.frameJson(f), accessUnit)
+        send(ptsUs, flags, record, accessUnit)
     }
 
     companion object {
