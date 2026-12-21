@@ -112,6 +112,27 @@ object HostedCameras {
         }
     }
 
+    /**
+     * Why a lock failed when its autofocus run did not end within [waitMs]:
+     * the AF state of the lock's latest frame in Camera2's words
+     * (`CONTROL_AF_STATE_*`), and how many of its frames came meanwhile.
+     */
+    fun afTimeout(waitMs: Long, aFrame: Boolean, afState: Int?, frames: Long?): String {
+        val state = when (afState) {
+            CameraMetadata.CONTROL_AF_STATE_INACTIVE -> "inactive"
+            CameraMetadata.CONTROL_AF_STATE_PASSIVE_SCAN -> "passive_scan"
+            CameraMetadata.CONTROL_AF_STATE_PASSIVE_FOCUSED -> "passive_focused"
+            CameraMetadata.CONTROL_AF_STATE_PASSIVE_UNFOCUSED -> "passive_unfocused"
+            CameraMetadata.CONTROL_AF_STATE_ACTIVE_SCAN -> "active_scan"
+            CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED -> "focused_locked"
+            CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED -> "not_focused_locked"
+            null -> "not reported"
+            else -> "$afState"
+        }
+        val what = if (!aFrame) "no frame of the lock came" else "AF state $state" + (frames?.let { " after $it frames" } ?: "")
+        return "autofocus did not finish within $waitMs ms: $what"
+    }
+
     /** The camera the mode uses: the one chosen on its screen, else the main rear camera. */
     fun chosen(context: Context): HostedLens? {
         val saved = androidx.preference.PreferenceManager.getDefaultSharedPreferences(context).getString(PREF, null)
@@ -705,11 +726,18 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             throw HostedCameraException(why)
         }
         if (!controls.focusFixed) {
+            // the first frame of the metering, for how many came while the autofocus ran
+            var firstFrame: Long? = null
             val focused = await(AF_WAIT_MS) {
+                if (it.request.tag === metering && firstFrame == null) firstFrame = it.frameNumber
                 val af = it.get(CaptureResult.CONTROL_AF_STATE)
                 af == CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED || af == CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED
             }
-            if (!focused) restore("autofocus did not finish within $AF_WAIT_MS ms")
+            if (!focused) {
+                val r = latest?.takeIf { it.request.tag === metering }
+                val frames = firstFrame?.let { first -> r?.let { it.frameNumber - first + 1 } }
+                restore(HostedCameras.afTimeout(AF_WAIT_MS, r != null, r?.get(CaptureResult.CONTROL_AF_STATE), frames))
+            }
         }
         // exposure and white balance are given a moment to converge, on frames of the metering itself (the
         // ones before it were exposed otherwise) and not on its very first: a camera says "converged" of
