@@ -504,6 +504,39 @@ class HostedStreamTest {
     }
 
     @Test
+    fun aHostThatTakesASilentConnectionsPlaceIsFedTheFrames() {
+        val o = open()
+        val id = o.getString("stream_id")
+        val port = o.getInt("port")
+        // a host says HELLO and then nothing: its connection goes silent, as one a Wi-Fi drop left
+        var silent = Host(port).also { it.hello(id) }
+        until("the camera feeds the encoder") { video.feeding }
+        repeat(3) { attempt ->
+            Thread.sleep(timing.takeoverMs + 100)
+            val next = Host(port)
+            next.hello(id)
+            // the silent one is dropped; its loss comes after the new one began, and must not stop the feed
+            silent.socket.soTimeout = 3000
+            try {
+                while (silent.reader.next() != null) Unit
+            } catch (_: IOException) {
+            }
+            Thread.sleep(100)
+            assertTrue("the camera feeds the encoder after takeover ${attempt + 1}", video.feeding)
+            assertTrue(call("GET", "/status").json.getJSONObject("stream").getBoolean("connected"))
+            assertTrue(node.streamScreen.connected)
+            video.frame(key = true)
+            // read without answering a ping: the new host goes silent in its turn
+            var m: StreamMessage?
+            do {
+                m = next.reader.next()
+            } while (m != null && m !is StreamMessage.Frame)
+            assertTrue((m as StreamMessage.Frame).key)
+            silent = next
+        }
+    }
+
+    @Test
     fun withoutResultsThePhoneAcceptsNoResultNoCloudAndNoCalibration() {
         val o = open("""{"results":false}""")
         val hello = Host(o.getInt("port")).hello(o.getString("stream_id"))

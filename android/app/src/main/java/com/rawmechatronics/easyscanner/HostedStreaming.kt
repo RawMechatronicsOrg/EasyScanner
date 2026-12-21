@@ -300,6 +300,8 @@ class HostedStreamer(
         private var bootMinusMono = 0L
         @Volatile private var prependSeen = false
         @Volatile private var feedFailure: String? = null
+        /** One change of the feed at a time ([feedAsConnected]). */
+        private val feedLock = Any()
         private var config: ByteArray? = null
         /** `STILL`s that wait for the `FRAME` of their exposure. */
         private val stills = ArrayList<Waiting>()
@@ -374,19 +376,26 @@ class HostedStreamer(
 
         // ── the session's listener ──────────────────────────────────────────
 
-        override fun connected(host: StreamHello) {
-            screen.connected = true
-            try {
-                video.feed(true)
-                feedFailure = null
-            } catch (e: Exception) {
-                feedFailure = "the camera does not feed the encoder: ${e.message ?: e.javaClass.simpleName}"
-            }
-        }
+        override fun connected(host: StreamHello) = feedAsConnected()
 
-        override fun lost(why: String) {
-            screen.connected = false
-            quietly { video.feed(false) }
+        override fun lost(why: String) = feedAsConnected()
+
+        /**
+         * The camera feeds the encoder exactly while a host is connected, as
+         * the session has it now. A connection that takes a silent one's place
+         * begins before the old one's reader hears it is over, so the old one's
+         * loss may come after the new one's start: each change applies what
+         * holds when it runs, one at a time, and the last one is right.
+         */
+        private fun feedAsConnected() = synchronized(feedLock) {
+            val on = session?.connected == true && !over.get()
+            screen.connected = on
+            try {
+                video.feed(on)
+                if (on) feedFailure = null
+            } catch (e: Exception) {
+                if (on) feedFailure = "the camera does not feed the encoder: ${e.message ?: e.javaClass.simpleName}"
+            }
         }
 
         override fun keyFrame() {
@@ -425,7 +434,7 @@ class HostedStreamer(
             try {
                 ticker?.shutdownNow()
                 screen.end()
-                quietly { video.feed(false) }
+                synchronized(feedLock) { quietly { video.feed(false) } }
                 quietly { video.close() }
                 quietly { imu?.stopListening() }
                 synchronized(stills) { stills.clear() }
