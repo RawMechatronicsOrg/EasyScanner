@@ -203,7 +203,8 @@ impl Decoder {
         // decoded as it is: only a full-range stream says so in its format
         let pix_fmt = if p.pix_fmt.starts_with("yuvj") { "yuvj420p" } else { "yuv420p" };
         let mut cmd = Command::new("ffmpeg");
-        cmd.args(["-nostdin", "-hide_banner", "-nostats", "-loglevel", "info"]);
+        // the container's own times, as ffprobe gave them: not moved to start at 0
+        cmd.args(["-nostdin", "-hide_banner", "-nostats", "-loglevel", "info", "-copyts"]);
         input(&mut cmd, mp4, true)?;
         cmd.args(["-map", "0:v:0", "-fps_mode", "passthrough"]);
         let scale = if (w, h) != (p.w, p.h) { format!("scale={w}:{h}:flags=area,") } else { String::new() };
@@ -228,7 +229,8 @@ impl Decoder {
                 if let Some(tb) = info.strip_prefix("config in time_base:") {
                     base = ratio(tb.split(',').next().unwrap_or(""));
                 } else if info.starts_with("n:") {
-                    let pts = info.split_whitespace().skip_while(|t| *t != "pts:").nth(1).and_then(|t| t.parse::<i64>().ok());
+                    // `pts: 1200` pads to six places, so a longer time comes as one `pts:218388400001`
+                    let pts = crate::decode::token(info, "pts:").and_then(|t| t.parse::<i64>().ok());
                     let ns = match (pts, base) {
                         (Some(p), Some((n, d))) => Some(to_ns(p, n, d)),
                         _ => None,

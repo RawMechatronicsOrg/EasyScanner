@@ -14,13 +14,20 @@
 //! - [`clock`]: the PC as a recording's clock reference;
 //! - [`hosted`]: a phone in hosted mode, protocol `easyscanner.hosted` 1;
 //! - [`record`]: `easyscanner-host record`, a hosted recording made a capture;
-//! - [`writer`]: writing a capture, the counterpart of [`capture`].
+//! - [`writer`]: writing a capture, the counterpart of [`capture`];
+//! - [`annexb`], [`mp4`]: a stream's H.264 and HEVC access units, and the
+//!   MP4 a host writes them into without re-encoding;
+//! - [`decode`]: the live decoder, FFmpeg fed the access units as they come;
+//!   (the host of a live stream, `docs/STREAM.md`, is to come).
 
+pub mod annexb;
 pub mod capture;
 pub mod clock;
+pub mod decode;
 pub mod film;
 pub mod hosted;
 pub mod http;
+pub mod mp4;
 pub mod record;
 pub mod replay;
 pub mod sha256;
