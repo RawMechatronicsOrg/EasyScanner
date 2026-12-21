@@ -148,6 +148,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "easyscanner-stream"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
