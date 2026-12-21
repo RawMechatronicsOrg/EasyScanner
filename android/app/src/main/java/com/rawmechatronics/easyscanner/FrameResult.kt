@@ -3,7 +3,7 @@ package com.rawmechatronics.easyscanner
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * One frame's result as the core writes it (`core/android/src/frame_out.rs`):
+ * One frame's result as the core writes it (`core/engine/src/frame_out.rs`):
  * a fixed header of numbers, then layers `[kind, stride, count, data…]` in
  * analysis-frame pixel coordinates.
  */

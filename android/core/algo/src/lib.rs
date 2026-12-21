@@ -5,7 +5,8 @@
 //!
 //! Everything here is independent of OpenCV and of Android so it can be unit
 //! tested on the host. The OpenCV-backed parts (ChArUco detection, PnP,
-//! intrinsics calibration) and the JNI bridge live in `easyscanner-core`.
+//! intrinsics calibration, the per-frame engine) live in `easyscanner-engine`,
+//! the JNI bridge in `easyscanner-jni`.
 //!
 //! Units: millimetres for 3-D geometry, pixels for image coordinates. The
 //! camera frame is OpenCV's (x right, y down, z forward).

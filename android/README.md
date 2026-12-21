@@ -46,7 +46,7 @@ four tool modes instead:
 
 How the phone's position in the world is determined is deliberately left
 open: today it is the ChArUco board pose (IPPE + temporal disambiguation),
-produced in one place (`core/android/src/board.rs`) so another source can
+produced in one place (`core/engine/src/board.rs`) so another source can
 replace it. The first such source is ring markers, for where the object hides
 the board (Settings → Ring markers, off by default): [`../docs/MARKER_POSE.md`](../docs/MARKER_POSE.md).
 
@@ -108,13 +108,16 @@ android/
                           Film*.kt) and the clock exchanges its recordings log
                           (ClockClient.kt, ClockLog.kt)
   core/                   Rust workspace
-    algo/                 pure Rust, host-testable: laser detector, geometry, plane fit,
-                          stripe reconstruction, volume ROI, overlay geometry, focus,
-                          point cloud + voxel consensus + PLY, gyroscope (camera↔IMU
-                          calibration, rotation check, recording), config and
-                          calibration file formats
-    android/              cdylib libeasyscanner_core.so: OpenCV ChArUco + PnP +
-                          calibrateCamera, the per-frame engine, JNI bridge
+    algo/                 scan-algo, pure Rust, host-testable: laser detector, geometry,
+                          plane fit, stripe reconstruction, volume ROI, overlay geometry,
+                          focus, point cloud + voxel consensus + PLY, gyroscope
+                          (camera↔IMU calibration, rotation check, recording), config
+                          and calibration file formats
+    engine/               easyscanner-engine: OpenCV ChArUco + PnP + calibrateCamera and
+                          the per-frame engine, behind a plain Rust API (no JNI, nothing
+                          Android-only), with its end-to-end tests
+    android/              easyscanner-jni, the cdylib libeasyscanner_core.so: the JNI
+                          bridge from NativeLib to the engine
 ```
 
 Data flow per frame, all on one processing thread:
@@ -623,12 +626,13 @@ gradlew testDebugUnitTest    # Kotlin tests: governor, wizard, PLY reader, hoste
 cd core && cargo test -p scan-algo   # Rust algorithm tests (host)
 ```
 
-The engine's end-to-end tests (`core/android/src/e2e_tests.rs`) render ChArUco
+The engine's end-to-end tests (`core/engine/src/e2e_tests.rs`) render ChArUco
 frames from a known pose and laser plane, push them through the engine as YUV
 and check the recovered pose, intrinsics and plane. They need OpenCV, so they
 run on a device or emulator: build the test binary with the same environment
 the Gradle task sets (`cargo test --release --target x86_64-linux-android -p
-easyscanner-core --no-run`), then
+easyscanner-engine --no-run`; cargo prints the binary's path after
+`Executable`), then
 
 ```
 adb push <test binary> /data/local/tmp/es/e2e
@@ -643,6 +647,13 @@ fx within 0.01 % (rms 0.13 px, ~2 s); the laser plane comes back within
 0.005° / 0.01 mm; tracking survives a 1280→640 switch; a `cv::Exception`
 surfaces as an `Err` (the opencv wrapper shares `libc++_shared` with
 `libopencv_java4.so`).
+
+The engine has no JNI and nothing Android-only, so a desktop program can link
+it as well; so far it has only been built for Android. A desktop build needs a
+desktop OpenCV 4 (`calib3d`, `objdetect`, `imgproc`) and libclang: the
+`opencv` crate finds OpenCV through pkg-config, cmake or vcpkg, or through
+`OPENCV_INCLUDE_PATHS`, `OPENCV_LINK_PATHS` and `OPENCV_LINK_LIBS` as the
+Gradle task sets them.
 
 `easyscanner.abis` in `gradle.properties` selects the ABIs (default
 `arm64-v8a`; add `x86_64` for the emulator).

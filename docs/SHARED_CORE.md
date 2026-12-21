@@ -5,6 +5,13 @@ no OpenCV, no JNI. A rule about what a scan may trust belongs there, with its
 tests. An app keeps what its platform forces on it: the camera, the board
 detection and PnP through its OpenCV, the sensors' delivery, the screen.
 
+On Android the board detection and PnP are in two more crates of
+`android/core`. `easyscanner-engine` (`engine/`) is the board detection, PnP,
+camera calibration and the per-frame pipeline over OpenCV, with no JNI and
+nothing Android-only, so a desktop host can run the same engine.
+`easyscanner-jni` (`android/`) is the app's JNI bridge to it, built as
+`libeasyscanner_core.so`. The iOS app links neither.
+
 The iOS app lives in a repository of its own, not public yet. Its
 `ios/native/Cargo.toml` names a commit of this repository, so a change here
 reaches it when that commit is published and the `rev` is moved.

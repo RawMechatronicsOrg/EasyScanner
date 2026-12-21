@@ -32,7 +32,7 @@ stills in a row fail. Leaving the screen keeps it open. A session in which
 nothing was captured is deleted.
 
 Code: `MainActivity.startPhotos`, `app/SessionExport.kt`,
-`core/android/src/engine.rs` (`open_photos`, `checkpoint`),
+`core/engine/src/engine.rs` (`open_photos`, `checkpoint`),
 `core/algo/src/photo_session.rs` (`PhotoSession::open`).
 
 ## Layout
