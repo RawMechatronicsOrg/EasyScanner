@@ -413,7 +413,16 @@ class HostedStreamTest {
         assertEquals(made.map { it / 1000 }, frames.map { it.ptsUs })
         // the record is the frame's sidecar record, paired whichever came first
         assertEquals((1000L until 1006L).toList(), frames.map { JSONObject(it.record).getLong("frame_number") })
-        assertEquals(FilmFiles.frameJson(FilmFrame(made[0], 1000, 4_000_000, 200, 16_500_000, 33_333_333, 3.0f, null, 5.4f, "stationary")), frames[0].record)
+        val sidecar = FilmFiles.frameJson(FilmFrame(made[0], 1000, 4_000_000, 200, 16_500_000, 33_333_333, 3.0f, null, 5.4f, "stationary"))
+        assertTrue(frames[0].record, frames[0].record.startsWith(sidecar.dropLast(1) + ",\"result_ns\":"))
+        // then the phone's times on the camera clock: paired as the later of the two came, stamped as it went
+        for ((i, f) in frames.withIndex()) {
+            val r = JSONObject(f.record)
+            val queued = r.getLong("queued_ns")
+            assertEquals(f.record, maxOf(r.getLong("result_ns"), r.getLong("encoded_ns")), queued)
+            assertTrue(f.record, r.getLong("sent_ns") >= queued)
+            assertTrue(f.record, r.getLong("result_ns") >= made[i])
+        }
         var samples = 0
         while (samples < 12) samples += host.next<StreamMessage.Imu>(StreamProtocol.IMU).count
         assertEquals(12, samples)

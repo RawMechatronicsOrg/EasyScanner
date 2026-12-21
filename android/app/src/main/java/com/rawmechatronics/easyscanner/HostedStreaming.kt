@@ -6,8 +6,6 @@ import java.io.IOException
 import java.net.ServerSocket
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -128,11 +126,13 @@ class StreamException(val status: Int, message: String) : Exception(message)
 /**
  * The node's streams (`/stream/open`, `/stream/close`, `capabilities.stream`,
  * `status.stream`). A stream is open from its open until a close, the
- * host's `END`, or 60 s without a host ([HostedStream]); it runs on a
- * [StreamSession], listens on [port] through [listen], pairs the encoder's
- * outputs with their results ([StreamPairing]), sends the IMU about every
- * [tickMs] while a host is connected, takes the stills the host asks for, and
- * adds the app's keys to every `STATUS`.
+ * host's `END`, or 60 s without a host ([HostedStream]); it listens on
+ * [port] through [listen], feeds the camera's encoder only while a host is
+ * connected, takes the stills the host asks for, and keeps the calibrations
+ * it sends. The phone's half of the stream is a [StreamUplink], as the
+ * phone-led one's is: the encoder's outputs paired with their results, the
+ * IMU about every [tickMs] while a host is connected, the stills after their
+ * `FRAME`, the app's keys in every `STATUS`.
  */
 class HostedStreamer(
     private val camera: HostedCamera,
@@ -142,7 +142,7 @@ class HostedStreamer(
     /** A socket listening on a port, on the address the node listens on. */
     private val listen: (Int) -> ServerSocket,
     private val timing: StreamTiming = StreamTiming(),
-    private val tickMs: Long = TICK_MS,
+    private val tickMs: Long = StreamUplink.TICK_MS,
 ) {
     private val ops = ReentrantLock()
     @Volatile private var current: Stream? = null
@@ -195,9 +195,8 @@ class HostedStreamer(
         } catch (e: IOException) {
             throw StreamException(503, "the stream port $port cannot be opened: ${e.message}")
         }
-        val s = Stream(StreamProtocol.newStreamId(), film, video, imu?.takeIf { film.imuHz > 0 })
-        try {
-            s.start(server)
+        val s = try {
+            Stream(StreamProtocol.newStreamId(), film, video, imu?.takeIf { film.imuHz > 0 }).also { it.start(server) }
         } catch (e: HostedCameraException) {
             close(server)
             throw StreamException(503, e.message ?: "the camera cannot stream")
@@ -302,28 +301,22 @@ class HostedStreamer(
 
     // ── one stream ──────────────────────────────────────────────────────────
 
-    private class Waiting(val tsNs: Long, val still: StreamMessage.Still, val sinceNs: Long)
-
-    private inner class Stream(val id: String, val film: StreamFilm, val video: HostedStreamVideo, val imu: HostedImu?) : StreamListener, StreamVideoSink {
-        @Volatile var session: StreamSession? = null
+    private inner class Stream(val id: String, val film: StreamFilm, val video: HostedStreamVideo, val imu: HostedImu?) : StreamListener {
         /** The address its socket listens on; null on every address. */
         var listensOn: String? = null
             private set
         private var hosted: HostedStream? = null
         lateinit var answer: JSONObject
         private lateinit var spec: StreamVideoSpec
-        private lateinit var pairing: StreamPairing
-        private var ticker: ScheduledExecutorService? = null
         private val monotonic = video.videoTimebase == MONOTONIC
         /** Read at the open: the `HELLO`'s and the pairing's until the phone sleeps. */
-        private var bootMinusMono = 0L
-        @Volatile private var prependSeen = false
+        private val bootMinusMono = video.bootMinusMonoNs()
+        /** The phone's half of the stream: the camera's encoder hands it its outputs and results; the codec is known once [start] set it up. */
+        private val uplink = StreamUplink(video.clock, film.fps, { spec.film.codec }, if (monotonic) bootMinusMono else null, video::bootMinusMonoNs, imu)
+        val session: StreamSession? get() = uplink.session
         @Volatile private var feedFailure: String? = null
         /** One change of the feed at a time ([feedAsConnected]). */
         private val feedLock = Any()
-        private var config: ByteArray? = null
-        /** `STILL`s that wait for the `FRAME` of their exposure. */
-        private val stills = ArrayList<Waiting>()
         private val over = AtomicBoolean(false)
         private val done = CountDownLatch(1)
         @Volatile private var final: JSONObject? = null
@@ -331,9 +324,7 @@ class HostedStreamer(
         /** Sets the stream up; on failure nothing of it is left running. */
         fun start(server: ServerSocket) {
             listensOn = server.inetAddress?.takeIf { !it.isAnyLocalAddress }?.hostAddress
-            bootMinusMono = video.bootMinusMonoNs()
-            pairing = StreamPairing(film.fps, if (monotonic) bootMinusMono else 0L, ::sendFrame)
-            spec = video.open(film, this)
+            spec = video.open(film, uplink)
             try {
                 imu?.listen(film.imuHz)
                 val accepts = StreamProtocol.PHONE_ACCEPTS.filter {
@@ -344,18 +335,15 @@ class HostedStreamer(
                     .put("camera", cameraJson()).put("imu", imuJson() ?: JSONObject.NULL)
                     .put("engine_camera", spec.engineCamera).put("calibration", video.calibrationFiles())
                 screen.begin(video.clock)
-                val s = StreamSession(id, StreamProtocol.phoneHello(id, appVersion, accepts, extra), video.clock, this, timing)
-                session = s
-                ticker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "stream-tick").apply { isDaemon = true } }.also {
-                    it.scheduleWithFixedDelay({ tick() }, tickMs, tickMs, TimeUnit.MILLISECONDS)
-                }
+                val hello = StreamProtocol.phoneHello(id, appVersion, accepts, extra)
+                val s = uplink.open(id, { hello }, this, timing, tickMs, "stream-tick")
                 hosted = HostedStream(s, server).start()
                 answer = JSONObject().put("stream_id", id).put("port", server.localPort).put("state", "listening")
                     .put("video", videoJson()).put("clocks", clocksJson()).put("camera", cameraJson()).put("imu", imuJson() ?: JSONObject.NULL)
             } catch (e: Exception) {
                 // never opened: its close is this, and leaves no answer behind
                 over.set(true)
-                ticker?.shutdownNow()
+                uplink.stop()
                 session?.abandon("the stream could not be set up")
                 screen.end()
                 quietly { imu?.stopListening() }
@@ -435,29 +423,21 @@ class HostedStreamer(
         }
 
         override fun status(counters: JSONObject): JSONObject {
-            val b = video.bootMinusMonoNs()
-            // the phone slept: the encoder's monotonic times moved against the results' boot time
-            if (monotonic && Math.abs(b - pairing.offsetNs) > SLEPT_NS) pairing.offsetNs = b
             val device = camera.device()
             device.remove("storage_free_bytes")
-            return counters
-                .put("imu_dropped", imu?.dropped ?: 0L)
-                .put("prepend_header_seen", prependSeen)
-                .put("boot_minus_mono_ns", b)
-                .put("result_latency_ms", screen.latencyMs() ?: JSONObject.NULL)
-                .put("encoder_failure", feedFailure ?: video.failure ?: JSONObject.NULL)
-                .put("device", device)
+            return uplink.status(counters, screen.latencyMs(), feedFailure ?: video.failure, device)
         }
 
         override fun closed(why: String) {
             if (!over.compareAndSet(false, true)) return
             try {
-                ticker?.shutdownNow()
+                uplink.stop()
                 screen.end()
                 synchronized(feedLock) { quietly { video.feed(false) } }
                 quietly { video.close() }
                 quietly { imu?.stopListening() }
-                synchronized(stills) { stills.clear() }
+                // no host takes them now
+                uplink.forgetStills()
                 val s = session
                 val o = if (s != null) status(s.counters()) else JSONObject()
                 o.put("stream_id", id).put("state", CLOSED).put("reason", why)
@@ -475,74 +455,6 @@ class HostedStreamer(
             done.await(CLOSE_WAIT_MS, TimeUnit.MILLISECONDS)
             // not "closed" while it is not: the host asks again
             return final ?: throw StreamException(503, "stream $id is still closing; ask again")
-        }
-
-        // ── the encoder's side ─────────────────────────────────────────────
-
-        override fun output(ptsUs: Long, key: Boolean, accessUnit: ByteBuffer) {
-            // frames while no host is connected go nowhere: the next connection starts at a key frame
-            if (session?.connected != true) return
-            if (key && !prependSeen && StreamPairing.beginsWithParameterSets(accessUnit, spec.film.codec)) prependSeen = true
-            pairing.output(ptsUs, if (key) StreamProtocol.FLAG_KEY else 0, accessUnit, System.nanoTime())
-        }
-
-        override fun codecConfig(data: ByteArray) {
-            synchronized(this) {
-                if (config?.contentEquals(data) == true) return
-                config = data.copyOf()
-            }
-            session?.codecConfig(data)
-        }
-
-        override fun result(frame: FilmFrame) {
-            pairing.result(frame, System.nanoTime())
-        }
-
-        /** The pairing's frame, under its lock: to the queue, and the stills that waited for it after it. */
-        private fun sendFrame(ptsUs: Long, flags: Int, record: String, accessUnit: ByteBuffer) {
-            session?.frame(ptsUs, flags, record, accessUnit)
-            releaseStills()
-        }
-
-        /** Every [tickMs]: the outputs that waited too long for their results, the stills, the IMU. */
-        private fun tick() {
-            try {
-                pairing.expire(System.nanoTime())
-                releaseStills()
-                drainImu()
-            } catch (_: Exception) {
-                // the next tick tries again
-            }
-        }
-
-        /** What the sensors gave since the last tick, as one `IMU` message to the host that is connected; nothing is kept for one that is not. */
-        private fun drainImu() {
-            val i = imu ?: return
-            val t = ArrayList<LongArray>()
-            val k = ArrayList<Int>()
-            val v = ArrayList<FloatArray>()
-            var n = 0
-            i.drain { kind, count, ts, xyz ->
-                t += ts.copyOf(count)
-                k += kind
-                v += xyz.copyOf(3 * count)
-                n += count
-            }
-            if (n == 0) return
-            val s = session ?: return
-            if (!s.connected) return
-            val times = LongArray(n)
-            val kinds = IntArray(n)
-            val values = FloatArray(3 * n)
-            var at = 0
-            for (b in t.indices) {
-                val c = t[b].size
-                System.arraycopy(t[b], 0, times, at, c)
-                kinds.fill(k[b], at, at + c)
-                System.arraycopy(v[b], 0, values, 3 * at, 3 * c)
-                at += c
-            }
-            s.send(StreamMessage.Imu(times, kinds, values))
         }
 
         // ── stills ─────────────────────────────────────────────────────────
@@ -589,31 +501,8 @@ class HostedStreamer(
             return StillRecord.of(id, f, jpeg.first, jpeg.second.first, jpeg.second.second, jpeg.third, k).json()
         }
 
-        /** A `STILL` goes after the `FRAME` of its exposure ([tsNs]; null: none happened), and is never dropped. */
-        private fun queueStill(tsNs: Long?, json: String, jpeg: ByteArray) {
-            val m = StreamMessage.Still(json, jpeg)
-            synchronized(stills) {
-                if (tsNs == null || pairing.lastSentNs >= tsNs) session?.send(m)
-                else stills += Waiting(tsNs, m, System.nanoTime())
-            }
-        }
-
-        /** The stills whose `FRAME` has gone, or that waited [STILL_FRAME_WAIT_NS] for one that will not come. */
-        private fun releaseStills() {
-            synchronized(stills) {
-                if (stills.isEmpty()) return
-                val now = System.nanoTime()
-                val sent = pairing.lastSentNs
-                val it = stills.iterator()
-                while (it.hasNext()) {
-                    val w = it.next()
-                    if (sent >= w.tsNs || now - w.sinceNs >= STILL_FRAME_WAIT_NS || session?.connected != true) {
-                        it.remove()
-                        session?.send(w.still)
-                    }
-                }
-            }
-        }
+        /** A `STILL` goes after the `FRAME` of its exposure ([tsNs]; null: none happened), and is never dropped ([StreamUplink.still]). */
+        private fun queueStill(tsNs: Long?, json: String, jpeg: ByteArray) = uplink.still(tsNs, StreamMessage.Still(json, jpeg))
 
         // ── calibration ────────────────────────────────────────────────────
 
@@ -653,8 +542,9 @@ class HostedStreamer(
         const val VERSION = 1
         val ROUTES = listOf("POST /stream/open", "POST /stream/close")
         const val CLOSED = "closed"
-        const val MONOTONIC = "monotonic"
-        const val SENSOR = "sensor"
+        /** `video_timebase`, as [SensorClock] names it. */
+        const val MONOTONIC = SensorClock.MONOTONIC
+        const val SENSOR = SensorClock.SENSOR
         const val DEFAULT_BITRATE = 20_000_000
         /** `imu_hz` where the body gives none and the phone has the sensors. */
         const val DEFAULT_IMU_HZ = 200
@@ -662,12 +552,6 @@ class HostedStreamer(
         const val CLOSE_REASON = "close"
         /** The `END` reason when the phone's Wi-Fi address is not the one the stream listens on any more. */
         const val ADDRESS_CHANGED = "the phone's Wi-Fi address changed"
-        /** The IMU is drained, and outputs that waited too long go, this often. */
-        const val TICK_MS = 20L
-        /** `boot_minus_mono_ns` moved by more than this: the phone slept. */
-        const val SLEPT_NS = 1_000_000L
-        /** A still waits this long at most for the `FRAME` of its exposure. */
-        const val STILL_FRAME_WAIT_NS = 1_000_000_000L
         /** How long a close waits for the stream to be closed. */
         const val CLOSE_WAIT_MS = 10_000L
     }
