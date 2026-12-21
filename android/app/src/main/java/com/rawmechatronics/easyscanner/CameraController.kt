@@ -307,6 +307,11 @@ class CameraController(
     /** Bumped by every open/close; callbacks of an older open are stale. */
     @Volatile private var generation = 0
 
+    /** Opens asked of the camera service whose answer is still to come; on the camera thread. */
+    private var opensPending = 0
+    /** What [close] runs once the last pending open has been answered and closed (camera thread). */
+    private var closedThen: (() -> Unit)? = null
+
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
@@ -385,23 +390,40 @@ class CameraController(
         this.analysisSize = analysis
         this.texture = texture
         preview = Surface(texture)
+        opensPending++
         try {
             mgr.openCamera(info.id, executor, object : CameraDevice.StateCallback() {
-                override fun onOpened(d: CameraDevice) {
-                    if (gen != generation) {
-                        d.close() // closed (or reopened) while this open was pending
-                        return
+                private var answered = false
+
+                /** The first answer of this open: when it is a late one (closed or reopened meanwhile), the device it gave goes, and a [close] waiting for it is done. */
+                private fun late(d: CameraDevice): Boolean {
+                    if (answered) return false
+                    answered = true
+                    opensPending--
+                    if (gen == generation) return false
+                    d.close()
+                    if (opensPending == 0) {
+                        val then = closedThen
+                        closedThen = null
+                        then?.invoke()
                     }
+                    return true
+                }
+
+                override fun onOpened(d: CameraDevice) {
+                    if (late(d)) return
                     device = d
                     startSession()
                 }
 
                 override fun onDisconnected(d: CameraDevice) {
+                    if (late(d)) return
                     d.close()
                     if (device === d) gone()
                 }
 
                 override fun onError(d: CameraDevice, error: Int) {
+                    if (late(d)) return
                     d.close()
                     if (device === d) gone()
                     onError("camera error $error")
@@ -415,6 +437,7 @@ class CameraController(
                 }
             })
         } catch (e: Exception) {
+            opensPending--
             onError("cannot open camera: ${e.message}")
         }
     }
@@ -592,7 +615,25 @@ class CameraController(
         session?.let { repeat(it) }
     }
 
-    fun close() = handler.post { closeNow() }
+    /**
+     * Closes the camera. [closed] runs once no device of this controller is
+     * open: on the camera thread after the close, or, when an open is still to
+     * be answered, after that late open's device is closed; at once when the
+     * camera's thread is gone.
+     */
+    fun close(closed: (() -> Unit)? = null) {
+        val posted = handler.post {
+            closeNow()
+            if (closed == null) return@post
+            if (opensPending == 0) {
+                closed()
+            } else {
+                val before = closedThen
+                closedThen = { before?.invoke(); closed() }
+            }
+        }
+        if (!posted) closed?.invoke()
+    }
 
     fun quit() {
         close()

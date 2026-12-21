@@ -266,15 +266,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         super.onPause()
     }
 
-    /** Close the camera and give it up: the lease passes on once the camera is free ([SensorHead.releaseWhenClosed]). */
+    /** Close the camera and give it up: the lease passes on once the device is closed ([CameraController.close]). */
     private fun releaseCamera() {
-        camera.close()
+        val held = hold
+        hold = null
+        camera.close(held?.let { h -> { h.release() } })
         imu.stop()
         cameraStarted = false
-        hold?.let {
-            hold = null
-            SensorHead.releaseWhenClosed(this, it, info?.id)
-        }
     }
 
     /**

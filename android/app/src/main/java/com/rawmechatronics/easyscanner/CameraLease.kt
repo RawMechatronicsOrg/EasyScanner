@@ -110,7 +110,7 @@ class CameraLease(
     }
 
     companion object {
-        /** A close takes up to about a second on a slow phone; the release waits for the camera service ([SensorHead.CLOSE_WAIT_MS]). */
+        /** A close takes up to about a second on a slow phone; the release waits for the camera service. */
         const val WAIT_MS = 3000L
     }
 }
