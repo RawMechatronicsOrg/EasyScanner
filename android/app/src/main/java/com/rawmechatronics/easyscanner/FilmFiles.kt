@@ -141,7 +141,8 @@ object FilmFiles {
         return publish(part, name)
     }
 
-    fun timestampSource(realtime: Boolean) = if (realtime) "realtime" else "unknown"
+    /** [SensorClock.timestampSource]. */
+    fun timestampSource(realtime: Boolean) = SensorClock.timestampSource(realtime)
 
     /**
      * The `camera` block: how the film is made, as a recording answers it.

@@ -228,24 +228,11 @@ object CaptureFiles {
     }
 
     /**
-     * `elapsedRealtimeNanos − System.nanoTime()`: [reads] reads of [boot],
-     * each bracketed between two of [mono], and the tightest kept, so a
-     * preemption between the reads is not taken for a sleep.
+     * `elapsedRealtimeNanos − System.nanoTime()` from the reads [boot] and
+     * [mono]: [SensorClock.bracketed], the clock's one way of reading it. The
+     * phone's own reads are [SensorClock.phone]'s `bootMinusMono()`.
      */
-    fun bootMinusMono(boot: () -> Long, mono: () -> Long, reads: Int = 3): Long {
-        var best = Long.MAX_VALUE
-        var value = 0L
-        repeat(reads) {
-            val m0 = mono()
-            val b = boot()
-            val m1 = mono()
-            if (m1 - m0 < best) {
-                best = m1 - m0
-                value = b - (m0 + (m1 - m0) / 2)
-            }
-        }
-        return value
-    }
+    fun bootMinusMono(boot: () -> Long, mono: () -> Long, reads: Int = SensorClock.READS): Long = SensorClock.bracketed(boot, mono, reads)
 
     /** 5.0 → `5`, 2.5 → `2.5`: a JSON number as a person writes it. */
     private fun number(d: Double): String = if (d == Math.rint(d) && Math.abs(d) < 1e15) d.toLong().toString() else d.toString()
