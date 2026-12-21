@@ -411,6 +411,39 @@ class StreamSessionTest {
     }
 
     @Test
+    fun aHandshakeUnderWayWhenTheStreamEndsIsClosedWithIt() {
+        val rec = Recorder()
+        val h = hosted(rec)
+        val peer = Socket(loopback, h.port).also { toClose += it }
+        // a HELLO of 1000 bytes, a byte at a time: no read waits long enough to time out
+        val out = peer.getOutputStream()
+        out.write(byteArrayOf(0xE8.toByte(), 0x03, 0, 0, StreamProtocol.HOST_HELLO.toByte()))
+        out.flush()
+        Thread {
+            try {
+                repeat(990) {
+                    out.write(' '.code)
+                    out.flush()
+                    Thread.sleep(50)
+                }
+            } catch (_: Exception) {
+            }
+        }.apply { isDaemon = true }.start()
+        Thread.sleep(200)
+        h.close("closed")
+        // its connection goes with the stream, not once its HELLO is done
+        peer.soTimeout = 1500
+        val closed = try {
+            peer.getInputStream().read() == -1
+        } catch (_: java.net.SocketTimeoutException) {
+            false
+        } catch (_: IOException) {
+            true
+        }
+        assertTrue("the handshake's connection is closed", closed)
+    }
+
+    @Test
     fun aStillAnsweredWhileNoHostIsConnectedNoLongerWaits() {
         val rec = Recorder()
         val h = hosted(rec)

@@ -117,6 +117,8 @@ class StreamSession(
     private val resultTimes = ArrayDeque<Long>()
     private var pingSeq = 0L
     private val beat: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "stream-beat").apply { isDaemon = true } }
+    /** Connections whose `HELLO`s are not over: the stream's end closes them, as their deadline goes with the beat. */
+    private val shaking = ConcurrentHashMap.newKeySet<Conn>()
     internal val closeHooks = CopyOnWriteArrayList<() -> Unit>()
 
     /** Why the stream closed; null while it is open. */
@@ -321,6 +323,8 @@ class StreamSession(
      * [StreamProtocol.MAX_HELLO_LENGTH].
      */
     private fun handshake(c: Conn, opener: Boolean): StreamReader {
+        // in the set before the deadline is asked for: an end after this closes it, whether or not the deadline was taken
+        shaking += c
         val deadline = try {
             beat.schedule(Runnable {
                 synchronized(c) {
@@ -332,6 +336,7 @@ class StreamSession(
             }, timing.helloWaitMs.toLong(), TimeUnit.MILLISECONDS)
         } catch (_: RejectedExecutionException) {
             // the stream is closing: the connection goes with it
+            closeSocket(c)
             null
         }
         try {
@@ -339,6 +344,7 @@ class StreamSession(
         } finally {
             synchronized(c) { c.helloOver = true }
             deadline?.cancel(false)
+            shaking -= c
         }
     }
 
@@ -605,6 +611,8 @@ class StreamSession(
             closing = true
         }
         beat.shutdownNow()
+        // the HELLOs under way lost their deadline with the beat: their connections go now
+        for (h in shaking) closeSocket(h)
         val c = current?.takeIf { it.active }
         if (c != null && sendEnd) {
             try {
