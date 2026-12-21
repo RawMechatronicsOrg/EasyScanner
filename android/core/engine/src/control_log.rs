@@ -84,6 +84,23 @@ struct FrameLine<'a> {
     ev: u32,
     ms: Option<f64>,
     check: Check,
+    /// The calibration solve's outcome this frame took up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    solve: Option<&'a str>,
+}
+
+/// A frame the engine failed on, after it may have changed its state.
+#[derive(Serialize)]
+struct FailedFrameLine<'a> {
+    k: &'static str,
+    ts_ns: i64,
+    w: usize,
+    h: usize,
+    src: &'a str,
+    imu: &'a ImuNewest,
+    error: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    solve: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -141,8 +158,9 @@ impl ControlLog {
         self.flush()
     }
 
-    /// A processed frame: `out` is its result, events not yet cleared.
-    pub fn frame(&mut self, ts_ns: i64, wh: (usize, usize), src: &str, imu: &ImuNewest, out: &[f32]) -> io::Result<()> {
+    /// A processed frame: `out` is its result, events not yet cleared;
+    /// `solve` the calibration outcome it took up.
+    pub fn frame(&mut self, ts_ns: i64, wh: (usize, usize), src: &str, imu: &ImuNewest, out: &[f32], solve: Option<&str>) -> io::Result<()> {
         let ms = out[h::T_TOTAL_MS] as f64;
         self.line(&FrameLine {
             k: "frame",
@@ -158,12 +176,20 @@ impl ControlLog {
                 gate: count(out[h::GATE_REASON]),
                 points: count(out[h::CLOUD_RAW]),
             },
+            solve,
         })?;
         self.frames += 1;
         if self.flushed.elapsed() >= FLUSH_EVERY {
             self.flush()?;
         }
         Ok(())
+    }
+
+    /// A frame the engine failed on: its `error`, and the outcome it took up before.
+    pub fn failed_frame(&mut self, ts_ns: i64, wh: (usize, usize), src: &str, imu: &ImuNewest, solve: Option<&str>, error: &str) -> io::Result<()> {
+        self.line(&FailedFrameLine { k: "frame", ts_ns, w: wh.0, h: wh.1, src, imu, error, solve })?;
+        self.frames += 1;
+        self.flush()
     }
 
     /// The `close` line, and everything onto the disk.

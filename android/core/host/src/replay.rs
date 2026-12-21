@@ -112,6 +112,10 @@ pub struct LogReport {
     pub not_run: usize,
     pub configs: usize,
     pub configs_equal: usize,
+    /// Frames where the phone or the replay took up a calibration solve's
+    /// outcome, and of those, where both took up the same.
+    pub solves: usize,
+    pub solves_equal: usize,
     /// The first few differences, for a person.
     pub differences: Vec<String>,
 }
@@ -180,6 +184,9 @@ impl fmt::Display for Summary {
                     r.configs,
                     if r.not_run > 0 { format!("; {} commands not run", r.not_run) } else { String::new() }
                 )?;
+                if r.solves > 0 {
+                    writeln!(f, "  calibration solves taken up as logged: {}/{}", r.solves_equal, r.solves)?;
+                }
                 for d in &r.differences {
                     writeln!(f, "  differs: {d}")?;
                 }
@@ -302,6 +309,8 @@ struct Replay<'a> {
     /// The sessions the log opened: the phone's folder, the replay's.
     sessions: Vec<(String, PathBuf)>,
     exports: Vec<(String, PathBuf)>,
+    /// A logged frame took a solve's outcome up: the next frame processed releases it.
+    release_due: bool,
     s: Summary,
 }
 
@@ -342,6 +351,7 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         results,
         sessions: Vec::new(),
         exports: Vec::new(),
+        release_due: false,
         s: Summary { capture: describe(&cap), notes: cap.notes.clone(), out, ..Summary::default() },
         cap: &cap,
     };
@@ -471,6 +481,8 @@ impl Replay<'_> {
         }
         let frames_logged = lines.iter().filter(|l| matches!(l, LogLine::Frame(_))).count();
         self.s.log = Some(LogReport { fresh: open.fresh, frames_logged, ..LogReport::default() });
+        // a solve's outcome is taken up where the log says the phone took it up, not where this machine finishes it
+        self.engine.hold_solves(true);
         if !open.config.is_null()
             && let Err(e) = self.engine.configure(&open.config.to_string())
         {
@@ -511,15 +523,39 @@ impl Replay<'_> {
     }
 
     fn logged_frame(&mut self, fl: &LogFrame) -> Result<(), String> {
-        if fl.ev & (ev::INTRINSICS_SAVED | ev::INTRINSICS_VERIFIED) != 0 {
-            // the phone took the solve up at this frame: so must the replay, at the latest
-            self.wait_for_solve();
-        }
+        // the phone took a solve's outcome up at this frame (a log of an engine
+        // before `solve` was logged says so only for a calibration saved or verified)
+        self.release_due |= fl.solve.is_some() || fl.ev & (ev::INTRINSICS_SAVED | ev::INTRINSICS_VERIFIED) != 0;
         let Some((f, src)) = self.frame(fl.ts_ns, Some((fl.w, fl.h)))? else {
             self.s.skipped.push(fl.ts_ns);
             return Ok(());
         };
-        let o = self.step(fl.ts_ns, &f, src)?;
+        if std::mem::take(&mut self.release_due) {
+            self.wait_for_solve();
+            self.engine.release_solve();
+        }
+        let stepped = self.step(fl.ts_ns, &f, src);
+        let solve = self.engine.last_solve();
+        if fl.solve.is_some() || solve.is_some() {
+            let r = self.s.log.as_mut().expect("set");
+            r.solves += 1;
+            if fl.solve.as_deref() == solve {
+                r.solves_equal += 1;
+            } else {
+                self.s.differ(format!("frame {}: solve {:?} logged, {solve:?} replayed", fl.ts_ns, fl.solve));
+            }
+        }
+        let o = match stepped {
+            Ok(o) => o,
+            Err(e) => {
+                let logged = fl.error.as_deref().map_or("did not".to_string(), |l| format!("failed too ({l})"));
+                self.s.differ(format!("frame {}: the engine failed ({e}); on the phone it {logged}", fl.ts_ns));
+                return Ok(());
+            }
+        };
+        if let Some(l) = &fl.error {
+            self.s.differ(format!("frame {}: the engine failed on the phone ({l}), not here", fl.ts_ns));
+        }
         let e = o[h::EVENTS] as u32;
         let check = (count(o[h::N_CORNERS]), count(o[h::GATE_REASON]), count(o[h::CLOUD_RAW]));
         let r = self.s.log.as_mut().expect("set");

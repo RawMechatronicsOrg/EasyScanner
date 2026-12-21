@@ -242,6 +242,15 @@ pub struct Engine {
     imu_newest: ImuNewest,
     /// A frame was processed or a command run (the control log's `fresh`).
     ran: bool,
+    /// Replay only: a finished calibration solve is taken up at a frame the
+    /// driver releases it for ([`Engine::release_solve`]), not at the first
+    /// frame after it finished.
+    hold_solves: bool,
+    solve_released: bool,
+    /// The outcome the frame being processed took up, for its log line.
+    solve_taken: Option<&'static str>,
+    /// The outcome the last frame took up.
+    last_solve: Option<&'static str>,
 }
 
 /// One line into the control log when one is open; a log that cannot be
@@ -258,10 +267,27 @@ fn log_to(log: &mut Option<ControlLog>, line: impl FnOnce(&mut ControlLog) -> st
 impl Engine {
     /// An engine keeping its calibrations and exports in `dir`.
     pub fn new(dir: PathBuf) -> Result<Engine, String> {
+        let mut e = Engine::build(dir)?;
+        e.reload_calibrations();
+        Ok(e)
+    }
+
+    /// An engine on `dir` configured with `json` before it loads the
+    /// calibrations there: as [`Engine::new`] then [`Engine::configure`],
+    /// but the files are read once, for the configured camera. The
+    /// configuration is the control log's `open` line's, not a line of its own.
+    pub fn with_config(dir: PathBuf, json: &str) -> Result<Engine, String> {
+        let mut e = Engine::build(dir)?;
+        e.apply_config(json)?;
+        e.config_json = serde_json::from_str(json).unwrap_or(Value::Null);
+        Ok(e)
+    }
+
+    fn build(dir: PathBuf) -> Result<Engine, String> {
         let cfg = Config::default();
         let tracker =
             BoardTracker::new(cfg.board, cfg.detector.aruco3, cfg.detector.roi_tracking).map_err(|e| e.to_string())?;
-        let mut e = Engine {
+        let e = Engine {
             calib: LiveCalibrator::new(cfg.calib_views),
             plane_cal: PlaneCalibrator::new(cfg.plane_views),
             cloud: PointCloud::new(cfg.max_cloud_points),
@@ -306,9 +332,12 @@ impl Engine {
             config_json: Value::Null,
             imu_newest: ImuNewest::new(),
             ran: false,
+            hold_solves: false,
+            solve_released: false,
+            solve_taken: None,
+            last_solve: None,
             cfg,
         };
-        e.reload_calibrations();
         Ok(e)
     }
 
@@ -421,9 +450,22 @@ impl Engine {
     pub fn process_from(&mut self, f: &YuvFrame, ts_ns: i64, src: &str) -> Result<&[f32], String> {
         check_frame(f)?;
         self.ran = true;
-        self.analyse(f, ts_ns).map_err(|e| e.to_string())?;
-        log_to(&mut self.log, |l| l.frame(ts_ns, (f.width, f.height), src, &self.imu_newest, &self.out.buf));
-        Ok(&self.out.buf)
+        self.solve_taken = None;
+        let done = self.analyse(f, ts_ns).map(|_| ()).map_err(|e| e.to_string());
+        let solve = self.solve_taken.take();
+        self.last_solve = solve;
+        let wh = (f.width, f.height);
+        match done {
+            Ok(()) => {
+                log_to(&mut self.log, |l| l.frame(ts_ns, wh, src, &self.imu_newest, &self.out.buf, solve));
+                Ok(&self.out.buf)
+            }
+            Err(e) => {
+                // the frame may have changed the engine before it failed (a solve taken up): a replay must see it
+                log_to(&mut self.log, |l| l.failed_frame(ts_ns, wh, src, &self.imu_newest, solve, &e));
+                Err(e)
+            }
+        }
     }
 
     fn analyse(&mut self, f: &YuvFrame, ts_ns: i64) -> opencv::Result<&[f32]> {
@@ -725,6 +767,27 @@ impl Engine {
         self.calib.running()
     }
 
+    /// Replay only. `true`: a finished calibration solve waits to be taken
+    /// up until [`Engine::release_solve`], so a replay takes it up at the
+    /// frame the phone did (the log's `solve`), however fast this machine
+    /// solves; meanwhile commands see the solve running, as the phone's did.
+    pub fn hold_solves(&mut self, on: bool) {
+        self.hold_solves = on;
+    }
+
+    /// The next frame takes up the finished solve's outcome (wait for
+    /// [`Engine::calibration_solving`] to turn false first). Only the next
+    /// frame: a release no outcome was there for is spent.
+    pub fn release_solve(&mut self) {
+        self.solve_released = true;
+    }
+
+    /// The solve's outcome the last frame took up, as its log line names
+    /// it: `solved`, `rejected`, `holds`, `drifted`; `None` for none.
+    pub fn last_solve(&self) -> Option<&'static str> {
+        self.last_solve
+    }
+
     /// The last result reached the app: its one-shot events are delivered.
     pub fn clear_events(&mut self) {
         self.events = 0;
@@ -740,7 +803,18 @@ impl Engine {
     }
 
     fn poll_calibration(&mut self) {
-        match self.calib.poll() {
+        let released = std::mem::take(&mut self.solve_released);
+        if self.hold_solves && !released {
+            return;
+        }
+        let outcome = self.calib.poll();
+        self.solve_taken = outcome.as_ref().map(|o| match o {
+            Outcome::Solved { .. } => "solved",
+            Outcome::Rejected { .. } => "rejected",
+            Outcome::Holds { .. } => "holds",
+            Outcome::Drifted { .. } => "drifted",
+        });
+        match outcome {
             Some(Outcome::Solved { k, rms }) => {
                 let file = IntrinsicsFile {
                     fx: k.fx,

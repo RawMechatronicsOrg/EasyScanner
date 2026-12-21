@@ -154,6 +154,65 @@ fn live_calibration_converges_from_a_wrong_guess() {
     assert!((f.cx - k.cx).abs() < 3.0 && (f.cy - k.cy).abs() < 3.0);
 }
 
+/// A replay's engine takes a solve's outcome up only at the frame it is
+/// released for, however early the solve finished; and the control log
+/// names the outcome on the frame that took it up, whatever it was.
+#[test]
+fn a_held_solve_is_taken_up_where_it_is_released_and_the_log_says_where() {
+    let k = truth_k();
+    let (mut e, dir) = engine("held-solve", Intrinsics { fx: k.fx * 1.08, fy: k.fy * 1.08, ..k });
+    let log = dir.join("engine.jsonl");
+    assert_eq!(e.command(cmd::LOG_OPEN, &serde_json::json!({"path": log, "app_version": "t"}).to_string()), "ok");
+    e.hold_solves(true);
+    e.command(cmd::CALIB_START, "");
+    let r = Renderer::new();
+    let views = viewpoints(80);
+    let mut taken = Vec::new();
+    let start = Instant::now();
+    let mut i = 0;
+    while !taken.iter().any(|(_, s)| *s == "solved") && start.elapsed() < Duration::from_secs(120) {
+        let yuv = r.render(&k, &views[i % views.len()], None);
+        i += 1;
+        let out = step(&mut e, &yuv);
+        assert_eq!(e.last_solve(), None, "nothing is taken up before its release");
+        assert_eq!(out[h::EVENTS] as u32 & (ev::INTRINSICS_SAVED | ev::INTRINSICS_VERIFIED), 0);
+        if !e.messages().contains("solving") {
+            continue;
+        }
+        // finished, and still held over frames
+        while e.calibration_solving() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for _ in 0..3 {
+            step(&mut e, &r.render(&k, &views[0], None));
+            assert_eq!(e.last_solve(), None);
+            assert!(e.messages().contains("solving"), "still the solve's: {}", e.messages());
+        }
+        assert_eq!(e.command(cmd::CALIB_STOP, ""), "solving… please wait");
+        e.release_solve();
+        let out = step(&mut e, &r.render(&k, &views[1], None));
+        let s = e.last_solve().expect("taken up at its release");
+        if s == "solved" {
+            assert_ne!(out[h::EVENTS] as u32 & ev::INTRINSICS_SAVED, 0);
+        }
+        taken.push((out[h::EVENTS] as u32, s));
+        // a release is for one frame
+        e.release_solve();
+        step(&mut e, &r.render(&k, &views[2], None));
+        assert_eq!(e.last_solve(), None);
+    }
+    assert!(taken.iter().any(|(_, s)| *s == "solved"), "never solved: {}", e.messages());
+    assert_eq!(e.command(cmd::LOG_CLOSE, ""), "ok");
+    let lines: Vec<serde_json::Value> =
+        std::fs::read_to_string(&log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let marked: Vec<(u32, String)> = lines
+        .iter()
+        .filter(|l| l["k"] == "frame" && l.get("solve").is_some())
+        .map(|l| (l["ev"].as_u64().unwrap() as u32, l["solve"].as_str().unwrap().to_string()))
+        .collect();
+    assert_eq!(marked, taken.iter().map(|(ev, s)| (*ev, s.to_string())).collect::<Vec<_>>());
+}
+
 /// A check of the saved calibration [saved] on frames rendered with the true
 /// K: true when it holds, false when it goes on into a full calibration.
 fn calibration_check_holds(name: &str, saved: Intrinsics) -> bool {

@@ -464,7 +464,7 @@ One line per JSON object, in the order the engine ran it:
 | `open` | The first line. `engine`: `easyscanner-core`. `engine_version`: its crate version. `app_version`: the program that drives it. `frame_out_header`: the length of the per-frame result's header (`frame_out::h::LEN`). `fresh`: `true` when the engine had processed no frame and run no command before the log opened (configurations do not count: the last is `config`). `config`: the configuration in force, as the JSON object last applied; `null` when none was (the engine's defaults). `imu`: as a `frame` line's, the newest sample of each kind given before the log opened; `{}` when none |
 | `config` | A configuration applied: `config`, the JSON object as given (`AppSettings.nativeConfig` on the phone); `result`: `ok`, or the error the engine answered |
 | `cmd` | A command: `code` (`engine::cmd`), `name` (`SCAN_START`, …), `arg` (the argument string exactly as given, or `null`), `answer` (the string the engine answered), `from` (`app`: the phone's own UI; `phone`: a phone's `COMMAND` over a stream; `host`: the host itself) |
-| `frame` | A processed frame. `ts_ns`: its sensor timestamp. `w`, `h`: the size the engine got. `src`: `analysis` (the camera's YUV, on the phone) or `film` (a decoded film frame, on a host). `imu`: by kind (`"1"`, `"2"`, …), the `t_ns` of the newest sample of that kind given to the engine before this frame, over the whole run; a kind never given is absent. `ev`: the frame's event flags (`frame_out::ev`, the header's `EVENTS`), as the frame's result has them, before the driver clears them (`clear_events`). `ms`: the engine's time for it (`h::T_TOTAL_MS`). `check`: three header values to see a replay part ways: `corners` (`h::N_CORNERS`), `gate` (`h::GATE_REASON`), `points` (`h::CLOUD_RAW`) |
+| `frame` | A processed frame. `ts_ns`: its sensor timestamp. `w`, `h`: the size the engine got. `src`: `analysis` (the camera's YUV, on the phone) or `film` (a decoded film frame, on a host). `imu`: by kind (`"1"`, `"2"`, …), the `t_ns` of the newest sample of that kind given to the engine before this frame, over the whole run; a kind never given is absent. `ev`: the frame's event flags (`frame_out::ev`, the header's `EVENTS`), as the frame's result has them, before the driver clears them (`clear_events`). `ms`: the engine's time for it (`h::T_TOTAL_MS`). `check`: three header values to see a replay part ways: `corners` (`h::N_CORNERS`), `gate` (`h::GATE_REASON`), `points` (`h::CLOUD_RAW`). `solve`: present on the frame that took up the outcome of a camera calibration's solve, which runs on a thread of its own: `solved`, `rejected`, `holds` (a check held), `drifted` (a check failed). `error`: present instead of `ev`, `ms` and `check` when the engine failed on the frame, after it may have changed its state (a solve taken up) |
 | `close` | The last line when the log was closed: `frames`, the frame lines written |
 
 Frames the engine skipped (the phone takes the newest image when its thread is
@@ -492,7 +492,11 @@ free) have no line; they are still in the film.
      `ts_ns`, decoded, turned into full-range BT.601 4:2:0 and scaled to
      `w` × `h` (a device capture's film already has that size). Read the
      result's `EVENTS`, then clear them (`clear_events`), as the phone's JNI
-     call does. Compare `ev` and `check`.
+     call does. Compare `ev` and `check`, or the failure where the line has
+     `error`. A calibration solve's outcome is taken up at the frame whose
+     line has `solve` and at no other: the replay's engine holds a finished
+     solve until then (`Engine::hold_solves`, `release_solve`), and waits for
+     the solve's thread before that frame.
 4. A frame that is in no file is skipped and reported.
 
 How exact it is:
@@ -506,9 +510,12 @@ How exact it is:
   in detail.
 - `fresh: false`: not the phone's run ([above](#the-engines-log-enginejsonl)).
 - The camera calibration is solved on a thread of its own and taken up at the
-  first frame after it finishes (`calib.rs`). A replay on another machine may
-  take it up at another frame. The frame whose `ev` has the flag
-  `INTRINSICS_SAVED` (2) is where the phone took it.
+  first frame after it finishes (`calib.rs`), which on another machine would
+  be another frame. The log names the frame (`solve`), and the replay takes
+  the outcome up there, whatever it is, so its commands meanwhile get the
+  answers the phone's did. A log of an engine before `solve` was logged says
+  so only for an outcome saved or verified (`ev` `INTRINSICS_SAVED` or
+  `INTRINSICS_VERIFIED`), and the replay takes those up there.
 
 A replay that ran writes its own `engine.jsonl` elsewhere, never into the
 capture.
@@ -665,11 +672,16 @@ reference), `record`, and the binary.
   into a session to the end. As implemented:
   - A logged frame whose pixels are in no file still gets its IMU samples,
     so the engine's IMU stream stays the phone's.
-  - Before a frame whose logged `ev` has `INTRINSICS_SAVED` or
-    `INTRINSICS_VERIFIED`, the replay waits for the solve's thread
-    (`Engine::calibration_solving`), so the solve is taken up there at the
-    latest; a faster machine may still take it up earlier. The run without a
-    log waits before every frame.
+  - The replay's engine holds a finished solve (`Engine::hold_solves`)
+    and releases it (`release_solve`) at the frame whose line has `solve`
+    (or, in an older log, whose `ev` has `INTRINSICS_SAVED` or
+    `INTRINSICS_VERIFIED`), after waiting for the solve's thread
+    (`Engine::calibration_solving`); a marked frame in no file releases it
+    at the next one processed. The summary counts the outcomes taken up as
+    logged. The run without a log waits for the thread before every frame
+    and holds nothing.
+  - A frame the engine fails on is a difference, not the replay's end; a
+    line with `error` expects the failure.
   - Answers are compared after the rewritten paths are put back, the
     longest first. A `PHOTO_ADD` of a still whose session the log never
     opened gets a path outside every session, so the engine drops it as the

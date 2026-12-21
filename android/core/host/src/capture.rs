@@ -410,6 +410,11 @@ pub struct LogFrame {
     pub ev: u32,
     pub ms: Option<f64>,
     pub check: LogCheck,
+    /// The calibration solve's outcome this frame took up: `solved`,
+    /// `rejected`, `holds`, `drifted`.
+    pub solve: Option<String>,
+    /// The engine failed on this frame (after it may have changed its state).
+    pub error: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]

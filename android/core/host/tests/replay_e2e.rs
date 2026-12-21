@@ -523,3 +523,64 @@ fn without_a_log_a_script_checks_the_camera_calibrates_the_plane_and_scans() {
         .unwrap();
     assert!(String::from_utf8_lossy(&again.stderr).contains("is not empty"));
 }
+
+/// A logged run whose engine solved the camera's calibration on its own
+/// thread: the replay takes every outcome up at the frame the phone's
+/// engine did, so it replays exactly, however fast this machine solves.
+#[test]
+fn a_logged_calibration_solve_is_taken_up_where_the_phone_took_it() {
+    let base = root().join("solve");
+    let _ = fs::remove_dir_all(&base);
+    let capture = base.join("20261221-140000");
+    let phone = base.join("phone");
+    fs::create_dir_all(&capture).unwrap();
+    fs::create_dir_all(&phone).unwrap();
+    let k = truth_k();
+    let mut e = Engine::new(phone.clone()).unwrap();
+    let open = json!({"path": capture.join("engine.jsonl"), "app_version": "e2e"});
+    assert_eq!(e.command(cmd::LOG_OPEN, &open.to_string()), "ok");
+    // a guess 8 % off: the camera is calibrated in the run
+    let cfg = json!({"camera": {"id": "test", "timestamp_source": "realtime",
+                     "guess": {"fx": k.fx * 1.08, "fy": k.fy * 1.08, "cx": k.cx, "cy": k.cy, "dist": [0, 0, 0, 0, 0], "width": W, "height": H}}});
+    e.configure(&cfg.to_string()).unwrap();
+    e.command(cmd::CALIB_START, "");
+    let r = Renderer::new();
+    let views = viewpoints(80);
+    let mut clip = ClipWriter::create(&capture.join("yuv_0001.bin"), &json!({"chunk": 1, "source": "analysis", "range": "full", "standard": "bt601"})).unwrap();
+    let (mut i, mut after) = (0usize, None);
+    let start = std::time::Instant::now();
+    // until 20 frames after the calibration was saved
+    while after.is_none_or(|n: usize| n < 20) && start.elapsed() < std::time::Duration::from_secs(120) {
+        let ts = T0 + i as i64 * FRAME_NS;
+        let yuv = r.render(&k, &views[i % views.len()], None);
+        i += 1;
+        clip.write(ts, &I420 { w: yuv.w, h: yuv.h, y: yuv.y.clone(), u: yuv.u.clone(), v: yuv.v.clone() }).unwrap();
+        let o = e.process(&yuv.frame(), ts).unwrap();
+        if o[h::EVENTS] as u32 & easyscanner_engine::ev::INTRINSICS_SAVED != 0 {
+            after = Some(0);
+        }
+        e.clear_events();
+        after = after.map(|n| n + 1);
+    }
+    clip.finish().unwrap();
+    assert!(after.is_some(), "the phone's engine never saved a calibration");
+    assert_eq!(e.command(cmd::LOG_CLOSE, ""), "ok");
+    let meta = json!({"schema": "easyscanner.capture.v1", "capture_id": "20261221-140000",
+                      "record": {"mode": "device", "writer": {"app": "easyscanner", "version": "e2e"}, "yuv": true, "engine_log": true},
+                      "clocks": {"timestamp_source": "realtime"}, "calibration": {"files": [], "complete": true}});
+    fs::write(capture.join("capture.json"), meta.to_string()).unwrap();
+    let solves = lines(&capture.join("engine.jsonl")).iter().filter(|l| l.get("solve").is_some()).count();
+    assert!(solves >= 1);
+
+    let out = base.join("replay");
+    let summary = host(&["replay", capture.to_str().unwrap(), "--out", out.to_str().unwrap()]);
+    let (evs, check, answers) = as_logged(&summary);
+    assert_eq!((evs.0, check.0, answers.0), (evs.1, check.1, answers.1), "{summary}");
+    assert_eq!(evs.1, i, "{summary}");
+    assert!(summary.contains(&format!("calibration solves taken up as logged: {solves}/{solves}")), "{summary}");
+    // the same solve over the same views: equal to OpenCV's last digits (its reductions run in parallel)
+    let (a, b) = (config::load_intrinsics(&out.join("engine"), "test").unwrap(), config::load_intrinsics(&phone, "test").unwrap());
+    for (x, y) in [(a.fx, b.fx), (a.fy, b.fy), (a.cx, b.cx), (a.cy, b.cy)].into_iter().chain(a.dist.iter().copied().zip(b.dist.iter().copied())) {
+        assert!((x - y).abs() <= 1e-9 * x.abs().max(1.0), "{a:?} vs {b:?}");
+    }
+}
