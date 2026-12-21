@@ -46,6 +46,8 @@ class HostedStreamTest {
     private val store = Files.createTempDirectory("easyscanner-stream-shots").toFile()
     private val recordings = Files.createTempDirectory("easyscanner-stream-recordings").toFile()
     private val toClose = CopyOnWriteArrayList<AutoCloseable>()
+    /** Every socket the streams listened on, to ask whether they are closed. */
+    private val listened = CopyOnWriteArrayList<ServerSocket>()
     @Volatile private var appScan = false
     private val streamPort = freePort()
     private var node = node(camera)
@@ -55,7 +57,7 @@ class HostedStreamTest {
 
     private fun node(cam: HostedCamera, timing: StreamTiming = this.timing, port: Int = streamPort) = HostedApi(
         cam, store, appVersion = "0.7.0", recordings = recordings, streamPort = port,
-        streamSocket = { ServerSocket(it, 4, loopback) }, streamTiming = timing, appScanOpen = { appScan },
+        streamSocket = { ServerSocket(it, 4, loopback).also { s -> listened += s } }, streamTiming = timing, appScanOpen = { appScan },
     ).also { n -> toClose += AutoCloseable { n.close() } }
 
     private fun serve(n: HostedApi): String {
@@ -297,12 +299,9 @@ class HostedStreamTest {
         // idempotent: the close again, with or without its id
         assertEquals(c.toString(), call("POST", "/stream/close", "{}").json.toString())
         assertEquals(c.toString(), call("POST", "/stream/close", "{\"stream_id\":\"$id\"}").json.toString())
-        // the port listens no more, and the camera is the stills' again
-        try {
-            Socket(loopback, streamPort).close()
-            throw AssertionError("still listening")
-        } catch (_: IOException) {
-        }
+        // the port listens no more (asked of the sockets: a connection to the freed port may
+        // reach another listener on Linux), and the camera is the stills' again
+        assertTrue("still listening", listened.isNotEmpty() && listened.all { it.isClosed })
         assertEquals(200, call("POST", "/lock", "{}").code)
         assertEquals(1, video.closes.get())
     }
