@@ -627,6 +627,11 @@ impl Replay<'_> {
             return;
         };
         let from = self.cap.dir.join(&st.file);
+        // the capture's own file, not one a link leads to
+        if !fs::symlink_metadata(&from).is_ok_and(|m| m.file_type().is_file()) {
+            self.s.notes.push(format!("still {}: not a file of the capture's own: not copied", from.display()));
+            return;
+        }
         let copied = to.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| fs::copy(&from, to));
         if let Err(e) = copied {
             self.s.notes.push(format!("still {}: {e}", from.display()));

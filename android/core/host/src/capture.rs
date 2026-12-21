@@ -518,7 +518,7 @@ pub struct Capture {
 impl Capture {
     pub fn open(dir: &Path) -> Result<Capture, String> {
         let meta_path = dir.join(CAPTURE_JSON);
-        if !meta_path.is_file() {
+        if !own_file(&meta_path) {
             return Err(format!("{}: no {CAPTURE_JSON}, not a capture", dir.display()));
         }
         let meta: CaptureJson = read_json(&meta_path)?;
@@ -563,9 +563,16 @@ impl Capture {
 
         let stills_path = dir.join(STILLS);
         let mut stills: Vec<Still> = Vec::new();
-        if stills_path.is_file() {
+        if own_file(&stills_path) {
             for v in jsonl(&stills_path, &mut notes)? {
-                stills.push(from_value(v).map_err(|e| format!("{STILLS}: {e}"))?);
+                let mut st: Still = from_value(v).map_err(|e| format!("{STILLS}: {e}"))?;
+                // a still's file is still_NNNN.jpg beside stills.jsonl, nowhere else
+                if !still_name(&st.file) {
+                    let name = format!("still_{:04}.jpg", st.n);
+                    notes.push(format!("{STILLS}: still {} names its file {:?}, not still_NNNN.jpg: {name} taken", st.n, st.file));
+                    st.file = name;
+                }
+                stills.push(st);
             }
         }
         let still_files = numbered(dir, "still", "jpg", &mut notes);
@@ -582,7 +589,7 @@ impl Capture {
         }
 
         let log_path = dir.join(ENGINE_LOG);
-        let engine_log = if log_path.is_file() {
+        let engine_log = if own_file(&log_path) {
             let mut lines = Vec::new();
             for (i, v) in jsonl(&log_path, &mut notes)?.into_iter().enumerate() {
                 if let Some(l) = LogLine::parse(v).map_err(|e| format!("{ENGINE_LOG} line {}: {e}", i + 1))? {
@@ -603,7 +610,12 @@ impl Capture {
         let yuv = numbered(dir, "yuv", "bin", &mut notes).into_iter().map(|(_, p)| p).collect();
 
         let run_path = dir.join(RUN_JSON);
-        let run: Option<RunJson> = if run_path.is_file() { Some(read_json(&run_path)?) } else { None };
+        let run: Option<RunJson> = if own_file(&run_path) { Some(read_json(&run_path)?) } else { None };
+        for p in [&stills_path, &log_path, &run_path] {
+            if fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+                notes.push(format!("{} is a link: skipped", file_name(p)));
+            }
+        }
 
         let mut c = Capture {
             dir: dir.to_path_buf(),
@@ -694,8 +706,24 @@ fn file_name(p: &Path) -> String {
     p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
+/// A still's file name as `stills.jsonl` may give it: `still_NNNN.jpg`, at
+/// least four digits, no folder.
+fn still_name(name: &str) -> bool {
+    name.strip_prefix("still_").and_then(|r| r.strip_suffix(".jpg")).is_some_and(|d| d.len() >= 4 && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A regular file at `p`, not a link to one.
+fn own_file(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
+}
+
+/// A regular file and not a link: a capture's files are its own.
+fn plain_file(e: &fs::DirEntry) -> bool {
+    e.file_type().is_ok_and(|t| t.is_file())
+}
+
 /// The files of a numbered series, `<prefix>_NNNN.<ext>`, by number. A gap
-/// in the numbers is noted.
+/// in the numbers is noted; so is a link, which is skipped.
 pub fn numbered(dir: &Path, prefix: &str, ext: &str, notes: &mut Vec<String>) -> Vec<(u32, PathBuf)> {
     let mut found: Vec<(u32, PathBuf)> = fs::read_dir(dir)
         .into_iter()
@@ -705,7 +733,11 @@ pub fn numbered(dir: &Path, prefix: &str, ext: &str, notes: &mut Vec<String>) ->
             let name = e.file_name().into_string().ok()?;
             let digits = name.strip_prefix(prefix)?.strip_prefix('_')?.strip_suffix(ext)?.strip_suffix('.')?;
             let ok = digits.len() >= 4 && digits.bytes().all(|b| b.is_ascii_digit());
-            (ok && e.path().is_file()).then(|| Some((digits.parse().ok()?, e.path())))?
+            if ok && e.file_type().is_ok_and(|t| t.is_symlink()) {
+                notes.push(format!("{name} is a link: skipped"));
+                return None;
+            }
+            (ok && plain_file(&e)).then(|| Some((digits.parse().ok()?, e.path())))?
         })
         .collect();
     found.sort_by_key(|(n, _)| *n);
@@ -718,13 +750,14 @@ pub fn numbered(dir: &Path, prefix: &str, ext: &str, notes: &mut Vec<String>) ->
     found
 }
 
-/// The regular files of a folder, names beginning with `.` left out, by name.
+/// The regular files of a folder, names beginning with `.` and links left
+/// out, by name.
 fn plain_files(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| !e.file_name().to_string_lossy().starts_with('.') && e.path().is_file())
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.') && plain_file(e))
         .map(|e| e.path())
         .collect();
     v.sort();

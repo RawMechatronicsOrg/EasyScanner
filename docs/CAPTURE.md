@@ -115,8 +115,8 @@ and IMU only) is a capture.
   their final names. Every line ends with `\n`; a reader drops a last line
   without one (the writer died while writing it).
 - Not part of the capture, and skipped by readers: names that begin with `.`
-  (a file being written, the phone's own `.recording.json`), and anything a
-  reader does not know.
+  (a file being written, the phone's own `.recording.json`), symbolic links
+  (a capture's files are its own), and anything a reader does not know.
 - A capture is complete when `run.json` is there and every numbered series
   it counts runs from `0001` up to that count. Without `run.json` the writer
   died; the complete files are still good. The stills are counted by their
@@ -384,7 +384,7 @@ its JPEG has its final name, in the order the stills were taken.
 | Key | Meaning |
 |---|---|
 | `n` | The still's number, from 1: `file` is `still_NNNN.jpg` with it |
-| `file` | Relative to the capture |
+| `file` | `still_NNNN.jpg` with `n`, beside `stills.jsonl`. A reader takes no other name: it reads one that is not of that form as the name `n` gives |
 | `ts_ns` | The exposure's `SENSOR_TIMESTAMP`, camera clock: the key that joins a still to the film's frames, the engine's frames, the IMU and the poses |
 | `w`, `h` | The JPEG's size |
 | `bytes`, `sha256` | The file; `sha256` lower-case hex |

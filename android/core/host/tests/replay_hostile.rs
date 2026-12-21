@@ -112,3 +112,56 @@ fn a_log_cannot_close_the_replays_own_log_or_open_one_elsewhere() {
     assert_eq!(own.iter().filter(|l| l["k"] == "cmd").map(|l| l["name"].as_str().unwrap()).collect::<Vec<_>>(), ["SCAN_START"]);
     assert_eq!(own.last().unwrap()["k"], "close");
 }
+
+/// Every file under `dir`, links not followed.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    for e in fs::read_dir(dir).unwrap().flatten() {
+        let t = e.file_type().unwrap();
+        if t.is_dir() {
+            v.extend(files_under(&e.path()));
+        } else {
+            v.push(e.path());
+        }
+    }
+    v
+}
+
+#[cfg(unix)]
+#[test]
+fn a_still_is_read_only_from_the_captures_own_files() {
+    use easyscanner_host::capture::Capture;
+    let base = root("stills");
+    let victim = base.join("victim.txt");
+    fs::write(&victim, b"keep me").unwrap();
+    let cap = capture(
+        &base,
+        &[
+            cmd(14, "PHOTOS_START", &json!({"dir": "/phone/s1", "session_id": "s1", "started_utc": "t", "photos": true}).to_string()),
+            cmd(17, "PHOTO_ADD", &json!({"file": "/phone/s1/photos/a.jpg", "ts": 100, "w": 2, "h": 2}).to_string()),
+            cmd(17, "PHOTO_ADD", &json!({"file": "/phone/s1/photos/b.jpg", "ts": 200, "w": 2, "h": 2}).to_string()),
+        ],
+    );
+    // a line naming a file outside the capture, and a still that is a link to one
+    let lines = [
+        json!({"n": 1, "file": "../victim.txt", "ts_ns": 100, "w": 2, "h": 2}),
+        json!({"n": 2, "file": "still_0002.jpg", "ts_ns": 200, "w": 2, "h": 2}),
+    ];
+    fs::write(cap.join("stills.jsonl"), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    std::os::unix::fs::symlink(&victim, cap.join("still_0002.jpg")).unwrap();
+    fs::create_dir_all(cap.join("calibration")).unwrap();
+    std::os::unix::fs::symlink(&victim, cap.join("calibration/live_intrinsics.json")).unwrap();
+
+    let c = Capture::open(&cap).unwrap();
+    assert_eq!(c.stills.iter().map(|s| s.file.as_str()).collect::<Vec<_>>(), ["still_0001.jpg", "still_0002.jpg"]);
+    assert!(c.notes.iter().any(|n| n.contains("names its file \"../victim.txt\"")), "{:?}", c.notes);
+    assert!(c.notes.iter().any(|n| n == "still_0002.jpg is a link: skipped"), "{:?}", c.notes);
+    assert!(c.calibration.files.is_empty(), "a linked calibration file is not the capture's");
+
+    let out = base.join("replay");
+    let s = run(&cap, &out);
+    assert!(s.notes.iter().any(|n| n.contains("not a file of the capture's own")), "{:?}", s.notes);
+    for f in files_under(&out) {
+        assert_ne!(fs::read(&f).unwrap_or_default(), b"keep me", "{} is the victim's copy", f.display());
+    }
+}
