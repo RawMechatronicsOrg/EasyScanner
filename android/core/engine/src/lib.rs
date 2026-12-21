@@ -1,0 +1,38 @@
+//! EasyScanner's engine: the board pose and camera calibration over OpenCV
+//! (ChArUco, PnP, calibrateCamera) and the per-frame pipeline that turns a
+//! camera stream into the scan, the laser-plane calibration and posed photo
+//! keyframes. It has no JNI and nothing Android-only: the app drives it
+//! through `easyscanner-jni`, and a desktop host can link it directly.
+//!
+//! A host owns one [`Engine`] and calls it from one thread:
+//!
+//! - [`Engine::new`] with the directory the calibrations and exports live in;
+//! - [`Engine::configure`] with the configuration as JSON
+//!   (`scan_algo::config::Config`);
+//! - [`Engine::imu_samples`] with each batch of one kind of inertial samples
+//!   ([`KIND_GYRO`] rad/s, [`KIND_ACCEL`] m/s²): `n` timestamps in ns and `3n`
+//!   floats x, y, z, before the frame they precede;
+//! - [`Engine::process`] with each camera frame, a [`YuvFrame`] (YUV 4:2:0
+//!   planes as slices, their strides and the size) and its sensor timestamp
+//!   in ns. It returns the frame's result as one flat `f32` slice, a header
+//!   ([`h`]) and drawable layers ([`layer`]); [`Engine::clear_events`] once
+//!   the result's one-shot events ([`ev`]) have been acted on;
+//! - [`Engine::command`] with a [`cmd`] code and its argument, which answers
+//!   a line for the user, and [`Engine::messages`] for the status lines as
+//!   JSON.
+//!
+//! Errors come back as text. Logging goes through the `log` crate: the host
+//! installs the logger.
+
+mod board;
+mod calib;
+mod engine;
+mod frame_out;
+
+#[cfg(test)]
+mod e2e_tests;
+
+pub use engine::{Engine, cmd};
+pub use frame_out::{ev, h, layer, photo_state};
+pub use scan_algo::imu::{KIND_ACCEL, KIND_GYRO};
+pub use scan_algo::laser::YuvFrame;

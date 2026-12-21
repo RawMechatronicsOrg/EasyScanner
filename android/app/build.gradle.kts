@@ -121,7 +121,7 @@ val cargoTasks = rustAbis.map { abi ->
         })
         inputs.property("opencv", opencvVersion)
         outputs.file(coreDir.resolve("target/$triple/release/libeasyscanner_core.so"))
-        commandLine("cargo", "build", "--release", "--target", triple, "-p", "easyscanner-core")
+        commandLine("cargo", "build", "--release", "--target", triple, "-p", "easyscanner-jni")
         doFirst {
             val ndk = androidComponents.sdkComponents.ndkDirectory.get().asFile
             val tc = ndk.resolve("toolchains/llvm/prebuilt/${hostTag()}")

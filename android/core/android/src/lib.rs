@@ -1,27 +1,18 @@
-//! EasyScanner native core and its JNI bridge to
-//! `com.rawmechatronics.easyscanner.NativeLib`.
+//! The JNI bridge from `com.rawmechatronics.easyscanner.NativeLib` to
+//! EasyScanner's engine (`easyscanner-engine`): it only translates Java
+//! arguments to the engine's API and its answers back.
 //!
 //! The app owns one engine handle and calls every function on the same
 //! processing thread. Camera planes arrive as direct `ByteBuffer`s and are
 //! read in place; the result is written into a caller-owned `float[]`.
 
-mod board;
-mod calib;
-mod engine;
-mod frame_out;
-
-#[cfg(test)]
-mod e2e_tests;
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
+use easyscanner_engine::{Engine, YuvFrame};
 use jni::JNIEnv;
 use jni::objects::{JByteBuffer, JClass, JFloatArray, JLongArray, JString};
 use jni::sys::{jint, jlong, jstring};
-use scan_algo::laser::YuvFrame;
-
-use engine::Engine;
 
 /// Run `f`, turning an `Err` or a panic into a Java `RuntimeException`.
 fn guard<'l, R>(env: &mut JNIEnv<'l>, fallback: R, f: impl FnOnce(&mut JNIEnv<'l>) -> Result<R, String>) -> R {
