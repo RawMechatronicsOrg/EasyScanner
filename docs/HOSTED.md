@@ -4,15 +4,14 @@ In hosted mode a computer on the same Wi-Fi, the *host*, is the brain. It
 locks the phone's camera, asks for stills, films the stretches it chooses and
 pulls every file. The phone moves nothing and decides nothing: it serves its
 camera over HTTP until the mode is switched off. A host may drive other
-machines in step with the phone (Orbiter drives its turntable); nothing in
-this protocol depends on that.
+machines in step with the phone (a turntable, an arm); nothing in this
+protocol depends on that.
 
-**Status.** This is the target, protocol version 1. The app does not answer
-it yet: today it answers a wire made to look like the owner's CameraStreamer
-app, for the Orbiter server. [Changes from today's wire](#changes-from-todays-wire)
-lists every difference, and [Migration](#migration) the order in which both
-sides move without a break. "Today" means `main` at commit `433acff`. Where a
-section says nothing about today, the code already does what it says.
+**Status.** This is protocol version 1, as the app answers it from version
+0.6.0. Up to version 0.5 the app answered another wire:
+[Changes from the wire before version 1](#changes-from-the-wire-before-version-1)
+lists every difference, and [Migration](#migration) how a host written for
+that wire moves to this one.
 
 Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
 `core/` is `android/core/`. Code is cited by file and function, not by line.
@@ -60,7 +59,7 @@ A host recognises the phone by `/status` and polls it every few seconds.
   "app": "easyscanner",
   "protocol": "easyscanner.hosted",
   "protocol_version": 1,
-  "app_version": "0.5.0+installed.20261221T1200Z",
+  "app_version": "0.6.0+installed.20261221T1200Z",
   "state": "ready",
   "mode": "locked",
   "settled": true,
@@ -101,10 +100,6 @@ A host recognises the phone by `/status` and polls it every few seconds.
 
 Code: `HostedApi.status()`, `HostedCamera2.state()`, `HostedCamera2.device()`;
 the version string in `HostedService.onStartCommand`.
-
-Today: `app` is `camerastreamer` with `vendor: "easyscanner"`, the version is
-`version`, `shots` also counts `exposing` (always 0), there is a `running`
-key (always true), and `device` has no `thermal`.
 
 ## Capabilities: `GET /capabilities`
 
@@ -154,7 +149,7 @@ What the open camera is and can do.
 | `intrinsics` | The app's calibration of this camera, [below](#intrinsics); `null` when it holds none |
 | `record` | What a [recording](#recording) can do; `null` when this phone cannot record |
 | `record_refusal` | Why not, when `record` is `null` (a phone below Android 13 whose camera stamps `REALTIME`); every `/record` route then answers `503` with the same text. `null` otherwise |
-| `record.version` | `3`. Today's numbering goes on: 2 added `imu_hz`, 3 replaces the rig with the [clock](#clock) |
+| `record.version` | `3`. The numbering of the wire before version 1 goes on: 2 added `imu_hz`, 3 replaced the rig's address with the [clock](#clock) |
 | `record.idle_close_s` | An open recording is closed after this long without a request about it ([idle close](#idle-close-and-restarts)) |
 | `record.files` | The file names a recording has |
 | `record.imu` | The inertial sensors the [IMU files](#imu-files-easyscannerimuv1) can hold: `kinds`, and `max_hz`, the fastest rate all of them claim (at most 1000). Android may give less (200 Hz while the phone's microphone access is switched off): the rate that counts is the one in the timestamps. `null`: no gyroscope and no accelerometer |
@@ -162,11 +157,6 @@ What the open camera is and can do.
 Code: `HostedCamera2.capabilities()`, `HostedCameras.lens()`, `HostedLens`,
 `HostedApi.capabilities()`, `HostedCamera2.videoRefusal()`, `HostedRecorder`
 (`VERSION`, `IDLE_MS`, `ROUTES`), `ImuSource.maxHz`.
-
-Today: there is a `vendor` key; the still sizes are `jpeg_sizes` as strings
-(`"4080x3060"`); the preview size is `analysis_size`; there is no
-`intrinsics` and no `record_refusal`; `record.version` is 2 and `files` lists
-`rig_NNNN.jsonl`.
 
 ### `intrinsics`
 
@@ -200,7 +190,7 @@ the focus the still or the film was shot at.
 
 Code: `core/algo/src/config.rs` (`IntrinsicsFile`, `INTRINSICS_FILE`),
 `core/algo/src/geom.rs` (`Intrinsics`, `Intrinsics::for_frame`),
-`HostedCamera2.extras()`.
+`HostedCamera2.calibration()`, `HostedCalibration` (`block`, `at`).
 
 ## Profile
 
@@ -252,8 +242,6 @@ A refused lock leaves the camera as it was.
 | `409` | A recording is filming |
 | `503` | The camera is not ready; it has no manual exposure; it focuses by itself but takes no distance by hand; another operation is under way (`busy: …`); autofocus did not finish within 4 s; no frame; not settled within 3 s |
 
-Today: a bad hint is `503`.
-
 ### `POST /profile`
 
 Body: any of `exposure_ns`, `iso`, `focus_diopters`, `torch` (boolean).
@@ -263,11 +251,10 @@ Values are clamped to the camera's ranges, the focus to
 profile the patch must carry `exposure_ns`, `iso` and, unless `focus_fixed`,
 `focus_diopters`; such a profile has `wb_mode: "auto_locked"`.
 
-Answer as `/lock`. Refused: `400` an unknown key, or no saved profile and an
-incomplete patch; `409` filming; `503` not ready, busy, not settled within
-3 s.
-
-Today: the `400` cases are `503`.
+Answer as `/lock`. Refused: `400` an unknown key, a value of the wrong kind
+(`exposure_ns` or `iso` not a positive number, `focus_diopters` not a
+number, `torch` not a boolean), or no saved profile and an incomplete patch;
+`409` filming; `503` not ready, busy, not settled within 3 s.
 
 ### `POST /unlock`
 
@@ -284,7 +271,8 @@ balance that was only frozen (`auto_locked`) cannot be put back without
 metering: such a camera comes back `metering`, shots answer `409`, and the
 host must lock again.
 
-Code: `HostedProfile`, `HostedControls` (`refusal`, `metered`, `patched`),
+Code: `HostedProfile`, `HostedControls` (`refusal`, `metered`, `patched`,
+`checkHint`, `checkPatch`),
 `HostedCamera2.lock`, `profile`, `unlock`, `apply`, `lost`, `settleIssues`.
 
 ## Stills
@@ -384,10 +372,6 @@ Code: `HostedApi.shoot`, `start`, `shot`, `record`, `list`,
 `HostedApi.deviations`, `app/StillPairing.kt`, `HostedCamera2.shoot`,
 `onStillImage`.
 
-Today: the checksum header is `X-Shot-Sha256` (with `X-Shot-Width` and
-`X-Shot-Height`); the record carries the calibration as
-`easyscanner.intrinsics`.
-
 ## Preview: `GET /preview`
 
 MJPEG: `multipart/x-mixed-replace; boundary=frame`. Each part is `--frame`,
@@ -402,9 +386,7 @@ somebody new connects.
 The preview is for a person framing and focusing. Its frames carry no
 timestamp; measure on stills and film.
 
-Code: `HostedApi.video()`, `HostedCamera2.onPreviewImage`.
-
-Today: the route is `GET /video`.
+Code: `HostedApi.preview()`, `HostedCamera2.onPreviewImage`.
 
 ## Tilt: `GET /tilt`
 
@@ -440,17 +422,12 @@ How the phone lies, from its latest sensor readings.
 - Readings come at Android's UI rate (about 15 a second); poll at a few Hz.
 
 Code: `HostedCamera2.open` (the listeners), `HostedCamera2.onSensorChanged`,
-`HostedCamera2.sensors()`.
-
-Today: the route is `GET /sensors.json` with IP Webcam's layout,
-`{"rot_vector": {"unit": "", "data": [[t_ms, [qx, qy, qz, qw, accuracy]]]},
-"accel": {"unit": "m/s²", "data": [[t_ms, [x, y, z]]]}}`, quaternion scalar
-last, times on the wall clock in ms, accuracy `-1` when unknown.
+`HostedCamera2.tilt()`, `HostedTilt.json`.
 
 ## Recording
 
-A recording films the stretches a host asks for (in Orbiter, the sweeps
-between a scan's stops), with the phone's inertial samples and the clock
+A recording films the stretches a host asks for (for a host that turns the
+object, the moves between its stops), with the phone's inertial samples and the clock
 exchanges beside the film. One recording at a time: opened once, filmed in
 stretches, closed at the end. Its files stay on the phone until the host has
 fetched and deleted each one.
@@ -461,7 +438,8 @@ stopped). While filming, a new still, a lock, a profile change and an unlock
 are `409`; a shot id already known is still answered.
 
 Code: `app/HostedRecording.kt` (`HostedRecorder`), `HostedApi.record()`,
-`HostedCamera2.videoSide`, `HostedCamera2.attach`, `app/FilmEncoder.kt`.
+`HostedCamera2.videoSide`, `HostedCamera2.attach`, `app/FilmEncoder.kt`,
+`app/ClockLog.kt`.
 
 ### `POST /record/open`
 
@@ -502,11 +480,6 @@ A refused open keeps nothing.
 | `502` | The clock reference did not answer the open's exchange |
 | `503` | The camera is not ready; no encoder takes the sensor's aspect at `fps`; the camera refuses video next to full-size stills; the phone cannot film on the sensor clock (`record_refusal`) |
 | `507` | The recording cannot be written |
-
-Today: `rig` (required, the address of an Orbiter rig) takes the place of
-`clock`; the open asks the rig's `GET /health` for `capabilities.poses`
-(`409` without it) and probes `GET /poses`; a `rec_id` of `open`, `start`,
-`stop` or `close` is accepted, and its `GET` is unreachable.
 
 ### `POST /record/start`, `/stop`, `/close`
 
@@ -557,9 +530,6 @@ Every `/record` route that is not a file answers with this.
 While the recording is open the figures are live; once closed, they are as
 it ended. `404`: no such recording.
 
-Today: `rig` takes the place of `clock`: `{"address", "pose_hz", "polls",
-"samples", "reboots", "last_delay_ns", "last_error"}`.
-
 ### Files: fetch and delete
 
 - `GET /record/{rec_id}/files/{name}`: the file, byte for byte, sent from the
@@ -576,12 +546,10 @@ A host writes a file under a temporary name, checks its size and SHA-256
 against the listing and the header, renames it into place, and only then
 deletes it on the phone.
 
-Today: the checksum header is `X-File-Sha256`.
-
 ### Idle close and restarts
 
 No request to a `/record` or `/shots` route for `idle_close_s` (60 s) closes
-an open recording as `failed` (`no request from the server for 60 s …`): the
+an open recording as `failed` (`no request from the host for 60 s …`): the
 film stops and `run.json` is written, as a lease running out would stop a
 machine. `/status` does not count: a host's monitor polls it whether a scan
 runs or not.
@@ -621,13 +589,15 @@ The phone sends `GET` to the URL exactly as given. The reference answers
 | `t3_us` | Integer, µs on the reference clock: just before the reply went out |
 | `boot` | Optional integer naming the reference clock: another value is another clock (the reference restarted) |
 
-Other keys are ignored. Any other answer (another status, not JSON, `t2_us`
-or `t3_us` missing or not an integer) is a failed exchange. The reference
+Other keys are ignored. Any other answer (another status, a redirect
+included, which is not followed; not JSON; `t2_us` or `t3_us` missing or not
+an integer; a `boot` that is not an integer or `null`) is a failed exchange. The reference
 clock must be monotonic; it need not be wall time.
 
-Example, not part of the protocol: Orbiter passes its rig's
-`http://<rig>/poses?max=0`, which answers `t2_us`, `t3_us` and `boot`
-(beside keys the phone ignores), and logs the rig's samples itself.
+Example, not part of the protocol: a host whose machine already serves an
+exchange of its own (a rig's firmware with a monotonic clock) may pass that
+machine's URL, as long as it answers `t2_us` and `t3_us`; keys beside them
+are ignored, and the host logs the machine's samples itself.
 
 ### The exchanges
 
@@ -673,14 +643,13 @@ over the recording to the exchanges with the least `δ` (a lower envelope):
 1–3 ms on a quiet LAN. Split the exchanges where `boot` changes or `t2_us`
 goes backwards: that is another reference clock.
 
-Code today: `app/PoseLog.kt` (`PoseLog` writes the `x` line, `PoseLogger`
-the schedule), `RigClient.poses` and `RigClient.request` (`t1`, `t4`),
-`RigPoses`, `RigAddress.isLocal`. Version 1 replaces them with a clock client
-and a log of its own.
+Code: `app/ClockClient.kt` (`ClockClient.exchange`: `t1`, `t4`;
+`ClockExchange.parse` and `line`; `LocalAddress.httpUrl`, the URL rule),
+`app/ClockLog.kt` (`ClockLog` writes the files, `ClockLogger` the schedule).
 
-Today: the log is `rig_NNNN.jsonl` and holds, beside the `x` lines, the rig's
-samples (`s`), events (`ev`), lost samples (`gap`), commands (`cmd`) and
-restarts (`reboot`), paged from `GET /poses?after=&max=256`.
+A recording an app version before 0.6.0 left on the phone has its clock log
+as `rig_NNNN.jsonl`, with other kinds of line beside the `x` lines: the
+phone still serves those files under that name.
 
 ## Film format
 
@@ -743,12 +712,9 @@ off where the camera offers the control; a camera without the control says
 `off`. `null` means no capture result came within 1 s to read the mode from.
 A pose from the film needs both off.
 
-Code: `FilmFiles.cameraJson`, `FilmFiles.intrinsicsJson` (today's name for
-`geometry`), `FilmSpec`, `CameraIntrinsics`, `HostedCamera2.spec`,
-`HostedCamera2.intrinsics`, `FilmEncoder.choose`, `FilmVideo.sizes`.
-
-Today: `geometry` is called `intrinsics`, and there is no app calibration in
-the block and no `video_pts`.
+Code: `FilmFiles.cameraJson`, `FilmFiles.geometryJson`, `FilmSpec`,
+`CameraGeometry`, `HostedCamera2.spec`, `HostedCamera2.geometry`,
+`HostedCalibration.at`, `FilmEncoder.choose`, `FilmVideo.sizes`.
 
 ### `video_NNNN.mp4`
 
@@ -852,12 +818,7 @@ true totals: a loss after the last file began is in no header.
 Code: `app/ImuFiles.kt` (`ImuFiles.header`, `preamble`, `ImuChunks`),
 `app/ImuSource.kt`, `HostedRecorder.listen`, `drainImu`, `closeImu`;
 `core/algo/src/imu_record.rs` (`header`, `ImuRecorder`, `read`),
-`core/algo/src/imu.rs` (`start_recording`).
-
-Today: the two writers disagree on two keys. The core's `imu.bin` writes
-`clock` as a sentence and `sensors` as an object by sensor name
-(`{"period_us", "gyroscope": {…}, "accelerometer": {…}}`), with no
-`requested_hz`. The recording's files are already as above.
+`core/algo/src/imu.rs` (`start_recording`), `ImuSource.describe`.
 
 ### `run.json`
 
@@ -884,16 +845,15 @@ Written at the close: the last file of a recording.
 
 Code: `FilmFiles.runJson`, `HostedRecorder.close`.
 
-Today: `rig_segments` takes the place of `clock_chunks`, and `rings` (always
-empty for a recording) is there.
+## Changes from the wire before version 1
 
-## Changes from today's wire
+Every difference between the wire app versions up to 0.5 answered and
+version 1, which the app answers from 0.6.0: the history a host written for
+the old wire needs.
 
-Every difference between today's wire (`main` at `433acff`) and version 1.
-
-| Where | Today | Version 1 |
+| Where | Before | Version 1 |
 |---|---|---|
-| `/status` | `"app": "camerastreamer"` | `"app": "easyscanner"`, `"protocol": "easyscanner.hosted"`, `"protocol_version": 1` |
+| `/status` | `app`: another app's name, whose wire the old one imitated | `"app": "easyscanner"`, `"protocol": "easyscanner.hosted"`, `"protocol_version": 1` |
 | `/status`, `/capabilities` | `"vendor": "easyscanner"` | removed |
 | `/status` | `version` | `app_version` |
 | `/status` | `shots.exposing` (always 0), `running` (always true) | removed |
@@ -901,16 +861,16 @@ Every difference between today's wire (`main` at `433acff`) and version 1.
 | `/capabilities` | `jpeg_sizes`: `["4080x3060", …]` | `still_sizes`: `[[4080, 3060], …]` |
 | `/capabilities` | `analysis_size` | `preview_size` |
 | `/capabilities` | no calibration | `intrinsics` |
-| `/capabilities` | refusal only as `503` from `/record` routes | also `record_refusal` |
+| `/capabilities` | refusal only as `503` from `/record` routes | also `record_refusal`; `record` is `null`, not absent, where the phone cannot record |
 | `/capabilities` | `record.version: 2`; `files` lists `rig_NNNN.jsonl` | `record.version: 3`; `clock_NNNN.jsonl` |
 | `/lock`, `/profile` | answer has `notes: []`, `issues: []` | removed |
 | `/lock`, `/profile` | a bad hint or patch is `503` | `400` |
 | Shot record | calibration under `easyscanner.intrinsics` | `intrinsics` |
 | `GET /shots/{id}.jpg` | `X-Shot-Sha256`, `X-Shot-Width`, `X-Shot-Height` | `X-Sha256`; width and height are in the record |
 | Preview | `GET /video` | `GET /preview` |
-| Tilt | `GET /sensors.json`, IP Webcam's layout | `GET /tilt`, [own layout](#tilt-get-tilt) |
+| Tilt | `GET /sensors.json`: `rot_vector` `[qx, qy, qz, qw, accuracy]` and `accel`, each with a wall-clock time in ms | `GET /tilt`, [own layout](#tilt-get-tilt) |
 | `/record/open` | `rig`: required, a rig's address | `clock`: optional, a URL |
-| `/record/open` | rig `GET /health`, `capabilities.poses` (`409`), probe of `GET /poses` | one exchange with the clock URL (`502`) |
+| `/record/open` | the rig's `GET /health`, `capabilities.poses` (`409`), probe of `GET /poses` | one exchange with the clock URL (`502`) |
 | `/record/open` | `rec_id` `open`, `start`, `stop`, `close` accepted | refused, `400` |
 | Exchanges | `GET /poses?after=&max=256`: samples paged, events, gaps, restarts detected | `GET <clock>`: exchanges only |
 | Record answer | `rig`: `address`, `pose_hz`, `polls`, `samples`, `reboots`, `last_delay_ns`, `last_error` | `clock`: `url`, `exchanges`, `failed`, `last_delay_ns`, `last_error`; `null` without a clock |
@@ -927,32 +887,26 @@ film, sidecar and IMU byte formats; file naming and the `.part` rule.
 
 ## Migration
 
-Neither side may break the other. The order:
+The app switched in one version, 0.6.0: every row of the table at once, no
+aliases for the old names. PC hosts written for the old wire move this way:
 
-1. **EasyScanner publishes this document.** No app change.
-2. **Orbiter accepts both.** It tells them apart by `/status`: `app`
-   `camerastreamer` is today's wire (today's EasyScanner says
-   `vendor: "easyscanner"`); `app` `easyscanner` with `protocol`
-   `easyscanner.hosted` is this one, for the `protocol_version` it knows.
-   Orbiter today takes any phone that does not say `camerastreamer` for an IP
-   Webcam and would send a version 1 phone IP Webcam's requests: so this step
-   comes first. A phone that says `easyscanner` with a `protocol_version`
-   Orbiter does not know is refused with that reason. For the clock Orbiter
-   passes a URL that answers `t2_us` and `t3_us` (its rig's
-   `/poses?max=0`), and logs the rig's samples itself.
-3. **EasyScanner switches, in one app version**: every row of the table at
-   once, no aliases for the old names. That version still serves the files of
-   recordings an earlier version left on the phone under their old names
+1. **Accept both.** A host tells them apart by `/status`: the old wire says
+   `"vendor": "easyscanner"`; version 1 says `app` `easyscanner` and
+   `protocol` `easyscanner.hosted`, with the `protocol_version` the host
+   knows. A phone that says `easyscanner.hosted` with a `protocol_version`
+   the host does not know is refused with that reason.
+2. **Give a clock URL.** For a recording the host passes a URL that answers
+   `t2_us` and `t3_us` ([The reference](#the-reference)) and logs any
+   machine samples itself.
+3. **Fetch what older phones left.** A phone from 0.6.0 on still serves the
+   files of recordings an earlier version left on it, under their old names
    (`rig_NNNN.jsonl`), so nothing waiting to be fetched is stranded or
    deleted.
-4. **Orbiter drops what it kept only for EasyScanner's old wire**: `vendor`,
+4. **Drop the old wire** once no phone speaks it: `vendor`,
    `easyscanner.intrinsics`, `rig` in the open, a phone's `rig_NNNN.jsonl`.
-   Whether it keeps the CameraStreamer adapter for the CameraStreamer app is
-   Orbiter's matter.
 
-Between steps 2 and 4 an updated Orbiter works with an old or a new app. An
-Orbiter from before step 2 does not work with an app from step 3: update
-Orbiter first.
+A host that knows only the old wire does not work with a phone from 0.6.0 on:
+update the host first.
 
 ## Code
 

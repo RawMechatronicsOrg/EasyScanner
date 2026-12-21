@@ -51,8 +51,10 @@ replace it. The first such source is ring markers, for where the object hides
 the board (Settings → Ring markers, off by default): [`../docs/MARKER_POSE.md`](../docs/MARKER_POSE.md).
 
 Besides scanning by hand, the phone has a [hosted mode](#hosted-mode): a PC
-can control it over Wi-Fi (Settings → Hosted mode). The protocol is in
-[`../docs/HOSTED.md`](../docs/HOSTED.md).
+can control it over Wi-Fi (Settings → Hosted mode), over the
+`easyscanner.hosted` protocol of [`../docs/HOSTED.md`](../docs/HOSTED.md). A
+guided scan leaves a scan session, the format of
+[`../docs/SCAN_SESSION.md`](../docs/SCAN_SESSION.md).
 
 ## The scanner screen
 
@@ -100,7 +102,8 @@ android/
   app/                    Android app (Kotlin): Camera2, resolution governor, overlay, UI,
                           the hosted mode (HostedApi.kt, HostedHttp.kt, HostedRecording.kt,
                           StillPairing.kt, HostedCamera2.kt, HostedService.kt; the film:
-                          Sweep*.kt) and the rig clock its recordings log (Rig*.kt, PoseLog.kt)
+                          Film*.kt) and the clock exchanges its recordings log
+                          (ClockClient.kt, ClockLog.kt)
   core/                   Rust workspace
     algo/                 pure Rust, host-testable: laser detector, geometry, plane fit,
                           stripe reconstruction, volume ROI, overlay geometry, focus,
@@ -147,7 +150,7 @@ The cloud keeps every raw point with its voxel, so a voxel confirmed later
 brings all its earlier points along, at full detail. **Every export writes
 only the points of confirmed voxels**: the session's `laser.ply` and
 `scan.ply` (checkpoints, Finish), the expert-mode Export, and so the cloud
-`orbiter-recon` reads. While nothing is confirmed no cloud file is written.
+a photogrammetry tool imports with the session. While nothing is confirmed no cloud file is written.
 
 Live, the cloud is drawn one dot per voxel (its points' mean), coloured by
 level: **grey** pending (one viewpoint, too little evidence, or a conflict;
@@ -217,8 +220,8 @@ real phone: a gated error source should cost about as much, not more.
 
 | check | default | why |
 |---|---|---|
-| corners | ≥ 12 (≤ 2/3 of the board's) | a planar pose from a handful of corners has a weak tilt; orbiter-native's `MIN_POSE_CORNERS` |
-| reprojection RMS | ≤ 1.2 px | a sharp board fits 0.7–1.0 px on the A23 at every analysis size; stricter than photos (1.5), which recon still refines |
+| corners | ≥ 12 (≤ 2/3 of the board's) | a planar pose from a handful of corners has a weak tilt; photos are posed on no fewer |
+| reprojection RMS | ≤ 1.2 px | a sharp board fits 0.7–1.0 px on the A23 at every analysis size; stricter than photos (1.5), which a reconstruction still refines |
 | IPPE margin | ≥ 3 | below 3 the board tracker calls the view ambiguous and may keep the worse-fitting branch for continuity; a pose without a margin (iterative PnP) is rejected too. Costs views within ~15–20° of looking straight down: tilt the phone |
 | gyro vs board rotation | ≤ 1° | the [gyroscope](#gyroscope-imu)'s check of this frame's board rotation; idle until the camera↔IMU calibration is accepted. Stricter than the gyro's own 2.5° trust threshold, because a cloud point is final |
 | tilt vs gravity | ≤ 5° | the accelerometer against where "down" was learned to be in the board's frame. It catches a wrong tilt the gyro has come to follow. Idle until the gyroscope is calibrated and while the phone is being pushed; a board that was moved is noticed after 2 s and learned again |
@@ -319,11 +322,11 @@ session's most common turn; a session without poses falls back to the
 sensor orientation against the current screen rotation; an EXIF turn, when a
 camera writes one, wins.
 
-## Photo keyframes → dense mesh and texture
+## Photo keyframes: the scan session
 
 Every guided scan runs in a session (expert mode: **Scan → Photos off/on**); with
 Settings → Photos → *Take photos during every scan* off it keeps only the
-cloud. The scan's confirmed points go into the session as `laser.ply` (native
+cloud. The scan's confirmed points go into the session as `laser.ply` (board
 frame) and `scan.ply` (Z up) on every pause, whenever the app leaves the screen
 (the session stays open and carries on after the resume) and on Finish,
 which also copies the session to `Download/EasyScanner/<id>/` through
@@ -353,261 +356,103 @@ exposure) is retried after 3 s; five failures in a row close the session.
   raw sensor orientation, and focus / exposure / stabilisation-off are the
   stream's own, so the calibrated K scales to the still exactly. The
   resolution governor is locked for the session.
-- **Format = orbiter-native's photo session** (`orbiter.native.photo_session.v1`,
-  [`native/orbiter_native/photos.py`](https://github.com/RawMechatronicsOrg/Orbiter/blob/main/native/orbiter_native/photos.py)
-  in [Orbiter](https://github.com/RawMechatronicsOrg/Orbiter)), written by `core/algo/src/photo_session.rs`
-  into `/sdcard/Android/data/com.rawmechatronics.easyscanner/files/sessions/<yyyyMMdd-HHmmss>/`:
+- **Format: `easyscanner.scan.v1`**, specified in
+  [`../docs/SCAN_SESSION.md`](../docs/SCAN_SESSION.md) and written by
+  `core/algo/src/photo_session.rs` into
+  `/sdcard/Android/data/com.rawmechatronics.easyscanner/files/sessions/<yyyyMMdd-HHmmss>/`:
 
   ```
-  session.json          board, frame, volume, one eye "left" with K at the photo size
+  session.json          board, frame, volume, the camera ("left") with K at the photo size
   photos.jsonl          one row per photo: pose (board->camera, q_wxyz + t_mm), pose rms,
                         corners, sharpness, laser_on / pass_id, sensor timestamp
   photos/left_0001.jpg  the camera's JPEG
-  laser.ply             the laser cloud's confirmed points, written when Photos is stopped
-  frames.jsonl          EasyScanner's own diagnostics, one row per posed analysis frame:
-                        ts_ns, corners, rms_px, margin, speed_mm_s, turn_deg_s, jump_mm,
-                        jump_deg, imu_disagree_deg, verdict (accept or the reject reason),
-                        good_run, stripe_px, in_volume, points {kept, frame_gated, too_near,
-                        too_far, grazing, faint}, scanning; null = not measured
+  laser.ply, scan.ply   the laser cloud's confirmed points, board-centred and Z up
+  frames.jsonl          one row per posed analysis frame, for diagnosis: what the scan
+                        gates saw and decided (verdict, points kept and why not)
   imu.bin               gyroscope + accelerometer while the session was open (see Gyroscope)
   imu_calib.json        the camera↔IMU calibration in use at the close, if any
   ```
 
-  Everything is in native's board frame: origin at the board centre, +Z out
-  of the printed face, +Y up, mm (`geom::FaceOutFrame::centred`). The phone
-  is a one-eyed rig (no extrinsics, `pose_gap_*` null). `laser_on` is false
-  only when the detector is on and saw no stripe within ±1 s of the exposure;
-  recon copies those photos verbatim and prefers them for the atlas, so turn
-  the laser off by hand for a clean pass and keep the detector on.
-  No `stripe/*.npz` sidecars: recon masks the stripe from the pixels instead
-  (its documented fallback).
+  Everything is in the board frame: origin at the board centre, +Z out of the
+  printed face, +Y up, mm (`geom::FaceOutFrame::centred`). The camera is the
+  session's one eye (no extrinsics, `pose_gap_*` null; the specification
+  marks such keys *compat*). `laser_on` is false only when the detector is on
+  and saw no stripe within ±1 s of the exposure: a pass with the laser off by
+  hand and the detector on gives photos without the stripe, for the texture.
+  No `stripe/*.npz` sidecars: a reader that wants the stripe masked finds it
+  in the pixels.
 
-`frames.jsonl` is buffered and written about once a second (and on every
-pause / checkpoint); orbiter-recon ignores it, and a session that captured
-nothing is removed with it. `session.json`'s `params.gate` records the
-thresholds the cloud was gated with.
+The session is meant for photogrammetry tools that import it: the poses, the
+calibrated K and the laser cloud give a reconstruction its cameras and a
+seed. `adb pull /sdcard/Android/data/com.rawmechatronics.easyscanner/files/sessions/<id>`
+gets one without Download. `frames.jsonl` is buffered and written about once
+a second (and on every pause / checkpoint); `session.json`'s `params.gate`
+records the thresholds the cloud was gated with.
 
-So the reconstruction is Orbiter's own `orbiter-recon` (Path B in
-[`native/docs/PHOTOGRAMMETRY.md`](https://github.com/RawMechatronicsOrg/Orbiter/blob/main/native/docs/PHOTOGRAMMETRY.md);
-install it from [`native/`](https://github.com/RawMechatronicsOrg/Orbiter/tree/main/native)):
-
-```
-adb pull /sdcard/Android/data/com.rawmechatronics.easyscanner/files/sessions/<id> <dir>
-orbiter-recon --session <dir> --mode texture-only   # Poisson mesh of laser.ply + mesh_texturer + GLB
-orbiter-recon --session <dir> --mode dense          # + PatchMatch / fusion merged with the laser cloud
-```
-
-A session directory that already exists is never written into.
-recon needs ≥ 1000 laser points and ≥ 20 selected photos (each seeing the
-object fill ≥ 25 % of the frame from 150–500 mm; `views.SelectParams`), so
-scan with the laser and take photos in the same session. Changing the board
-or the camera, re-calibrating the camera, or (expert mode) leaving Scan mode
-closes the session, its files kept.
+A session directory that already exists is never written into. Scan with
+the laser and take photos in the same session: a reconstruction needs both.
+Changing the board or the camera, re-calibrating the camera, or (expert mode)
+leaving Scan mode closes the session, its files kept.
 
 ## Hosted mode
 
-A program on a PC controls the phone over Wi-Fi: it locks the camera, takes
-stills, films and reads the motion sensors. Settings → Hosted mode → **Let a
-PC control this phone** → *Start serving the camera*. The screen then shows
-the address to enter on the PC, for example `http://192.168.1.23:8080`; the
-port is Settings → Hosted mode → Connection → *Port*.
+A program on a PC, the *host*, controls the phone over Wi-Fi: it locks the
+camera, takes stills, films the stretches it chooses, reads the motion
+sensors and pulls every file. The phone speaks `easyscanner.hosted`, protocol
+version 1: routes, answers, the film, IMU and clock files and the clock
+exchanges are specified in [`../docs/HOSTED.md`](../docs/HOSTED.md), with a
+code map. This section is what the mode is on the phone.
 
-What follows is the mode as the app has it today, written against its first
-host, the Orbiter server (the "server" below; Orbiter UI → Machine config →
-Connections → camera URL). Its wire names — `"app": "camerastreamer"`, the
-`rig` of `/record/open`, the rig's clock logged as `rig_NNNN.jsonl` — are
-being replaced: [`../docs/HOSTED.md`](../docs/HOSTED.md) is the protocol they
-move to.
-
-**Which camera.** The mode's screen names the camera the server gets, in
-words — *Main camera (id 0) · 4080×3060 · autofocus*, *Ultra-wide camera
-(id 2) · 4000×3000 · fixed focus* — and a tap on that line, with the mode
-off, chooses another. The lens is named by its angle of view (the focal
-length as on a 35 mm frame: under 20 mm ultra-wide, over 40 mm tele); a
-camera of several lenses that the phone switches between is its main one.
-Unless one was chosen it is the main rear camera — or, should that one have
-no manual exposure, the first camera that can be locked. The choice is the
-mode's own (`node_camera_id`): Settings → Advanced → Camera & exposure → *Back camera* is the
-camera of the app's own scans and is not used here. `/capabilities` says
-the same of the open camera: `camera_id`, `lens` (`main`, `ultra_wide`,
-`tele`, `unknown`), `equivalent_focal_mm`, `focus_fixed`, `still_size`.
-
-The phone answers as a **capture node**: the HTTP contract of the owner's
-CameraStreamer app (`docs/CAPTURE_API.md` there) as the server's
-`camera_io.py`, `camera_stream.py` and `phone_sensor.py` use it, so the server
-needs no change and does not know it is EasyScanner. `GET /status` says
-`"app": "camerastreamer"` — what the server recognises a capture node by —
-plus `"vendor": "easyscanner"` and the app's version.
-
-| route | what |
-|-------|------|
-| `GET /status`, `GET /capabilities` | state (`ready`), mode (`locked` / `metering`), whether the camera is settled on its profile, the profile and its fingerprint, shot counts, battery and storage; the camera's `sensor_orientation`, which lens it is (`lens`, `focus_fixed`) and what it can be set to |
-| `POST /lock`, `/profile`, `/unlock` | meter focus, exposure and white balance once and freeze them; patch the profile (`exposure_ns`, `iso`, `focus_diopters`, `torch`); back to auto |
-| `POST /shots` `{id, meta, wait}` | one full-resolution still on the locked profile; answers when the exposure is over (`wait: "exposed"`), so the rig may move on; a known id is never shot twice |
-| `GET /shots/{id}.jpg?wait_ms=` | the JPEG once it is written, with `X-Shot-Sha256` |
-| `GET /shots/{id}`, `DELETE /shots/{id}`, `GET /shots` | the shot's record — state, the frame as the sensor reported it (`exposure_ns`, `iso`, `focus_diopters`, `sensor_timestamp_ns`), `verified` and `deviations` against the profile; free the phone's copy; what it still holds |
-| `GET /video` | the preview, MJPEG, sensor-native like the stills, about 640 wide at up to 10 fps |
-| `GET /sensors.json` | tilt: the rotation vector and the accelerometer in IP Webcam's layout |
-| `POST /record/open`, `/start`, `/stop`, `/close` | a recording: the film of the sweeps between a scan's stops, the rig's clock log beside it and, with `imu_hz`, the phone's inertial samples (below) |
-| `GET /record/{id}`, `GET`/`DELETE /record/{id}/files/{name}` | the recording's state, its files with size and SHA-256 (also as `X-File-Sha256`); free one the server has stored |
-
-Stills are held in the app's cache until the server deletes them, and all of
-them are dropped when the mode stops. A shot record also carries, under
-`easyscanner`, the camera intrinsics the app holds — when it was calibrated
-with this camera at the focus the still was shot at; the server ignores it
-today. The board pose at the exposure is not added: it would put the whole
-detection engine into this mode's loop.
-
-**Recording** (Orbiter `docs/SWEEP.md`, "Capture node: recording"; record
-version 2 as the Normal Scanner's `docs/CAPTURE.md` has it). `/record/open`
-`{rec_id, rig, chunk_s, fps, bitrate, bitrate_mode, exposure_ns, iso,
-imu_hz}` sets the encoder up next to the stills on the locked profile and
-starts logging the rig's clock (`GET /poses` about ten times a second, into
-`rig_NNNN.jsonl`); `/start` and `/stop` film a stretch into chunks of about
-`chunk_s` seconds, `video_NNNN.mp4` with a sidecar `video_NNNN.json` of its
-frames; `/close` writes `run.json`. A file is listed once it has its final
-name (it is written as `.<name>.part`) and stays until the server deletes
-it. No request about the recording or the stills for 60 s closes it as
-`failed`. `/capabilities` says `record.version` 2 and `record.imu`, what the
-phone's sensors are: `{"kinds": [1, 2, 3, 4], "max_hz": 500}` (`null` on a
-phone with neither a gyroscope nor an accelerometer).
-
-- **`imu_hz`** (0–1000, absent or 0 for none): the gyroscope and the
-  accelerometer, and their uncalibrated twins where the phone has them,
-  listen at about that rate from the open to the close — between a stop and
-  the next start too — through `ImuSource` (its own thread; the same class
-  the app's scan uses at 200 Hz, which is unchanged). Rates above 200 Hz
-  need `HIGH_SAMPLING_RATE_SENSORS`, which the app declares (granted at
-  install). Every 100 ms what they gave goes into `imu_NNNN.bin`, a sequence
-  of its own, cut once a file holds `chunk_s` of sensor time and at the
-  close; the files, read in order, are one stream. Each is an
-  `easyscanner.imu.v1` file (the layout of `imu.bin`, [below](#gyroscope-imu),
-  byte for byte): kinds 1 gyroscope, 2 accelerometer, 3 gyroscope
-  uncalibrated (the raw rate without the system's bias correction), 4
-  accelerometer uncalibrated, x/y/z in Android's sensor frame, `t_ns` the
-  event's `CLOCK_BOOTTIME`. Its header: `schema`, `chunk`, `clock`
-  (`boottime`), `requested_hz`, `camera_timestamp_source`,
-  `boot_minus_mono_ns` (read at the open), `sensors` (per kind: `kind`,
-  `name`, `vendor`, `resolution`, `max_range`, `min_delay_us`) and `dropped`
-  (samples lost to a full buffer since the open, as that file began). The
-  record answer gains `imu`: `requested_hz`, `chunks`, `samples`,
-  `dropped`, `error`; `run.json` gains the totals `imu_chunks`,
-  `imu_samples` and `imu_dropped` (drops after the last file began are in
-  no header). A drain or a file that fails ends the IMU's part at once —
-  the sensors off, the half-written file deleted, the reason in
-  `imu.error` — and the recording closes `failed` with it; a close never
-  drains beside a drain still under way (it waits 2 s, then gives the last
-  file up).
-- **The camera's geometry**: the `camera` block of the record answer gains
-  `intrinsics` as the phone reports them — `calibration` `[fx, fy, cx, cy,
-  s]` (`LENS_INTRINSIC_CALIBRATION`, pixels of the pre-correction active
-  array), `distortion` (`LENS_DISTORTION`, `[k1, k2, k3, p1, p2]`),
-  `pose_rotation` (x, y, z, w), `pose_translation` (m), `pose_reference`,
-  `pixel_array`, `pre_correction_active_array`, `active_array_rect`,
-  `physical_size_mm`, and from the first capture result of the session with
-  the encoder `crop_region`, `distortion_correction` (`off`, `fast`,
-  `high_quality`) and `video_stabilization` (`off`, `on`,
-  `preview_stabilization`). The film's requests ask for both off where the
-  camera offers the control; a camera that offers no such control says
-  `off`, and `null` there means the mode could not be read (no result in
-  1 s). What the characteristics lack is taken from that result; a key the
-  phone does not report is `null`. Every frame of a
-  sidecar gains `focal_length_mm`, `lens_state` (`stationary`, `moving`) and
-  `intrinsic` (that frame's `[fx, fy, cx, cy, s]`, or `null`).
-
+- **Switching it on.** Settings → Hosted mode → **Let a PC control this
+  phone** → *Start serving the camera*. The screen then shows the address to
+  enter on the PC, for example `http://192.168.1.23:8080`; the port is
+  Settings → Hosted mode → Connection → *Port* (`node_port`). The mode is
+  switched on its own screen and nowhere else; it does not start while a
+  scan of the app's own is open, and while it runs the scan screen sends the
+  user back to it.
+- **Which camera.** The screen names the camera the host gets, in words —
+  *Main camera (id 0) · 4080×3060 · autofocus*, *Ultra-wide camera (id 2) ·
+  4000×3000 · fixed focus* — and a tap on that line, with the mode off,
+  chooses another (`node_camera_id`; the app's own scans have their own
+  camera setting). Unless one was chosen it is the main rear camera, or the
+  first camera that can be locked when that one cannot.
+- **Lock before a scan.** *Lock focus + exposure* on the phone, or a host's
+  `POST /lock`, meters once and freezes exposure time, sensitivity, focus
+  distance and white balance; *Unlock* goes back to metering. The preview on
+  the screen is what the host sees, turned upright.
 - **A foreground service** (`HostedService`) with a notification that
   shows the address and has a Stop action. It holds the camera, a wake lock
   and the Wi-Fi lock; the screen stays on while the mode's screen is shown.
   Leave that screen in front for a scan: with the screen off Android puts
   the Wi-Fi back into power saving, and the answers get slow.
   Permissions it adds: `INTERNET` and `ACCESS_NETWORK_STATE` (the listener,
-  and the rig clock's requests sent over the Wi-Fi even when it has no
-  internet; the rig speaks plain HTTP, so `network_security_config.xml`
-  permits cleartext and `RigAddress` keeps it to local addresses),
-  `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CAMERA`, `POST_NOTIFICATIONS`
-  (asked on Android 13+; refused, the service still runs) and `WAKE_LOCK`.
+  and a recording's clock exchanges sent over the Wi-Fi even when it has no
+  internet; the clock reference speaks plain HTTP, so
+  `network_security_config.xml` permits cleartext and `LocalAddress` keeps
+  it to local addresses), `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CAMERA`,
+  `POST_NOTIFICATIONS` (asked on Android 13+; refused, the service still
+  runs), `WAKE_LOCK`, and `HIGH_SAMPLING_RATE_SENSORS` for recordings that
+  ask the IMU for more than 200 Hz.
 - **Only on the local network, only while on.** It listens on the Wi-Fi
-  interface's own address, not on every interface, and nothing listens when
-  the mode is off. There is no token: the server's client sends no
-  credentials, so a token would only lock the server out. Who is on that
-  Wi-Fi can use the camera while the mode is on. What they can cost the
-  phone is bounded: 32 connections at a time (the next is told `503`), a
-  request that has begun must be whole within 10 s, bodies up to 256 KB.
-  A preview whose viewer has stopped reading gives its connection back
-  when somebody new connects. The phone may change access points: the
-  listener stays on its Wi-Fi network while that one has an address and
-  moves when it has not.
-- **One master at a time.** The mode is switched on and off on its own
-  screen and nowhere else. It does not start while a scan of the app's own
-  is open; while it runs, the scan screen sends the user back to it.
-- **A camera that is taken comes back.** Another app that opens the camera
-  takes it from the mode: `/status` says `error`, and every still on its way
-  fails at once. When the camera is free again the mode opens it again, on
-  the profile it was locked on — a camera that fails again is tried at
-  growing intervals, up to 30 s. A camera whose white balance could only be
-  frozen (`auto_locked`, below) comes back unlocked: its white balance
-  cannot be put back without metering, so the server is told to lock again
-  (`409`) rather than left with a profile that looks the same and is not.
-- **Lock before a scan.** The server refuses to scan on a camera that is
-  not locked. *Lock focus + exposure* on the phone, or Lock in the server's
-  camera panel, meters once and freezes exposure time, sensitivity, focus
-  distance and white balance. It needs a camera with manual sensor control
-  — of the exposure; nothing else is asked of it. A lens that does not move
-  (closest focus 0 dpt: many ultra-wides) is locked by construction: no
-  autofocus run, `focus_fixed: true` and `focus_diopters: 0` in the profile
-  and in `/capabilities`, a `/profile` without a focus (one sent all the
-  same sets nothing), and no still held against its focus. Refused are a
-  camera without manual exposure and one that focuses by itself but takes
-  no distance by hand. A lock meters for at least 0.8 s on frames of its
-  own before it takes the exposure for settled: a camera calls itself
-  converged on where it stood until it has seen the new light (the torch
-  just lit).
-  The white balance is kept as the gains that were measured and set by hand
-  from then on (`wb_mode: "manual"`, `wb_gains` in the profile and in its
-  fingerprint), so an unlock and a lock on the saved profile give the same
-  colour; a camera that does not take gains by hand has it frozen where the
-  metering left it (`auto_locked`). The lens's distortion correction is
-  switched off, as in the app's own scans: the stills have the geometry the
-  app's intrinsics describe. A still counts as shot on the profile
-  (`verified`) within 3 % of its exposure time and sensitivity and 0.1 dpt
-  (or 5 %) of its focus — a camera rounds what it is asked for to its own
-  steps. A shot asked for while the camera is still moving to its profile
-  (the torch just switched) waits up to 3 s for it before answering `503`.
-  Unlocked, the torch is off.
-- **Never one pose's photograph under another's name.** A still's JPEG and
-  its result arrive on two paths; they are paired by the sensor timestamp
-  both carry (`StillPairing.kt`), whatever their order and however many
-  stills are on their way. On a camera that does not stamp its JPEGs they
-  are paired by order only where nothing can be confused — one still on
-  its way, one JPEG that arrived after it was asked for, no JPEG still owed
-  to a shot that gave up; otherwise the shot fails (`500`, `failed`), which
-  the server sees. A still the camera says nothing more about fails after
-  10 s.
-- **The code.** `HostedApi.kt` (the contract), `HostedHttp.kt` (a small
-  HTTP/1.1 server with keep-alive; the platform has none) and
-  `StillPairing.kt` have no Android classes and are tested on the JVM, the
-  first two over real HTTP with the request sequences the server sends: a
-  shot from exposure to fetch to delete, a
-  fetch before the file is there, the checksum, a lock that fails, two shots
-  at once, a phone that is not ready or not locked, a shot that fails, a
-  retried id, a camera that settles a moment late, a preview that has no
-  new frames, `HEAD`, a malformed length, one connection too many, a request
-  sent a byte at a time, a preview nobody reads; and the pairing of JPEGs
-  to shots on its own. `HostedCamera2.kt` is the camera,
+  interface's own address and nothing listens when the mode is off. There is
+  no password: who is on that Wi-Fi can use the camera while the mode is on.
+- **What it keeps.** Stills are in the app's cache until the host deletes
+  them, and all of them are dropped when the mode stops or starts.
+  Recordings are in `files/node-recordings/<rec_id>/` until the host has
+  fetched and deleted every file; a recording an earlier version left is
+  still served, its clock log under the old name `rig_NNNN.jsonl`.
+- **The code.** `HostedApi.kt` (routes, status, shots, the profile rules),
+  `HostedHttp.kt` (a small HTTP/1.1 server with keep-alive; the platform has
+  none), `HostedRecording.kt`, `ClockClient.kt`, `ClockLog.kt`, `ImuFiles.kt`,
+  `FilmFiles.kt` and `StillPairing.kt` have no Android classes and are tested
+  on the JVM, the routes and recordings over real HTTP with a fake camera
+  and a fake clock reference (`HostedApiTest`, `HostedRecordTest`,
+  `ClockClientTest`, `ClockLogTest`). `HostedCamera2.kt` is the camera,
   `HostedService.kt` the service; neither runs in a JVM test.
 
-Where this differs from CameraStreamer: routes the server does not use are
-not there (`/photo.jpg`, `/preview.jpg`, `/cameras`, `/settings`,
-`/focus/sweep`, the H.264 stream); a shot goes from `queued` to `exposed`
-without an `exposing` state; a lock that does not settle is an error (`503`)
-rather than `200` with `"settled": false`; the profile has the five fields the
-server reads plus `wb_gains`; shot records do not outlive the mode — stop
-it during a scan and the stills the server has not fetched yet are gone
-(`404`, which the server takes as final).
-
-Not run on a phone or against the server. The server's tilt display assumes
-the lens at right angles to the arm (`el = lens_pitch + 90` in its
-`phone_sensor.py`): whether that holds depends on how the phone is clamped.
+Not run on a phone yet in this version: the camera side (`HostedCamera2`:
+`/tilt`'s readings, `device.thermal`, the calibration in the answers), the
+film, and the clock exchanges against a real host on Wi-Fi.
 
 ## Gyroscope (IMU)
 
@@ -626,7 +471,7 @@ checked, and is recorded.
   200 Hz (5000 µs) with no batching in the sensor hub, started and stopped
   with the camera. 200 Hz because visual-inertial pipelines use 200 Hz and
   hand motion has nothing above a few tens of Hz; the app declares
-  `HIGH_SAMPLING_RATE_SENSORS` for the capture node's recordings, which
+  `HIGH_SAMPLING_RATE_SENSORS` for the hosted mode's recordings, which
   may ask for more (without it Android 12+ caps listeners at 200 Hz). Each sensor appends to a
   batch; `FrameProcessor` swaps the batches out under a lock right before
   each frame and hands them to the engine (`nativeImu`), so the engine stays
@@ -714,16 +559,21 @@ close the calibration in use as `imu_calib.json` (same format):
 ```
 offset 0   "ESIMU01\n"
 offset 8   u32 n, then n bytes of JSON header (space-padded: records start 8-aligned):
-           schema, units, frame, clock, camera_id, camera_timestamp_source,
-           camera_to_imu_base_ns, boot_minus_mono_ns, calibration, sensors
+           schema, clock ("boottime"), requested_hz (200), camera_id,
+           camera_timestamp_source, camera_to_imu_base_ns, boot_minus_mono_ns,
+           calibration, sensors (one object per kind), and sentences for a person
 then       24-byte records, little-endian: i64 t_ns | u32 kind (1 gyro rad/s, 2 accel m/s²) | f32 x y z
 ```
+
+The format is `easyscanner.imu.v1`, the same as a hosted recording's
+`imu_NNNN.bin` files, with one header dialect
+([`../docs/HOSTED.md`](../docs/HOSTED.md#imu-files-easyscannerimuv1)).
 
 Each kind is in time order, the two come interleaved in batches (sort by
 `t_ns`). `imu.record` turns it off. **HUD**: the `gyro` line (rate,
 calibration progress or fit, this frame's disagreement); event bit 16 when a
 calibration is saved. Config keys (`imu` section): `enabled`, `smooth`,
-`smooth_tau_s`, `disagree_deg`, `record`, `boot_minus_mono_ns`, `sensors`,
+`smooth_tau_s`, `disagree_deg`, `record`, `boot_minus_mono_ns`, `requested_hz`, `sensors`,
 `min_pairs`, `min_spread_deg`, `max_rms_deg`, `max_offset_ms`,
 `min_corners`, `max_reproj_px`, `min_margin`.
 
@@ -766,7 +616,7 @@ into `preBuild`:
 
 ```
 gradlew assembleDebug        # or assembleRelease (signed with the debug key)
-gradlew testDebugUnitTest    # Kotlin tests: governor, wizard, PLY reader, rig client, capture node
+gradlew testDebugUnitTest    # Kotlin tests: governor, wizard, PLY reader, hosted mode, clock, film
 cd core && cargo test -p scan-algo   # Rust algorithm tests (host)
 ```
 
@@ -815,11 +665,12 @@ slashes.
   pass confirms nothing, a 4 mm ghost frame is never exported, 0.35 mm
   scatter raises no conflicts, nor did 0.5 mm in a trial); not yet run on a
   phone.
-- Added beyond the desktop prototype: posed photo keyframes in orbiter-native's session
-  format (above). Verified: engine e2e on the emulator (still pose 0.2 mm /
-  0.02° from truth), orbiter-recon's `write_sparse` accepts a synthetic
-  session (all 36 photos selected, laser seeds tracked); the still capture
-  itself still needs a run on a real phone.
+- Added beyond the desktop prototype: posed photo keyframes in a scan
+  session (above). Verified: engine e2e on the emulator (still pose 0.2 mm /
+  0.02° from truth), and a photogrammetry importer took a synthetic session
+  of this layout, under its earlier schema name (all 36 photos selected,
+  laser seeds tracked); the still capture itself still needs a run on a real
+  phone.
 - On a real phone (2026-10-19): camera calibration, laser-plane calibration
   (rms 0.35 mm) and a scan exported as PLY (254 k points) — screenshots in the
   [main README](../README.md#first-scan-on-a-real-phone).
@@ -832,15 +683,19 @@ slashes.
   within 1 mm across sizes) with the two HAL workarounds above. Keep ArUco3
   off there: it finds 56 corners at 1440x1080 and none at 960x720 or below.
 - Not ported: the off-frame virtual margin, PNG snapshots (use the phone's
-  screenshot), the Orbiter `orbiter_state.json` lookup (board parameters live in
-  Settings; the default is 8x8, 45 mm squares, 33.3 mm markers, DICT_5X5_100).
+  screenshot), the prototype's lookup of the board in a rig's state file (board
+  parameters live in Settings; the default is 8x8, 45 mm squares, 33.3 mm markers, DICT_5X5_100).
 - Laser colour in the cloud is sampled at the laser pixel (tinted), as in
   the desktop prototype.
 - v0.5.0 (2026-12-21) joins the two lines of work after v0.3.1: the guided
   flow, the RWM screens, the scan gates, voxel consensus, the gyroscope and
-  ring markers (`feat/marker-pose`), and the Orbiter rig, its sweeps, the
-  server's camera and the uploads (`feat/normal-node`). The merged app has
-  not run on a phone yet; each part's own state is in its section. Since
-  then the rig control, the sweeps and the uploads are gone from the app: a
-  PC drives the rig and the phone, the phone's part is the
-  [hosted mode](#hosted-mode).
+  ring markers (`feat/marker-pose`), and a rig driven from the phone, its
+  sweeps, the phone as a PC's camera and the uploads (`feat/normal-node`).
+  The merged app has not run on a phone yet; each part's own state is in its
+  section.
+- v0.6.0: the rig control, the sweeps and the uploads are gone from the app;
+  a PC drives the phone in the [hosted mode](#hosted-mode), which speaks the
+  app's own protocol (`easyscanner.hosted` 1, [`../docs/HOSTED.md`](../docs/HOSTED.md)),
+  and a guided scan leaves an `easyscanner.scan.v1` session
+  ([`../docs/SCAN_SESSION.md`](../docs/SCAN_SESSION.md)). JVM and host tests
+  pass; not yet run on a phone.

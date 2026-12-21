@@ -2,17 +2,15 @@
 
 What EasyScanner writes for every guided scan: the photographs with their
 poses, the laser cloud, the scan gates' log and the inertial samples, in one
-folder. It is the app's own output and depends on no other program. A reader
-outside EasyScanner (Orbiter's `orbiter-recon`, for one) imports it through an
-adapter of its own.
+folder. It is the app's own output and depends on no other program. It is
+meant for photogrammetry tools that import it, each through an adapter of
+its own.
 
-**Status.** This is the target, version 1. Today the app writes the same
-files under the schema name `orbiter.native.photo_session.v1`, Orbiter's own
-photo session, so that `orbiter-recon` read it unchanged. Version 1 renames
-the schema and settles one IMU header ([Changes](#changes)); every other file,
-key and value stays. Keys kept only for that reader are marked *compat* below:
-they stay in version 1 and may go in a later version. "Today" means `main` at
-commit `433acff`.
+**Status.** This is version 1, as the app writes it from version 0.6.0.
+Versions before wrote the same files under another schema name, with
+another IMU header ([Changes](#changes)). Keys kept from the layout the
+format began as are marked *compat* below: they stay in version 1 and may go
+in a later version.
 
 Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
 `core/` is `android/core/`. What the phone serves to a host is another format:
@@ -135,7 +133,7 @@ Code: `core/algo/src/geom.rs` (`FaceOutFrame::centred`,
 | `board` | The ChArUco board: squares, their size and the markers' (mm, to 0.0001), the ArUco dictionary by OpenCV's name | |
 | `frame` | The board frame in words. The frame is fixed by this document | compat |
 | `volume` | The working volume, a cylinder standing on the board's centre: `height_mm` above the board, `radius_mm`, and `floor_mm`: laser points closer to the board than this are its surface | |
-| `eyes` | One entry, `left`: the phone is one eye of Orbiter's two-eye format. It is the session's camera | compat (the name and the nesting) |
+| `eyes` | One entry, `left`: the phone is one eye of a two-eye layout. It is the session's camera | compat (the name and the nesting) |
 | `eyes.left.camera_id` | The Camera2 id | |
 | `eyes.left.wh` | `[w, h]` of the photographs; all of a session's have it | |
 | `eyes.left.intrinsics` | K at `wh`: `fx`, `fy`, `cx`, `cy` in pixels, `dist` `[k1, k2, p1, p2, k3]` (OpenCV's order and model), `rms_px` when it comes from a calibration (absent, not `null`, otherwise) | |
@@ -279,23 +277,21 @@ Code: `SessionExport.copyToDownloads`.
 
 ## Changes
 
-| Where | Today | Version 1 |
+What app versions before 0.6.0 wrote differs from version 1 in three places:
+
+| Where | Before | Version 1 |
 |---|---|---|
 | `session.json` `schema` | `orbiter.native.photo_session.v1` | `easyscanner.scan.v1` |
 | `imu.bin` header `clock` | A sentence | `boottime` |
 | `imu.bin` header `sensors` | An object by sensor name: `{"period_us", "gyroscope": {…}, "accelerometer": {…}}` | An array by kind, as a recording's IMU files have it, and `requested_hz` (200) |
 
-Nothing else changes in version 1: the file names, the rows' keys and values,
-the frames.
+Nothing else changed: the file names, the rows' keys and values, the frames.
+Sessions written before keep the old schema name, and their files are the
+same: a reader that accepts both names reads both.
 
-Kept only for Orbiter's photo-session reader, and free to go in a later
+Kept from the layout the format began as, and free to go in a later
 version: `eyes` with its one `left` (the camera's block would move to the top
 level), `eyes.left.note`, `extrinsics`, `frame`; in each row `side`, `stripe`,
 `capture_mono`, `pair_capture_mono`, `pose_frame`, `pose_composed`,
 `pose_gap_deg`, `pose_gap_mm`, `pose_smooth_mm`, `stripe_shifted`; the
 `left_` of the photographs' names.
-
-Orbiter's reader (`native/orbiter_native/views.py`, `load_session`) refuses
-any schema but its own. Once it imports `easyscanner.scan.v1` through an
-adapter, the app writes the new name; sessions written before keep the old
-one, and the files under both names are the same.

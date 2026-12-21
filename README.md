@@ -11,9 +11,9 @@ camera, a cheap line laser clamped next to it, and a printed ChArUco board as
 the world anchor. The phone finds its own pose from the board, triangulates
 the laser stripe against a calibrated laser plane and accumulates a coloured
 point cloud in millimetres — all on the device, in real time. It can also take
-posed full-resolution photos alongside the scan, so the photogrammetry
-pipeline of [Orbiter](https://github.com/RawMechatronicsOrg/Orbiter) turns a
-session into a textured mesh.
+posed full-resolution photos alongside the scan: the scan session
+([docs/SCAN_SESSION.md](docs/SCAN_SESSION.md)) is meant for photogrammetry
+tools that import it to make a textured mesh.
 
 This is **not a finished product**. It's a kit of working pieces — an Android
 app and printable parts — so other people can build something similar without
@@ -29,7 +29,7 @@ real scans has not been measured yet. There are ready
 [assembly](cad/assembly/README.md) (STEP, FreeCAD, glTF) and printable
 [ChArUco boards](#charuco-boards) from A4 to A0 with their generator.
 
-v0.5 calibrates on every launch and then leads through a scan of its own;
+Since v0.5 the app calibrates on every launch and then leads through a scan of its own;
 only frames and points that can be trusted enter the cloud, and only points
 that independent views agree on are exported; the gyroscope checks the board
 pose; [ring markers](#ring-markers) carry the pose where the object hides
@@ -37,6 +37,9 @@ the board; and a PC can control the phone in [hosted mode](#hosted-mode).
 The rules of what a scan may trust are shared with an iOS app
 ([docs/SHARED_CORE.md](docs/SHARED_CORE.md)). These parts are tested on the
 host, the JVM and the emulator; v0.5 as a whole has not run on a phone yet.
+v0.6 gives the hosted mode and the scan session formats of the app's own
+([docs/HOSTED.md](docs/HOSTED.md), [docs/SCAN_SESSION.md](docs/SCAN_SESSION.md)),
+also not yet run on a phone.
 
 ## Required setup
 
@@ -109,8 +112,9 @@ What you need:
    and walk slowly around it, the board always in view; photos are taken on
    the way. Finish copies the whole scan to `Download/EasyScanner/<time>/` —
    `scan.ply` (binary PLY, mm, Z up, the object standing over the board),
-   `laser.ply`, the photos and `session.json` for `orbiter-recon` — where a
-   computer sees it over USB.
+   `laser.ply`, the photos with their poses and `session.json`, a scan
+   session in the format of [docs/SCAN_SESSION.md](docs/SCAN_SESSION.md) —
+   where a computer sees it over USB.
 
    Nothing is lost on the way: the scan's cloud is written into its session
    on every pause and whenever the app leaves the screen, the session carries
@@ -189,10 +193,12 @@ where the scale comes from: [`markers/README.md`](markers/README.md),
 
 ## Hosted mode
 
-A program on a PC can control the phone over Wi-Fi (Settings → Hosted mode):
-it locks the camera, takes stills, films and reads the motion sensors, while
-the app's own scan stands still. The protocol: [docs/HOSTED.md](docs/HOSTED.md);
-what the app does today: [android/README.md](android/README.md#hosted-mode).
+A program on a PC, the *host*, can control the phone over Wi-Fi (Settings →
+Hosted mode): it locks the camera, takes stills, films, reads the motion
+sensors and pulls every file, while the app's own scan stands still. The
+phone speaks the `easyscanner.hosted` protocol, version 1, specified in
+[docs/HOSTED.md](docs/HOSTED.md); how to switch the mode on and what it
+holds on the phone: [android/README.md](android/README.md#hosted-mode).
 
 ## Repository map
 
@@ -208,7 +214,7 @@ EasyScanner/
 │       └── LICENSE  ← CC BY-NC-SA 4.0
 ├── charuco/         ← ChArUco board generator and ready PDFs (A4–A0)
 ├── markers/         ← ring marker sheet and code table
-└── docs/            ← ring-marker pose, the core shared with iOS, the hosted mode's protocol; images/: renders used here
+└── docs/            ← ring-marker pose, the core shared with iOS, the hosted mode's protocol, the scan session format; images/: renders used here
 ```
 
 ## License

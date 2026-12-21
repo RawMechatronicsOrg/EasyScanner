@@ -9,10 +9,10 @@ take its pose from where the object hides the ChArUco board
 | `sheets/rings_A4_0-14.pdf` | the 15 markers, to print at 100 % |
 | `codes.json` | the code table, compiled into the detector (`android/core/algo/src/ring.rs`) |
 
-Both are copies from the Normal Scanner's repository, which has the scripts
-that make and check them and the reasons behind the code (`markers/`,
-`docs/MARKERS.md` there). Do not edit them here: a sticker sheet must mean the
-same to both scanners.
+Both are copies from the repository of the two-phone scanner the markers were
+designed for, which has the scripts that make and check them and the reasons
+behind the code. Do not edit them here: a sticker sheet must mean the same to
+every scanner that reads it.
 
 - **Print** at 100 % ("Actual size") on matte paper, no toner saving, and
   check the 100 mm bar at the top of the page. Never mirrored.

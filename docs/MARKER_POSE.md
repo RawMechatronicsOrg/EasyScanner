@@ -5,9 +5,9 @@ hides the board, and the scan stops there. With **ring markers** stuck on and
 around the object the scan goes on: the app learns where they are while the
 board is in view, and takes the pose from them where it is not.
 
-The markers are the Normal Scanner's ([`markers/`](../markers/README.md)), and so
-is the detector (`android/core/algo/src/ring.rs`). What is new here is one camera instead of
-two: `android/core/algo/src/marker_map.rs`.
+The markers ([`markers/`](../markers/README.md)) and their detector
+(`android/core/algo/src/ring.rs`) come from a two-phone scanner. What is new here is one
+camera instead of two: `android/core/algo/src/marker_map.rs`.
 
 ## Using it
 
@@ -29,8 +29,8 @@ two: `android/core/algo/src/marker_map.rs`.
 
 ## Where the scale comes from
 
-One camera cannot measure a length. The Normal Scanner gets it from the
-distance between its two phones; here it comes from the board. Every frame
+One camera cannot measure a length. A two-phone scanner gets it from the
+distance between its phones; here it comes from the board. Every frame
 whose board pose the scan gate accepts is a camera at a known place, and a
 marker seen from several such places is where its rays meet. The map is
 therefore in the board's frame, in millimetres, and a pose from it is a board
@@ -92,7 +92,7 @@ reference, when the gate would take it too.
 `MarkerMap::locate` takes points in the board's frame and where they were seen.
 A second camera rigidly mounted to the first adds its own sightings through
 the stereo pose; the map, the solver's shape and the gate stay. It also gives
-the map its scale without a board, as `normalscan ringmap` does on the host.
+the map its scale without a board, as a two-phone scanner's map does.
 
 ## iOS
 
