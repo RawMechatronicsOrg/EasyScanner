@@ -81,14 +81,14 @@ class PhoneLed(
     /**
      * The stream opens on [camera], filming [info]'s camera at [size]: the
      * encoder is set up and joins the camera's session, then the phone's
-     * `HELLO` and the connection. The stills carry their capture results
-     * (a `STILL`'s exposure, ISO and focus). A stream that cannot be set up
-     * is closed for the screen ([RemoteEngine.link]) with why.
+     * `HELLO` and the connection. A `STILL` has the app's calibration where
+     * it holds at the still's focus, as a device capture's line has. A
+     * stream that cannot be set up is closed for the screen
+     * ([RemoteEngine.link]) with why.
      */
     fun open(camera: CameraController, info: CameraInfo, chars: CameraCharacteristics, size: Size, st: AppSettings) {
         if (key != null) return
         key = Key(info.id, size, st.targetFps)
-        camera.stillResultsWanted = true
         try {
             wifiLock?.acquire()
         } catch (e: RuntimeException) {
@@ -132,6 +132,10 @@ class PhoneLed(
                 exposureNs = {
                     val now = AppSettings.load(ctx)
                     if (now.manualExposure && info.manualSensor) now.exposureUs * 1000L else 0L
+                },
+                // read at each still: the PC's engine may have saved another since (CALIBRATION, keep)
+                calibration = {
+                    File(ctx.filesDir, CaptureFiles.CALIBRATION_FILES[0]).takeIf { it.isFile }?.let { HostedCalibration.block(it.readText(), info.id) }
                 },
             )
             val session = engine.open(streamId, hello, video)

@@ -135,4 +135,74 @@ class StillPairingTest {
         pairing.exposed("c", 333, 2050 * ms)
         assertEquals(listOf("c" to "jpeg-c"), pairing.jpeg("jpeg-c", 999_333, 2300 * ms))
     }
+
+    @Test
+    fun aJpegStampedZeroIsPairedByOrderWhenItIsTheOnlyOne() {
+        pairing.submitted("a", 0)
+        pairing.exposed("a", 111, 50 * ms)
+        assertEquals(listOf("a" to "jpeg-a"), pairing.jpeg("jpeg-a", 0, 300 * ms))
+        assertFalse(pairing.sameClock)
+        // the JPEG first, then its result
+        pairing.submitted("b", 1000 * ms)
+        assertTrue(pairing.jpeg("jpeg-b", 0, 1200 * ms).isEmpty())
+        assertEquals(listOf("b" to "jpeg-b"), pairing.exposed("b", 222, 1300 * ms))
+    }
+
+    // ── the scan camera's shots (StillShots): R1 in docs/SENSOR_HEAD.md ─────────
+
+    private val stills = ArrayList<Still>()
+    private val failures = ArrayList<Pair<String?, String>>()
+    private val shots = StillShots(10_000 * ms, { stills += it }, { tag, why -> failures += tag to why })
+
+    private fun record(ts: Long) = FilmFrame(ts, 7, 5_000_000, 320, 16_500_000, 66_666_666, 2.5f)
+
+    @Test
+    fun aJpegWithoutASensorTimestampIsPairedByOrderAndKeepsItsTag() {
+        // a phone-led STILL_REQUEST's still on a camera whose JPEGs carry no sensor timestamp
+        val shot = shots.submitted("s0", 0)
+        shots.exposed(shot, record(218_388_412_345_678L), 50 * ms)
+        shots.jpeg(byteArrayOf(-1, -40, -1, -39), 4080, 3060, 0, 300 * ms)
+        val s = stills.single()
+        // the tag the PC's request waits on: without it RemoteEngine drops the still, and the request times out
+        assertEquals("s0", s.tag)
+        assertEquals("order", s.paired)
+        // the exposure's time is the result's, not the JPEG's 0
+        assertEquals(218_388_412_345_678L, s.timestampNs)
+        assertEquals(5_000_000L, s.result!!.exposureNs)
+        assertEquals(4080, s.width)
+        assertTrue(failures.isEmpty())
+        // answered once: its timeout later says nothing
+        shots.ended(shot, "the camera delivered no photograph within 10000 ms", imageMayCome = true, nowNs = 10_000 * ms)
+        assertTrue(failures.isEmpty())
+    }
+
+    @Test
+    fun aStampedJpegIsPairedByTimeWhicheverComesFirstAndEachKeepsItsTag() {
+        val a = shots.submitted("a", 0)
+        val b = shots.submitted(null, 10 * ms)
+        // b's JPEG first, then both results, then a's JPEG
+        shots.jpeg(byteArrayOf(2), 8, 6, 222, 60 * ms)
+        shots.exposed(a, record(111), 70 * ms)
+        shots.exposed(b, record(222), 80 * ms)
+        shots.jpeg(byteArrayOf(1), 8, 6, 111, 90 * ms)
+        assertEquals(listOf(null to 222L, "a" to 111L), stills.map { it.tag to it.timestampNs })
+        assertEquals(listOf("timestamp", "timestamp"), stills.map { it.paired })
+    }
+
+    @Test
+    fun aShotWithoutItsPhotographFailsOnceWithItsTagAndALateJpegIsNobodys() {
+        val a = shots.submitted("a", 0)
+        shots.exposed(a, record(111), 50 * ms)
+        shots.ended(a, "still capture failed (reason 0)", imageMayCome = true, nowNs = 60 * ms)
+        shots.ended(a, "again", imageMayCome = true, nowNs = 70 * ms)
+        assertEquals(listOf("a" to "still capture failed (reason 0)"), failures)
+        // its JPEG comes all the same: not the next shot's photograph
+        val b = shots.submitted("b", 100 * ms)
+        shots.jpeg(byteArrayOf(1), 8, 6, 0, 120 * ms)
+        shots.exposed(b, record(222), 150 * ms)
+        assertTrue(stills.isEmpty())
+        // a rebuilt session: every shot on its way fails
+        shots.clear("the photo stream was rebuilt before the photograph came")
+        assertEquals("b" to "the photo stream was rebuilt before the photograph came", failures.last())
+    }
 }

@@ -423,7 +423,7 @@ its JPEG has its final name, in the order the stills were taken.
 | `w`, `h` | The JPEG's size |
 | `bytes`, `sha256` | The file; `sha256` lower-case hex |
 | `exposure_ns`, `iso`, `focus_diopters`, `physical_id` | The capture result's; `null` where it reported nothing |
-| `paired` | How the JPEG was paired with its capture result: `timestamp` (both carried it) or `order` (a camera that does not stamp its JPEGs, with nothing to confuse) ([HOSTED.md](HOSTED.md#shot-record)); `null` when it is not known: no capture result came within 300 ms on the phone, or a hosted shot record of a phone from before its `paired` (HOSTED.md's shot record has it now: a hosted capture copies it) |
+| `paired` | How the JPEG was paired with its capture result: `timestamp` (both carried it) or `order` (a camera that does not stamp its JPEGs, with nothing to confuse) ([HOSTED.md](HOSTED.md#shot-record)); `null` when it is not known: an app before SensorHead step 5, whose still had no capture result within 300 ms (the app now pairs every still or fails it), or a hosted shot record of a phone from before its `paired` (HOSTED.md's shot record has it now: a hosted capture copies it) |
 | `same_request` | `true`: taken in one request with the film's and the analysis stream's frame of the same `ts_ns`, as the app's photo keyframes are. `false`: taken on its own (a hosted shot, between stretches of film) |
 | `id` | The name the still was asked for under: a hosted shot's `id`, a stream's `STILL_REQUEST` `id`; `null` when none |
 | `intrinsics` | The app's [calibration](HOSTED.md#intrinsics) when it holds at the still's focus; absent otherwise |
