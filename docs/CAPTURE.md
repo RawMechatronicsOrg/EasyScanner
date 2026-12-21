@@ -13,13 +13,16 @@ A capture is not the result of a scan. The scan's result is the scan session,
 [SCAN_SESSION.md](SCAN_SESSION.md). A capture is the input that a scan
 session can be made from again.
 
-**Status.** Specified, not yet implemented. The files a hosted recording has
-today ([HOSTED.md](HOSTED.md), app 0.6.0) are part of this format unchanged
-and are implemented: `video_NNNN.mp4`, `video_NNNN.json`, `imu_NNNN.bin`,
-`clock_NNNN.jsonl`, `run.json`. Everything else here (`capture.json`, the
-stills, `calibration/`, `engine.jsonl`, the raw frames, the captures the
-phone writes on its own and the captures a host writes) is specified, not yet
-implemented.
+**Status.** Partly implemented. The files a hosted recording has today
+([HOSTED.md](HOSTED.md), app 0.6.0) are part of this format unchanged and are
+implemented: `video_NNNN.mp4`, `video_NNNN.json`, `imu_NNNN.bin`,
+`clock_NNNN.jsonl`, `run.json`. The engine writes `engine.jsonl`
+(`LOG_OPEN`, `LOG_CLOSE`), and `easyscanner-host` reads every file of a
+capture and replays it (`easyscanner-host replay`, android/README.md, "The
+host on a PC"), checked on synthetic device captures on Linux. Not yet
+implemented: the captures the phone writes on its own (`capture.json`, the
+stills, `calibration/`, the raw frames on the phone, `LOG_OPEN` from the
+app), and the captures a host writes of a hosted recording or a stream.
 
 Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
 `core/` is `android/core/`. Code is cited by file and function, not by line.
@@ -30,7 +33,7 @@ writes what it receives as a capture of this format.
 
 Three programs touch a capture: the app on the phone (Kotlin), the host
 program `easyscanner-host` on a PC (Rust), and the engine (Rust,
-`core/android/src/engine.rs`), which runs inside either of them. The engine
+`core/engine/src/engine.rs`), which runs inside either of them. The engine
 writes one file, `engine.jsonl`, on whichever machine runs it. The app or the
 host writes the rest.
 
@@ -616,11 +619,14 @@ For later versions, not specified here. A v1 reader ignores them.
 
 ### Host (Rust, `easyscanner-host`)
 
-- A new crate in the `android/core` workspace, beside `scan-algo` and
-  `easyscanner-core`. `easyscanner-core` is already built as an `rlib` too,
-  so the host links the same `Engine` once `lib.rs` makes `engine` and
-  `frame_out` public modules (they are private today); OpenCV comes from the
-  PC.
+`core/host`, implemented apart from the writing (the last point): `capture`
+(the reader), `yuv` (frames, colours, raw frames), `film` (FFmpeg),
+`replay`, and the binary.
+
+- A crate in the `android/core` workspace, beside `scan-algo`,
+  `easyscanner-engine` and `easyscanner-jni`: it links the engine's `rlib`
+  (`easyscanner_engine::Engine` and what `lib.rs` re-exports); OpenCV comes
+  from the PC. Gradle builds only `easyscanner-jni`.
 - **Driving the engine** as the JNI calls do: after each `process`, read the
   result's `EVENTS`, then call `clear_events` (`nativeProcess` does both
   today; without it the flags stay set, and `PHOTO_DUE` would fire on every
@@ -628,27 +634,67 @@ For later versions, not specified here. A v1 reader ignores them.
 - **Reading.** `capture.json` with serde, every struct `#[serde(default)]`
   and none `deny_unknown_fields`; the sidecars; the IMU series through
   `scan_algo::imu_record::read`, one file after another; the clock fit with
-  the formulas of HOSTED.md; the MP4 chunks demuxed and decoded (FFmpeg,
-  hardware where it has it), converted to full-range BT.601 I420 and given to
-  the engine as a `YuvFrame` (`core/algo/src/laser.rs`).
+  the formulas of HOSTED.md (in each second of camera time the exchange with
+  the least round trip, a line through those, one fit per reference clock);
+  the MP4 chunks demuxed and decoded (FFmpeg's `ffprobe` and `ffmpeg` as
+  child processes, in software), converted to full-range BT.601 I420 and
+  given to the engine as a `YuvFrame` (`core/algo/src/laser.rs`). The colour
+  description is the stream's (`yuvj` formats, `color_range`,
+  `color_space`), else `camera.video_color`, else limited range and BT.709.
+  Frames are matched to records by time relative to the chunk's first frame;
+  where `video_timebase` says the container's times are the phone's, the
+  absolute times are tried first, since relative times alone cannot tell a
+  first frame dropped from times shifted by a frame. What the reader reads
+  past (a gap in a series, a cut last line, a missing close line) is a note.
 - **Replay** of `engine.jsonl` as [above](#replaying-a-log); without a log, every
-  film frame in order, with the IMU samples up to 50 ms past the frame's time
-  on the IMU clock (about what a phone has been given when it processes a
-  frame).
+  frame in order (the raw frames and the film's, as `--source` allows), with
+  the IMU samples up to 50 ms past the frame's time on the IMU clock (about
+  what a phone has been given when it processes a frame; the clocks joined
+  by `realtime` or `boot_minus_mono_ns`, without `imu_calib.json`'s offset),
+  and a script: check `calibration/`'s camera calibration (or solve one),
+  calibrate the laser plane unless the engine has one it can use, then scan
+  into a session to the end. As implemented:
+  - A logged frame whose pixels are in no file still gets its IMU samples,
+    so the engine's IMU stream stays the phone's.
+  - Before a frame whose logged `ev` has `INTRINSICS_SAVED` or
+    `INTRINSICS_VERIFIED`, the replay waits for the solve's thread
+    (`Engine::calibration_solving`), so the solve is taken up there at the
+    latest; a faster machine may still take it up earlier. The run without a
+    log waits before every frame.
+  - Answers are compared after the rewritten paths are put back. A
+    `PHOTO_ADD` of a still whose session the log never opened gets a path
+    outside every session, so the engine drops it as the phone did.
+  - The replay writes into a new or empty folder outside the capture
+    (default `<capture>.replay`): `engine/` (the engine's folder),
+    `engine.jsonl` (its own log), `results.jsonl` (each frame's pose,
+    corners, gate, laser and cloud counts, events), `sessions/<name>/` and
+    the exported clouds.
 - **Writing** a hosted capture (fetch per [HOSTED.md](HOSTED.md#files-fetch-and-delete),
   then `capture.json`, stills from `/shots`, `calibration/live_intrinsics.json`)
   and a stream capture ([STREAM.md](STREAM.md#the-capture-the-host-writes)).
 
-### Engine (Rust, `core/android/src/engine.rs`)
+### Engine (Rust, `core/engine/src/engine.rs`)
 
-- The control log: `LOG_OPEN` and `LOG_CLOSE` in `cmd`; the text of the last
-  configuration kept for the `open` line (`Config` is not `Serialize`); the
-  newest `t_ns` per kind kept in `imu_samples`; a line written in
-  `configure`, `command` and `process`, flushed at least once a second.
-- `command` learns who sent a command, for `from` (`app` when the caller
-  does not say: the JNI path stays as it is).
+Implemented (`core/engine/src/control_log.rs`).
+
+- The control log: `LOG_OPEN` and `LOG_CLOSE` in `cmd`; the last
+  configuration kept as the JSON it came as for the `open` line (`Config` is
+  not `Serialize`); the newest `t_ns` per kind kept in `imu_samples`; a line
+  written in `configure`, `command` and `process`.
+- `command_from` learns who sent a command, for `from`; `command` is `app`
+  (the JNI path stays as it is). `process_from` learns where a frame came
+  from, for `src`; `process` is `analysis`.
 - `fresh`: no frame processed and no command run since `Engine::new`.
-- `lib.rs`: `pub mod engine; pub mod frame_out;` so `easyscanner-host` can
-  link them.
+- `lib.rs` re-exports `Engine`, `cmd`, `h`, `ev` and the rest a host needs.
 - The log is not part of `frames.jsonl` or the scan session, which do not
   change.
+- Where this text leaves room, the engine does this: `LOG_OPEN` answers
+  `ok`, or why not (a log open already, a bad argument, a file that exists);
+  `LOG_CLOSE` answers `ok`, or `no control log open`. A command's empty
+  argument is `arg` `null`; a code the engine does not know has `name`
+  `null`. A configuration is written as the JSON value it parses to (keys in
+  their sorted order), or as a string when it is not JSON. `ms` has two
+  decimals. `config` and `cmd` lines reach the disk at once, `frame` lines
+  at least once a second while frames come. A log the engine cannot write
+  is closed with a warning. An engine dropped with its log open leaves it
+  flushed and without a `close` line.

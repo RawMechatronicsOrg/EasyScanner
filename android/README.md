@@ -57,7 +57,9 @@ guided scan leaves a scan session, the format of
 [`../docs/SCAN_SESSION.md`](../docs/SCAN_SESSION.md). The raw input a scan
 can be replayed from, and the live stream to a PC that runs the engine, are
 [`../docs/CAPTURE.md`](../docs/CAPTURE.md) and [`../docs/STREAM.md`](../docs/STREAM.md)
-(specified, not yet implemented).
+(specified; a PC reads captures and replays them through the engine with
+[`easyscanner-host`](#the-host-on-a-pc), the phone does not write them yet,
+and the stream is not implemented).
 
 ## The scanner screen
 
@@ -118,6 +120,9 @@ android/
                           Android-only), with its end-to-end tests
     android/              easyscanner-jni, the cdylib libeasyscanner_core.so: the JNI
                           bridge from NativeLib to the engine
+    host/                 easyscanner-host, the program for a PC: reads captures and
+                          replays them through the engine (OpenCV and FFmpeg from the PC);
+                          Gradle never builds it
 ```
 
 Data flow per frame, all on one processing thread:
@@ -628,8 +633,9 @@ cd core && cargo test -p scan-algo   # Rust algorithm tests (host)
 
 The engine's end-to-end tests (`core/engine/src/e2e_tests.rs`) render ChArUco
 frames from a known pose and laser plane, push them through the engine as YUV
-and check the recovered pose, intrinsics and plane. They need OpenCV, so they
-run on a device or emulator: build the test binary with the same environment
+and check the recovered pose, intrinsics and plane. They need OpenCV: on a
+Linux host with a desktop OpenCV ([below](#the-host-on-a-pc)), or on a device
+or emulator: build the test binary with the same environment
 the Gradle task sets (`cargo test --release --target x86_64-linux-android -p
 easyscanner-engine --no-run`; cargo prints the binary's path after
 `Executable`), then
@@ -648,12 +654,12 @@ fx within 0.01 % (rms 0.13 px, ~2 s); the laser plane comes back within
 surfaces as an `Err` (the opencv wrapper shares `libc++_shared` with
 `libopencv_java4.so`).
 
-The engine has no JNI and nothing Android-only, so a desktop program can link
-it as well; so far it has only been built for Android. A desktop build needs a
-desktop OpenCV 4 (`calib3d`, `objdetect`, `imgproc`) and libclang: the
-`opencv` crate finds OpenCV through pkg-config, cmake or vcpkg, or through
-`OPENCV_INCLUDE_PATHS`, `OPENCV_LINK_PATHS` and `OPENCV_LINK_LIBS` as the
-Gradle task sets them.
+The engine has no JNI and nothing Android-only, so a desktop program links
+it as well: `easyscanner-host` does, on Linux ([below](#the-host-on-a-pc)). A
+desktop build needs a desktop OpenCV 4 (`calib3d`, `objdetect`, `imgproc`)
+and libclang: the `opencv` crate finds OpenCV through pkg-config, cmake or
+vcpkg, or through `OPENCV_INCLUDE_PATHS`, `OPENCV_LINK_PATHS` and
+`OPENCV_LINK_LIBS` as the Gradle task sets them.
 
 `easyscanner.abis` in `gradle.properties` selects the ABIs (default
 `arm64-v8a`; add `x86_64` for the emulator).
@@ -664,6 +670,68 @@ the system include order, so it must be the NDK's `<triple>29-clang++` wrapper
 `clang-sys` needs the `clang-runtime` feature with a DLL-only libclang; and
 `OPENCV_CLANG_ARGS` is shell-split, so Windows paths are passed with forward
 slashes.
+
+## The host on a PC
+
+`core/host` is `easyscanner-host`, EasyScanner's program for a PC. Today it
+reads captures ([`../docs/CAPTURE.md`](../docs/CAPTURE.md)) and replays them
+through the same engine the phone runs, linked as a Rust library over the
+PC's OpenCV. It is a member of the `core` workspace, but Gradle builds only
+`easyscanner-jni`, so the Android build needs none of what follows.
+
+Built and tested on Linux: Ubuntu 24.04 in WSL 2 on the Windows dev box. It
+needs
+
+- Rust (≥ 1.88; built with 1.100) and clang with libclang, for the `opencv`
+  crate's binding generator (`apt install clang libclang-dev`);
+- OpenCV 4 with `calib3d`, `objdetect` and `imgproc` that pkg-config finds:
+  on the dev box 4.14.0, the app's version, in `/opt/opencv-4.14.0`;
+- FFmpeg's `ffmpeg` and `ffprobe` on the `PATH` for a capture's film
+  (`apt install ffmpeg`; 6.1 on the dev box). Raw frames and the tests of
+  everything but the film need no FFmpeg.
+
+```
+export PKG_CONFIG_PATH=/opt/opencv-4.14.0/lib/pkgconfig
+export LD_LIBRARY_PATH=/opt/opencv-4.14.0/lib
+cd android/core
+cargo build --release -p easyscanner-host
+cargo test --release -p easyscanner-engine -p easyscanner-host -- --test-threads=1
+target/release/easyscanner-host replay <capture>      # --help for the options
+```
+
+From Windows, through WSL, with the `PATH` reset first: WSL appends the
+Windows `PATH`, and a build then picks up Windows programs and libraries.
+
+```
+wsl.exe -d Ubuntu-24.04 -- bash -lc 'export PATH=$HOME/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PKG_CONFIG_PATH=/opt/opencv-4.14.0/lib/pkgconfig; export LD_LIBRARY_PATH=/opt/opencv-4.14.0/lib; export CARGO_TARGET_DIR=$HOME/target/es-host; cd /mnt/d/<checkout>/android/core; cargo test --release -p easyscanner-engine -p easyscanner-host -- --test-threads=1'
+```
+
+(A target folder inside WSL's own disk builds much faster than one on
+`/mnt/d`. WSL's `/tmp`, where the tests write, is emptied when WSL stops.)
+
+`easyscanner-host replay <capture> [--out <dir>]` gives a new engine what
+the capture holds. With the engine's log (`engine.jsonl`) it gives the same
+inputs in the same order, the commands' paths moved into the output folder,
+and compares the engine's events, check values and answers with the log's;
+without one it runs a script over every frame: check the capture's camera
+calibration (or solve one), calibrate the laser plane unless the engine
+has one, scan. Frames come from the raw frames where they hold them, else
+from the film (`--source raw` or `film` to choose; `film` measures what the
+film costs). It writes into a new folder (default `<capture>.replay`):
+`engine/` (the calibrations at the start and what the engine saved),
+`engine.jsonl` (its own log), `results.jsonl` (one line per frame: pose,
+corners, gate, laser and cloud counts, events), `sessions/<name>/` (the scan
+sessions, with `laser.ply` and `frames.jsonl`) and exported clouds, and
+prints a summary. The library's modules: `capture` (the reader), `yuv`
+(frames, the colour conversion, raw frames), `film` (FFmpeg), `replay`.
+
+The tests: golden files for the reader (`host/tests/fixtures`), and an end
+to end test (`host/tests/replay_e2e.rs`) that makes a device capture the way
+the phone does: the e2e tests' synthetic camera (`engine/src/synth.rs`)
+films the board and then a block on it at 1280x960, a phone engine with its
+log open calibrates the laser plane and scans the block in four passes,
+skipping one frame in seven, and the capture keeps the raw frames, the IMU,
+the calibration and an H.264 film made by FFmpeg from the rendered RGB.
 
 ## Status
 
@@ -713,3 +781,19 @@ slashes.
   and a guided scan leaves an `easyscanner.scan.v1` session
   ([`../docs/SCAN_SESSION.md`](../docs/SCAN_SESSION.md)). JVM and host tests
   pass; not yet run on a phone.
+- `easyscanner-host` (2026-12-21, on Linux in WSL, OpenCV 4.14.0, FFmpeg 6.1):
+  the engine's 14 tests pass there, its 11 end-to-end ones among them. A
+  synthetic device capture (309 frames the engine processed) replays from its
+  raw frames exactly as logged: every frame's events and check values and
+  every answer, and the laser plane, `laser.ply`, the export and
+  `frames.jsonl` equal the phone engine's byte for byte; against the truth the
+  plane is 0.007° / 0.01 mm off, the camera 0.40 mm rms (98 % of frames within
+  the e2e tests' 1.5 mm and 0.5 px; the rest are views the phone's engine has
+  outside it too), the block's top 0.14 mm rms (0.98 mm at worst) in 5889
+  points. From an H.264 film at 0.32 bit per pixel in limited-range BT.709:
+  events as logged on every frame, the camera 0.12 mm rms from the phone's own
+  result on the same frame, the plane 0.011° / 0.001 mm off the truth, the top
+  0.14 mm rms in 6056 points. Without the log the script checks the
+  calibration, fits the plane (0.011° / 0.08 mm) and scans the top to 0.13 mm
+  rms. Not yet run on a phone's capture: the phone does not write captures
+  yet.
