@@ -63,7 +63,8 @@ class DeviceCapture private constructor(
     /** Before Android 13 a REALTIME camera hands an encoder the monotonic clock (docs/CAPTURE.md, "Android 12"). */
     private val monotonic = Build.VERSION.SDK_INT < 33 && info.timestampRealtime
     private val notes = CopyOnWriteArrayList<String>()
-    private var film: CaptureFilm? = null
+    /** Set up on the capture's thread, before anything else there reads it. */
+    @Volatile private var film: CaptureFilm? = null
     private var setup: FilmEncoder.Setup? = null
     /** The app's calibration of this camera, read at the open. */
     private var intrinsics: JSONObject? = null
@@ -117,21 +118,35 @@ class DeviceCapture private constructor(
         }
     }
 
+    /**
+     * On the main thread, ahead of the session's own commands and of the
+     * stills it asks the camera for: the IMU copies and the engine's log
+     * begin, and the camera holds its rebuild for the film, which the
+     * capture's thread sets up (the encoder takes a while; the screen does
+     * not wait for it).
+     */
     private fun start(processor: FrameProcessor, stillSizesAsked: Boolean) {
-        calibration = CaptureFiles.snapshot(files, dir)
-        intrinsics = try {
-            File(files, CaptureFiles.CALIBRATION_FILES[0]).takeIf { it.isFile }?.let { HostedCalibration.block(it.readText(), info.id) }
-        } catch (e: IOException) {
-            null
-        }
-        startFilm()
         if (imu != null) {
             imuFiles = ImuChunks(dir, (CHUNK_S * 1e9).toLong(), { n ->
                 ImuFiles.header(n, ImuSource.REQUESTED_HZ, timestampSource, bootMinusMono, imu.sensors, imu.dropped - droppedAtOpen)
             })
         }
         camera.stillResultsWanted = stillSizesAsked
-        film?.let(camera::setFilm)
+        camera.expectFilm()
+        onIo {
+            calibration = CaptureFiles.snapshot(files, dir)
+            intrinsics = try {
+                File(files, CaptureFiles.CALIBRATION_FILES[0]).takeIf { it.isFile }?.let { HostedCalibration.block(it.readText(), info.id) }
+            } catch (e: IOException) {
+                null
+            }
+            try {
+                startFilm()
+            } finally {
+                // null: no film, and the stills' rebuild goes ahead without it
+                camera.setFilm(film)
+            }
+        }
         val arg = JSONObject().put("path", File(dir, CaptureFiles.ENGINE_LOG).absolutePath).put("app_version", version)
         processor.openLog(arg.toString(), tap.takeIf { imu != null }) { answer ->
             logAnswer = answer
@@ -166,9 +181,10 @@ class DeviceCapture private constructor(
             val boot = { SystemClock.elapsedRealtimeNanos() }
             val mono = { System.nanoTime() }
             film = CaptureFilm(
-                encoder, s.surface, size.first, size.second,
+                encoder, s.surface, info.id, size.first, size.second,
                 ptsClock = if (monotonic || !info.timestampRealtime) mono else boot,
                 cameraClock = if (info.timestampRealtime) boot else mono,
+                monotonicOffsetNs = if (monotonic) bootMinusMono else null,
             )
         } catch (e: Exception) {
             encoder.quit()
@@ -260,8 +276,8 @@ class DeviceCapture private constructor(
                 n = n, tsNs = s.timestampNs, w = s.width, h = s.height, bytes = s.jpeg.size.toLong(),
                 sha256 = MessageDigest.getInstance("SHA-256").digest(s.jpeg).joinToString("") { "%02x".format(it) },
                 exposureNs = r?.exposureNs, iso = r?.iso, focusDiopters = r?.focusDiopters, physicalId = r?.physicalId,
-                // the JPEG carries its exposure's timestamp, as the analysis frame of the same request does
-                paired = "timestamp", sameRequest = true, id = null,
+                // the JPEG carries its exposure's timestamp, as its result does; no result in time: not paired
+                paired = if (r != null) "timestamp" else null, sameRequest = true, id = null,
                 intrinsics = HostedCalibration.at(intrinsics, r?.focusDiopters?.toDouble()),
             )
             try {
@@ -295,15 +311,14 @@ class DeviceCapture private constructor(
         if (closing) return
         closing = true
         camera.stillResultsWanted = false
-        val detached = CountDownLatch(1)
-        film?.let { camera.dropFilm(it) { detached.countDown() } } ?: detached.countDown()
-        // posted by the processing thread once the IMU copies have stopped: after every batch it handed over
+        // posted by the processing thread once the IMU copies have stopped: after every batch it handed over,
+        // and on the capture's thread after the film was set up and handed to the camera
         processor.closeLog { answer ->
-            if (!onIo { finish(answer, detached, discard) }) finish(answer, detached, discard)
+            if (!onIo { finish(answer, discard) }) finish(answer, discard)
         }
     }
 
-    private fun finish(logClose: String?, detached: CountDownLatch, discard: Boolean) {
+    private fun finish(logClose: String?, discard: Boolean) {
         try {
             if (!headerWritten) writeHeader()
             var outcome = "done"
@@ -316,16 +331,24 @@ class DeviceCapture private constructor(
             }
             val f = film
             if (f != null) {
+                // out of the camera's session first: then nothing more is written into the encoder
+                val detached = CountDownLatch(1)
+                camera.dropFilm(f) { detached.countDown() }
                 detached.await(DETACH_WAIT_MS, TimeUnit.MILLISECONDS)
-                try {
-                    f.encoder.end()
-                } catch (e: FilmException) {
-                    failed("the film could not be closed: ${e.message}")
+                // an encoder given no frame may never answer its end: there is nothing to finish
+                if (f.encoder.frames > 0) {
+                    try {
+                        f.encoder.end()
+                    } catch (e: FilmException) {
+                        failed("the film could not be closed: ${e.message}")
+                    }
                 }
                 f.encoder.failure?.let { failed("the film broke off: $it") }
-                f.refusal?.takeIf { headerWritten && "no film: $it" !in notes }?.let { notes += "no more film: $it" }
+                f.refusal?.takeIf { "no film: $it" !in notes }?.let { notes += "no more film: $it" }
                 f.encoder.quit()
             }
+            // stills lost after capture.json was written
+            (f?.stillsRefused ?: stillsGone)?.takeIf { "no stills: $it" !in notes }?.let { notes += "no more stills: $it" }
             if (imuError == null) {
                 try {
                     imuFiles?.close()
@@ -418,7 +441,10 @@ class DeviceCapture private constructor(
 
         /** Waits up to [ms] for the capture beside session [sessionId], if one is closing in this process, to be closed. */
         fun awaitClosed(sessionId: String, ms: Long) {
-            live[sessionId]?.closed?.await(ms, TimeUnit.MILLISECONDS)
+            live[sessionId]?.takeIf { it.closing }?.closed?.await(ms, TimeUnit.MILLISECONDS)
         }
+
+        /** A capture beside session [sessionId] is still being written: its session is open. */
+        fun isOpen(sessionId: String) = live[sessionId]?.closing == false
     }
 }

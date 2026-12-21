@@ -18,6 +18,7 @@ import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import android.util.Range
 import android.util.Size
@@ -211,10 +212,18 @@ class Still(val jpeg: ByteArray, val timestampNs: Long, val width: Int, val heig
 class CaptureFilm(
     val encoder: FilmEncoder,
     val surface: Surface,
+    /** The camera it films: another camera's frames are not its. */
+    val cameraId: String,
     val width: Int,
     val height: Int,
     val ptsClock: () -> Long,
     val cameraClock: () -> Long,
+    /**
+     * On the monotonic clock (Android 12, a REALTIME camera): the
+     * `boot_minus_mono_ns` its frames are joined to their results by. A
+     * phone that slept since has another, and the film cannot go on.
+     */
+    val monotonicOffsetNs: Long? = null,
 ) {
     /** Why the camera does not film it any more; null while it does or may. */
     @Volatile var refusal: String? = null
@@ -299,6 +308,19 @@ class CameraController(
     private var pendingFilm: CaptureFilm? = null
     /** A session rebuild is posted and has not run. */
     private var rebuildPosted = false
+    /** A device capture is setting up its film: the rebuild waits for it, so the stills and the film come in one. */
+    private var filmExpected = false
+    private val filmLate = Runnable {
+        if (filmExpected) {
+            filmExpected = false
+            rebuild()
+        }
+    }
+    /**
+     * The still sizes, put aside while the camera is asked to take the film
+     * without them (it refused four outputs); back when it refuses the film too.
+     */
+    private var heldStills: List<Size>? = null
     /** What waits for that rebuild. */
     private val afterRebuild = ArrayList<() -> Unit>()
     /** Stills' capture results by their timestamp, for a device capture's stills (written on the camera thread). */
@@ -376,21 +398,40 @@ class CameraController(
      * the session.
      */
     fun setStills(sizes: List<Size>) = handler.post {
-        if (sizes == stillSizes) return@post
+        if (sizes == stillSizes && heldStills == null) return@post
         stillSizes = sizes
+        heldStills = null
         stillWanted = false
-        rebuild()
+        // with a capture about, one rebuild for the stills and the film; without, at once as always
+        if (film != null || filmExpected) rebuild() else startSession()
+    }
+
+    /**
+     * A device capture is setting up its film ([setFilm] follows): a rebuild
+     * asked for meanwhile (the stills') waits for it, at most [FILM_WAIT_MS].
+     */
+    fun expectFilm() = handler.post {
+        filmExpected = true
+        handler.removeCallbacks(filmLate)
+        handler.postDelayed(filmLate, FILM_WAIT_MS)
     }
 
     /**
      * A device capture's film joins the session (rebuilt once with the
      * stills asked for beside it): from its first frame on, the requests
-     * feed it as they feed the analysis stream.
+     * feed it as they feed the analysis stream. Null: the capture has no
+     * film after all, and what waited for it goes ahead.
      */
-    fun setFilm(f: CaptureFilm) = handler.post {
-        if (f === film) return@post
-        film = f
-        rebuild()
+    fun setFilm(f: CaptureFilm?) = handler.post {
+        val waited = filmExpected
+        filmExpected = false
+        handler.removeCallbacks(filmLate)
+        if (f != null && f !== film) {
+            film = f
+            rebuild()
+        } else if (waited) {
+            rebuild()
+        }
     }
 
     /**
@@ -423,7 +464,7 @@ class CameraController(
      */
     private fun rebuild(then: (() -> Unit)? = null) {
         then?.let { afterRebuild += it }
-        if (rebuildPosted) return
+        if (rebuildPosted || filmExpected) return
         rebuildPosted = true
         val run = Runnable {
             rebuildPosted = false
@@ -440,7 +481,7 @@ class CameraController(
     fun captureStill() = handler.post { takeStill() }
 
     private fun takeStill() {
-        if (stillSizes.isEmpty()) {
+        if (stillSizes.isEmpty() && heldStills == null) {
             onStillFailed("no still stream", false)
             return
         }
@@ -506,9 +547,21 @@ class CameraController(
         retireReader()
         // the film goes into the session while the camera takes it, at the analysis stream's size
         var f = film?.takeIf { it.refusal == null }
+        if (f != null && f.cameraId != inf.id) {
+            refuse(f, "the camera changed to ${inf.id}, the film is camera ${f.cameraId}'s")
+            f = null
+        }
         if (f != null && (f.width != size.width || f.height != size.height)) {
             refuse(f, "the analysis stream went to ${size.width}x${size.height}, the film is ${f.width}x${f.height}")
             f = null
+        }
+        f?.monotonicOffsetNs?.let { then ->
+            val now = CaptureFiles.bootMinusMono({ SystemClock.elapsedRealtimeNanos() }, { System.nanoTime() })
+            // more than the reads' few µs: the phone slept, and the encoder's monotonic times moved against the results'
+            if (abs(now - then) > SLEPT_NS) {
+                refuse(f!!, "the phone slept: a film on the monotonic clock cannot be joined to its capture results across it")
+                f = null
+            }
         }
         if (sessionFilm !== f) pauseFilm()
         inf.previewFor(size).let { texture?.setDefaultBufferSize(it.width, it.height) }
@@ -519,15 +572,22 @@ class CameraController(
         val sr = stillSize?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.JPEG, 2) }
         sr?.setOnImageAvailableListener(::deliverStill, stillHandler)
         stillReader = sr
-        val outputs = listOfNotNull(OutputConfiguration(surface), OutputConfiguration(r.surface),
-            sr?.let { OutputConfiguration(it.surface) },
-            f?.let {
+        val filmOutput = f?.let {
+            try {
                 OutputConfiguration(it.surface).apply {
                     // the encoder's frames carry the sensor timestamp, as the analysis frames do; before
                     // Android 13 a REALTIME camera hands them the monotonic clock (CaptureFilm.ptsClock)
                     if (Build.VERSION.SDK_INT >= 33) setTimestampBase(OutputConfiguration.TIMESTAMP_BASE_SENSOR)
                 }
-            })
+            } catch (e: IllegalArgumentException) {
+                // the encoder's surface is gone
+                refuse(it, "the encoder's surface is gone: ${e.message}")
+                null
+            }
+        }
+        if (filmOutput == null) f = null
+        val outputs = listOfNotNull(OutputConfiguration(surface), OutputConfiguration(r.surface),
+            sr?.let { OutputConfiguration(it.surface) }, filmOutput)
         val cfg = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, executor,
             object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) {
@@ -538,6 +598,14 @@ class CameraController(
                     pendingFilm = null
                     session = s
                     sessionFilm = f
+                    if (heldStills != null && f != null) {
+                        // the camera takes the film without the stills: they give way for good (docs/CAPTURE.md)
+                        heldStills = null
+                        stillWanted = false
+                        val why = "the camera cannot add photos to a ${size.width}x${size.height} analysis stream and its film"
+                        f.stillsRefused = why
+                        onStillFailed(why, true)
+                    }
                     // the stretch begins before the first request that feeds it
                     if (f != null && !f.filming) resumeFilm(f)
                     repeat(s)
@@ -551,19 +619,20 @@ class CameraController(
                     if (reader !== r) return
                     pendingFilm = null
                     if (stillSize != null && f != null) {
-                        // four outputs refused: the stills give way, the film stays (docs/CAPTURE.md)
-                        val why = "the camera cannot add photos to a ${size.width}x${size.height} analysis stream and its film"
-                        f.stillsRefused = why
+                        // four outputs refused: the film is tried without the stills, which give way only
+                        // once the camera takes it so (onConfigured); a still asked for meanwhile waits
+                        heldStills = stillSizes
                         stillSizes = emptyList()
-                        stillWanted = false
-                        onStillFailed(why, true)
                         startSession()
                         return
                     }
                     if (stillSize == null) {
                         if (f != null) {
-                            // three refused with the film too: no film, the scan goes on as without a capture
+                            // three refused with the film too: no film, and the stills back where they were;
+                            // the scan goes on as it would without a capture
                             refuse(f, "the camera refused the film beside a ${size.width}x${size.height} analysis stream")
+                            heldStills?.let { stillSizes = it }
+                            heldStills = null
                             startSession()
                             return
                         }
@@ -683,6 +752,12 @@ class CameraController(
     private fun filmed(f: CaptureFilm, frame: FilmFrame?, result: CaptureResult) {
         f.latest = result
         frame?.let(f.encoder::result)
+        // an encoder that broke may stop taking frames, and its stream shares every request with the analysis
+        val broke = f.encoder.failure
+        if (broke != null && f.refusal == null) {
+            refuse(f, "the encoder failed: $broke")
+            rebuild()
+        }
     }
 
     /** The film goes on with the frames from now on, in a new chunk (camera thread). */
@@ -746,6 +821,10 @@ class CameraController(
 
     companion object {
         private const val TAG = "EasyScanner"
+        /** How long the stills' rebuild waits for a capture's film to be set up. */
+        private const val FILM_WAIT_MS = 3000L
+        /** boot_minus_mono_ns moved by more than this: the phone slept (docs/CAPTURE.md, "A sleep"). */
+        private const val SLEPT_NS = 1_000_000L
         /** How long a still's JPEG waits for its capture result. */
         private const val STILL_RESULT_WAIT_NS = 300_000_000L
         private const val MAX_STILL_RESULTS = 8

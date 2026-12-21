@@ -445,11 +445,16 @@ MB a minute) and a fourth camera stream.
   stream (`CameraController.setFilm`), so every analysis frame has its twin
   in the film with the same timestamp; the resolution governor holds while a
   capture is open, and after a pause the camera comes back at the capture's
-  size. A camera that refuses four outputs loses the stills (the session
-  takes no photos, as with no still stream); one that refuses the film
-  beside the analysis stream loses the film. Before Android 13 a camera that
-  stamps `REALTIME` films on the monotonic clock: `video_timebase`
-  `monotonic`, the sidecars keep the camera clock. The IMU is drained once
+  size. A camera that refuses four outputs is asked for the film without the
+  stills: if it takes that, the stills give way (the session takes no
+  photos, as with no still stream); if it refuses the film there too, the
+  film goes and the stills come back, and the scan runs as without a
+  capture. Before Android 13 a camera that stamps `REALTIME` films on the
+  monotonic clock: `video_timebase` `monotonic`, the sidecars keep the
+  camera clock, and the film stops if the phone sleeps while the capture is
+  open (the two clocks no longer join). The encoder is set up on the
+  capture's own thread while the camera holds its rebuild for it, so the
+  stills and the film join the session in one reconfiguration. The IMU is drained once
   for the engine and the capture (`ImuFanOut`). The engine's log opens with
   LOG_OPEN ahead of the session's first command, on the scanner's running
   engine, so its `open` line says `fresh: false` (see CAPTURE.md); an engine

@@ -141,6 +141,10 @@ class CaptureFilesTest {
         assertEquals("2", bare.getString("physical_id"))
         assertEquals(3125.0, bare.getJSONObject("intrinsics").getDouble("fx"), 0.0)
         assertFalse(JSONObject(line).has("intrinsics"))
+        // a JPEG whose capture result did not come in time is not paired
+        val lone = JSONObject(CaptureFiles.stillLine(CaptureStill(3, 7L, 4000, 3000, 1L, "cd", null, null, null, null, null, true, null)))
+        assertTrue(lone.isNull("paired"))
+        assertTrue(lone.isNull("exposure_ns"))
     }
 
     @Test

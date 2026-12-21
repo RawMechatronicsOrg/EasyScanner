@@ -58,8 +58,8 @@ data class CaptureStill(
     val iso: Int?,
     val focusDiopters: Float?,
     val physicalId: String?,
-    /** `timestamp` or `order`: how the JPEG was paired with its capture result. */
-    val paired: String,
+    /** `timestamp` or `order`: how the JPEG was paired with its capture result; null when none came. */
+    val paired: String?,
     /** Taken in one request with the film's and the analysis stream's frame of the same time. */
     val sameRequest: Boolean,
     /** The name the still was asked for under; null when none. */
@@ -206,7 +206,7 @@ object CaptureFiles {
             .append(",\"iso\":").append(v(s.iso))
             .append(",\"focus_diopters\":").append(v(s.focusDiopters))
             .append(",\"physical_id\":").append(s.physicalId?.let(JSONObject::quote) ?: "null")
-            .append(",\"paired\":").append(JSONObject.quote(s.paired))
+            .append(",\"paired\":").append(s.paired?.let(JSONObject::quote) ?: "null")
             .append(",\"same_request\":").append(s.sameRequest)
             .append(",\"id\":").append(s.id?.let(JSONObject::quote) ?: "null")
         if (s.intrinsics != null) sb.append(",\"intrinsics\":").append(s.intrinsics.toString())
@@ -288,18 +288,26 @@ object CaptureFiles {
         return true
     }
 
-    /** The `frame` lines of an engine log (complete lines only); null without the file. */
+    /**
+     * The `frame` lines of an engine log (complete lines only); null without
+     * the file. Read as a stream: an hour's log is tens of MB.
+     */
     fun engineFrames(log: File): Int? {
         if (!log.isFile) return null
-        val text = log.readText(Charsets.UTF_8)
-        // the writer may have died while writing the last line: one without its \n is not a line
-        return text.split('\n').dropLast(1).count { line ->
-            try {
-                JSONObject(line).optString("k") == "frame"
-            } catch (e: JSONException) {
-                false
+        // a string argument is escaped (\"k\"), so only a line's own key matches
+        fun frame(line: String) = line.contains("\"k\":\"frame\"")
+        var count = 0
+        var last = false
+        log.bufferedReader(Charsets.UTF_8).useLines { lines ->
+            for (line in lines) {
+                last = frame(line)
+                if (last) count++
             }
         }
+        // the writer may have died while writing the last line: one without its \n is not a line
+        val complete = java.io.RandomAccessFile(log, "r").use { f -> f.length() == 0L || f.run { seek(length() - 1); read() } == '\n'.code }
+        if (!complete && last) count--
+        return count
     }
 
     /** Where the captures beside a scan session's folder are: `<files>/sessions/<id>` → `<files>/captures`. */

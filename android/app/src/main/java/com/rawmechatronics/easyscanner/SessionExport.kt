@@ -62,8 +62,10 @@ object SessionExport {
     fun copyToDownloads(ctx: Context, dir: File): Copied {
         val files = contents(dir)
         if (files.none { it.name != FRAMES_LOG }) throw IOException("nothing was captured")
-        // a capture of this process still closing: its last chunks and run.json first
+        // a capture of this process still closing: its last chunks and run.json first; one still being
+        // written (its session is open, a copy from the gallery) is copied with the session's Finish
         DeviceCapture.awaitClosed(dir.name, CAPTURE_CLOSE_WAIT_MS)
+        val captures = if (DeviceCapture.isOpen(dir.name)) emptyList() else CaptureFiles.of(dir)
         val base = "${Environment.DIRECTORY_DOWNLOADS}/$DOWNLOADS_DIR/${dir.name}"
         val progress = File(dir, PROGRESS)
         val done = if (progress.exists()) progress.readLines().toHashSet() else HashSet()
@@ -76,7 +78,7 @@ object SessionExport {
             if (rel == SCAN_PLY) scanUri = uri
             progress.appendText("$rel\n")
         }
-        val captures = CaptureFiles.of(dir).map { c ->
+        val copiedCaptures = captures.map { c ->
             val to = "${Environment.DIRECTORY_DOWNLOADS}/$DOWNLOADS_DIR/${CaptureFiles.DIR}/${c.name}"
             for (f in contents(c)) {
                 val rel = f.relativeTo(c).path.replace(File.separatorChar, '/')
@@ -93,7 +95,7 @@ object SessionExport {
         File(dir, MARKER).writeText(JSONObject().put("downloads", base).put("files", files.size).put("utc", utc).toString(1))
         progress.delete()
         val names = files.filter { it.parentFile == dir }.map { it.name }.toSet()
-        return Copied(base, files.size, photoCount(dir), names, scanUri, captures)
+        return Copied(base, files.size, photoCount(dir), names, scanUri, copiedCaptures)
     }
 
     /** One file into the Downloads collection (our own entries need no storage permission); [relativePath] ends in '/'. */
