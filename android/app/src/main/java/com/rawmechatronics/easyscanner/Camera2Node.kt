@@ -31,6 +31,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Size
 import android.view.Surface
@@ -40,7 +41,6 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import kotlin.math.abs
 
 /**
  * The phone's camera behind the capture node ([NodeCamera]): one Camera2
@@ -120,12 +120,12 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     )
 
     /** The preview stream: the smallest size of the sensor's aspect that is at least [PREVIEW_WIDTH] wide. */
-    private val analysisSize: Size = info.analysisSizes.filter { it.width >= PREVIEW_WIDTH }.minByOrNull { it.width }
+    private val previewSize: Size = info.analysisSizes.filter { it.width >= PREVIEW_WIDTH }.minByOrNull { it.width }
         ?: info.analysisSizes.firstOrNull() ?: Size(640, 480)
     /** The stills' sizes, largest first; the first goes when the camera refuses a session with it. */
     private var stillSizes: List<Size> = info.stillSizes
     @Volatile private var stillSize: Size? = stillSizes.firstOrNull()
-    private val yuv = ImageReader.newInstance(analysisSize.width, analysisSize.height, ImageFormat.YUV_420_888, 2)
+    private val yuv = ImageReader.newInstance(previewSize.width, previewSize.height, ImageFormat.YUV_420_888, 2)
     private var jpeg: ImageReader? = stillSize?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.JPEG, 3) }
     // started last of what can fail: a camera that cannot be set up leaves no thread behind
     private val thread = HandlerThread("node-camera").apply { start() }
@@ -197,10 +197,9 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     private val sensors = context.getSystemService(SensorManager::class.java)
     /** A recording's gyroscope and accelerometer, the uncalibrated ones too where the phone has them. */
     private val imuSource = ImuSource(sensors, uncalibrated = true)
-    @Volatile private var rotation: FloatArray? = null
-    @Volatile private var rotationMs = 0L
-    @Volatile private var accel: FloatArray? = null
-    @Volatile private var accelMs = 0L
+    /** The latest readings for `/tilt`. */
+    @Volatile private var rotation: NodeTilt.Reading? = null
+    @Volatile private var accel: NodeTilt.Reading? = null
 
     // ── life ────────────────────────────────────────────────────────────────
 
@@ -614,7 +613,6 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
 
     override fun capabilities(): JSONObject = JSONObject()
         .put("camera_id", cameraId)
-        .put("vendor", CaptureNode.VENDOR)
         .put("sensor_orientation", info.sensorOrientation)
         .put("lens_facing", "back")
         // which of the phone's cameras this is, in words: the mode's screen names it the same
@@ -622,8 +620,8 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         .put("equivalent_focal_mm", lens.equivalentFocalMm?.let { Math.round(it * 10) / 10.0 } ?: JSONObject.NULL)
         .put("manual_sensor", info.manualSensor)
         .put("still_size", stillSize?.let { JSONArray(listOf(it.width, it.height)) } ?: JSONObject.NULL)
-        .put("analysis_size", JSONArray(listOf(analysisSize.width, analysisSize.height)))
-        .put("jpeg_sizes", JSONArray(info.stillSizes.map { "${it.width}x${it.height}" }))
+        .put("still_sizes", JSONArray(info.stillSizes.map { JSONArray(listOf(it.width, it.height)) }))
+        .put("preview_size", JSONArray(listOf(previewSize.width, previewSize.height)))
         .put("iso_range", info.isoRange?.let { JSONArray(listOf(it.lower, it.upper)) } ?: JSONObject.NULL)
         .put("exposure_range_ns", info.exposureRangeNs?.let { JSONArray(listOf(it.lower, it.upper)) } ?: JSONObject.NULL)
         .put("focus_min_diopters", info.maxDiopters.toDouble())
@@ -959,7 +957,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
                         enc.release()
                         throw NodeCameraException(e.message ?: "the encoder cannot film")
                     }
-                    return@control spec(setup, film, p, intrinsics())
+                    return@control spec(setup, film, p, geometry())
                 }
                 why = "it refused a ${size.first}x${size.second} video next to them"
                 enc.release()
@@ -1086,14 +1084,14 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     }
 
     /**
-     * The camera's geometry as the phone reports it, for the record answer:
+     * The camera's geometry as the phone reports it, for the camera block:
      * the characteristics', and where they lack a value, the first capture
      * result's of the session the film is part of; that result also gives the
      * crop and the modes in force. Called once the session has the encoder.
      * No new result within [RESULT_WAIT_MS]: what only a result gives is null
      * — the newest one there is belongs to the stills' session before.
      */
-    private fun intrinsics(): CameraIntrinsics {
+    private fun geometry(): CameraGeometry {
         val before = latest
         var fresh: TotalCaptureResult? = null
         val r = if (await(RESULT_WAIT_MS) { (it !== before).also { new -> if (new) fresh = it } }) fresh else null
@@ -1102,7 +1100,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         fun rect(v: Rect?) = v?.let { listOf(it.left, it.top, it.right, it.bottom) }
         val pixels = chars.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
         val physical = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-        return CameraIntrinsics(
+        return CameraGeometry(
             calibration = floats(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION, CaptureResult.LENS_INTRINSIC_CALIBRATION),
             distortion = floats(CameraCharacteristics.LENS_DISTORTION, CaptureResult.LENS_DISTORTION),
             poseRotation = floats(CameraCharacteristics.LENS_POSE_ROTATION, CaptureResult.LENS_POSE_ROTATION),
@@ -1133,7 +1131,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         )
     }
 
-    private fun spec(setup: SweepEncoder.Setup, film: NodeFilm, p: NodeProfile, intrinsics: CameraIntrinsics) = SweepVideoSpec(
+    private fun spec(setup: SweepEncoder.Setup, film: NodeFilm, p: NodeProfile, geometry: CameraGeometry) = SweepVideoSpec(
         cameraId = cameraId,
         timestampSource = SweepFiles.timestampSource(realtime),
         activeArray = active.width() to active.height(),
@@ -1152,64 +1150,35 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         focusDiopters = p.focusDiopters.toDouble(),
         // on unless the camera can switch it off, where the camera has it at all
         ois = !info.hasOisOff && oisModes.any { it == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON },
-        intrinsics = intrinsics,
+        geometry = geometry,
     )
 
-    // ── sensors, extras, device ─────────────────────────────────────────────
+    // ── tilt, calibration, device ──────────────────────────────────────────
 
     override fun onSensorChanged(event: SensorEvent) {
-        if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
-            rotation = event.values.clone()
-            rotationMs = System.currentTimeMillis()
-        } else if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
-            accel = event.values.clone()
-            accelMs = System.currentTimeMillis()
-        }
+        // the event's own time is CLOCK_BOOTTIME, the IMU files' clock; when it arrived, on the same clock
+        val reading = NodeTilt.Reading(event.values.clone(), event.timestamp, SystemClock.elapsedRealtimeNanos())
+        if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) rotation = reading
+        else if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) accel = reading
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-    /**
-     * IP Webcam's layout, as the server's `phone_sensor.py` reads it: the
-     * latest rotation vector as `[qx, qy, qz, qw, accuracy]` (device frame to
-     * world frame) and the latest accelerometer vector, each with its time.
-     */
-    override fun sensors(): JSONObject {
-        val rv = JSONArray()
-        rotation?.let { v ->
-            if (v.size >= 3) {
-                // phones that give three values leave the fourth to be worked out
-                val qw = if (v.size >= 4) v[3] else Math.sqrt((1f - v[0] * v[0] - v[1] * v[1] - v[2] * v[2]).coerceAtLeast(0f).toDouble()).toFloat()
-                val accuracy = if (v.size >= 5) v[4] else -1f
-                rv.put(JSONArray().put(rotationMs).put(JSONArray(listOf(v[0].toDouble(), v[1].toDouble(), v[2].toDouble(), qw.toDouble(), accuracy.toDouble()))))
-            }
-        }
-        val acc = JSONArray()
-        accel?.let { v -> acc.put(JSONArray().put(accelMs).put(JSONArray(listOf(v[0].toDouble(), v[1].toDouble(), v[2].toDouble())))) }
-        return JSONObject()
-            .put("rot_vector", JSONObject().put("unit", "").put("data", rv))
-            .put("accel", JSONObject().put("unit", "m/s²").put("data", acc))
-    }
+    override fun tilt(): JSONObject = NodeTilt.json(rotation, accel, SystemClock.elapsedRealtimeNanos())
 
     /**
-     * The camera model the app holds, when it was calibrated with this camera
-     * at the focus the still was shot at: `live_intrinsics.json` as the core
-     * wrote it (fx, fy, cx, cy, dist at `width` x `height`; the still has the
-     * same aspect, so it scales). Nothing the server reads today.
+     * The camera model the app holds for this camera: `live_intrinsics.json`
+     * as the calibration screen wrote it (fx, fy, cx, cy, dist at `width` x
+     * `height`; a still has the same aspect, so it scales).
      */
-    override fun extras(frame: NodeFrame): JSONObject? {
-        val file = File(context.filesDir, "live_intrinsics.json")
+    override fun calibration(): JSONObject? {
+        val file = File(context.filesDir, INTRINSICS_FILE)
         if (!file.isFile) return null
-        val k = try {
-            JSONObject(file.readText())
-        } catch (e: Exception) {
-            return null
+        return try {
+            NodeCalibration.block(file.readText(), cameraId)
+        } catch (e: java.io.IOException) {
+            null
         }
-        if (k.optString("camera_id", cameraId) != cameraId) return null
-        val at = k.optDouble("focus_diopters", Double.NaN)
-        val focus = frame.focusDiopters ?: return null
-        if (at.isNaN() || abs(at - focus) > INTRINSICS_FOCUS_TOLERANCE) return null
-        return JSONObject().put("intrinsics", k)
     }
 
     override fun device(): JSONObject {
@@ -1224,11 +1193,26 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             val temp = battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
             if (temp != Int.MIN_VALUE) o.put("battery_temp_c", temp / 10.0)
         }
+        thermal()?.let { o.put("thermal", it) }
         o.put("storage_free_bytes", context.cacheDir.usableSpace)
         return o
     }
 
+    /** Android's thermal status in words; null where the phone does not give it. */
+    private fun thermal(): String? = when (context.getSystemService(PowerManager::class.java)?.currentThermalStatus) {
+        PowerManager.THERMAL_STATUS_NONE -> "none"
+        PowerManager.THERMAL_STATUS_LIGHT -> "light"
+        PowerManager.THERMAL_STATUS_MODERATE -> "moderate"
+        PowerManager.THERMAL_STATUS_SEVERE -> "severe"
+        PowerManager.THERMAL_STATUS_CRITICAL -> "critical"
+        PowerManager.THERMAL_STATUS_EMERGENCY -> "emergency"
+        PowerManager.THERMAL_STATUS_SHUTDOWN -> "shutdown"
+        else -> null
+    }
+
     private companion object {
+        /** The calibration screen's camera model (the core's `INTRINSICS_FILE`). */
+        const val INTRINSICS_FILE = "live_intrinsics.json"
         const val PREVIEW_WIDTH = 640
         const val PREVIEW_QUALITY = 75
         /** At most ten preview frames a second. */
@@ -1242,8 +1226,6 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         const val REOPEN_DELAY_MS = 1000L
         const val MAX_REOPEN_DELAY_MS = 30_000L
         const val JPEG_WAIT_MS = 10_000L
-        /** The intrinsics hold at the focus they were taken at, within this many diopters. */
-        const val INTRINSICS_FOCUS_TOLERANCE = 0.1
         const val FIRST_FRAME_MS = 3000L
         const val SESSION_WAIT_MS = 5000L
         /** How long the record answer waits for a result of the session with the encoder, for the camera's geometry. */

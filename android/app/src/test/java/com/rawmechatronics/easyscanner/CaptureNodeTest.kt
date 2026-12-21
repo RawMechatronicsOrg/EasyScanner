@@ -22,11 +22,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * The capture node over real HTTP on the loopback interface, driven by the
- * request sequences the Orbiter server sends (`camera_io.py`: `is_capture_node`,
- * `require_locked_node`, `trigger_shot`, `fetch_shot`, `release_shot`,
- * `set_torch`, `node_control`) and judged the way that code judges the
- * answers. The camera is a fake; no server and no rig is involved.
+ * The hosted mode over real HTTP on the loopback interface (`docs/HOSTED.md`),
+ * driven by the request sequences a host sends: recognise the phone, lock,
+ * shoot, fetch, check and free the stills, the preview and the tilt. The
+ * camera is a fake.
  */
 class CaptureNodeTest {
     /** A camera that exposes and delivers when the test lets it. */
@@ -42,6 +41,8 @@ class CaptureNodeTest {
         @Volatile var actualExposureNs: Long? = null
         /** What the sensor reports for the focus instead of the profile's. */
         @Volatile var actualFocus: Float? = null
+        /** Locks asked of the camera. */
+        @Volatile var locks = 0
         @Volatile var failNext: String? = null
         val shots = CopyOnWriteArrayList<Triple<(NodeFrame) -> Unit, (ByteArray, Int, Int) -> Unit, (String) -> Unit>>()
         @Volatile var taken = 0
@@ -59,6 +60,7 @@ class CaptureNodeTest {
         override fun capabilities(): JSONObject = JSONObject().put("camera_id", "0").put("sensor_orientation", 90)
 
         override fun lock(hint: JSONObject): NodeProfile {
+            locks++
             lockFails?.let { throw NodeCameraException(it) }
             mode = "locked"
             return profile ?: NodeProfile(8_000_000, 200, 2.5f, "locked", false).also { profile = it }
@@ -113,17 +115,20 @@ class CaptureNodeTest {
             return n to (byteArrayOf(0xFF.toByte(), 0xD8.toByte()) + "frame-$n".toByteArray() + byteArrayOf(0xFF.toByte(), 0xD9.toByte()))
         }
 
-        override fun sensors(): JSONObject = JSONObject(
-            """{"rot_vector":{"unit":"","data":[[1763200000000,[0.0,0.7071,0.0,0.7071,0.1]]]},"accel":{"unit":"m/s²","data":[[1763200000000,[0.0,0.0,9.81]]]}}"""
+        override fun tilt(): JSONObject = NodeTilt.json(
+            NodeTilt.Reading(floatArrayOf(0.0f, 0.7071f, 0.0f, 0.7071f, 0.1f), 5_000_000_000L, 5_001_000_000L),
+            NodeTilt.Reading(floatArrayOf(0.0f, 0.0f, 9.81f), 5_002_000_000L, 5_003_000_000L),
+            5_045_000_000L,
         )
 
-        override fun extras(frame: NodeFrame): JSONObject = JSONObject().put("intrinsics", JSONObject().put("fx", 3000.5))
+        /** The app's calibration, solved at the profile's focus. */
+        override fun calibration(): JSONObject = JSONObject().put("fx", 3000.5).put("focus_diopters", 3.0).put("camera_id", "0")
         override fun device(): JSONObject = JSONObject().put("battery_pct", 80).put("charging", true).put("storage_free_bytes", 12_000_000_000L)
     }
 
     private val camera = FakeCamera()
     private val store: File = Files.createTempDirectory("easyscanner-node").toFile()
-    private val node = CaptureNode(camera, store, version = "0.3.1", settleWaitMs = 1500, previewStallMs = 300)
+    private val node = CaptureNode(camera, store, appVersion = "0.3.1", settleWaitMs = 1500, previewStallMs = 300)
     private val server = NodeHttpServer(InetAddress.getLoopbackAddress(), 0) { node.handle(it) }
     private val base = "http://127.0.0.1:${server.port}"
 
@@ -155,10 +160,10 @@ class CaptureNodeTest {
         return Reply(code, bytes, headers)
     }
 
-    /** `camera_io.trigger_shot`. */
+    /** A still, as a host asks for it. */
     private fun trigger(id: String, meta: String = "{}") = call("POST", "/shots", """{"id":"$id","meta":$meta,"wait":"exposed"}""")
 
-    /** `camera_io.fetch_shot`'s first request. */
+    /** A still's JPEG, waiting for it. */
     private fun fetch(id: String, waitMs: Int = 30_000) = call("GET", "/shots/$id.jpg?wait_ms=$waitMs", timeoutMs = 60_000)
 
     private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -166,17 +171,19 @@ class CaptureNodeTest {
     // ── who answers ─────────────────────────────────────────────────────────
 
     @Test
-    fun theServerRecognisesACaptureNodeThatIsReadyAndLocked() {
-        // is_capture_node: 200 and "app" == "camerastreamer"; require_locked_node: state ready, mode locked
+    fun aHostRecognisesThePhoneByItsProtocolAndSeesItReadyAndLocked() {
         val s = call("GET", "/status")
         assertEquals(200, s.code)
-        assertEquals("camerastreamer", s.json.getString("app"))
-        assertEquals("easyscanner", s.json.getString("vendor"))
-        assertEquals("0.3.1", s.json.getString("version"))
+        assertEquals("easyscanner", s.json.getString("app"))
+        assertEquals("easyscanner.hosted", s.json.getString("protocol"))
+        assertEquals(1, s.json.getInt("protocol_version"))
+        assertEquals("0.3.1", s.json.getString("app_version"))
+        // nothing of another app's wire
+        for (gone in listOf("vendor", "version", "running")) assertFalse(gone, s.json.has(gone))
         assertEquals("ready", s.json.getString("state"))
         assertEquals("locked", s.json.getString("mode"))
         assertTrue(s.json.getBoolean("settled"))
-        // what the monitor publishes of it
+        // what a host's monitor shows of it
         val j = s.json
         assertEquals("0", j.getString("camera_id"))
         assertEquals("[4080,3060]", j.getJSONArray("still_size").toString())
@@ -188,21 +195,27 @@ class CaptureNodeTest {
         assertFalse(p.getBoolean("torch"))
         assertEquals(camera.profile!!.fingerprint, j.getString("profile_fingerprint"))
         assertEquals(0, j.getJSONObject("shots").getInt("stored"))
+        assertEquals(listOf("exposed", "failed", "queued", "stored", "stored_bytes"), j.getJSONObject("shots").keys().asSequence().toList().sorted())
         assertEquals(80, j.getJSONObject("device").getInt("battery_pct"))
         assertEquals(12_000_000_000L, j.getLong("storage_free_bytes"))
         assertTrue(j.isNull("last_error"))
 
-        // capture_preset reads the sensor orientation
         val caps = call("GET", "/capabilities").json
         assertEquals(90, caps.getInt("sensor_orientation"))
         assertEquals("0", caps.getString("camera_id"))
+        assertFalse(caps.has("vendor"))
+        // the app's calibration of this camera, whatever focus it was solved at
+        assertEquals(3000.5, caps.getJSONObject("intrinsics").getDouble("fx"), 0.0)
+        // this camera has no video side: no recording, and no reason it cannot be timed
+        assertTrue(caps.isNull("record"))
+        assertTrue(caps.isNull("record_refusal"))
     }
 
     @Test
     fun aPhoneThatIsNotReadyOrNotLockedSaysSo() {
         camera.state = "opening"
         assertEquals("opening", call("GET", "/status").json.getString("state"))
-        // trigger_shot: a 503 records nothing, so the same id may be retried
+        // a 503 records nothing, so the same id may be sent again
         val busy = trigger("s1")
         assertEquals(503, busy.code)
         assertTrue(busy.error, busy.error.contains("opening"))
@@ -219,7 +232,7 @@ class CaptureNodeTest {
         val status = call("GET", "/status").json
         assertEquals("metering", status.getString("mode"))
         assertTrue(status.isNull("profile"))
-        // 409: the server does not retry, it tells the operator to lock
+        // 409: no locked profile, the host has to lock
         assertEquals(409, trigger("s1").code)
         assertEquals(0, camera.taken)
 
@@ -239,7 +252,7 @@ class CaptureNodeTest {
     @Test
     fun aShotWaitsAMomentForACameraStillMovingToItsProfile() {
         // right after /profile {"torch": …} the camera is not settled yet: the shot waits for it
-        // instead of costing the server one of its three attempts
+        // instead of costing the host one of its attempts
         camera.settled = false
         Thread {
             Thread.sleep(120)
@@ -283,8 +296,8 @@ class CaptureNodeTest {
 
     @Test
     fun aShotIsExposedFetchedCheckedAndFreed() {
-        // _node_photo: POST /shots, GET /shots/{id}.jpg, GET /shots/{id}, DELETE /shots/{id}
-        val shot = trigger("photo-20261115-101500-1", """{"source":"orbiter-server fetch_photo","az":90.0}""")
+        // POST /shots, GET /shots/{id}.jpg, GET /shots/{id}, DELETE /shots/{id}
+        val shot = trigger("photo-20261115-101500-1", """{"source":"a host","az":90.0}""")
         assertEquals(201, shot.code)
         assertTrue(shot.json.getString("state") in listOf("exposed", "stored"))
         assertEquals("photo-20261115-101500-1", shot.json.getString("id"))
@@ -295,10 +308,11 @@ class CaptureNodeTest {
         assertEquals("image/jpeg", jpeg.headers["content-type"])
         assertArrayEquals(camera.jpegOf(0), jpeg.bytes)
         assertEquals(jpeg.bytes.size.toString(), jpeg.headers["content-length"])
-        // fetch_shot compares this header with the bytes it got
-        assertEquals(sha256(jpeg.bytes), jpeg.headers["x-shot-sha256"])
+        // the host compares this header with the bytes it got; width and height are in the record
+        assertEquals(sha256(jpeg.bytes), jpeg.headers["x-sha256"])
+        assertFalse(jpeg.headers.keys.any { it.startsWith("x-shot") })
 
-        // shot_summary: what a capture keeps of the record
+        // the shot's record
         val record = call("GET", "/shots/photo-20261115-101500-1").json
         assertEquals("stored", record.getString("state"))
         assertTrue(record.isNull("error"))
@@ -316,13 +330,14 @@ class CaptureNodeTest {
         assertEquals(jpeg.bytes.size.toLong(), record.getLong("bytes"))
         assertEquals(4080, record.getInt("width"))
         assertTrue(record.getLong("created_at_ms") > 0)
-        // beyond the contract, where the server does not look
-        assertEquals(3000.5, record.getJSONObject("easyscanner").getJSONObject("intrinsics").getDouble("fx"), 0.0)
+        // the app's calibration: it holds at the still's focus
+        assertEquals(3000.5, record.getJSONObject("intrinsics").getDouble("fx"), 0.0)
+        assertFalse(record.has("easyscanner"))
 
         assertEquals(1, call("GET", "/status").json.getJSONObject("shots").getInt("stored"))
         assertEquals(1, File(store.path).listFiles()!!.size)
 
-        // release_shot: 200, and 404 when it is asked again
+        // freed: 200, and 404 when it is asked again
         val freed = call("DELETE", "/shots/photo-20261115-101500-1")
         assertEquals(200, freed.code)
         assertEquals("photo-20261115-101500-1", freed.json.getString("deleted"))
@@ -334,7 +349,7 @@ class CaptureNodeTest {
 
     @Test
     fun theShotAnswersAtTheExposureAndTheFetchWaitsForTheFile() {
-        // the rig moves on as soon as POST /shots returns; the JPEG is pulled later
+        // the host moves on as soon as POST /shots returns; the JPEG is pulled later
         camera.automatic = false
         var answered: Reply? = null
         val posting = Thread { answered = trigger("s1") }.apply { start() }
@@ -473,14 +488,14 @@ class CaptureNodeTest {
 
     @Test
     fun lockProfileAndUnlockGoThroughToTheCamera() {
-        // node_control: POST with a JSON body, 200 and the apply result
         camera.mode = "metering"
         val locked = call("POST", "/lock", "{}")
         assertEquals(200, locked.code)
         assertTrue(locked.json.getBoolean("settled"))
+        assertEquals(listOf("mode", "profile", "profile_fingerprint", "settle_ms", "settled"), locked.json.keys().asSequence().toList().sorted())
         assertEquals("locked", call("GET", "/status").json.getString("mode"))
 
-        // set_torch: POST /profile {"torch": true}, 200 and "settled"
+        // the torch: POST /profile {"torch": true}, 200 and "settled"
         val torch = call("POST", "/profile", """{"torch":true}""")
         assertEquals(200, torch.code)
         assertTrue(torch.json.getBoolean("settled"))
@@ -499,11 +514,29 @@ class CaptureNodeTest {
     }
 
     @Test
+    fun aBadHintOrPatchIsABadRequestAndTheCameraIsNotAsked() {
+        camera.mode = "metering"
+        for (hint in listOf("""{"iso":100,"exposure_ns":4000000}""", """{"iso":0}""", """{"exposure_ns":-1}""", """{"iso":"high"}""", "[1]")) {
+            val r = call("POST", "/lock", hint)
+            assertEquals(hint, 400, r.code)
+            assertTrue(r.error.isNotEmpty())
+        }
+        assertEquals(0, camera.locks)
+        assertEquals("metering", call("GET", "/status").json.getString("mode"))
+        for (patch in listOf("""{"zoom":2}""", """{"torch":"on"}""", """{"iso":-5}""", """{"focus_diopters":"near"}""")) {
+            assertEquals(patch, 400, call("POST", "/profile", patch).code)
+        }
+        assertEquals("metering", call("GET", "/status").json.getString("mode"))
+        assertEquals(200, call("POST", "/lock", """{"iso":100}""").code)
+        assertEquals(1, camera.locks)
+    }
+
+    @Test
     fun aLockThatFailsIsAnErrorAndLeavesThePhoneUnlocked() {
         camera.mode = "metering"
         camera.lockFails = "focus did not settle in 5 s"
         val failed = call("POST", "/lock", "{}")
-        // node_control: anything but 200 is an error, with the phone's words
+        // anything but 200 is an error, with the phone's words
         assertEquals(503, failed.code)
         assertEquals("focus did not settle in 5 s", failed.error)
         assertEquals("metering", call("GET", "/status").json.getString("mode"))
@@ -511,12 +544,12 @@ class CaptureNodeTest {
         assertEquals(0, camera.taken)
     }
 
-    // ── preview and sensors ─────────────────────────────────────────────────
+    // ── preview and tilt ────────────────────────────────────────────────────
 
     @Test
     fun thePreviewIsAnEndlessStreamOfJpegFrames() {
-        // camera_stream scans the stream for JPEG start and end markers, whatever lies between
-        val c = URL("$base/video").openConnection() as HttpURLConnection
+        // a viewer scans the stream for JPEG start and end markers, whatever lies between
+        val c = URL("$base/preview").openConnection() as HttpURLConnection
         c.connectTimeout = 2000
         c.readTimeout = 5000
         assertEquals(200, c.responseCode)
@@ -545,7 +578,7 @@ class CaptureNodeTest {
     @Test
     fun aPreviewWithNoNewFramesSendsNoneTwiceAndEnds() {
         // the camera was lost: the stream does not repeat its last frame, and does not wait on a viewer for ever
-        val c = URL("$base/video").openConnection() as HttpURLConnection
+        val c = URL("$base/preview").openConnection() as HttpURLConnection
         c.connectTimeout = 2000
         c.readTimeout = 5000
         assertEquals(200, c.responseCode)
@@ -571,20 +604,67 @@ class CaptureNodeTest {
     }
 
     @Test
-    fun theTiltFeedIsInTheLayoutTheServerReads() {
-        // phone_sensor: data["rot_vector"]["data"][-1] == [ts, [qx, qy, qz, qw, accuracy]], else "accel"
-        val s = call("GET", "/sensors.json").json
-        val sample = s.getJSONObject("rot_vector").getJSONArray("data").let { it.getJSONArray(it.length() - 1) }
-        assertEquals(5, sample.getJSONArray(1).length())
-        assertEquals(0.7071, sample.getJSONArray(1).getDouble(1), 1e-9)
-        assertEquals(3, s.getJSONObject("accel").getJSONArray("data").getJSONArray(0).getJSONArray(1).length())
+    fun theTiltIsTheLatestReadingsWithTheirTimesAndAges() {
+        val t = call("GET", "/tilt").json
+        val rot = t.getJSONObject("rotation")
+        // scalar first
+        assertEquals(listOf(0.7071, 0.0, 0.7071, 0.0), (0 until 4).map { rot.getJSONArray("q_wxyz").getDouble(it) })
+        assertEquals(0.1, rot.getDouble("heading_accuracy_rad"), 1e-9)
+        assertEquals(5_000_000_000L, rot.getLong("t_ns"))
+        assertEquals(44L, rot.getLong("age_ms"))
+        val g = t.getJSONObject("gravity")
+        assertEquals(listOf(0.0, 0.0, 9.81), (0 until 3).map { g.getJSONArray("xyz").getDouble(it) })
+        assertEquals("accelerometer", g.getString("source"))
+        assertEquals(5_002_000_000L, g.getLong("t_ns"))
+        assertEquals(42L, g.getLong("age_ms"))
+    }
+
+    @Test
+    fun aTiltReadingThatIsNotThereIsNullAndAMissingScalarIsWorkedOut() {
+        // no sensor, or no reading yet
+        val none = NodeTilt.json(null, null, 0)
+        assertTrue(none.isNull("rotation"))
+        assertTrue(none.isNull("gravity"))
+        // three values: w from the unit length; Android's -1, or no fifth value: no heading accuracy
+        val three = NodeTilt.json(NodeTilt.Reading(floatArrayOf(0.6f, 0f, 0f), 1, 1), null, 1).getJSONObject("rotation")
+        assertEquals(0.8, three.getJSONArray("q_wxyz").getDouble(0), 1e-6)
+        assertTrue(three.isNull("heading_accuracy_rad"))
+        val unknown = NodeTilt.json(NodeTilt.Reading(floatArrayOf(0f, 0f, 0f, 1f, -1f), 1, 1), null, 1).getJSONObject("rotation")
+        assertTrue(unknown.isNull("heading_accuracy_rad"))
+    }
+
+    @Test
+    fun theCalibrationIsTheAppsFileForThisCameraAndHoldsAtItsFocus() {
+        val file = """{"fx":1001.2,"fy":1000.8,"cx":639.1,"cy":480.3,"width":1280,"height":960,"dist":[0.08,-0.2,0.0,0.0,0.15],""" +
+            """"rms_px":0.31,"focus_diopters":2.22,"calibrated":true,"camera_id":"0","note":"anything else"}"""
+        val k = NodeCalibration.block(file, "0")!!
+        assertEquals(NodeCalibration.KEYS.sorted(), k.keys().asSequence().toList().sorted())
+        assertEquals(1280, k.getInt("width"))
+        // another camera's, or not JSON: none
+        assertNull(NodeCalibration.block(file, "2"))
+        assertNull(NodeCalibration.block("{", "0"))
+        // a file from before the id was kept is this camera's
+        assertEquals("0", NodeCalibration.block("""{"fx":1.0}""", "0")!!.getString("camera_id"))
+        // within a tenth of a diopter of its focus, not further, and not without a focus
+        assertEquals(k, NodeCalibration.at(k, 2.3))
+        assertNull(NodeCalibration.at(k, 2.4))
+        assertNull(NodeCalibration.at(k, null))
+        assertNull(NodeCalibration.at(NodeCalibration.block("""{"fx":1.0}""", "0"), 0.0))
+    }
+
+    @Test
+    fun aStillAtAnotherFocusThanTheCalibrationsHasNoIntrinsics() {
+        camera.actualFocus = 2.5f
+        assertEquals(201, trigger("far").code)
+        assertEquals(200, fetch("far").code)
+        assertFalse(call("GET", "/shots/far").json.has("intrinsics"))
     }
 
     // ── the wire ────────────────────────────────────────────────────────────
 
     @Test
     fun oneConnectionCarriesManyRequests() {
-        // the server keeps one connection open for every capture-node call
+        // a host keeps one connection open for all its requests
         Socket(InetAddress.getLoopbackAddress(), server.port).use { socket ->
             socket.soTimeout = 5000
             val out = socket.getOutputStream()
@@ -605,9 +685,9 @@ class CaptureNodeTest {
             assertTrue(shot, shot.startsWith("HTTP/1.1 201"))
             assertTrue(shot, shot.contains("Connection: keep-alive"))
             val status = exchange("GET /status HTTP/1.1\r\nHost: phone\r\n\r\n")
-            assertTrue(status, status.startsWith("HTTP/1.1 200") && status.contains("\"app\":\"camerastreamer\""))
+            assertTrue(status, status.startsWith("HTTP/1.1 200") && status.contains("\"protocol\":\"easyscanner.hosted\""))
             val jpeg = exchange("GET /shots/k1.jpg?wait_ms=30000 HTTP/1.1\r\nHost: phone\r\n\r\n")
-            assertTrue(jpeg.substringBefore("\r\n\r\n"), jpeg.contains("X-Shot-Sha256: "))
+            assertTrue(jpeg.substringBefore("\r\n\r\n"), jpeg.contains("X-Sha256: "))
             val gone = exchange("DELETE /shots/k1 HTTP/1.1\r\nHost: phone\r\n\r\n")
             assertTrue(gone, gone.startsWith("HTTP/1.1 200"))
         }
@@ -643,7 +723,7 @@ class CaptureNodeTest {
         val answer = raw(server.port, "POST /shots HTTP/1.1\r\nHost: phone\r\nContent-Length: abc\r\n\r\nGET /status HTTP/1.1\r\n\r\n")
         assertTrue(answer, answer.startsWith("HTTP/1.1 400"))
         assertTrue(answer, answer.contains("Content-Length"))
-        assertFalse(answer, answer.contains("camerastreamer"))
+        assertFalse(answer, answer.contains("easyscanner.hosted"))
         assertEquals(0, camera.taken)
     }
 
@@ -687,7 +767,7 @@ class CaptureNodeTest {
         NodeHttpServer(InetAddress.getLoopbackAddress(), 0, maxConnections = 1, streamWriteTimeoutMs = 300) { node.handle(it) }.use { one ->
             Socket(InetAddress.getLoopbackAddress(), one.port).use { viewer ->
                 // asks for the preview and never reads a byte of it: the stream soon stands in a write
-                viewer.getOutputStream().write("GET /video HTTP/1.1\r\nHost: phone\r\n\r\n".toByteArray())
+                viewer.getOutputStream().write("GET /preview HTTP/1.1\r\nHost: phone\r\n\r\n".toByteArray())
                 viewer.getOutputStream().flush()
                 val full = try {
                     raw(one.port, "GET /healthz HTTP/1.1\r\nHost: phone\r\nConnection: close\r\n\r\n")
@@ -751,9 +831,11 @@ class CaptureNodeTest {
         assertEquals(400, call("POST", "/shots", """{"id":"s1","wait":"later"}""").code)
         assertEquals(0, camera.taken)
         val missing = call("GET", "/photo.jpg")
-        // the IP Webcam route is not here: the server takes this phone for a capture node, by /status
         assertEquals(404, missing.code)
         assertTrue(missing.error.isNotEmpty())
+        // the routes of the wire before version 1 are gone, without aliases
+        for (old in listOf("/video", "/sensors.json")) assertEquals(old, 404, call("GET", old).code)
+        assertEquals(405, call("POST", "/tilt", "{}").code)
         assertEquals(405, call("POST", "/status", "{}").code)
         assertEquals(404, call("GET", "/shots/nobody").code)
         assertEquals(404, call("GET", "/shots/nobody.jpg?wait_ms=50").code)
@@ -762,7 +844,7 @@ class CaptureNodeTest {
 
     @Test
     fun aShotNotExposedInTimeSaysSoAndTheSameIdWaitsOn() {
-        // trigger_shot: anything but 200/201 with a state other than "failed" is retried with the same id
+        // not exposed in time: the record so far, and the same id asked again waits on
         camera.automatic = false
         val slow = call("POST", "/shots", """{"id":"s1","meta":{},"wait":"exposed","timeout_ms":150}""")
         assertEquals(504, slow.code)

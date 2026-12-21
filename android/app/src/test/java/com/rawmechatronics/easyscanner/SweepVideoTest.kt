@@ -250,14 +250,14 @@ class SweepVideoTest {
     }
 
     @Test
-    fun theCameraBlockCarriesTheIntrinsicsWithNullForWhatThePhoneDoesNotReport() {
-        assertFalse(SweepFiles.cameraJson(video).has("intrinsics"))
-        val k = SweepFiles.cameraJson(video.copy(intrinsics = CameraIntrinsics(
+    fun theCameraBlockCarriesTheGeometryWithNullForWhatThePhoneDoesNotReport() {
+        assertTrue(SweepFiles.cameraJson(video).isNull("geometry"))
+        val k = SweepFiles.cameraJson(video.copy(geometry = CameraGeometry(
             calibration = listOf(3000f, 3000f, 2000f, 1500f, 0f), distortion = listOf(0.1f, -0.2f, 0.05f, 0.001f, -0.002f),
             poseRotation = null, poseTranslation = null, poseReference = null,
             pixelArray = 4080 to 3072, preCorrectionActiveArray = listOf(0, 0, 4080, 3072), activeArrayRect = listOf(8, 6, 4072, 3066),
             physicalSizeMm = 5.645f to 4.25f, cropRegion = listOf(8, 6, 4072, 3066), distortionCorrection = "off", videoStabilization = null,
-        ))).getJSONObject("intrinsics")
+        ))).getJSONObject("geometry")
         val keys = listOf(
             "calibration", "distortion", "pose_rotation", "pose_translation", "pose_reference", "pixel_array",
             "pre_correction_active_array", "active_array_rect", "physical_size_mm", "crop_region", "distortion_correction", "video_stabilization",
@@ -321,6 +321,11 @@ class SweepVideoTest {
         assertEquals(2.22, c.getDouble("focus_diopters"), 0.0)
         assertFalse(c.getBoolean("ois"))
         assertEquals(1.0, c.getDouble("zoom"), 0.0)
+        assertEquals("sensor_timestamp_us", c.getString("video_pts"))
+        // no calibration that holds at the film's focus: null, and with one, the block as it is
+        assertTrue(c.isNull("intrinsics"))
+        val k = JSONObject().put("fx", 3125.0).put("focus_diopters", 2.2)
+        assertEquals(3125.0, SweepFiles.cameraJson(video, k).getJSONObject("intrinsics").getDouble("fx"), 0.0)
 
         val cq = SweepFiles.cameraJson(video.copy(bitrateMode = "cq", quality = 100))
         assertEquals("cq", cq.getString("bitrate_mode"))

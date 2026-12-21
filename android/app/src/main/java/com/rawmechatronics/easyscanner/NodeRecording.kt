@@ -173,6 +173,8 @@ class NodeRecorder(
     fun open(body: JSONObject): JSONObject = ops.withLock {
         val id = body.optString("rec_id", "")
         if (!ID.matches(id)) throw RecordException(400, "rec_id: a letter or digit, then up to 79 of A-Z a-z 0-9 _ -")
+        // GET /record/open and the like are routes, not recordings
+        if (id in RESERVED) throw RecordException(400, "rec_id: ${RESERVED.joinToString(", ")} are routes, not recording ids")
         val clockUrl = if (body.has("clock") && !body.isNull("clock")) {
             val text = body.get("clock") as? String ?: throw RecordException(400, "clock must be a URL")
             LocalAddress.httpUrl(text) ?: throw RecordException(400, "clock: \"$text\" is not an http:// URL of a host on the local network")
@@ -219,7 +221,13 @@ class NodeRecorder(
             dir.deleteRecursively()
             throw RecordException(503, e.message ?: "the camera cannot record")
         }
-        val r = Recording(id, dir, SweepFiles.cameraJson(spec), clockUrl)
+        // the app's calibration, where it holds at the film's focus
+        val intrinsics = try {
+            NodeCalibration.at(camera.calibration(), spec.focusDiopters)
+        } catch (e: RuntimeException) {
+            null
+        }
+        val r = Recording(id, dir, SweepFiles.cameraJson(spec, intrinsics), clockUrl)
         val log = if (clock != null) ClockLog(dir, (film.chunkS * 1e9).toLong()) else null
         try {
             writeMeta(r)
@@ -574,6 +582,7 @@ class NodeRecorder(
         /** What the node keeps of a recording beside its files; a dot-file, never one of them. */
         const val META = ".recording.json"
         private val ID = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
+        private val RESERVED = listOf("open", "start", "stop", "close")
         val ROUTES = listOf(
             "POST /record/open", "POST /record/start", "POST /record/stop", "POST /record/close",
             "GET /record/{rec_id}", "GET /record/{rec_id}/files/{name}", "DELETE /record/{rec_id}/files/{name}",

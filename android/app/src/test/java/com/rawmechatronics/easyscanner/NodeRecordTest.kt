@@ -48,7 +48,7 @@ class NodeRecordTest {
             return SweepVideoSpec(
                 "0", "realtime", 4080 to 3060, 4000 to 3000, film.fps, "video/hevc", "fake.encoder", film.bitrate, film.bitrateMode, null, 1,
                 film.chunkS, 90, film.exposureNs ?: 10_000_000, film.iso ?: 100, 3.0, false,
-                intrinsics = INTRINSICS,
+                geometry = GEOMETRY,
             )
         }
 
@@ -148,7 +148,10 @@ class NodeRecordTest {
         }
 
         override fun preview(): Pair<Long, ByteArray>? = null
-        override fun sensors() = JSONObject()
+        override fun tilt() = JSONObject()
+        /** The app's calibration of this camera; null: none. */
+        @Volatile var calibration: JSONObject? = null
+        override fun calibration(): JSONObject? = calibration
         override fun video(): NodeVideo? = video
         @Volatile var refusal: String? = null
         override fun videoRefusal(): String? = refusal
@@ -166,7 +169,7 @@ class NodeRecordTest {
     private var base = serve(node)
 
     private fun node(cam: NodeCamera, idleMs: Long = NodeRecorder.IDLE_MS) = CaptureNode(
-        cam, store, version = "0.3.1", recordings = recordings, clockClient = { ClockClient(it, connectTimeoutMs = 2000, readTimeoutMs = 2000) },
+        cam, store, appVersion = "0.3.1", recordings = recordings, clockClient = { ClockClient(it, connectTimeoutMs = 2000, readTimeoutMs = 2000) },
         recordIdleMs = idleMs, clockPeriodMs = 5,
     )
 
@@ -237,13 +240,16 @@ class NodeRecordTest {
         assertTrue(record.getJSONArray("routes").toString().contains("POST /record/open"))
         assertTrue(call("GET", "/status").json.isNull("recording"))
 
+        assertTrue(caps.isNull("record_refusal"))
         // a camera without a video side has no recording at all
         val plain = node(FakeCamera(null))
         val plainBase = serve(plain)
         val was = base
         base = plainBase
         try {
-            assertFalse(call("GET", "/capabilities").json.has("record"))
+            val none = call("GET", "/capabilities").json
+            assertTrue(none.isNull("record"))
+            assertTrue(none.isNull("record_refusal"))
             assertEquals(404, call("POST", "/record/open", openBody()).code)
         } finally {
             base = was
@@ -264,8 +270,11 @@ class NodeRecordTest {
         assertEquals(2_000_000L, cam.getLong("exposure_ns"))
         assertEquals(400, cam.getInt("iso"))
         assertEquals("realtime", cam.getString("timestamp_source"))
+        assertEquals("sensor_timestamp_us", cam.getString("video_pts"))
+        // no calibration of the app's
+        assertTrue(cam.isNull("intrinsics"))
         // the camera's geometry as the phone reports it; what it does not report is null
-        val k = cam.getJSONObject("intrinsics")
+        val k = cam.getJSONObject("geometry")
         assertEquals(listOf(3000.0, 3000.0, 2040.0, 1530.0, 0.0), (0 until 5).map { k.getJSONArray("calibration").getDouble(it) })
         assertTrue(k.isNull("distortion"))
         assertEquals("gyroscope", k.getString("pose_reference"))
@@ -333,7 +342,7 @@ class NodeRecordTest {
             assertEquals(200, got.code)
             assertEquals(f.getLong("size"), got.bytes.size.toLong())
             assertEquals(f.getString("sha256"), sha256(got.bytes))
-            assertEquals(sha256(got.bytes), got.headers["x-file-sha256"])
+            assertEquals(sha256(got.bytes), got.headers["x-sha256"])
             assertArrayEquals(File(recordings, "scan-1/$name").readBytes(), got.bytes)
         }
 
@@ -376,6 +385,12 @@ class NodeRecordTest {
         }
         assertEquals(400, call("POST", "/record/open", """{"rec_id":"scan-1","clock":"${ref.url}","fps":30,"bitrate":80000000}""").code)
         assertEquals(400, call("POST", "/record/open", """{"rec_id":"bad id","clock":"${ref.url}","chunk_s":5,"fps":30,"bitrate":80000000}""").code)
+        // the names of the routes are not recordings: GET /record/open could not reach one
+        for (id in listOf("open", "start", "stop", "close")) {
+            val r = open(id)
+            assertEquals(id, 400, r.code)
+            assertTrue(r.error, r.error.contains("rec_id"))
+        }
         // nothing was asked of the clock for a refused open
         assertTrue(ref.requests.isEmpty())
         assertEquals(400, open(extra = ""","exposure_ns":40000000""").code)
@@ -490,10 +505,12 @@ class NodeRecordTest {
         val was = base
         base = serve(n)
         try {
-            assertFalse(call("GET", "/capabilities").json.has("record"))
+            val caps = call("GET", "/capabilities").json
+            assertTrue(caps.isNull("record"))
+            assertEquals(cam.refusal, caps.getString("record_refusal"))
             val r = open()
             assertEquals(503, r.code)
-            assertTrue(r.error, r.error.contains("Android 13"))
+            assertEquals(cam.refusal, r.error)
         } finally {
             base = was
             n.close()
@@ -520,6 +537,18 @@ class NodeRecordTest {
         assertTrue(clock.isNull("last_error"))
         // and so does the status afterwards
         assertEquals(1, call("GET", "/record/scan-1").json.getInt("chunks"))
+    }
+
+    @Test
+    fun theCameraBlockCarriesTheAppsCalibrationWhereItHoldsAtTheFilmsFocus() {
+        camera.calibration = JSONObject().put("fx", 3125.0).put("focus_diopters", 3.05).put("camera_id", "0")
+        val o = open()
+        assertEquals(o.error, 200, o.code)
+        assertEquals(3125.0, o.json.getJSONObject("camera").getJSONObject("intrinsics").getDouble("fx"), 0.0)
+        call("POST", "/record/close", "{}")
+        // solved at another focus: it does not hold for this film
+        camera.calibration = JSONObject().put("fx", 3125.0).put("focus_diopters", 2.5).put("camera_id", "0")
+        assertTrue(open("scan-2").json.getJSONObject("camera").isNull("intrinsics"))
     }
 
     @Test
@@ -666,7 +695,7 @@ class NodeRecordTest {
             assertEquals("application/octet-stream", got.headers["content-type"])
             assertEquals(f.getLong("size"), got.bytes.size.toLong())
             assertEquals(f.getString("sha256"), sha256(got.bytes))
-            assertEquals(sha256(got.bytes), got.headers["x-file-sha256"])
+            assertEquals(sha256(got.bytes), got.headers["x-sha256"])
             assertEquals("ESIMU01\n", String(got.bytes, 0, 8, Charsets.US_ASCII))
             val n = java.nio.ByteBuffer.wrap(got.bytes, 8, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
             assertEquals(0, (12 + n) % 8)
@@ -783,7 +812,7 @@ class NodeRecordTest {
     }
 
     private companion object {
-        val INTRINSICS = CameraIntrinsics(
+        val GEOMETRY = CameraGeometry(
             calibration = listOf(3000f, 3000f, 2040f, 1530f, 0f), distortion = null,
             poseRotation = listOf(0f, 0f, 0f, 1f), poseTranslation = listOf(0f, 0f, 0f), poseReference = "gyroscope",
             pixelArray = 4080 to 3060, preCorrectionActiveArray = listOf(0, 0, 4080, 3060), activeArrayRect = listOf(0, 0, 4080, 3060),

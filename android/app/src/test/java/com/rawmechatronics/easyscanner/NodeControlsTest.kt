@@ -27,6 +27,15 @@ class NodeControlsTest {
         e.message.orEmpty()
     }
 
+    /** Refused as a bad request: a `400`, the camera untouched. */
+    private fun badRequest(block: () -> Unit): String = try {
+        block()
+        fail("not refused")
+        ""
+    } catch (e: NodeRequestException) {
+        e.message.orEmpty()
+    }
+
     @Test
     fun aLensThatDoesNotMoveIsLockedByConstruction() {
         assertNull(wide.refusal())
@@ -89,16 +98,20 @@ class NodeControlsTest {
         assertEquals(100_000_000L, long.exposureNs)
         assertEquals(
             "give iso or exposure_ns, not both",
-            refused { wide.metered(10_000_000, 400, null, JSONObject().put("iso", 100).put("exposure_ns", 1), "manual", false) },
+            badRequest { wide.metered(10_000_000, 400, null, JSONObject().put("iso", 100).put("exposure_ns", 1), "manual", false) },
         )
         // a camera that gives no ranges clamps nothing: a hint of nothing is still refused, not divided by
         val open = NodeControls("0", manualSensor = true, focusMinDiopters = 0f)
-        assertEquals("iso must be a positive number", refused { open.metered(10_000_000, 400, null, JSONObject().put("iso", 0), "manual", false) })
+        assertEquals("iso must be a positive number", badRequest { open.metered(10_000_000, 400, null, JSONObject().put("iso", 0), "manual", false) })
         assertEquals(
             "exposure_ns must be a positive number",
-            refused { open.metered(10_000_000, 400, null, JSONObject().put("exposure_ns", -5), "manual", false) },
+            badRequest { open.metered(10_000_000, 400, null, JSONObject().put("exposure_ns", -5), "manual", false) },
         )
-        assertEquals("iso must be a positive number", refused { open.metered(10_000_000, 400, null, JSONObject().put("iso", "high"), "manual", false) })
+        assertEquals("iso must be a positive number", badRequest { open.metered(10_000_000, 400, null, JSONObject().put("iso", "high"), "manual", false) })
+        // the same check, before the camera meters at all
+        assertEquals("iso must be a positive number", badRequest { NodeControls.checkHint(JSONObject().put("iso", "100")) })
+        NodeControls.checkHint(JSONObject())
+        NodeControls.checkHint(JSONObject().put("exposure_ns", 4_000_000))
     }
 
     @Test
@@ -109,8 +122,8 @@ class NodeControlsTest {
         assertEquals(100, p.iso)
         assertTrue(p.focusFixed)
         assertEquals(0f, p.focusDiopters)
-        assertEquals("no profile yet: send exposure_ns and iso, or POST /lock", refused { wide.patched(null, JSONObject().put("iso", 100)) })
-        assertEquals("no profile yet: send exposure_ns and iso, or POST /lock", refused { wide.patched(null, JSONObject()) })
+        assertEquals("no profile yet: send exposure_ns and iso, or POST /lock", badRequest { wide.patched(null, JSONObject().put("iso", 100)) })
+        assertEquals("no profile yet: send exposure_ns and iso, or POST /lock", badRequest { wide.patched(null, JSONObject()) })
         // a focus sent all the same — a profile saved elsewhere, sent back whole — sets nothing and fails nothing
         val sent = wide.patched(null, JSONObject().put("exposure_ns", 5_000_000).put("iso", 100).put("focus_diopters", 3.0))
         assertEquals(0f, sent.focusDiopters)
@@ -131,14 +144,19 @@ class NodeControlsTest {
         assertEquals(48, far.iso)
         assertEquals("manual", far.wbMode)
         assertEquals(listOf(2.0f, 1.0f, 1.0f, 1.6f), far.wbGains)
-        assertEquals("unknown profile keys: [zoom]", refused { wide.patched(locked, JSONObject().put("zoom", 2)) })
+        assertEquals("unknown profile keys: [zoom]", badRequest { wide.patched(locked, JSONObject().put("zoom", 2)) })
+        // each key of its kind
+        assertEquals("torch must be true or false", badRequest { wide.patched(locked, JSONObject().put("torch", "on")) })
+        assertEquals("iso must be a positive number", badRequest { wide.patched(locked, JSONObject().put("iso", -1)) })
+        assertEquals("exposure_ns must be a positive number", badRequest { wide.patched(locked, JSONObject().put("exposure_ns", "long")) })
+        assertEquals("focus_diopters must be a number", badRequest { main.patched(locked, JSONObject().put("focus_diopters", "near")) })
     }
 
     @Test
     fun aProfileForALensThatMovesCarriesItsFocus() {
         assertEquals(
             "no profile yet: send exposure_ns, iso and focus_diopters, or POST /lock",
-            refused { main.patched(null, JSONObject().put("exposure_ns", 5_000_000).put("iso", 100)) },
+            badRequest { main.patched(null, JSONObject().put("exposure_ns", 5_000_000).put("iso", 100)) },
         )
         val p = main.patched(null, JSONObject().put("exposure_ns", 5_000_000).put("iso", 100).put("focus_diopters", 3.0))
         assertEquals(3.0f, p.focusDiopters)

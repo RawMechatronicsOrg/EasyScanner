@@ -42,19 +42,19 @@ data class SweepVideoSpec(
     /** Optical stabilisation stays on: the camera cannot switch it off. */
     val ois: Boolean,
     val zoom: Double = 1.0,
-    /** A capture node's recording: the camera's geometry as the phone reports it ([SweepFiles.intrinsicsJson]). */
-    val intrinsics: CameraIntrinsics? = null,
+    /** The camera's geometry as the phone reports it ([SweepFiles.geometryJson]). */
+    val geometry: CameraGeometry? = null,
 )
 
 /**
- * The camera's geometry as the phone reports it, for the `intrinsics` of a
- * capture node's record answer (Normal Scanner `docs/CAPTURE.md`, "Camera
- * geometry"): a starting point, the host calibrates its own. Each value is
- * the characteristics', or the first capture result's where they lack it;
- * null where the phone reports nothing. Rectangles are `[left, top, right,
- * bottom]`, as Android's `Rect` has them.
+ * The camera's geometry as the phone reports it, the `geometry` of a
+ * recording's camera block (`docs/HOSTED.md`, "Camera block"): a starting
+ * point, the host calibrates its own. Each value is the characteristics', or
+ * the first capture result's where they lack it; null where the phone
+ * reports nothing. Rectangles are `[left, top, right, bottom]`, as Android's
+ * `Rect` has them.
  */
-data class CameraIntrinsics(
+data class CameraGeometry(
     /** `LENS_INTRINSIC_CALIBRATION`: `[fx, fy, cx, cy, s]` in pixels of the pre-correction active array. */
     val calibration: List<Float>?,
     /** `LENS_DISTORTION`: `[k1, k2, k3, p1, p2]`. */
@@ -143,11 +143,17 @@ object SweepFiles {
 
     fun timestampSource(realtime: Boolean) = if (realtime) "realtime" else "unknown"
 
-    /** The `camera` block: how the film is made. A capture node answers it to `POST /record/open`. */
-    fun cameraJson(video: SweepVideoSpec): JSONObject {
+    /**
+     * The `camera` block: how the film is made, as a recording answers it.
+     * [intrinsics] is the app's calibration where it holds at the film's
+     * focus ([NodeCalibration.at]), else null.
+     */
+    fun cameraJson(video: SweepVideoSpec, intrinsics: JSONObject? = null): JSONObject {
         val camera = JSONObject()
             .put("camera_id", video.cameraId)
             .put("timestamp_source", video.timestampSource)
+            // a frame's MP4 presentation time is its sensor timestamp in µs
+            .put("video_pts", "sensor_timestamp_us")
             .put("active_array", JSONArray(listOf(video.activeArray.first, video.activeArray.second)))
             .put("video_size", JSONArray(listOf(video.size.first, video.size.second)))
             .put("fps", video.fps)
@@ -163,12 +169,13 @@ object SweepFiles {
             .put("focus_diopters", video.focusDiopters)
             .put("ois", video.ois)
             .put("zoom", video.zoom)
-        if (video.intrinsics != null) camera.put("intrinsics", intrinsicsJson(video.intrinsics))
+            .put("intrinsics", intrinsics ?: JSONObject.NULL)
+            .put("geometry", video.geometry?.let { geometryJson(it) } ?: JSONObject.NULL)
         return camera
     }
 
-    /** The `intrinsics` of a capture node's `camera` block; a key the phone does not report is null. */
-    fun intrinsicsJson(i: CameraIntrinsics): JSONObject {
+    /** The `geometry` of a camera block; a key the phone does not report is null. */
+    fun geometryJson(i: CameraGeometry): JSONObject {
         fun floats(v: List<Float>?): Any = v?.let { JSONArray(it.map { x -> number(x) }) } ?: JSONObject.NULL
         fun ints(v: List<Int>?): Any = v?.let { JSONArray(it) } ?: JSONObject.NULL
         return JSONObject()
