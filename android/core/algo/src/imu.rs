@@ -2495,7 +2495,9 @@ mod tests {
         let mut run = Run::new("late-result");
         run.sim.offset_ns = 0.0;
         mid_exposure_session(&mut run, 2400, |_| true);
-        let solved = run.imu.calibration().unwrap_or_else(|| panic!("{}", run.imu.message())).clone();
+        assert!(run.imu.calibration().is_some(), "{}", run.imu.message());
+        // as the file holds it (its numbers read back, to the last digit)
+        let solved = load_imu_calib(&run.dir, "0", SOURCE_REALTIME).expect("saved");
         assert!(solved.mid_exposure_offset_ms.is_some_and(|o| o.abs() < 1.0), "{solved:?}");
         let file = fs::read(run.dir.join(IMU_CALIB_FILE)).unwrap();
         // the app starts again: a new session on the saved file
