@@ -259,10 +259,8 @@ impl Film {
         let Some(k) = self.chunk_of(ts_ns) else { return Ok(None) };
         let reopen = match &self.cur {
             Some((c, d)) => {
-                *c != k
-                    || size.is_some_and(|s| s != (d.w, d.h))
-                    || d.ts.iter().take(d.next).any(|t| *t == Some(ts_ns))
-                    || d.ts.iter().skip(d.next).all(|t| *t != Some(ts_ns))
+                // another chunk, another size, or a frame already passed
+                *c != k || size.is_some_and(|s| s != (d.w, d.h)) || d.ts[..d.next.min(d.ts.len())].contains(&Some(ts_ns))
             }
             None => true,
         };
@@ -274,7 +272,8 @@ impl Film {
             self.cur = Some((k, d));
         }
         let (_, d) = self.cur.as_mut().expect("opened above");
-        if d.ts.iter().skip(d.next).all(|t| *t != Some(ts_ns)) {
+        if !d.ts[d.next.min(d.ts.len())..].contains(&Some(ts_ns)) {
+            // its record is there, but no decoded frame matched it
             return Ok(None);
         }
         loop {

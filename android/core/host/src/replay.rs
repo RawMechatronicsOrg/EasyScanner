@@ -470,7 +470,7 @@ impl Replay<'_> {
                             self.give_imu(kind, prev.get(&kind).copied(), hi);
                         }
                     }
-                    prev = fl.imu.clone();
+                    prev.extend(fl.imu.iter().map(|(k, t)| (*k, *t)));
                     self.logged_frame(fl)?;
                 }
                 LogLine::Close(_) => break,
