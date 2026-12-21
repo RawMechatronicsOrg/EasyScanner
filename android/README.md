@@ -531,6 +531,31 @@ Not run on a phone yet in this version: the camera side (`HostedCamera2`:
 `/tilt`'s readings, `device.thermal`, the calibration in the answers), the
 film, and the clock exchanges against a real host on Wi-Fi.
 
+## Live stream (the libraries)
+
+The live stream `easyscanner.stream.v1` ([`../docs/STREAM.md`](../docs/STREAM.md))
+sends a host on the PC every encoded frame with its capture result, the IMU
+and the clock exchanges over one TCP connection, and brings each frame's
+result back. Its protocol exists as a library on each side, with nothing
+behind it yet: no route opens a stream, no camera or encoder feeds it, no
+engine answers it. In the app, `StreamProtocol.kt` (every message, the
+reader, the `HELLO`s), `StreamQueue.kt` (the send queue: at most 150 ms of
+video waits, pings go first), `StreamSession.kt` (one stream across its
+connections: the writer, the ping and status beat, the takeover, the end),
+`HostedStream.kt` (the phone listens, the host connects) and
+`StreamClient.kt` (the phone connects to a host on the local network); none
+has an Android class, and the JVM tests run them over the loopback interface
+(`StreamProtocolTest`, `StreamQueueTest`, `StreamSessionTest`). On the host,
+the Rust crate `easyscanner-stream` (`core/stream`, no OpenCV: it builds and
+tests on Windows and Linux) has the same messages, the clock fit, the host's
+send queue and connection threads, and an echo host without an engine,
+`cargo run -p easyscanner-stream --example stream-echo -- listen`. Both sides
+read the same golden messages, written from the specification alone by
+`tools/stream_fixtures.py` into `app/src/test/resources/stream/`
+(`StreamFixturesTest`, `core/stream/tests/fixtures.rs`), and once `cargo test
+-p easyscanner-stream` has built the echo host, `StreamCrossTest` runs it
+against the Kotlin side both ways.
+
 ## Gyroscope (IMU)
 
 A planar board pose is weakest in its rotation: near-frontal views tie the

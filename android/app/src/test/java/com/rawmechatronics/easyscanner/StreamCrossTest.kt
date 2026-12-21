@@ -1,0 +1,190 @@
+package com.rawmechatronics.easyscanner
+
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.nio.ByteBuffer
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/**
+ * The two implementations talk: the Rust crate's echo host
+ * (`core/stream/src/echo.rs`, the example `stream-echo`, which `cargo test -p
+ * easyscanner-stream` builds into `core/target/debug/examples/`) against
+ * this side's [StreamClient] (phone-led) and [HostedStream] (hosted). The
+ * echo host answers each `FRAME` with a `RESULT` of `[n, access unit
+ * bytes]` and every third with a `CLOUD`, asks for one still, and prints
+ * what it got as JSON. Skipped when the program is not built; the system
+ * property `easyscanner.streamEcho` may name it.
+ */
+class StreamCrossTest {
+    private val id = "c0ffee0a11ce"
+    private val processes = CopyOnWriteArrayList<Process>()
+
+    @After
+    fun tearDown() {
+        for (p in processes) p.destroyForcibly()
+    }
+
+    private fun echo(): File? {
+        System.getProperty("easyscanner.streamEcho")?.let { return File(it).takeIf { f -> f.isFile } }
+        val exe = if (System.getProperty("os.name").lowercase().contains("win")) "stream-echo.exe" else "stream-echo"
+        // the tests run in app/
+        return listOf("../core/target/debug/examples/$exe", "android/core/target/debug/examples/$exe").map { File(it) }.firstOrNull { it.isFile }
+    }
+
+    /** The echo host, its output read line by line. */
+    private inner class Echo(vararg args: String) {
+        val process: Process
+        private val lines = LinkedBlockingQueue<String>()
+
+        init {
+            val bin = echo()
+            assumeTrue("stream-echo is not built: cargo test -p easyscanner-stream in android/core", bin != null)
+            process = ProcessBuilder(listOf(bin!!.path) + args).redirectErrorStream(true).start()
+            processes += process
+            Thread {
+                process.inputStream.bufferedReader().forEachLine { lines.put(it) }
+            }.apply { isDaemon = true }.start()
+        }
+
+        /** The rest of the first line that begins with [prefix]. */
+        fun line(prefix: String, timeoutS: Long = 10): String {
+            val until = System.nanoTime() + timeoutS * 1_000_000_000L
+            while (true) {
+                val left = (until - System.nanoTime()) / 1_000_000L
+                val l = lines.poll(maxOf(left, 0L), TimeUnit.MILLISECONDS) ?: throw AssertionError("stream-echo said no \"$prefix\"")
+                if (l.startsWith("error ")) throw AssertionError("stream-echo: $l")
+                if (l.startsWith(prefix)) return l.removePrefix(prefix)
+            }
+        }
+    }
+
+    private class Phone : StreamListener {
+        val connected = CountDownLatch(1)
+        val results = LinkedBlockingQueue<StreamMessage.Result>()
+        val clouds = LinkedBlockingQueue<StreamMessage.Cloud>()
+        val stills = LinkedBlockingQueue<String>()
+        val closed = CountDownLatch(1)
+        @Volatile var closedWhy: String? = null
+        @Volatile lateinit var session: StreamSession
+
+        override fun connected(host: StreamHello) = connected.countDown()
+
+        override fun message(m: StreamMessage) {
+            when {
+                m is StreamMessage.Result -> results.put(m)
+                m is StreamMessage.Cloud -> clouds.put(m)
+                m is StreamMessage.Json && m.type == StreamProtocol.STILL_REQUEST -> {
+                    val id = m.obj().getString("id")
+                    stills.put(id)
+                    val meta = JSONObject().put("id", id).put("ts_ns", 1).put("w", 2).put("h", 2).put("bytes", 4)
+                        .put("same_request", true).put("error", JSONObject.NULL)
+                    session.send(StreamMessage.Still(meta.toString(), byteArrayOf(-1, -40, -1, -39)))
+                }
+            }
+        }
+
+        override fun closed(why: String) {
+            closedWhy = why
+            closed.countDown()
+        }
+    }
+
+    private val start = System.nanoTime()
+
+    private fun camera(): Long = System.nanoTime() - start + 1_000_000_000_000L
+
+    private fun session(phone: Phone) = StreamSession(id, StreamProtocol.phoneHello(id, "cross-test"), ::camera, phone, StreamTiming(closeWaitMs = 3000))
+        .also { phone.session = it }
+
+    /** [n] frames 20 ms apart, a key frame every sixth, two IMU samples each; their times. */
+    private fun stream(s: StreamSession, n: Int, until: () -> Boolean = { false }): List<Long> {
+        val sent = ArrayList<Long>()
+        s.codecConfig(byteArrayOf(0, 0, 0, 1, 0x40, 1, 0x0C))
+        for (i in 0 until n) {
+            if (until()) break
+            val ts = camera()
+            val au = ByteBuffer.wrap(byteArrayOf(0, 0, 0, 1, if (i % 6 == 0) 0x26 else 0x02, 1, i.toByte()))
+            s.frame(ts / 1000, if (i % 6 == 0) StreamProtocol.FLAG_KEY else 0, """{"ts_ns":$ts,"frame_number":$i}""", au)
+            sent += ts
+            s.send(StreamMessage.Imu(longArrayOf(ts, ts + 1), intArrayOf(1, 2), floatArrayOf(0f, 0f, 1f, 0f, 9.8f, 0f)))
+            Thread.sleep(20)
+        }
+        return sent
+    }
+
+    @Test
+    fun phoneLedTheKotlinPhoneAndTheRustHostTalk() {
+        val echo = Echo("listen")
+        val port = echo.line("listening ").trim().toInt()
+        val phone = Phone()
+        val s = session(phone)
+        val client = StreamClient(s, "127.0.0.1", port).start()
+        assertTrue(phone.connected.await(10, TimeUnit.SECONDS))
+        val sent = stream(s, 12)
+        assertEquals("p0001", phone.stills.poll(5, TimeUnit.SECONDS))
+        // the last results and pongs come back
+        Thread.sleep(300)
+        client.stop("user")
+        val summary = JSONObject(echo.line("summary "))
+        assertTrue(echo.process.waitFor(10, TimeUnit.SECONDS))
+        assertEquals(0, echo.process.exitValue())
+
+        assertEquals(id, summary.getString("stream_id"))
+        assertEquals(12, summary.getInt("frames"))
+        assertEquals(2, summary.getInt("key_frames"))
+        assertEquals(1, summary.getInt("codec_configs"))
+        assertEquals(24, summary.getInt("imu_samples"))
+        assertEquals("[1,2]", summary.getJSONArray("imu_kinds").toString())
+        assertEquals(1, summary.getInt("stills"))
+        assertEquals("user", summary.getString("end"))
+        assertTrue(summary.isNull("lost"))
+        assertTrue("pings answered", summary.getInt("pings") >= 10)
+        assertTrue("CLOCK_DONEs", summary.getInt("clock_done") >= 10)
+        assertTrue(summary.getInt("statuses") >= 1)
+        assertTrue(summary.getJSONObject("clock").getDouble("min_rtt_us") < 100_000.0)
+        val times = summary.getJSONArray("frame_ts_ns")
+        assertEquals(sent, (0 until times.length()).map { times.getLong(it) })
+
+        // every RESULT is its frame's; those that did not come were replaced by a newer one on the host
+        val results = generateSequence { phone.results.poll() }.toList()
+        val replaced = summary.getJSONArray("replaced")
+        assertEquals(12, results.size + replaced.getInt(0))
+        for (r in results) {
+            val n = r.floats[0].toInt()
+            assertEquals(sent[n - 1], r.tsNs)
+            assertEquals(2, r.headerLen)
+            assertEquals(7f, r.floats[1])
+        }
+        assertEquals(4, phone.clouds.size + replaced.getInt(1))
+        assertEquals("user", phone.closedWhy)
+    }
+
+    @Test
+    fun hostedTheRustHostConnectsToTheKotlinPhoneAndEnds() {
+        val phone = Phone()
+        val s = session(phone)
+        val h = HostedStream(s, ServerSocket(0, 4, InetAddress.getLoopbackAddress())).start()
+        val echo = Echo("connect", "127.0.0.1:${h.port}", id, "--end-after", "5")
+        assertTrue(phone.connected.await(10, TimeUnit.SECONDS))
+        val sent = stream(s, 40, until = { s.isClosed })
+        assertTrue(phone.closed.await(10, TimeUnit.SECONDS))
+        assertEquals("the host ended the stream: done", phone.closedWhy)
+        val summary = JSONObject(echo.line("summary "))
+        assertTrue(echo.process.waitFor(10, TimeUnit.SECONDS))
+        assertTrue(summary.getBoolean("host_ended"))
+        assertTrue(summary.isNull("lost"))
+        assertTrue(summary.getInt("frames") >= 5)
+        assertTrue("the phone stopped at the host's END", sent.size < 40)
+        assertEquals("the phone's END after the host's", "host", summary.getString("end"))
+    }
+}

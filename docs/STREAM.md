@@ -14,8 +14,21 @@ engine (`core/android/src/engine.rs`) is the same code on both machines: the
 floats of a frame's result are the ones the phone's own engine would have
 drawn.
 
-**Status.** Specified, not yet implemented. Nothing of this is in the app or
-in a host yet.
+**Status.** The protocol is implemented as a library on each side, with no
+camera, encoder or engine behind it yet. On the host, the Rust crate
+`easyscanner-stream` (`core/stream`): every message, the framing and its
+limits, the `HELLO`s, the clock exchange and its fit, the host's send queue,
+a connection's reading and writing threads, and an echo host without an
+engine (the example `stream-echo`). On the phone, `app/StreamProtocol.kt`,
+`app/StreamQueue.kt`, `app/StreamSession.kt`, `app/HostedStream.kt` and
+`app/StreamClient.kt`, tested on the JVM. Both read the same golden messages
+(`android/app/src/test/resources/stream/`, written from this document alone by
+`android/tools/stream_fixtures.py`), and the app's tests run the crate's echo
+host against the Kotlin side both ways (`StreamCrossTest`). Not yet: the
+routes `/stream/open` and `/stream/close`, the camera's and the encoder's
+stream side, the pairing of outputs with capture results, the drawing of
+results, and `easyscanner-host`'s client, capture writer, decoder and engine
+thread. Nothing of it has run on a phone.
 
 Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
 `core/` is `android/core/`. Code is cited by file and function, not by line.
@@ -687,12 +700,15 @@ complete.
 ### Phone (Kotlin)
 
 - **New, without Android classes, tested on the JVM** as `HostedRecording`
-  is: `app/StreamProtocol.kt` (framing, the phone's messages, a reader of the
-  host's), `app/StreamQueue.kt` (the send queue and its drop rule),
-  `app/HostedStream.kt` (the hosted side: listening, `HELLO`, the takeover,
-  reconnection, the ping and status beat, the idle close),
-  `app/StreamPairing.kt` (encoder outputs with capture results, on either
-  timebase).
+  is: `app/StreamProtocol.kt` (framing, every message both ways, the reader,
+  the `HELLO`s), `app/StreamQueue.kt` (the send queue and its drop rule),
+  `app/StreamSession.kt` (one stream across its connections: the `HELLO`s
+  either way, the takeover, the writer, the ping and status beat, the
+  `CLOCK_DONE`s, the `STILL_REQUEST`s that wait, the end),
+  `app/HostedStream.kt` (the hosted side: listening, the idle close),
+  `app/StreamClient.kt` (the phone-led side: connecting, again once a second,
+  giving up). Done. Still to come: `app/StreamPairing.kt` (encoder outputs
+  with capture results, on either timebase).
 - **`HostedApi.handle`**: `POST /stream/open`, `/stream/close`;
   `capabilities.stream`, `stream_refusal`, `status.stream`; the `409`s while
   a stream is open.
@@ -722,12 +738,14 @@ complete.
 
 ### Host (Rust, `easyscanner-host`)
 
-- A `stream` module: framing and the messages; per connection a reading
-  thread that answers pings at once and a writing thread (pongs first; one
-  `RESULT` and one `CLOUD` at most waiting); the hosted client (`/status`,
-  `/capabilities`, `/lock`, `/stream/open`, `/stream/close` over HTTP, then
-  the connection, reconnecting with the same `stream_id`); the phone-led
-  listener on port 8090.
+- The crate `easyscanner-stream` (`core/stream`), done: framing and the
+  messages, the `HELLO`s, the clock exchange and its fit, the send queue
+  (pongs first; one `RESULT` and one `CLOUD` at most waiting), and per
+  connection a reading thread that answers pings at once and a writing
+  thread (`link.rs`). Still to come in the host program: the hosted client
+  (`/status`, `/capabilities`, `/lock`, `/stream/open`, `/stream/close` over
+  HTTP, then the connection, reconnecting with the same `stream_id`); the
+  phone-led listener on port 8090, one stream per phone, the takeover.
 - The capture writer of [above](#the-capture-the-host-writes): MP4 remuxed
   without re-encoding (FFmpeg, or a Rust muxer), the sidecars, the IMU and
   clock series, the stills, `stream.jsonl`, `run.json`.

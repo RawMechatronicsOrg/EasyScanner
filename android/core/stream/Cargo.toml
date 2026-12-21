@@ -1,0 +1,8 @@
+[package]
+name = "easyscanner-stream"
+version = "0.1.0"
+edition = "2024"
+description = "EasyScanner's live stream easyscanner.stream.v1 (docs/STREAM.md): the messages, the framing over std::io, the HELLO negotiation, the clock exchange and the host's send queue; pure Rust, for the host and its tests"
+
+[dependencies]
+serde_json = "1"
