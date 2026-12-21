@@ -6,7 +6,7 @@ import kotlin.math.abs
 /*
  * The parts of filming a sweep that are arithmetic, not Camera2 or
  * MediaCodec: which video size, where a chunk ends, and which capture result
- * belongs to which frame of the MP4. [SweepRecorder] does the rest.
+ * belongs to which frame of the MP4. [SweepEncoder] does the rest.
  */
 object SweepVideo {
     /** The longest side a sweep is filmed at. */

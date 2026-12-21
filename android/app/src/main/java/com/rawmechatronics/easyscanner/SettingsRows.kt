@@ -36,8 +36,8 @@ import kotlin.math.roundToInt
  * takes the number's plural) and whether the setting is a floor
  * ("≥ 12 corners") or a ceiling ("≤ 1.2 px RMS"). [integer] settings are
  * parsed with toInt by [AppSettings], which falls back to the default on
- * "12.0", so their keyboard offers no decimal point; [signed] ones may be
- * negative. A setting that is no number but an address or a token has its
+ * "12.0", so their keyboard offers no decimal point. A setting that is no
+ * number but an address or a token has its
  * keyboard in [text] (an InputType), and a [secret] one shows whether it is
  * set, never what it is.
  */
@@ -46,7 +46,6 @@ internal class Measure(
     val bound: String = "",
     val integer: Boolean = false,
     @PluralsRes val counted: Int = 0,
-    val signed: Boolean = false,
     val text: Int = 0,
     val secret: Boolean = false,
 ) {
@@ -86,8 +85,6 @@ internal val MEASURES: Map<String, Measure> = mapOf(
     "gate_max_range_mm" to Measure(R.string.unit_mm, MAX),
     "gate_min_incidence_deg" to Measure(R.string.unit_deg, MIN),
     "gate_min_mass" to Measure(bound = MIN),
-    "rig_address" to Measure(text = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI),
-    "rig_mount_pitch_deg" to Measure(R.string.unit_deg, signed = true),
     "node_port" to Measure(integer = true),
     "host_address" to Measure(text = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI),
     "host_token" to Measure(text = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD, secret = true),
@@ -168,8 +165,7 @@ class Rows(private val ctx: Context) {
             edit.inputType = when {
                 m != null && m.text != 0 -> m.text
                 else -> InputType.TYPE_CLASS_NUMBER or
-                    (if (m?.integer == true) 0 else InputType.TYPE_NUMBER_FLAG_DECIMAL) or
-                    (if (m?.signed == true) InputType.TYPE_NUMBER_FLAG_SIGNED else 0)
+                    (if (m?.integer == true) 0 else InputType.TYPE_NUMBER_FLAG_DECIMAL)
             }
             edit.setSelection(edit.length())
         }

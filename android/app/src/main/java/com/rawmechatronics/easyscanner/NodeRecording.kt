@@ -430,7 +430,7 @@ class NodeRecorder(
             SweepFiles.writeAtomically(
                 r.dir, SweepFiles.RUN_JSON,
                 SweepFiles.runJson(
-                    SweepFiles.utc(Date(nowMs())), result, why, video.chunks, r.log?.segments ?: 0, emptyList(), video.physicalIds, film,
+                    SweepFiles.utc(Date(nowMs())), result, why, video.chunks, r.log?.segments ?: 0, video.physicalIds, film,
                     imu = r.imuFiles?.let { Triple(it.chunks, it.samples, r.imu?.dropped ?: 0L) },
                 ),
             )

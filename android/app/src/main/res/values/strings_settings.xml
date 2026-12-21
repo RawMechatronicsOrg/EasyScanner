@@ -246,19 +246,12 @@
     <string name="pref_font_geist_mono" translatable="false">Geist Mono</string>
     <string name="pref_font_geist_mono_note">Data · SIL Open Font License 1.1</string>
     <string name="pref_licences_note">The fonts ship inside the app under the SIL Open Font License; tap one for its full text.</string>
-    <!-- Orbiter: the rig, the camera for the Orbiter server, the host scans are uploaded to -->
+    <!-- Orbiter: the camera for the Orbiter server, the host scans are uploaded to -->
     <string name="pref_sec_orbiter">Orbiter</string>
-    <string name="pref_rig_open">Rig control</string>
-    <string name="pref_rig_open_note">Find an Orbiter rig on this network and drive it by hand: motion, lights, laser, and levelling the arm from the phone\'s tilt</string>
     <string name="pref_node_open">Camera for the Orbiter server</string>
     <string name="pref_node_open_note">The server drives the rig; this phone, on the arm, is its camera: stills on request, the preview and the tilt, over Wi-Fi</string>
-    <string name="pref_screen_orbiter">Rig, server camera &amp; host</string>
-    <string name="pref_screen_orbiter_note">The rig\'s address, the camera\'s port, where scans are uploaded</string>
-    <string name="pref_sec_rig">Rig</string>
-    <string name="pref_rig_address">Rig address (when it is not found by itself)</string>
-    <string name="pref_rig_address_message">The rig\'s address on this network, like 192.168.1.42 — or 192.168.4.1 on the rig\'s own access point. Empty: search only.</string>
-    <string name="pref_rig_mount_pitch">Camera pitch in the clamp</string>
-    <string name="pref_rig_mount_pitch_message">How far the clamp tips the camera below the direction the arm points; negative when it tips it up. It is taken off the phone\'s angle when levelling the arm.</string>
+    <string name="pref_screen_orbiter">Server camera &amp; host</string>
+    <string name="pref_screen_orbiter_note">The camera\'s port, where scans are uploaded</string>
     <string name="pref_sec_server_camera">Camera for the server</string>
     <string name="pref_node_port">Camera port</string>
     <string name="pref_node_port_message">The port the phone listens on as the server\'s camera, 1024 to 65535. The camera URL to enter in the server is http://, the phone\'s address, a colon and this port.</string>

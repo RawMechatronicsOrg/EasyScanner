@@ -24,8 +24,8 @@ class SweepException(message: String, cause: Throwable? = null) : Exception(mess
  * sidecars (Orbiter `docs/SWEEP.md`): a `MediaCodec` encoder whose input
  * surface the camera feeds, its output cut into self-contained chunks by
  * `MediaMuxer` ([ChunkCutter]), each chunk with the capture results of its
- * frames ([SweepSidecars]). Used by the phone's own sweep ([SweepRecorder])
- * and by the capture node's recording ([Camera2Node]).
+ * frames ([SweepSidecars]). Used by the capture node's recording
+ * ([Camera2Node]).
  *
  * One encoder per film. The film may [pause] and [resume]: the chunk under
  * way is closed, and the next begins with a key frame asked for at the

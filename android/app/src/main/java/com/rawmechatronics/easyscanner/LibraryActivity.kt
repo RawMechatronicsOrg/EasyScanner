@@ -227,7 +227,6 @@ class LibraryActivity : AppCompatActivity() {
                     else -> getString(R.string.library_cloud)
                 },
                 if (item.photos.isNotEmpty()) resources.getQuantityString(R.plurals.photos, item.photos.size, item.photos.size) else null,
-                if (item.sweep) getString(R.string.library_sweep) else null,
                 item.dir?.let { labels[it.absolutePath] },
             ).joinToString(sep)
             v.age.text = DateUtils.getRelativeTimeSpanString(item.captured, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)

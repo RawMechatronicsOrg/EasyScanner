@@ -39,8 +39,8 @@ import java.util.Locale
 
 /**
  * Settings: a short main screen of what a scan needs (the printed board,
- * the laser, photos, the gyroscope, expert mode), the way into the Orbiter
- * rig, the server's camera and their settings ([OrbiterScreen]) and, under
+ * the laser, photos, the gyroscope, expert mode), the way into the
+ * server's camera and its settings ([OrbiterScreen]) and, under
  * Advanced, one sub-screen per group of engineering knobs, each a [Screen] over its own
  * XML (`res/xml/preferences.xml` is the main one, `prefs_*.xml` the rest)
  * opened through `app:fragment`. [AppSettings] reads every value by key, so
@@ -276,7 +276,7 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
     class PerformanceScreen : Screen(R.xml.prefs_performance)
 
     /**
-     * Orbiter → Rig, server camera and host: what is typed is checked before
+     * Orbiter → Server camera and host: what is typed is checked before
      * it is stored, a change of host wakes the uploader at once, and the host's
      * address (with its token) can be read off the QR code the host shows.
      */

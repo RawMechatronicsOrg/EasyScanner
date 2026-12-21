@@ -38,8 +38,8 @@ import java.net.InetAddress
  * while the mode is on. The server's client sends no credentials, so there is
  * no token: who can reach the phone on that network can use its camera. It
  * needs no rig connection, and nothing is uploaded anywhere in this mode: the
- * app's own scan, the phone-led rig control and the upload of sessions stand
- * still while it runs ([active]).
+ * app's own scan and the upload of sessions stand still while it runs
+ * ([active]).
  */
 class CaptureNodeService : Service() {
     /** What the screen shows; read on the main thread. */
@@ -256,7 +256,7 @@ class CaptureNodeService : Service() {
         @Volatile var instance: CaptureNodeService? = null
             private set
 
-        /** The phone is the server's camera right now: the app's own camera use and rig control stand still. */
+        /** The phone is the server's camera right now: the app's own camera use stands still. */
         val active get() = instance != null
 
         fun start(context: Context) = ContextCompat.startForegroundService(context, Intent(context, CaptureNodeService::class.java))

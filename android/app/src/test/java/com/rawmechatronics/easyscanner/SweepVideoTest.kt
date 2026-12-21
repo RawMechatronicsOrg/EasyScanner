@@ -10,7 +10,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 
-/** The arithmetic of filming a sweep — size, cut, sidecar join — and the documents a sweep writes. */
+/** The arithmetic of filming — size, cut, sidecar join — and the documents a recording writes. */
 class SweepVideoTest {
     private val dir: File = Files.createTempDirectory("easyscanner-sweep").toFile()
 
@@ -299,16 +299,8 @@ class SweepVideoTest {
     )
 
     @Test
-    fun sessionJsonCarriesTheSweepBlock() {
-        val s = SweepSettings(light = RigLight.CROSS)
-        val o = JSONObject(SweepFiles.sessionJson("sweep-20261118-173102", "2026-11-18T17:31:02Z", JSONObject().put("model", "SM-S921B"), video, "192.168.0.148", 200, s))
-        assertEquals("orbiter.native.photo_session.v1", o.getString("schema"))
-        assertEquals("sweep-20261118-173102", o.getString("session_id"))
-        assertEquals("2026-11-18T17:31:02Z", o.getString("started_utc"))
-        assertEquals("SM-S921B", o.getJSONObject("device").getString("model"))
-        val sweep = o.getJSONObject("sweep")
-        assertEquals(1, sweep.getInt("version"))
-        val c = sweep.getJSONObject("camera")
+    fun theCameraBlockSaysHowTheFilmIsMade() {
+        val c = SweepFiles.cameraJson(video)
         assertEquals("0", c.getString("camera_id"))
         assertEquals("realtime", c.getString("timestamp_source"))
         assertEquals(4080, c.getJSONArray("active_array").getInt(0))
@@ -326,55 +318,26 @@ class SweepVideoTest {
         assertEquals(2.22, c.getDouble("focus_diopters"), 0.0)
         assertFalse(c.getBoolean("ois"))
         assertEquals(1.0, c.getDouble("zoom"), 0.0)
-        assertEquals("192.168.0.148", sweep.getJSONObject("rig").getString("address"))
-        assertEquals(200, sweep.getJSONObject("rig").getInt("pose_hz"))
-        val plan = sweep.getJSONObject("plan")
-        assertEquals(listOf(25.0, 35.0, 45.0, 55.0, 65.0), (0 until 5).map { plan.getJSONArray("rings_el_deg").getDouble(it) })
-        assertEquals(3.0, plan.getDouble("az_speed_deg_s"), 0.0)
-        // the contract's example: 3 °/s is 187 step/s
-        assertEquals(187, plan.getInt("step_hz"))
-        assertEquals(380.0, plan.getDouble("turn_deg"), 0.0)
-        assertTrue(plan.getBoolean("laser"))
-        assertEquals("cross", plan.getString("light"))
 
-        val cq = JSONObject(SweepFiles.sessionJson("x", "t", JSONObject(), video.copy(bitrateMode = "cq", quality = 100), "r", null, SweepSettings()))
-        assertEquals("cq", cq.getJSONObject("sweep").getJSONObject("camera").getString("bitrate_mode"))
-        assertEquals(100, cq.getJSONObject("sweep").getJSONObject("camera").getInt("quality"))
-        assertTrue(cq.getJSONObject("sweep").getJSONObject("rig").isNull("pose_hz"))
+        val cq = SweepFiles.cameraJson(video.copy(bitrateMode = "cq", quality = 100))
+        assertEquals("cq", cq.getString("bitrate_mode"))
+        assertEquals(100, cq.getInt("quality"))
     }
 
     @Test
     fun runJsonSaysWhatHappened() {
-        val o = JSONObject(
-            SweepFiles.runJson("2026-11-18T17:31:02Z", "failed", "the camera: lost", 132, 133, listOf(SweepRing(25.0, 0.12, 380.4004, 218388400000000, 218515200000000)), listOf("5", "2")),
-        )
+        val o = JSONObject(SweepFiles.runJson("2026-11-18T17:31:02Z", "failed", "the camera: lost", 132, 133, listOf("5", "2")))
         assertEquals(listOf("5", "2"), (0 until 2).map { o.getJSONArray("physical_ids").getString(it) })
-        assertEquals(0, JSONObject(SweepFiles.runJson("t", "done", "", 0, 0, emptyList())).getJSONArray("physical_ids").length())
-        // a phone sweep films without a break; a node's recording in stretches
-        assertFalse(JSONObject(SweepFiles.runJson("t", "done", "", 0, 0, emptyList())).has("film"))
-        val film = JSONObject(SweepFiles.runJson("t", "done", "", 2, 1, emptyList(), film = listOf(10L to 20L, 30L to 45L))).getJSONArray("film")
+        assertEquals(0, JSONObject(SweepFiles.runJson("t", "done", "", 0, 0)).getJSONArray("physical_ids").length())
+        // a recording that is not filmed in stretches has no film list
+        assertFalse(JSONObject(SweepFiles.runJson("t", "done", "", 0, 0)).has("film"))
+        val film = JSONObject(SweepFiles.runJson("t", "done", "", 2, 1, film = listOf(10L to 20L, 30L to 45L))).getJSONArray("film")
         assertEquals(listOf(10L to 20L, 30L to 45L), (0 until 2).map { film.getJSONObject(it).let { f -> f.getLong("t_start_ns") to f.getLong("t_end_ns") } })
         assertEquals("failed", o.getString("outcome"))
         assertEquals("the camera: lost", o.getString("reason"))
         assertEquals(132, o.getInt("video_chunks"))
         assertEquals(133, o.getInt("rig_segments"))
-        val r = o.getJSONArray("rings").getJSONObject(0)
-        assertEquals(25.0, r.getDouble("el_deg"), 0.0)
-        assertEquals(0.12, r.getDouble("az_start_deg"), 0.0)
-        assertEquals(380.4, r.getDouble("az_turned_deg"), 1e-9)
-        assertEquals(218388400000000L, r.getLong("t_start_ns"))
-        assertEquals(218515200000000L, r.getLong("t_end_ns"))
-    }
-
-    @Test
-    fun settingsAreCheckedAgainstTheRigAndTheirOwnSense() {
-        assertEquals(emptyList<String>(), SweepSettings().problems(ElevationLimits.DEFAULT))
-        assertEquals(1, SweepSettings(ringsElDeg = listOf(25.0, 95.0)).problems(ElevationLimits.DEFAULT).size)
-        assertEquals(1, SweepSettings(exposureNs = 40_000_000).problems(ElevationLimits.DEFAULT).size)
-        assertEquals(1, SweepSettings(speedDegS = 0.0).problems(ElevationLimits.DEFAULT).size)
-        assertEquals(listOf(25.0, 35.5, -10.0), SweepSettings.parseRings("25, 35.5;-10"))
-        assertNull(SweepSettings.parseRings("25, x"))
-        assertNull(SweepSettings.parseRings(" "))
-        assertEquals("25, 35.5", SweepSettings.ringsText(listOf(25.0, 35.5)))
+        // no rings: the key stays, empty
+        assertEquals(0, o.getJSONArray("rings").length())
     }
 }

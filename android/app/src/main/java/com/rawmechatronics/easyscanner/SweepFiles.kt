@@ -10,78 +10,13 @@ import java.util.Locale
 import java.util.TimeZone
 
 /*
- * A laser sweep as the phone writes it (Orbiter `docs/SWEEP.md`): the table
- * turns without stopping while the line laser is on and the phone films; the
- * film is cut into chunks of a few seconds and the rig's encoder samples are
- * logged beside it, all in a phone session's `sweep/` directory, and the
- * upload sends each file as soon as it has its final name. Nothing here
- * touches Android, so it runs in JVM tests.
+ * A recording's film as the phone writes it (Orbiter `docs/SWEEP.md`): the
+ * film is cut into chunks of a few seconds, each with a sidecar of its
+ * frames, and every file gets its final name only once it is complete.
+ * Nothing here touches Android, so it runs in JVM tests.
  */
 
-/** What a sweep is set to do: the rings, the turn, the camera's fixed profile and the film. */
-data class SweepSettings(
-    /** The arm's elevation for each ring, in the order they are run. */
-    val ringsElDeg: List<Double> = DEFAULT_RINGS,
-    val speedDegS: Double = 3.0,
-    /** How far the table turns per ring: a little more than a turn, so the ends overlap. */
-    val turnDeg: Double = 380.0,
-    val exposureNs: Long = 4_000_000L,
-    val iso: Int = 200,
-    /** Held for the whole sweep; the focus the rig was calibrated at, since the intrinsics change with focus. */
-    val focusDiopters: Double = 2.22,
-    val fps: Int = 30,
-    val bitrate: Int = 80_000_000,
-    /** `vbr`, or `cq` where the encoder has a constant-quality mode. */
-    val bitrateMode: String = SweepFiles.MODE_VBR,
-    val chunkS: Double = 5.0,
-    /** The rig's light during the sweep: with the cross LED on, the platform tiles stay visible next to the laser line. */
-    val light: RigLight = RigLight.OFF,
-) {
-    /**
-     * The step rate for [speedDegS] on the azimuth: 525 step/s turn the v2
-     * table at about 8.4 °/s. Rounded down, as the contract's example has it
-     * (3 °/s → 187). The table's real speed is what the encoder logs.
-     */
-    val stepHz get() = (speedDegS * STEP_HZ_PER_DEG_S).toInt()
-
-    val chunkNs get() = (chunkS * 1e9).toLong()
-
-    /** What is wrong with these settings on a rig that moves its arm within [limits]; empty when nothing is. */
-    fun problems(limits: ElevationLimits): List<String> {
-        val out = ArrayList<String>()
-        if (ringsElDeg.isEmpty()) out += "no rings"
-        ringsElDeg.filter { !limits.contains(it) }.forEach { out += "ring at $it° is outside the arm's travel (${limits.minDeg}…${limits.maxDeg}°)" }
-        if (!(speedDegS > 0) || stepHz !in 1..10_000) out += "speed $speedDegS °/s cannot be turned"
-        if (!(turnDeg > 0 && turnDeg <= 3600)) out += "turn $turnDeg°"
-        if (fps !in 1..120) out += "$fps fps"
-        if (exposureNs <= 0) out += "exposure"
-        else if (exposureNs > 1_000_000_000L / fps.coerceAtLeast(1)) out += "an exposure of ${exposureNs / 1e6} ms does not fit a frame at $fps fps"
-        if (iso <= 0) out += "ISO $iso"
-        if (!(focusDiopters >= 0)) out += "focus $focusDiopters dpt"
-        if (bitrate !in 1_000_000..1_000_000_000) out += "bitrate"
-        if (!(chunkS >= 1 && chunkS <= 60)) out += "chunk $chunkS s"
-        return out
-    }
-
-    companion object {
-        val DEFAULT_RINGS = listOf(25.0, 35.0, 45.0, 55.0, 65.0)
-        const val STEP_HZ_PER_DEG_S = 525.0 / 8.4
-
-        /** "25, 35,45" → the rings; null when it is not a list of numbers. */
-        fun parseRings(text: String): List<Double>? {
-            val parts = text.split(',', ';', ' ').map { it.trim() }.filter { it.isNotEmpty() }
-            if (parts.isEmpty()) return null
-            return parts.map { it.toDoubleOrNull()?.takeIf { v -> !v.isNaN() && !v.isInfinite() } ?: return null }
-        }
-
-        fun ringsText(rings: List<Double>) = rings.joinToString(", ") { num(it) }
-
-        /** 25.0 → "25", 2.22 → "2.22". */
-        fun num(v: Double) = if (v == Math.floor(v) && Math.abs(v) < 1e15) v.toLong().toString() else v.toString()
-    }
-}
-
-/** The film as the camera and the encoder were set up for it: the `camera` block of `session.json`. */
+/** The film as the camera and the encoder were set up for it: the `camera` block of a recording ([SweepFiles.cameraJson]). */
 data class SweepVideoSpec(
     val cameraId: String,
     /** `realtime` or `unknown`: what the camera stamps its frames with ([SweepFiles.timestampSource]). */
@@ -165,18 +100,8 @@ data class SweepFrame(
     val intrinsic: List<Float>? = null,
 )
 
-/** One ring as it went: `rings` of `run.json`. */
-data class SweepRing(
-    val elDeg: Double,
-    val azStartDeg: Double?,
-    val azTurnedDeg: Double,
-    val tStartNs: Long,
-    val tEndNs: Long,
-)
-
 object SweepFiles {
     const val RUN_JSON = "run.json"
-    const val VERSION = 1
     /** The phone session's format, as the core writes it (`core/algo/src/photo_session.rs`). */
     const val SESSION_SCHEMA = "orbiter.native.photo_session.v1"
     /** `bitrate_mode`: variable bitrate, or constant quality where the encoder has it. */
@@ -215,38 +140,7 @@ object SweepFiles {
 
     fun timestampSource(realtime: Boolean) = if (realtime) "realtime" else "unknown"
 
-    /**
-     * `session.json` of a sweep: the fields every phone session has, the
-     * phone it was recorded on, and the `sweep` block — what the phone set
-     * out to do and how the film is made.
-     */
-    fun sessionJson(
-        sessionId: String, startedUtc: String, device: JSONObject, video: SweepVideoSpec,
-        rigAddress: String, poseHz: Int?, s: SweepSettings,
-    ): String {
-        val sweep = JSONObject()
-            .put("version", VERSION)
-            .put("camera", cameraJson(video))
-            .put("rig", JSONObject().put("address", rigAddress).put("pose_hz", poseHz ?: JSONObject.NULL))
-            .put(
-                "plan", JSONObject()
-                    .put("rings_el_deg", JSONArray(s.ringsElDeg))
-                    .put("az_speed_deg_s", s.speedDegS)
-                    .put("step_hz", s.stepHz)
-                    .put("turn_deg", s.turnDeg)
-                    .put("laser", true)
-                    .put("light", s.light.wire),
-            )
-        return JSONObject()
-            .put("schema", SESSION_SCHEMA)
-            .put("session_id", sessionId)
-            .put("started_utc", startedUtc)
-            .put("device", device)
-            .put("sweep", sweep)
-            .toString(2)
-    }
-
-    /** The `camera` block of a sweep: how the film is made. A capture node answers it to `POST /record/open`. */
+    /** The `camera` block: how the film is made. A capture node answers it to `POST /record/open`. */
     fun cameraJson(video: SweepVideoSpec): JSONObject {
         val camera = JSONObject()
             .put("camera_id", video.cameraId)
@@ -319,7 +213,7 @@ object SweepFiles {
     }
 
     /**
-     * `run.json`: what the sweep came to, however it ended. [outcome] is
+     * `run.json`: what the recording came to, however it ended. [outcome] is
      * `done`, `stopped` or `failed`; [physicalIds] the lenses of a logical
      * camera the film's frames were taken with — more than one, and not every
      * frame has the intrinsics of the calibration. [film]: for a recording
@@ -330,7 +224,7 @@ object SweepFiles {
      * dropped in all (drops after the last file began are in no header).
      */
     fun runJson(
-        endedUtc: String, outcome: String, reason: String, videoChunks: Int, rigSegments: Int, rings: List<SweepRing>,
+        endedUtc: String, outcome: String, reason: String, videoChunks: Int, rigSegments: Int,
         physicalIds: List<String> = emptyList(), film: List<Pair<Long, Long>>? = null, imu: Triple<Int, Long, Long>? = null,
     ): String =
         JSONObject()
@@ -340,11 +234,8 @@ object SweepFiles {
             .put("video_chunks", videoChunks)
             .put("rig_segments", rigSegments)
             .put("physical_ids", JSONArray(physicalIds))
-            .put("rings", JSONArray(rings.map {
-                JSONObject().put("el_deg", it.elDeg).put("az_start_deg", it.azStartDeg ?: JSONObject.NULL)
-                    .put("az_turned_deg", Math.round(it.azTurnedDeg * 1000) / 1000.0)
-                    .put("t_start_ns", it.tStartNs).put("t_end_ns", it.tEndNs)
-            }))
+            // the rings of a sweep the phone drove itself; a recording has none, and its readers expect the key
+            .put("rings", JSONArray())
             .apply {
                 if (film != null) put("film", JSONArray(film.map { (a, b) -> JSONObject().put("t_start_ns", a).put("t_end_ns", b) }))
                 if (imu != null) put("imu_chunks", imu.first).put("imu_samples", imu.second).put("imu_dropped", imu.third)

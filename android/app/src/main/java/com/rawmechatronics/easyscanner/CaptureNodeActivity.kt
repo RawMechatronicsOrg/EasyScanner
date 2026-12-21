@@ -25,8 +25,7 @@ import org.json.JSONObject
  * preview as the server sees it, Lock and Unlock (the server refuses to scan
  * on a phone that is not locked), which of the phone's cameras the server
  * gets, and Stop. The mode is switched here and
- * nowhere else; while it is on, the scan screen and the rig screen send the
- * user back here.
+ * nowhere else; while it is on, the scan screen sends the user back here.
  */
 class CaptureNodeActivity : AppCompatActivity() {
     private lateinit var b: ActivityCaptureNodeBinding
@@ -195,7 +194,7 @@ class CaptureNodeActivity : AppCompatActivity() {
             getString(R.string.node_camera_state, c.state, c.mode, getString(if (c.settled) R.string.node_settled else R.string.node_unsettled)),
             c.lastError,
             p?.let {
-                val torch = getString(if (it.torch) R.string.rig_on else R.string.rig_off)
+                val torch = getString(if (it.torch) R.string.torch_on else R.string.torch_off)
                 if (it.focusFixed) getString(R.string.node_profile_fixed, it.exposureNs / 1e6, it.iso, torch)
                 else getString(R.string.node_profile, it.exposureNs / 1e6, it.iso, it.focusDiopters, torch)
             },
