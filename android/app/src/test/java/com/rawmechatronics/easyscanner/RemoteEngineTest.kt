@@ -211,9 +211,10 @@ class RemoteEngineTest {
         bootMinusMono = { 1_234_567L }, failure = failure,
     )
 
-    /** The engine's stream open and connecting to [port]. */
+    /** The engine's stream open and connecting to [port]; its HELLO tells of the sensors. */
     private fun connect(e: RemoteEngine, port: Int, t: StreamTiming = timing): StreamClient {
-        val s = e.open(id, { StreamProtocol.phoneHello(id, "test", RemoteEngine.ACCEPTS) }, video(), t)
+        val imuHeader = JSONObject().put("schema", "easyscanner.imu.v1").put("sensors", JSONArray())
+        val s = e.open(id, { StreamProtocol.phoneHello(id, "test", RemoteEngine.ACCEPTS, JSONObject().put("imu", imuHeader)) }, video(), t)
         toClose += AutoCloseable { s.abandon("the test ended") }
         return StreamClient(s, "127.0.0.1", port).start()
     }
@@ -581,6 +582,20 @@ class RemoteEngineTest {
         pc.drop()
         pc.hellos.poll(5, TimeUnit.SECONDS)!!
         until("another capture told apart") { newHosts.get() == 2 }
+    }
+
+    @Test
+    fun noImuGoesToAHostTheHelloToldOfNoSensors() {
+        val e = engine(Screen())
+        val pc = Pc()
+        val s = e.open(id, { StreamProtocol.phoneHello(id, "test", RemoteEngine.ACCEPTS, JSONObject().put("imu", JSONObject.NULL)) }, video(), timing)
+        toClose += AutoCloseable { s.abandon("the test ended") }
+        StreamClient(s, "127.0.0.1", pc.port).start()
+        until("connected") { e.link is RemoteEngine.Link.Connected }
+        imu.push(1, camera(), 0.01f, 0.02f, 0.03f)
+        imu.push(2, camera(), 0f, 9.8f, 0f)
+        Thread.sleep(200)
+        assertNull(generateSequence { pc.received.poll() }.firstOrNull { it.type == StreamProtocol.IMU })
     }
 
     @Test

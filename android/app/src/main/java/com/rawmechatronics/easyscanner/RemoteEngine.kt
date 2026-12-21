@@ -137,7 +137,9 @@ class RemoteEngine(
     @Volatile private var session: StreamSession? = null
     @Volatile private var video: Video? = null
     @Volatile private var pairing: StreamPairing? = null
-    private var ticker: ScheduledExecutorService? = null
+    @Volatile private var ticker: ScheduledExecutorService? = null
+    /** The last `HELLO` sent told the host of the sensors (its `imu` is not null): `IMU` goes only then. */
+    @Volatile private var imuAnnounced = false
     /** The newest configuration: sent at once, and again at the start of every connection ([StreamSession.configure]). */
     private var config: String? = null
     /** One configuration at a time reaches the stream, the newest last. */
@@ -180,7 +182,15 @@ class RemoteEngine(
         check(session == null) { "the stream is open already" }
         this.video = video
         pairing = StreamPairing(video.fps, video.monotonicOffsetNs ?: 0L, ::sendFrame)
-        val s = StreamSession(streamId, hello, video.clock, this, timing)
+        val s = StreamSession(streamId, {
+            hello().also { h ->
+                imuAnnounced = try {
+                    JSONObject(h).opt("imu") is JSONObject
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }, video.clock, this, timing)
         synchronized(configLock) {
             session = s
             config?.let { s.configure(it) }
@@ -225,7 +235,9 @@ class RemoteEngine(
                         null
                     } else {
                         answers.remove(seq)
-                        "refused: the PC takes no commands (it runs no engine)"
+                        // the connection may have gone since it was looked at
+                        if (s.host?.mayReceive(StreamProtocol.COMMAND) == false) "refused: the PC takes no commands (it runs no engine)"
+                        else "refused: no connection to the PC"
                     }
                 }
             }
@@ -535,7 +547,11 @@ class RemoteEngine(
         for (a in late) failStill(a.id, "the camera delivered no photograph within ${a.waitMs} ms")
     }
 
-    /** What the sensors gave since the last tick, as one `IMU` message to the host that is connected; nothing is kept for one that is not. */
+    /**
+     * What the sensors gave since the last tick, as one `IMU` message to the
+     * host that is connected, when the `HELLO` told it of them; nothing is
+     * kept for one that is not.
+     */
     private fun drainImu() {
         val i = imu ?: return
         val t = ArrayList<LongArray>()
@@ -550,7 +566,7 @@ class RemoteEngine(
         }
         if (n == 0) return
         val s = session ?: return
-        if (!s.connected) return
+        if (!s.connected || !imuAnnounced) return
         val times = LongArray(n)
         val kinds = IntArray(n)
         val values = FloatArray(3 * n)
