@@ -1,0 +1,268 @@
+package com.rawmechatronics.easyscanner
+
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
+import android.media.ImageReader
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.util.Log
+import android.util.Size
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+
+/**
+ * The scan screen with its engine on a PC (`docs/STREAM.md`, "Phone-led";
+ * Settings → Advanced → Engine). The camera's frames go to a hardware
+ * encoder that films the analysis stream beside it, in the same requests (a
+ * device capture's film path, [CaptureFilm]), and from it, each paired
+ * with its capture result, to the PC at [host]:[port] ([StreamClient]); the
+ * engine there is [engine], which the screen drives as it drives its own.
+ * No engine runs on the phone: the analysis frames are only taken and let
+ * go ([frames], [dropFrames]), the camera needs them at the film's size.
+ * The PC writes the capture of the stream; the phone writes none.
+ *
+ * Opened once per screen, on the camera and size it first opens with
+ * ([key]); the encoder is set up off the main thread. Closed with the
+ * screen: the stream ends with `END`.
+ */
+class PhoneLed(
+    private val ctx: Context,
+    val host: String,
+    val port: Int,
+    listener: FrameProcessor.Listener,
+    private val imu: ImuSource,
+) {
+    private val main = Handler(Looper.getMainLooper())
+    val engine = RemoteEngine(listener, { main.post(it) }, imu, keep = ::keep, device = ::device)
+    private val frameThread = HandlerThread("es-frames").apply { start() }
+    /** The analysis frames' thread. */
+    val frames = Handler(frameThread.looper)
+    /** The analysis frames, let go as they come: the engine is the PC's. */
+    val dropFrames = ImageReader.OnImageAvailableListener { r ->
+        try {
+            r.acquireLatestImage()?.close()
+        } catch (_: IllegalStateException) {
+            // the reader closed with a session rebuild
+        }
+    }
+
+    /** What the stream films: another camera, size or frame rate needs another stream (a new screen). */
+    data class Key(val cameraId: String, val size: Size, val fps: Int)
+
+    /** What the open stream films; null before [open]. */
+    var key: Key? = null
+        private set
+    private val lock = Any()
+    @Volatile private var encoder: FilmEncoder? = null
+    @Volatile private var film: CaptureFilm? = null
+    private var closed = false
+
+    /** The first of [info]'s analysis sizes an encoder of this phone films at [fps]; null when none does. */
+    fun size(info: CameraInfo, chars: CameraCharacteristics, fps: Int): Size? = info.analysisSizes.firstOrNull { s ->
+        try {
+            FilmEncoder.choose(chars, fps, s.width to s.height) != null
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * The stream opens on [camera], filming [info]'s camera at [size]: the
+     * encoder is set up and joins the camera's session, then the phone's
+     * `HELLO` and the connection. The stills carry their capture results
+     * (a `STILL`'s exposure, ISO and focus). A stream that cannot be set up
+     * is closed for the screen ([RemoteEngine.link]) with why.
+     */
+    fun open(camera: CameraController, info: CameraInfo, chars: CameraCharacteristics, size: Size, st: AppSettings) {
+        if (key != null) return
+        key = Key(info.id, size, st.targetFps)
+        camera.stillResultsWanted = true
+        val version = installedVersion(ctx)
+        Thread({
+            try {
+                start(camera, info, chars, size, st, version)
+            } catch (e: Exception) {
+                Log.w(TAG, "the stream to the PC cannot be set up", e)
+                engine.cannotOpen("the stream cannot be set up: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }, "phone-led-open").start()
+    }
+
+    private fun start(camera: CameraController, info: CameraInfo, chars: CameraCharacteristics, size: Size, st: AppSettings, version: String) {
+        val fps = st.targetFps
+        val wh = size.width to size.height
+        val choice = FilmEncoder.choose(chars, fps, wh) ?: throw IOException("no encoder on this phone takes ${size.width}x${size.height} at $fps fps")
+        val enc = FilmEncoder()
+        val setup = try {
+            enc.start(choice, wh, fps, BITRATE, FilmFiles.MODE_VBR, FilmEncoder.Live(KEY_FRAME_S, lowLatency = true))
+        } catch (e: Exception) {
+            enc.quit()
+            throw e
+        }
+        // before Android 13 a REALTIME camera hands an encoder the monotonic clock (docs/STREAM.md, "Android 12")
+        val monotonic = Build.VERSION.SDK_INT < 33 && info.timestampRealtime
+        val boot = { SystemClock.elapsedRealtimeNanos() }
+        val mono = { System.nanoTime() }
+        val cameraClock = if (info.timestampRealtime) boot else mono
+        val bootMinusMono = CaptureFiles.bootMinusMono(boot, mono)
+        val streamId = StreamProtocol.newStreamId()
+        val hello = StreamProtocol.phoneHello(streamId, version, RemoteEngine.ACCEPTS, hello(info, chars, setup, st, version, monotonic, bootMinusMono))
+        val video = RemoteEngine.Video(
+            cameraClock, fps, setup.codec, if (monotonic) bootMinusMono else null,
+            keyFrame = { enc.requestSyncFrame() },
+            bootMinusMono = { CaptureFiles.bootMinusMono(boot, mono) },
+            failure = { film?.refusal ?: enc.failure },
+        )
+        val session = engine.open(streamId, hello, video)
+        enc.stream(engine)
+        // the stream goes on across a sleep with the new offset (docs/STREAM.md, "Clocks"): no monotonic offset for the camera to refuse it by
+        val f = CaptureFilm(
+            enc, setup.surface, info.id, size.width, size.height,
+            ptsClock = if (monotonic || !info.timestampRealtime) mono else boot, cameraClock = cameraClock,
+            results = engine::result,
+        )
+        synchronized(lock) {
+            if (closed) {
+                // the screen went meanwhile: its release has ended the stream
+                enc.quit()
+                return
+            }
+            encoder = enc
+            film = f
+            camera.setFilm(f)
+            StreamClient(session, host, port).start()
+        }
+    }
+
+    /**
+     * The phone's `HELLO` beyond the keys every one has (`docs/STREAM.md`,
+     * "HELLO"): the device, the encoder, the clocks, the camera block as at
+     * the open (the focus the screen locks later goes in its `CONFIG`s), the
+     * IMU header, the engine's camera and the calibration files.
+     */
+    private fun hello(info: CameraInfo, chars: CameraCharacteristics, setup: FilmEncoder.Setup, st: AppSettings, version: String, monotonic: Boolean, bootMinusMono: Long): JSONObject {
+        val ts = FilmFiles.timestampSource(info.timestampRealtime)
+        val device = JSONObject().put("platform", "android").put("manufacturer", Build.MANUFACTURER).put("model", Build.MODEL)
+            .put("sdk", Build.VERSION.SDK_INT).put("app_version", version)
+        val video = JSONObject().put("encoder", setup.encoder).put("prepend_header_requested", setup.prependHeader).put("low_latency", setup.lowLatency)
+        val clocks = JSONObject().put("timestamp_source", ts).put("video_timebase", if (monotonic) "monotonic" else "sensor")
+            .put("boot_minus_mono_ns", bootMinusMono)
+        val imuHeader = imu.sensors.takeIf { st.imu.wanted && it.isNotEmpty() }?.let { sensors ->
+            JSONObject(ImuFiles.header(1, ImuSource.REQUESTED_HZ, ts, bootMinusMono, sensors, 0)).apply {
+                remove("chunk")
+                remove("dropped")
+            }
+        }
+        val calibration = JSONObject()
+        for (name in CaptureFiles.CALIBRATION_FILES) {
+            val f = File(ctx.filesDir, name)
+            if (!f.isFile) continue
+            try {
+                calibration.put(name, JSONObject(f.readText()))
+            } catch (e: Exception) {
+                // a file that is not a JSON object is not sent
+            }
+        }
+        return JSONObject().put("device", device).put("video", video).put("clocks", clocks)
+            .put("camera", camera(info, chars, setup, st, monotonic))
+            .put("imu", imuHeader ?: JSONObject.NULL)
+            .put("engine_camera", JSONObject(st.nativeConfig(info, imu)).getJSONObject("camera"))
+            .put("calibration", calibration)
+    }
+
+    /** The camera block with the capture's additions, as a device capture's (`docs/CAPTURE.md`); `chunk_s` null: the host cuts the chunks. */
+    private fun camera(info: CameraInfo, chars: CameraCharacteristics, setup: FilmEncoder.Setup, st: AppSettings, monotonic: Boolean): JSONObject {
+        val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        val ois = (chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0))
+            .any { it == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON }
+        val autoExposure = !(st.manualExposure && info.manualSensor)
+        val focus: Double? = when {
+            !info.manualFocus -> 0.0
+            st.manualFocus -> st.focusDiopters.coerceIn(0f, info.maxDiopters).toDouble()
+            else -> null
+        }
+        val spec = FilmSpec(
+            cameraId = info.id, timestampSource = FilmFiles.timestampSource(info.timestampRealtime),
+            activeArray = (active?.width() ?: 0) to (active?.height() ?: 0),
+            size = setup.size, fps = st.targetFps, codec = setup.codec, encoder = setup.encoder, bitrate = setup.bitrate,
+            bitrateMode = setup.bitrateMode, quality = setup.quality, keyFrameIntervalS = KEY_FRAME_S,
+            chunkS = 0.0, sensorOrientation = info.sensorOrientation,
+            exposureNs = if (autoExposure) 0L else (st.exposureUs * 1000L).let { e -> info.exposureRangeNs?.clamp(e) ?: e },
+            iso = if (autoExposure) 0 else info.isoRange?.clamp(st.iso) ?: st.iso,
+            focusDiopters = focus ?: 0.0,
+            ois = !info.hasOisOff && ois,
+            geometry = cameraGeometry(chars, null),
+        )
+        val intrinsics = try {
+            File(ctx.filesDir, CaptureFiles.CALIBRATION_FILES[0]).takeIf { it.isFile }?.let { HostedCalibration.block(it.readText(), info.id) }
+        } catch (e: IOException) {
+            null
+        }
+        return CaptureFiles.camera(spec, HostedCalibration.at(intrinsics, focus), monotonic, autoExposure, focus != null, null)
+            .put("chunk_s", JSONObject.NULL)
+    }
+
+    /** A calibration the PC's engine saved or deleted, kept as the phone's own engine would have kept it: its next scan starts from it. */
+    private fun keep(name: String, content: JSONObject?) {
+        if (name !in CaptureFiles.CALIBRATION_FILES) return
+        if (content == null) File(ctx.filesDir, name).delete()
+        else FilmFiles.writeAtomically(ctx.filesDir, name, content.toString())
+    }
+
+    /** `STATUS`'s `device`, as `/status` has it: the battery and the thermal state. */
+    private fun device(): JSONObject {
+        val o = JSONObject()
+        val battery = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        if (battery != null) {
+            val level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+            if (level >= 0 && scale > 0) o.put("battery_pct", level * 100 / scale)
+            val status = battery.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            o.put("charging", status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL)
+            val temp = battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+            if (temp != Int.MIN_VALUE) o.put("battery_temp_c", temp / 10.0)
+        }
+        when (ctx.getSystemService(PowerManager::class.java)?.currentThermalStatus) {
+            PowerManager.THERMAL_STATUS_NONE -> "none"
+            PowerManager.THERMAL_STATUS_LIGHT -> "light"
+            PowerManager.THERMAL_STATUS_MODERATE -> "moderate"
+            PowerManager.THERMAL_STATUS_SEVERE -> "severe"
+            PowerManager.THERMAL_STATUS_CRITICAL -> "critical"
+            PowerManager.THERMAL_STATUS_EMERGENCY -> "emergency"
+            PowerManager.THERMAL_STATUS_SHUTDOWN -> "shutdown"
+            else -> null
+        }?.let { o.put("thermal", it) }
+        return o
+    }
+
+    /**
+     * The screen goes: the film leaves the camera's session, the stream ends
+     * (`END`, then [ScanEngine.release]'s [released] on the main thread), and
+     * the encoder goes once the camera no longer feeds it.
+     */
+    fun close(camera: CameraController, released: (() -> Unit)? = null) {
+        val (enc, f) = synchronized(lock) {
+            closed = true
+            encoder to film
+        }
+        engine.release(released)
+        if (f != null) camera.dropFilm(f) { enc?.quit() } else enc?.quit()
+        frameThread.quitSafely()
+    }
+
+    private companion object {
+        const val TAG = "EasyScanner"
+        /** `/stream/open`'s defaults (docs/STREAM.md): 20 Mbit/s, a key frame a second. */
+        const val BITRATE = 20_000_000
+        const val KEY_FRAME_S = 1
+    }
+}

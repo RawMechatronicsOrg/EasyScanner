@@ -147,6 +147,22 @@
     <string name="chip_cloud">%1$s confirmed</string>
     <string name="chip_hold">Hold · %1$s</string>
     <string name="chip_fps">%1$.0f fps · %2$d×%3$d</string>
+    <!-- the engine on a PC (Settings → Advanced → Engine, docs/STREAM.md "Phone-led") -->
+    <string name="chip_pc">PC</string>
+    <string name="chip_pc_latency">PC · %1$.0f ms</string>
+    <string name="chip_pc_connecting">PC · connecting</string>
+    <string name="chip_pc_lost">PC · reconnecting</string>
+    <string name="chip_pc_closed">PC · gone</string>
+    <string name="chip_pc_no_engine">PC · no engine</string>
+    <string name="pc_lost">The connection to the PC was lost (%1$s). Connecting again…</string>
+    <string name="pc_gone_title">The PC\'s engine is gone</string>
+    <string name="pc_gone_body">The stream to the PC is over: %1$s</string>
+    <string name="pc_gone_ask">Run the engine on this phone instead? It can be moved back in Settings → Advanced → Engine.</string>
+    <string name="act_use_phone">Use this phone</string>
+    <string name="act_pc_again">Try the PC again</string>
+    <string name="pc_no_encoder">no encoder on this phone films the camera at %1$d fps for the PC</string>
+    <string name="done_on_pc">The scan is saved on the PC, where its engine wrote it: %1$s</string>
+    <string name="closed_on_pc">The PC\'s engine closed the scan session; its files are on the PC.</string>
     <string name="legend_title">Cloud</string>
     <string name="legend_0">Pending</string>
     <string name="legend_1">Confirmed</string>

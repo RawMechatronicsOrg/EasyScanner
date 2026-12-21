@@ -163,6 +163,11 @@ class RemoteEngine(
         return s
     }
 
+    /** The stream could not be set up (no encoder, the camera): closed for the screen with [why]. */
+    fun cannotOpen(why: String) {
+        if (session == null) closed(why)
+    }
+
     // ── the screen's engine ────────────────────────────────────────────────
 
     override fun configure(json: String) {

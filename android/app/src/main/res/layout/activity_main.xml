@@ -78,6 +78,17 @@
             android:textColor="@color/rwm_fg_secondary"
             tools:text="30 fps · 1280×960" />
 
+        <!-- the PC whose engine the screen drives (Settings → Advanced → Engine); gone when the engine is this phone's -->
+        <TextView
+            android:id="@+id/chipPc"
+            style="@style/Widget.RWM.Chip"
+            android:layout_gravity="top|end"
+            android:layout_marginTop="46dp"
+            android:layout_marginEnd="12dp"
+            android:drawableStart="@drawable/rwm_dot"
+            android:visibility="gone"
+            tools:text="PC · 140 ms" />
+
         <TextView
             android:id="@+id/hud"
             android:layout_width="wrap_content"

@@ -55,7 +55,10 @@ internal class Measure(
 private const val MIN = "≥"
 private const val MAX = "≤"
 
-/** Every EditTextPreference, by key (SettingsXmlTest checks that none is missing). */
+/** The EditTextPreferences that take text, not a number: the keyboard has letters, and there is no unit. */
+internal val TYPED_TEXT = setOf("engine_pc")
+
+/** Every EditTextPreference that takes a number, by key (SettingsXmlTest checks that none is missing). */
 internal val MEASURES: Map<String, Measure> = mapOf(
     "board_squares_x" to Measure(integer = true),
     "board_squares_y" to Measure(integer = true),
@@ -155,7 +158,10 @@ class Rows(private val ctx: Context) {
             }
         }
         p.setOnBindEditTextListener { edit ->
-            edit.inputType = InputType.TYPE_CLASS_NUMBER or (if (m?.integer == true) 0 else InputType.TYPE_NUMBER_FLAG_DECIMAL)
+            edit.inputType = when {
+                p.key in TYPED_TEXT -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                else -> InputType.TYPE_CLASS_NUMBER or (if (m?.integer == true) 0 else InputType.TYPE_NUMBER_FLAG_DECIMAL)
+            }
             edit.setSelection(edit.length())
         }
     }
