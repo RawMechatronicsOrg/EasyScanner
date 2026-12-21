@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraMetadata
 import android.media.ImageReader
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
@@ -199,36 +198,24 @@ class PhoneLed(
             .put("calibration", calibration)
     }
 
-    /** The camera block with the capture's additions, as a device capture's (`docs/CAPTURE.md`); `chunk_s` null: the host cuts the chunks. */
+    /**
+     * The camera block with the capture's additions, as a device capture's
+     * ([CameraBlock]; `docs/CAPTURE.md`); `chunk_s` null: the host cuts the
+     * chunks. The film's first capture result gives the crop and the modes
+     * in force, its encoder `video_color`: the first `HELLO` waits up to
+     * [CameraBlock.HELLO_WAIT_MS] for them, and goes without them after.
+     */
     private fun camera(info: CameraInfo, chars: CameraCharacteristics, setup: FilmEncoder.Setup, st: AppSettings, monotonic: Boolean): JSONObject {
-        val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
-        val ois = (chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0))
-            .any { it == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON }
-        val autoExposure = !(st.manualExposure && info.manualSensor)
-        val focus: Double? = when {
-            !info.manualFocus -> 0.0
-            st.manualFocus -> st.focusDiopters.coerceIn(0f, info.maxDiopters).toDouble()
-            else -> null
-        }
-        val spec = FilmSpec(
-            cameraId = info.id, timestampSource = FilmFiles.timestampSource(info.timestampRealtime),
-            activeArray = (active?.width() ?: 0) to (active?.height() ?: 0),
-            size = setup.size, fps = st.targetFps, codec = setup.codec, encoder = setup.encoder, bitrate = setup.bitrate,
-            bitrateMode = setup.bitrateMode, quality = setup.quality, keyFrameIntervalS = KEY_FRAME_S,
-            chunkS = 0.0, sensorOrientation = info.sensorOrientation,
-            exposureNs = if (autoExposure) 0L else (st.exposureUs * 1000L).let { e -> info.exposureRangeNs?.clamp(e) ?: e },
-            iso = if (autoExposure) 0 else info.isoRange?.clamp(st.iso) ?: st.iso,
-            focusDiopters = focus ?: 0.0,
-            ois = !info.hasOisOff && ois,
-            geometry = cameraGeometry(chars, null),
-        )
         val intrinsics = try {
             File(ctx.filesDir, CaptureFiles.CALIBRATION_FILES[0]).takeIf { it.isFile }?.let { HostedCalibration.block(it.readText(), info.id) }
         } catch (e: IOException) {
             null
         }
-        return CaptureFiles.camera(spec, HostedCalibration.at(intrinsics, focus), monotonic, autoExposure, focus != null, null)
-            .put("chunk_s", JSONObject.NULL)
+        val f = film
+        if (f != null && !CameraBlock.awaitFilm(f, CameraBlock.HELLO_WAIT_MS)) {
+            Log.w(TAG, "HELLO before the film's first result or its encoder's format: what is missing goes without")
+        }
+        return CameraBlock.scan(info, chars, st, setup, KEY_FRAME_S, null, monotonic, intrinsics).json(chars, f)
     }
 
     /** A calibration the PC's engine saved or deleted, kept as the phone's own engine would have kept it: its next scan starts from it. */
