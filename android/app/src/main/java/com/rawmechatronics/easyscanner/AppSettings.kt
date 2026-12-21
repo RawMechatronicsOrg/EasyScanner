@@ -199,15 +199,17 @@ data class AppSettings(
          */
         fun dropRemoved(ctx: Context) {
             val p = PreferenceManager.getDefaultSharedPreferences(ctx)
-            val gone = p.all.keys.filter { it in REMOVED_KEYS || it.startsWith("sweep_") }
+            val gone = p.all.keys.filter { k -> REMOVED_PREFIXES.any { k.startsWith(it) } }
             if (gone.isNotEmpty()) p.edit().apply { gone.forEach(::remove) }.apply()
             ctx.getSystemService(JobScheduler::class.java)?.cancel(REMOVED_UPLOAD_JOB)
         }
 
-        private val REMOVED_KEYS = setOf(
-            "host_address", "host_token", "host_wifi_only", "host_since_url", "host_since_ms",
-            "rig_address", "rig_mount_pitch_deg",
-        )
+        /**
+         * Every setting of the uploads (`host_`), the rig control (`rig_`, among them the last rig's
+         * name and address and the phone's owner id with it) and the sweeps (`sweep_`); no setting the
+         * app has now starts so.
+         */
+        private val REMOVED_PREFIXES = listOf("host_", "rig_", "sweep_")
         private const val REMOVED_UPLOAD_JOB = 7101
 
         fun load(ctx: Context): AppSettings {
