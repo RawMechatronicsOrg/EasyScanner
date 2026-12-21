@@ -25,6 +25,8 @@ data class ImuSensor(
     val resolution: Float,
     val maxRange: Float,
     val minDelayUs: Int,
+    /** The sensor's version: in a scan's `imu.sensors` only, not in the IMU files' header. */
+    val version: Int = 0,
 )
 
 /** The phone's inertial sensors, for a recording: [ImuSource] in the app, a fake in the tests. */

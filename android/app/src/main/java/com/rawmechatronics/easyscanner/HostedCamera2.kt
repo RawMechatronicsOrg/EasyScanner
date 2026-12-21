@@ -241,8 +241,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     }
 
     private val sensors = context.getSystemService(SensorManager::class.java)
-    /** A recording's gyroscope and accelerometer, the uncalibrated ones too where the phone has them. */
-    private val imuSource = ImuSource(sensors, uncalibrated = true)
+    /** The process's gyroscope and accelerometer: each recording and each stream reads them through a cursor of its own ([imu]). */
+    private val imuSource = SensorHead.imu(context)
     /** The latest readings for `/tilt`. */
     @Volatile private var rotation: HostedTilt.Reading? = null
     @Volatile private var accel: HostedTilt.Reading? = null
@@ -386,7 +386,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     /** Closes the camera; stills on their way fail. */
     fun close() {
         sensors.unregisterListener(this)
-        imuSource.quit()
+        // the source is the process's: only this mode's cursors stop
+        imuSource.stopAll(this)
         mgr.unregisterAvailabilityCallback(available)
         encoder?.quit()
         handler.post {
@@ -997,7 +998,12 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
 
     override fun videoRefusal(): String? = if (filmable) null else TIMEBASE_REFUSAL
 
-    override fun imu(): HostedImu? = imuSource.takeIf { it.sensors.isNotEmpty() }
+    /**
+     * A cursor of its own for each caller, over the calibrated and the
+     * uncalibrated sensors where the phone has them: a recording and a
+     * stream each get every sample, whoever else drains (R6).
+     */
+    override fun imu(): HostedImu? = imuSource.cursor(ImuSource.ALL_KINDS, owner = this).takeIf { it.sensors.isNotEmpty() }
 
     /**
      * Why this camera cannot stream: it cannot be locked, or no encoder takes

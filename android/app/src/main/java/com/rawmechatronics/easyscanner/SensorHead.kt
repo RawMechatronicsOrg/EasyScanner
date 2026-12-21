@@ -10,8 +10,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * The phone's sensors, once per process (`docs/SENSOR_HEAD.md`, "What
  * SensorHead owns"): the [lease] on the camera devices, the [clock] and the
- * one [imu] source. The camera drivers stay with the scan screen and hosted
- * mode; each takes the camera through the lease.
+ * one [imu] source, which the scan screen and hosted mode each read through
+ * a cursor of their own. The camera drivers stay with the scan screen and
+ * hosted mode; each takes the camera through the lease.
  */
 object SensorHead {
     /** The phone's clocks. */
@@ -23,13 +24,15 @@ object SensorHead {
     private var imuSource: ImuSource? = null
 
     /**
-     * The gyroscope and accelerometer of the app's own scan, one for the
-     * process: a screen that goes stops it and leaves it for the next.
-     * Hosted mode's recordings still have their own (step 7 joins them).
+     * The gyroscope and accelerometer, one source for the process (R6): the
+     * app's own scan reads it as it is ([ImuSource.start], [ImuSource.drain];
+     * a screen that goes stops it and leaves it for the next), and hosted
+     * mode's recordings and streams each through a cursor of its own
+     * ([ImuSource.cursor]), so no consumer takes samples from another.
      */
     @Synchronized
     fun imu(context: Context): ImuSource =
-        imuSource ?: ImuSource(context.applicationContext.getSystemService(SensorManager::class.java)).also { imuSource = it }
+        imuSource ?: ImuSource.of(context.applicationContext.getSystemService(SensorManager::class.java)).also { imuSource = it }
 
     /**
      * Gives [hold] back once camera [id] is free in the camera service, its
