@@ -987,7 +987,9 @@ engine on the PC): one stream per phone, a reconnection taking over a
 connection silent for 2 s; each phone's `CONFIG` and `COMMAND`s drive its
 engine (`LOG_OPEN`, `LOG_CLOSE`, `PHOTO_ADD` and `PHOTO_FAILED` refused,
 every path moved into the engine's folder). `q` on the standard input ends
-every stream and stops; `--once` stops after the first stream.
+every stream and stops; `--once` stops after the first stream. It takes at
+most 8 streams at once, 3 from one address, and 16 connections whose
+`HELLO` has not come; a phone's whole `HELLO` must come within 2 s.
 
 Both write each stream as a capture (`record.mode` `stream`): the film
 remuxed into MP4 chunks without re-encoding (presentation times the

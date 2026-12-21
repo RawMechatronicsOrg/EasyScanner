@@ -332,3 +332,166 @@ fn two_hellos_of_one_new_stream_make_one_stream() {
     let refused = answers.iter().find_map(|(_, h)| h.as_ref().err()).unwrap();
     assert!(refused.contains("not silent"), "{refused}");
 }
+
+/// The phone's end, polled: the host closed the connection.
+fn closed(s: &TcpStream) -> bool {
+    use std::io::Read;
+    s.set_nonblocking(true).unwrap();
+    let r = (&*s).read(&mut [0u8; 4096]);
+    s.set_nonblocking(false).unwrap();
+    match r {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(e) => e.kind() != std::io::ErrorKind::WouldBlock,
+    }
+}
+
+/// `accept` failing (out of file descriptors, say) loses no stream: serve
+/// goes on, and its streams are ended and written when it stops.
+#[test]
+fn serve_goes_on_when_accept_fails_and_ends_its_streams() {
+    let out = root("accept-fails");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let failing = Arc::new(AtomicU32::new(0));
+    let f = failing.clone();
+    let (o, so) = (options(out.clone()), ServeOptions { seconds: Some(5.0), ..ServeOptions::default() });
+    let server = thread::spawn(move || {
+        live::serve_from(
+            || {
+                if f.load(Ordering::SeqCst) > 0 {
+                    f.fetch_sub(1, Ordering::SeqCst);
+                    return Err(std::io::Error::from_raw_os_error(24)); // EMFILE
+                }
+                listener.accept()
+            },
+            &o,
+            &so,
+        )
+    });
+    let (phone, h) = phone_connects(addr, &phone_hello(STREAM_ID));
+    h.unwrap();
+    // five failures in a row: serve waits 50, 100, … ms between them
+    failing.store(5, Ordering::SeqCst);
+    assert!(until(Duration::from_secs(4), || failing.load(Ordering::SeqCst) == 0), "serve asks again");
+    // and still takes phones
+    let (_other, h) = phone_connects(addr, &phone_hello("0123456789ab"));
+    h.unwrap();
+    let summaries = server.join().unwrap().expect("serve stops when asked, not when accept fails");
+    assert_eq!(summaries.len(), 2);
+    for c in captures(&out) {
+        assert!(c.join("run.json").is_file(), "{} is finished", c.display());
+    }
+    drop(phone);
+}
+
+/// Connections that wait for their `HELLO` are few: one more is closed at once.
+#[test]
+fn connections_past_the_cap_of_handshakes_are_closed_at_once() {
+    let so = ServeOptions { seconds: Some(3.0), max_handshakes: 4, ..ServeOptions::default() };
+    let (addr, server) = serve(options(root("handshakes")), so);
+    let idle: Vec<TcpStream> = (0..4).map(|_| TcpStream::connect(addr).unwrap()).collect();
+    thread::sleep(Duration::from_millis(200));
+    let extra = TcpStream::connect(addr).unwrap();
+    assert!(until(Duration::from_millis(600), || closed(&extra)), "the fifth is closed at once");
+    assert!(!idle.iter().any(closed), "the four wait for their HELLOs");
+    server.join().unwrap().unwrap();
+}
+
+/// A `HELLO` sent a byte at a time is cut at its deadline, however often
+/// its bytes come.
+#[test]
+fn a_hello_that_trickles_in_is_cut_at_its_deadline() {
+    let so = ServeOptions { seconds: Some(4.0), hello_wait: Duration::from_secs(1), ..ServeOptions::default() };
+    let (addr, server) = serve(options(root("trickle")), so);
+    let s = TcpStream::connect(addr).unwrap();
+    let bytes = easyscanner_stream::framing::encode(&Message::Hello(phone_hello(STREAM_ID))).unwrap();
+    let t = Instant::now();
+    let mut cut = None;
+    for b in bytes.iter().take(bytes.len() - 1) {
+        if std::io::Write::write_all(&mut &s, &[*b]).is_err() || closed(&s) {
+            cut = Some(t.elapsed());
+            break;
+        }
+        thread::sleep(Duration::from_millis(150));
+        if t.elapsed() > Duration::from_secs(3) {
+            break;
+        }
+    }
+    let cut = cut.expect("the host closed the connection");
+    assert!(cut < Duration::from_millis(1800), "cut after {cut:?}");
+    server.join().unwrap().unwrap();
+}
+
+/// Streams are few, and few from one address: one more is refused in the host's `HELLO`.
+#[test]
+fn streams_past_their_caps_are_refused_in_the_hello() {
+    let so = ServeOptions { seconds: Some(2.0), max_streams_per_peer: 1, ..ServeOptions::default() };
+    let (addr, server) = serve(options(root("per-peer")), so);
+    let (_a, h) = phone_connects(addr, &phone_hello(STREAM_ID));
+    h.unwrap();
+    let (_b, h) = phone_connects(addr, &phone_hello("0123456789ab"));
+    assert!(h.unwrap_err().contains("from one address"));
+    assert_eq!(server.join().unwrap().unwrap().len(), 1);
+
+    let so = ServeOptions { seconds: Some(2.0), max_streams: 1, ..ServeOptions::default() };
+    let (addr, server) = serve(options(root("streams")), so);
+    let (_a, h) = phone_connects(addr, &phone_hello(STREAM_ID));
+    h.unwrap();
+    let (_b, h) = phone_connects(addr, &phone_hello("0123456789ab"));
+    assert!(h.unwrap_err().contains("streams at once"));
+    assert_eq!(server.join().unwrap().unwrap().len(), 1);
+}
+
+/// Many at once: phones that stream and end, and connections that never
+/// say a `HELLO` (garbage, nothing, closed at once). Every phone's stream
+/// is written; the others leave nothing.
+#[test]
+fn serve_takes_many_connections_at_once() {
+    let out = root("stress");
+    let so = ServeOptions { seconds: Some(5.0), max_streams_per_peer: 8, max_handshakes: 64, hello_wait: Duration::from_secs(1), ..ServeOptions::default() };
+    let (addr, server) = serve(options(out.clone()), so);
+    let mut threads = Vec::new();
+    for i in 0..6u32 {
+        threads.push(thread::spawn(move || {
+            let id = format!("{:012x}", 0xa000 + i);
+            let (s, h) = phone_connects(addr, &phone_hello(&id));
+            h.unwrap();
+            let mut w = Writer::new(s.try_clone().unwrap());
+            for k in 0..5 {
+                let st = json!({"frames_encoded": k, "queue_ms": 0});
+                w.send(&Message::Status(Json::from_value(st).unwrap())).unwrap();
+                w.flush().unwrap();
+                thread::sleep(Duration::from_millis(50));
+            }
+            w.send(&Message::End(Json::from_value(json!({"reason": "the user stopped"})).unwrap())).unwrap();
+            w.flush().unwrap();
+            let _ = s.shutdown(Shutdown::Write);
+            // the host closes its side
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let _ = std::io::copy(&mut &s, &mut std::io::sink());
+        }));
+    }
+    for i in 0..30u32 {
+        threads.push(thread::spawn(move || {
+            let Ok(s) = TcpStream::connect(addr) else { return };
+            match i % 3 {
+                0 => {
+                    let _ = std::io::Write::write_all(&mut &s, &[0xff; 64]);
+                }
+                1 => thread::sleep(Duration::from_millis(1500)),
+                _ => {}
+            }
+        }));
+    }
+    for t in threads {
+        t.join().unwrap();
+    }
+    let summaries = server.join().unwrap().unwrap();
+    assert_eq!(summaries.len(), 6, "{summaries:?}");
+    assert!(summaries.iter().all(|s| s.outcome == "done" && s.end == Some(End::Phone("the user stopped".into()))), "{summaries:?}");
+    let caps = captures(&out);
+    assert_eq!(caps.len(), 6);
+    assert!(caps.iter().all(|c| c.join("run.json").is_file()));
+}

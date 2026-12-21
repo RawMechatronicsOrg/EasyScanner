@@ -394,7 +394,7 @@ fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions),
 
 fn serve_options(args: &[String]) -> Result<(String, LiveOptions, ServeOptions), String> {
     let mut o = LiveOptions::new(PathBuf::new());
-    let mut so = ServeOptions { once: false, seconds: None, stdin: true };
+    let mut so = ServeOptions { stdin: true, ..ServeOptions::default() };
     let (mut bind, mut port) = ("0.0.0.0".to_string(), easyscanner_stream::life::HOST_PORT);
     let mut out = false;
     let mut it = args.iter();

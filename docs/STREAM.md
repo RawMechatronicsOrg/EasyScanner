@@ -827,6 +827,13 @@ complete.
 - Where this text leaves room, the host does this:
   - Phone-led, `record.address` is `tcp://<ip>:<port>`, the phone's end of
     its first connection: a phone-led phone serves no HTTP.
+  - `serve` takes at most 8 streams at once and 3 from one address: a
+    `HELLO` for one more is refused, the host's `HELLO` saying why. At most
+    16 connections wait for their `HELLO`: one more is closed at once. A
+    phone's whole `HELLO` must come within 2 s of its connection, however
+    its bytes trickle in. An error of the listener (no file descriptor
+    left) is waited out, and every stream is ended and written when
+    `serve` stops.
   - Phone-led, a new stream is made while the phone's `HELLO` is answered:
     the capture and the engine exist before the host's `HELLO` names the
     capture, a stream that cannot be made is refused in that `HELLO`, and

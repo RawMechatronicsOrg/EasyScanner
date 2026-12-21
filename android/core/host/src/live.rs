@@ -2016,7 +2016,7 @@ fn run_hosted(
 // ── phone-led: the phone connects ───────────────────────────────────────────
 
 /// What `serve` does beyond listening.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ServeOptions {
     /// Stop once the first stream is over.
     pub once: bool,
@@ -2024,31 +2024,64 @@ pub struct ServeOptions {
     pub seconds: Option<f64>,
     /// `q` (or `quit`) on the standard input ends every stream and stops.
     pub stdin: bool,
+    /// At most this many streams at once, and this many from one address:
+    /// a phone's `HELLO` past them is refused.
+    pub max_streams: usize,
+    pub max_streams_per_peer: usize,
+    /// At most this many connections whose `HELLO` has not come: one more
+    /// is closed at once.
+    pub max_handshakes: usize,
+    /// A phone's whole `HELLO` must come within this of its connection.
+    pub hello_wait: Duration,
+}
+
+impl Default for ServeOptions {
+    fn default() -> ServeOptions {
+        ServeOptions { once: false, seconds: None, stdin: false, max_streams: 8, max_streams_per_peer: 3, max_handshakes: 16, hello_wait: life::HELLO_WAIT }
+    }
 }
 
 /// `easyscanner-host serve`: listens for phones (phone-led, STREAM.md); one
 /// stream per phone, each its own capture. Returns each stream's summary.
 pub fn serve(listener: TcpListener, o: &LiveOptions, so: &ServeOptions) -> Result<Vec<StreamSummary>, String> {
-    let clock = RefClock::new();
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-    // by capture id: a stream that is over keeps its place until its summary is taken
-    let streams: Arc<Mutex<BTreeMap<String, Arc<Stream>>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    serve_from(|| listener.accept(), o, so)
+}
+
+/// [`serve`] with its connections from `incoming`, which must not wait for
+/// one (`WouldBlock` when none is there). An error of `incoming` (no file
+/// descriptor left, a connection reset before it was taken) is said and
+/// waited out: `serve` goes on, and every stream is ended and written when
+/// it stops.
+pub fn serve_from(mut incoming: impl FnMut() -> std::io::Result<(TcpStream, SocketAddr)>, o: &LiveOptions, so: &ServeOptions) -> Result<Vec<StreamSummary>, String> {
+    let clock = RefClock::new();
+    let served = Arc::new(Served::default());
     let mut summaries = Vec::new();
     let input = so.stdin.then(stdin_lines);
     let t0 = Instant::now();
     let mut stopping = false;
+    let mut handshakes = 0u64;
+    let mut backoff = Duration::ZERO;
     loop {
-        match listener.accept() {
+        match incoming() {
             Ok((s, peer)) => {
-                let (streams, clock, o) = (streams.clone(), clock.clone(), o.clone());
-                std::thread::spawn(move || {
-                    if let Err(e) = accept(s, peer, &streams, &clock, &o) {
-                        eprintln!("phone {peer}: {e}");
-                    }
-                });
+                backoff = Duration::ZERO;
+                handshakes += 1;
+                take(s, peer, handshakes, &served, &clock, o, so);
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return Err(format!("accept: {e}")),
+            Err(e) => {
+                backoff = (backoff * 2).clamp(Duration::from_millis(50), Duration::from_secs(1));
+                eprintln!("accept: {e}; again in {} ms", backoff.as_millis());
+                std::thread::sleep(backoff);
+            }
+        }
+        // a HELLO not whole by its deadline: its connection is cut
+        let now = Instant::now();
+        for (deadline, cut) in lock(&served.handshakes).values() {
+            if now >= *deadline {
+                let _ = cut.shutdown(std::net::Shutdown::Both);
+            }
         }
         if let Some(rx) = &input {
             while let Ok(line) = rx.try_recv() {
@@ -2062,9 +2095,9 @@ pub fn serve(listener: TcpListener, o: &LiveOptions, so: &ServeOptions) -> Resul
             stopping = true;
         }
         // the streams that are over
-        let over: Vec<String> = lock(&streams).iter().filter(|(_, s)| s.is_done()).map(|(k, _)| k.clone()).collect();
+        let over: Vec<String> = lock(&served.streams).iter().filter(|(_, (_, s))| s.is_done()).map(|(k, _)| k.clone()).collect();
         for k in over {
-            if let Some(s) = lock(&streams).remove(&k)
+            if let Some((_, s)) = lock(&served.streams).remove(&k)
                 && let Some(sum) = s.wait(Duration::from_secs(60))
             {
                 println!("{sum}");
@@ -2075,7 +2108,10 @@ pub fn serve(listener: TcpListener, o: &LiveOptions, so: &ServeOptions) -> Resul
             stopping = true;
         }
         if stopping {
-            let all: Vec<Arc<Stream>> = std::mem::take(&mut *lock(&streams)).into_values().collect();
+            for (_, cut) in lock(&served.handshakes).values() {
+                let _ = cut.shutdown(std::net::Shutdown::Both);
+            }
+            let all: Vec<Arc<Stream>> = std::mem::take(&mut *lock(&served.streams)).into_values().map(|(_, s)| s).collect();
             for s in &all {
                 s.end("the host stopped");
             }
@@ -2090,23 +2126,65 @@ pub fn serve(listener: TcpListener, o: &LiveOptions, so: &ServeOptions) -> Resul
     }
 }
 
+/// What `serve` shares with its connections' threads.
+#[derive(Default)]
+struct Served {
+    /// By capture id, with the address of the phone that opened it: a
+    /// stream that is over keeps its place until its summary is taken.
+    streams: Mutex<BTreeMap<String, (std::net::IpAddr, Arc<Stream>)>>,
+    /// The connections whose `HELLO` has not come, by number: its deadline,
+    /// and the connection, to cut it then.
+    handshakes: Mutex<BTreeMap<u64, (Instant, TcpStream)>>,
+}
+
+/// A new connection: closed at once when too many wait for their `HELLO`,
+/// else answered on a thread of its own.
+fn take(s: TcpStream, peer: SocketAddr, n: u64, served: &Arc<Served>, clock: &RefClock, o: &LiveOptions, so: &ServeOptions) {
+    {
+        let mut waiting = lock(&served.handshakes);
+        if waiting.len() >= so.max_handshakes {
+            log::warn!("phone {peer}: {} connections wait for their HELLO: closed", waiting.len());
+            return;
+        }
+        let Ok(cut) = s.try_clone() else { return };
+        waiting.insert(n, (Instant::now() + so.hello_wait, cut));
+    }
+    let (sv, clock, o, so) = (served.clone(), clock.clone(), o.clone(), so.clone());
+    let spawned = std::thread::Builder::new().name("stream-accept".into()).spawn(move || {
+        let r = accept(s, peer, n, &sv, &clock, &o, &so);
+        lock(&sv.handshakes).remove(&n);
+        if let Err(e) = r {
+            eprintln!("phone {peer}: {e}");
+        }
+    });
+    // without its thread the connection is dropped, and closed, with the closure
+    if let Err(e) = spawned {
+        lock(&served.handshakes).remove(&n);
+        eprintln!("phone {peer}: no thread for its connection: {e}");
+    }
+}
+
 /// A phone's connection: its `HELLO` first, the host's answer; a new
 /// stream, or one it reconnects to (taking over a connection silent for 2 s).
 /// A new stream is made while its `HELLO` is answered, under the lock of the
-/// streams, so a second `HELLO` for it finds it; a stream that cannot be made
-/// is refused in the host's `HELLO`.
-fn accept(s: TcpStream, peer: SocketAddr, streams: &Mutex<BTreeMap<String, Arc<Stream>>>, clock: &RefClock, o: &LiveOptions) -> Result<(), String> {
+/// streams, so a second `HELLO` for it finds it; a stream that cannot be made,
+/// or one past the limits of [`ServeOptions`], is refused in the host's `HELLO`.
+fn accept(s: TcpStream, peer: SocketAddr, n: u64, served: &Served, clock: &RefClock, o: &LiveOptions, so: &ServeOptions) -> Result<(), String> {
     s.set_nonblocking(false).map_err(|e| e.to_string())?;
     s.set_nodelay(true).map_err(|e| e.to_string())?;
-    s.set_read_timeout(Some(life::HELLO_WAIT)).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(so.hello_wait)).map_err(|e| e.to_string())?;
     let mut r = Reader::new(BufReader::new(s.try_clone().map_err(|e| e.to_string())?), Side::Phone);
     let mut w = Writer::new(s.try_clone().map_err(|e| e.to_string())?);
     let address = format!("tcp://{peer}");
     // the stream, and whether it is new
     let mut taken: Option<(Arc<Stream>, bool)> = None;
     let answered = hello::answer(&mut r, &mut w, &Expect { from: Side::Phone, stream_id: None }, |p| {
-        let mut map = lock(streams);
-        if let Some(st) = map.values().find(|st| st.stream_id() == p.stream_id && !st.is_done()) {
+        // the HELLO came in time: its connection is no longer cut at the deadline
+        if lock(&served.handshakes).remove(&n).is_none() {
+            return Err("the HELLO came too late".into());
+        }
+        let mut map = lock(&served.streams);
+        if let Some((_, st)) = map.values().find(|(_, st)| st.stream_id() == p.stream_id && !st.is_done()) {
             if !st.may_take_over() {
                 return Err(format!("stream {} has a connection that is not silent", p.stream_id));
             }
@@ -2114,11 +2192,18 @@ fn accept(s: TcpStream, peer: SocketAddr, streams: &Mutex<BTreeMap<String, Arc<S
             taken = Some((st.clone(), false));
             return Ok(host_hello(&p.stream_id, clock, st.capture_id()));
         }
+        let open: Vec<std::net::IpAddr> = map.values().filter(|(_, st)| !st.is_done()).map(|(ip, _)| *ip).collect();
+        if open.len() >= so.max_streams {
+            return Err(format!("this host takes {} streams at once", so.max_streams));
+        }
+        if open.iter().filter(|ip| **ip == peer.ip()).count() >= so.max_streams_per_peer {
+            return Err(format!("this host takes {} streams at once from one address", so.max_streams_per_peer));
+        }
         let id = new_capture_id(&o.out, &p.stream_id);
         let opening = Opening { hello: p.clone(), address: address.clone(), open: None, calibration: None, status_device: None };
         let st = Stream::create(o, Role::PhoneLed, &id, clock, opening).map_err(|e| format!("the host cannot take the stream: {e}"))?;
         st.reserve();
-        map.insert(id.clone(), st.clone());
+        map.insert(id.clone(), (peer.ip(), st.clone()));
         taken = Some((st, true));
         Ok(host_hello(&p.stream_id, clock, &id))
     });
