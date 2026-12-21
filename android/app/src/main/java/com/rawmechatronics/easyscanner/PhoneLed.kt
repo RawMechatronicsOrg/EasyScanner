@@ -6,6 +6,7 @@ import android.content.IntentFilter
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
 import android.media.ImageReader
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -65,6 +66,9 @@ class PhoneLed(
     @Volatile private var encoder: FilmEncoder? = null
     @Volatile private var film: CaptureFilm? = null
     private var closed = false
+    /** The Wi-Fi kept awake and quick while the stream runs, as the hosted mode keeps it (the screen may dim, the radio must not doze). */
+    private val wifiLock = ctx.applicationContext.getSystemService(WifiManager::class.java)
+        ?.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "easyscanner:phone-led")?.apply { setReferenceCounted(false) }
 
     /** The first of [info]'s analysis sizes an encoder of this phone films at [fps]; null when none does. */
     fun size(info: CameraInfo, chars: CameraCharacteristics, fps: Int): Size? = info.analysisSizes.firstOrNull { s ->
@@ -86,6 +90,11 @@ class PhoneLed(
         if (key != null) return
         key = Key(info.id, size, st.targetFps)
         camera.stillResultsWanted = true
+        try {
+            wifiLock?.acquire()
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "no Wi-Fi lock", e)
+        }
         val version = installedVersion(ctx)
         Thread({
             try {
@@ -268,6 +277,7 @@ class PhoneLed(
         engine.release(released)
         if (f != null) camera.dropFilm(f) { enc?.quit() } else enc?.quit()
         frameThread.quitSafely()
+        wifiLock?.let { if (it.isHeld) it.release() }
     }
 
     private companion object {

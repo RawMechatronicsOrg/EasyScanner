@@ -256,6 +256,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     override fun onDestroy() {
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
+        // The engine goes with this screen, after what is still waiting for it. Only when it is
+        // gone does a session it had open get nothing more: then it is closed.
+        val dir = photoDir
+        val r = remote
+        // the PC's, before the camera's thread goes: the film leaves the camera's session on that thread, the
+        // stream ends (END), and the encoder goes once the camera no longer feeds it
+        r?.close(camera) { dir?.let { OpenSessions.closed(it) } }
         camera.quit()
         imu.quit()
         // the capture closes with the screen, its engine log before the engine goes
@@ -263,13 +270,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             capture = null
             it.close(local!!)
         }
-        // The engine goes with this screen, after what is still waiting for it. Only when it is
-        // gone does a session it had open get nothing more: then it is closed.
-        val dir = photoDir
-        val r = remote
-        // the PC's: the stream ends (END), and the encoder goes once the camera no longer feeds it
-        if (r != null) r.close(camera) { dir?.let { OpenSessions.closed(it) } }
-        else processor.release { dir?.let { OpenSessions.closed(it) } }
+        if (r == null) processor.release { dir?.let { OpenSessions.closed(it) } }
         super.onDestroy()
     }
 
