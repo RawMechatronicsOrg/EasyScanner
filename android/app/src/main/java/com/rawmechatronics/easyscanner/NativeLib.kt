@@ -38,7 +38,12 @@ internal object NativeLib {
     ): Int
 }
 
-/** Engine commands; codes mirror `engine::cmd`. */
+/**
+ * Engine commands; codes mirror `engine::cmd`. [LOG_OPEN] and [LOG_CLOSE]
+ * open and close the engine's own log of its inputs (`docs/CAPTURE.md`,
+ * `engine.jsonl`); an engine that does not have them yet answers
+ * `unknown command`.
+ */
 enum class Cmd(val code: Int) {
     CALIB_START(1), CALIB_STOP(2), CALIB_CAPTURE(3), CALIB_RESET(4),
     PLANE_START(5), PLANE_STOP(6), PLANE_FORCE(7),
@@ -46,4 +51,5 @@ enum class Cmd(val code: Int) {
     FORGET_INTRINSICS(12), FORGET_PLANE(13),
     PHOTOS_START(14), PHOTOS_STOP(15), PHOTO_SNAP(16), PHOTO_ADD(17), PHOTO_FAILED(18),
     CHECKPOINT(19), PHOTOS_OFF(20), CALIB_CHECK(21),
+    LOG_OPEN(22), LOG_CLOSE(23),
 }

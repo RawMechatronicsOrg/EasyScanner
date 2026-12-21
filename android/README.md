@@ -54,10 +54,12 @@ Besides scanning by hand, the phone has a [hosted mode](#hosted-mode): a PC
 can control it over Wi-Fi (Settings → Hosted mode), over the
 `easyscanner.hosted` protocol of [`../docs/HOSTED.md`](../docs/HOSTED.md). A
 guided scan leaves a scan session, the format of
-[`../docs/SCAN_SESSION.md`](../docs/SCAN_SESSION.md). The raw input a scan
-can be replayed from, and the live stream to a PC that runs the engine, are
-[`../docs/CAPTURE.md`](../docs/CAPTURE.md) and [`../docs/STREAM.md`](../docs/STREAM.md)
-(specified, not yet implemented).
+[`../docs/SCAN_SESSION.md`](../docs/SCAN_SESSION.md). With Settings → *Keep
+raw data* on it also leaves the raw input it can be replayed from on a PC, a
+[device capture](#keeping-raw-data-the-device-capture) of
+[`../docs/CAPTURE.md`](../docs/CAPTURE.md); the live stream to a PC that runs
+the engine, [`../docs/STREAM.md`](../docs/STREAM.md), is specified, not yet
+implemented.
 
 ## The scanner screen
 
@@ -106,7 +108,8 @@ android/
                           the hosted mode (HostedApi.kt, HostedHttp.kt, HostedRecording.kt,
                           StillPairing.kt, HostedCamera2.kt, HostedService.kt; the film:
                           Film*.kt) and the clock exchanges its recordings log
-                          (ClockClient.kt, ClockLog.kt)
+                          (ClockClient.kt, ClockLog.kt); a scan's device capture
+                          (DeviceCapture.kt, CaptureFiles.kt)
   core/                   Rust workspace
     algo/                 scan-algo, pure Rust, host-testable: laser detector, geometry,
                           plane fit, stripe reconstruction, volume ROI, overlay geometry,
@@ -399,6 +402,74 @@ A session directory that already exists is never written into. Scan with
 the laser and take photos in the same session: a reconstruction needs both.
 Changing the board or the camera, re-calibrating the camera, or (expert mode)
 leaving Scan mode closes the session, its files kept.
+
+## Keeping raw data: the device capture
+
+Settings → General → **Keep raw data** (off by default) keeps, beside every
+scan session, what the phone's sensors gave while it was open: a *device
+capture*, `easyscanner.capture.v1` of [`../docs/CAPTURE.md`](../docs/CAPTURE.md)
+with `record.mode` `device`. A PC replays it through the same engine
+(`easyscanner-host`), so a scan made on the phone can be run again, and its
+settings changed, without the phone. The scan itself runs as it does
+without the setting; the capture costs storage (the film is a few hundred
+MB a minute) and a fourth camera stream.
+
+- **Where.** `/sdcard/Android/data/com.rawmechatronics.easyscanner/files/captures/<capture_id>/`,
+  named as the session it is beside (`yyyyMMdd-HHmmss`, `-2`, … when taken),
+  its `capture.json` naming that session (`record.session_id`). On Finish it
+  is copied with the session to `Download/EasyScanner/captures/<capture_id>/`
+  (the Saved step says so), and a session offered for copying at the next
+  start takes its capture along; `adb pull` of `files/captures/` works too.
+  Deleting the session in the gallery deletes its capture; a discarded
+  session, or one in which nothing was captured, leaves none. The gallery
+  does not list captures.
+- **What.**
+
+  ```
+  capture.json          written once the film has its first frame: the phone, the clocks
+                        (boot_minus_mono_ns), the camera block, the IMU sensors,
+                        record.notes for what the capture had to give up
+  video_NNNN.mp4/.json  the analysis stream filmed at its own size, 5 s chunks, each with a
+                        sidecar of its frames' capture results (HOSTED.md's film)
+  imu_NNNN.bin          every gyroscope and accelerometer batch the engine was given
+  still_NNNN.jpg        each photo keyframe's JPEG, and stills.jsonl a line each
+  calibration/          the camera, laser plane and IMU calibrations as the engine loaded
+                        them; close/ holds those that changed by the close
+  engine.jsonl          the engine's own log of its inputs (LOG_OPEN / LOG_CLOSE)
+  run.json              written at the close: chunks, samples, stills, frames logged
+  ```
+
+- **How.** `DeviceCapture` opens with the session (`MainActivity.startPhotos`)
+  and closes with it. The encoder's surface is a fourth output of the
+  scanner's camera session, a target of the same requests as the analysis
+  stream (`CameraController.setFilm`), so every analysis frame has its twin
+  in the film with the same timestamp; the resolution governor holds while a
+  capture is open, and after a pause the camera comes back at the capture's
+  size. A camera that refuses four outputs is asked for the film without the
+  stills: if it takes that, the stills give way (the session takes no
+  photos, as with no still stream); if it refuses the film there too, the
+  film goes and the stills come back, and the scan runs as without a
+  capture. Before Android 13 a camera that stamps `REALTIME` films on the
+  monotonic clock: `video_timebase` `monotonic`, the sidecars keep the
+  camera clock, and the film stops if the phone sleeps while the capture is
+  open (the two clocks no longer join). The encoder is set up on the
+  capture's own thread while the camera holds its rebuild for it, so the
+  stills and the film join the session in one reconfiguration. The IMU is drained once
+  for the engine and the capture (`ImuFanOut`). The engine's log opens with
+  LOG_OPEN ahead of the session's first command, on the scanner's running
+  engine, so its `open` line says `fresh: false` (see CAPTURE.md); an engine
+  without the command answers `unknown command`, and the capture is kept
+  without the log, saying so in `record.notes`.
+- **Not kept:** clock exchanges (no reference on the phone), raw frames
+  (`yuv_NNNN.bin`), the uncalibrated sensors (kinds 3 and 4: the scanner
+  listens to kinds 1 and 2).
+
+JVM tests: `CaptureFilesTest` (`capture.json`, `stills.jsonl`, `run.json`
+against CAPTURE.md's examples, the calibration snapshot, the clocks, the IMU
+fan-out), `FilmVideoTest` (the sidecar against HOSTED.md's example, a film on
+the monotonic clock), `SettingsXmlTest`, `ScanLibraryTest`. Not yet run on a
+phone: the session with the encoder, the encoder at the analysis size, the
+monotonic film of Android 12, and the stills' capture results.
 
 ## Hosted mode
 
@@ -713,3 +784,6 @@ slashes.
   and a guided scan leaves an `easyscanner.scan.v1` session
   ([`../docs/SCAN_SESSION.md`](../docs/SCAN_SESSION.md)). JVM and host tests
   pass; not yet run on a phone.
+- After v0.6.0: Settings → Keep raw data writes a
+  [device capture](#keeping-raw-data-the-device-capture) beside every scan
+  session. JVM tests pass; not yet run on a phone.

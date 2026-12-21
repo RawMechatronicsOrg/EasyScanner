@@ -91,6 +91,12 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      * closed it, and results from before the session started are told apart.
      */
     private var photoSerial = 0
+    /**
+     * The open session's device capture (Settings → Keep raw data,
+     * `docs/CAPTURE.md`); null without. Read on the processing thread: it
+     * holds the resolution governor.
+     */
+    @Volatile private var capture: DeviceCapture? = null
 
     private val wizard = Wizard()
     private var readiness = Readiness.NONE
@@ -225,6 +231,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
         camera.quit()
         imu.quit()
+        // the capture closes with the screen, its engine log before the engine goes
+        capture?.let {
+            capture = null
+            it.close(processor)
+        }
         // The engine goes with this screen, after what is still waiting for it. Only when it is
         // gone does a session it had open get nothing more: then it is closed.
         val dir = photoDir
@@ -251,11 +262,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         processor.configure(st.nativeConfig(inf, imu))
         if (st.imu.wanted) imu.start() else imu.stop()
         val sizes = inf.analysisSizes
+        // a device capture films at the size it opened with: the camera comes back at it
+        val first = capture?.analysis?.takeIf { it in sizes } ?: sizes.first()
         governor = if (st.autoResolution) {
             ResolutionGovernor(sizes.map { FrameSize(it.width, it.height) }, st.targetFps, 0)
-                .also { it.reset(0, System.nanoTime()) }
+                .also { it.reset(sizes.indexOf(first), System.nanoTime()) }
         } else null
-        camera.open(inf, b.texture.surfaceTexture!!, sizes.first(), st)
+        camera.open(inf, b.texture.surfaceTexture!!, first, st)
         renderPanel()
         offerPending()
     }
@@ -290,9 +303,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         fps.tick(r.timestampNs)
         governor?.let { g ->
             val photos = r[H.PHOTO_STATE].toInt()
-            // one size per calibration solve, and per photo session (its stills share one K)
+            // one size per calibration solve, per photo session (its stills share one K),
+            // and per device capture (its film is the analysis stream's size)
             g.frozen = r.flag(H.CALIB_ACTIVE) || r[H.CALIB_STATE].toInt() == Calib.SOLVING ||
-                (photos != Photo.OFF && photos != Photo.NO_PHOTOS)
+                (photos != Photo.OFF && photos != Photo.NO_PHOTOS) || capture != null
             val from = g.size
             // frames still in flight from before a switch say nothing about the new size
             if (r[H.FRAME_W].toInt() != from.width || r[H.FRAME_H].toInt() != from.height) return@let
@@ -333,6 +347,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     /** A still is back (still thread): onto disk, then to the core to be posed and named. */
     private fun onStill(s: Still) {
         val file = photoDir?.let { File(it, "photos/.pending_${s.timestampNs}.jpg") } ?: return
+        capture?.still(s)
         try {
             file.writeBytes(s.jpeg)
         } catch (e: IOException) {
@@ -352,6 +367,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         if (photoDir == null) return
         status(msg)
         if (fatal) {
+            capture?.stillsGone(msg)
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             processor.command(Cmd.PHOTOS_OFF, msg) { renderPanel() }
             camera.setStills(emptyList())
@@ -1082,7 +1098,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                         }.start()
                     }
                 }
-                endPhotos()
+                endPhotos(discard = true)
                 renderWizard()
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -1119,7 +1135,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             if (c.photos > 0) resources.getQuantityString(R.plurals.photos, c.photos, c.photos) else null,
             "session.json".takeIf { it in c.names },
         )
-        return getString(R.string.done_body, c.relativeDir, parts.joinToString(", "), c.files)
+        val raw = c.captures.joinToString("") { getString(R.string.done_raw, it) }
+        return getString(R.string.done_body, c.relativeDir, parts.joinToString(", "), c.files) + raw
     }
 
     /** The core closed the session mid-scan; its files go to Download now, with a note. */
@@ -1226,6 +1243,15 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         photoDir = dir
         OpenSessions.opened(dir)
         val serial = ++photoSerial
+        val st = settings
+        if (st?.keepRaw == true) {
+            // ahead of PHOTOS_START: the engine's log opens before the session's first command
+            capture = DeviceCapture.open(
+                this, dir, camera, processor, inf, mgr.getCameraCharacteristics(inf.id), st,
+                camera.analysis ?: inf.analysisSizes.first(), imu.takeIf { st.imu.wanted }, photos,
+            )
+            if (capture == null) Toast.makeText(this, R.string.capture_failed, Toast.LENGTH_LONG).show()
+        }
         if (photos) camera.setStills(inf.stillSizes)
         val arg = JSONObject().put("dir", dir.absolutePath).put("session_id", dir.name)
             .put("started_utc", utc).put("serial", serial).put("photos", photos).put("fresh", fresh)
@@ -1237,7 +1263,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             } else if (photoSerial == serial && photoDir != null) {
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 OpenSessions.forgotten(dir)
-                endPhotos()
+                endPhotos(discard = true)
             }
         }
         renderPanel()
@@ -1253,9 +1279,18 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         endPhotos()
     }
 
-    /** Forget the session on this side and give the camera its still stream back. */
-    private fun endPhotos() {
+    /**
+     * Forget the session on this side and give the camera its still stream
+     * back. Its device capture closes after what was posted to the engine
+     * before this (the session's PHOTOS_STOP); [discard]: the session came to
+     * nothing, and the capture is deleted.
+     */
+    private fun endPhotos(discard: Boolean = false) {
         photoDir = null
+        capture?.let {
+            capture = null
+            it.close(processor, discard)
+        }
         camera.setStills(emptyList())
         renderPanel()
     }

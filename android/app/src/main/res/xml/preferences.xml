@@ -62,6 +62,11 @@
             android:title="@string/pref_expert_mode"
             android:summary="@string/pref_expert_mode_note"
             android:defaultValue="false" />
+        <SwitchPreferenceCompat
+            android:key="keep_raw"
+            android:title="@string/pref_keep_raw"
+            android:summary="@string/pref_keep_raw_note"
+            android:defaultValue="false" />
     </PreferenceCategory>
 
     <PreferenceCategory android:title="@string/pref_sec_hosted">

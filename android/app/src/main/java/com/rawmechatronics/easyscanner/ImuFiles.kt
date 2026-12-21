@@ -78,7 +78,14 @@ object ImuFiles {
             .append(",\"requested_hz\":").append(requestedHz)
             .append(",\"camera_timestamp_source\":").append(JSONObject.quote(cameraTimestampSource))
             .append(",\"boot_minus_mono_ns\":").append(bootMinusMonoNs)
-            .append(",\"sensors\":[")
+            .append(",\"sensors\":").append(sensorsJson(sensors))
+        sb.append(",\"dropped\":").append(dropped).append('}')
+        return sb.toString()
+    }
+
+    /** The sensors as a header lists them, and a capture's `capture.json` (`docs/CAPTURE.md`): one object per kind. */
+    fun sensorsJson(sensors: List<ImuSensor>): String {
+        val sb = StringBuilder("[")
         sensors.forEachIndexed { i, s ->
             if (i > 0) sb.append(',')
             sb.append("{\"kind\":").append(s.kind)
@@ -89,8 +96,7 @@ object ImuFiles {
                 .append(",\"min_delay_us\":").append(s.minDelayUs)
                 .append('}')
         }
-        sb.append("],\"dropped\":").append(dropped).append('}')
-        return sb.toString()
+        return sb.append(']').toString()
     }
 
     private fun number(x: Float) = if (x.isNaN() || x.isInfinite()) "null" else x.toString()
@@ -227,5 +233,36 @@ class ImuChunks(
         part = null
         chunks = n
         closed(done)
+    }
+}
+
+/**
+ * One drain of the sensors, two consumers (`docs/CAPTURE.md`, "IMU"): the
+ * engine gets every batch as it did before, the same arrays at once, and a
+ * device capture's IMU files get a copy while a [tap] is set, so every
+ * sample the engine was given is in the files. The copies are the batch's
+ * own: the source reuses its arrays after the drain. Called on the one
+ * thread that drains (the processing thread); [tap] is set there too.
+ */
+class ImuFanOut(private val engine: (kind: Int, n: Int, ts: LongArray, xyz: FloatArray) -> Unit) {
+    /** Where the copies go. */
+    interface Tap {
+        /** One sensor's batch: [ts] and [xyz] (x, y, z interleaved) hold exactly its samples. */
+        fun batch(kind: Int, ts: LongArray, xyz: FloatArray)
+
+        /** A drain is complete. */
+        fun drained()
+    }
+
+    var tap: Tap? = null
+
+    /** Everything [source] collected since the last drain, to the engine and to the [tap]. */
+    fun drain(source: HostedImu) {
+        val t = tap
+        source.drain { kind, n, ts, xyz ->
+            engine(kind, n, ts, xyz)
+            t?.batch(kind, ts.copyOf(n), xyz.copyOf(3 * n))
+        }
+        t?.drained()
     }
 }

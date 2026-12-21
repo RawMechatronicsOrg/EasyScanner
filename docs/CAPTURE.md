@@ -13,12 +13,21 @@ A capture is not the result of a scan. The scan's result is the scan session,
 [SCAN_SESSION.md](SCAN_SESSION.md). A capture is the input that a scan
 session can be made from again.
 
-**Status.** Specified, not yet implemented. The files a hosted recording has
-today ([HOSTED.md](HOSTED.md), app 0.6.0) are part of this format unchanged
-and are implemented: `video_NNNN.mp4`, `video_NNNN.json`, `imu_NNNN.bin`,
-`clock_NNNN.jsonl`, `run.json`. Everything else here (`capture.json`, the
-stills, `calibration/`, `engine.jsonl`, the raw frames, the captures the
-phone writes on its own and the captures a host writes) is specified, not yet
+**Status.** The files a hosted recording has today ([HOSTED.md](HOSTED.md),
+app 0.6.0) are part of this format unchanged and are implemented:
+`video_NNNN.mp4`, `video_NNNN.json`, `imu_NNNN.bin`, `clock_NNNN.jsonl`,
+`run.json`. The phone writes `device` captures (Settings → Keep raw data,
+`app/DeviceCapture.kt`, `app/CaptureFiles.kt`; tested on the JVM, not yet
+run on a phone): `capture.json`, the film of the analysis stream with its
+sidecars, `imu_NNNN.bin`, `stills.jsonl` with the `still_NNNN.jpg` files,
+`calibration/` with `close/`, `run.json` with this format's keys, and it
+sends `LOG_OPEN` and `LOG_CLOSE` for `engine.jsonl`, which the engine writes
+once it has the two commands. A device capture opens and closes with the
+scan session it is beside (not with the scanner screen's engine, as
+[below](#the-engines-log-enginejsonl) has it), so its log is opened on an
+engine that has run: `fresh: false`. Not written by the phone yet: the raw
+frames, clock files (the phone is given no reference), and IMU kinds 3 and
+4. The captures a host writes and the host's replay are specified, not yet
 implemented.
 
 Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,

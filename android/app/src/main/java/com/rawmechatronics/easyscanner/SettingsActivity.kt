@@ -333,3 +333,20 @@ internal fun appVersion(ctx: Context): Pair<String, Long> {
     }
     return info.versionName.orEmpty() to info.longVersionCode
 }
+
+/**
+ * "0.3.1+installed.20261119T1930Z": the version name and the install time
+ * (UTC), as the hosted mode's `/status` and a capture's `capture.json` say
+ * it. A debug build keeps the version name, so the install time is what
+ * tells which build is on the phone.
+ */
+internal fun installedVersion(ctx: Context): String = try {
+    @Suppress("DEPRECATION")
+    val p = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+    val at = java.text.SimpleDateFormat("yyyyMMdd'T'HHmm'Z'", Locale.ROOT)
+        .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+        .format(java.util.Date(p.lastUpdateTime))
+    "${p.versionName ?: "?"}+installed.$at"
+} catch (e: Exception) {
+    "?"
+}

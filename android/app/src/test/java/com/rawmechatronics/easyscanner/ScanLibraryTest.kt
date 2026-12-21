@@ -18,6 +18,28 @@ class ScanLibraryTest {
     }
 
     @Test
+    fun aCaptureBesideASessionIsNotAnItemAndGoesWhereTheSessionSays() {
+        val files = Files.createTempDirectory("library").toFile()
+        try {
+            val session = File(files, "sessions/20261221-130500")
+            ply(File(session, "scan.ply"), 10)
+            // Keep raw data: the session's capture, with its film and a still (docs/CAPTURE.md)
+            val capture = File(files, "captures/20261221-130500")
+            capture.mkdirs()
+            File(capture, "video_0001.mp4").writeText("v")
+            File(capture, "still_0001.jpg").writeText("j")
+            ply(File(capture, "laser.ply"), 3)
+            assertEquals(listOf("20261221-130500"), ScanLibrary.list(files, emptySet(), utc).map { it.name })
+            assertEquals(session, ScanLibrary.list(files, emptySet(), utc).single().root)
+            // the session finds it, to copy it with itself and delete it with itself
+            assertEquals(File(files, "captures"), CaptureFiles.rootFor(session))
+            assertEquals(listOf(capture), CaptureFiles.of(session))
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+
+    @Test
     fun captureTimeFromTheName() {
         assertEquals(1_793_235_980_000L, ScanLibrary.capturedAt("20261029-010620", utc))   // 2026-10-29 01:06:20 UTC
         assertEquals(1_793_235_980_000L, ScanLibrary.capturedAt("scan_20261029_010620", utc))

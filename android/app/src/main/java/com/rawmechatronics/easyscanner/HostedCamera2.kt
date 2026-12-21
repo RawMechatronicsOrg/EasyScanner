@@ -499,22 +499,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             latest = result
             synchronized(results) { results.notifyAll() }
             if (request.tag !== FILM) return
-            val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
-            encoder?.result(
-                FilmFrame(
-                    tsNs = ts,
-                    frameNumber = result.frameNumber,
-                    exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
-                    iso = result.get(CaptureResult.SENSOR_SENSITIVITY),
-                    skewNs = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW),
-                    durationNs = result.get(CaptureResult.SENSOR_FRAME_DURATION),
-                    focusDiopters = controls.focus(result.get(CaptureResult.LENS_FOCUS_DISTANCE)),
-                    physicalId = if (logical) result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null,
-                    focalLengthMm = result.get(CaptureResult.LENS_FOCAL_LENGTH),
-                    lensState = FilmFiles.lensState(result.get(CaptureResult.LENS_STATE)),
-                    intrinsic = result.get(CaptureResult.LENS_INTRINSIC_CALIBRATION)?.toList(),
-                )
-            )
+            val f = filmFrame(result, logical, controls::focus) ?: return
+            encoder?.result(f)
         }
     }
 
@@ -1095,40 +1081,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         val before = latest
         var fresh: TotalCaptureResult? = null
         val r = if (await(RESULT_WAIT_MS) { (it !== before).also { new -> if (new) fresh = it } }) fresh else null
-        fun floats(key: CameraCharacteristics.Key<FloatArray>, res: CaptureResult.Key<FloatArray>) =
-            (chars.get(key) ?: r?.get(res))?.toList()
-        fun rect(v: Rect?) = v?.let { listOf(it.left, it.top, it.right, it.bottom) }
-        val pixels = chars.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
-        val physical = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-        return CameraGeometry(
-            calibration = floats(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION, CaptureResult.LENS_INTRINSIC_CALIBRATION),
-            distortion = floats(CameraCharacteristics.LENS_DISTORTION, CaptureResult.LENS_DISTORTION),
-            poseRotation = floats(CameraCharacteristics.LENS_POSE_ROTATION, CaptureResult.LENS_POSE_ROTATION),
-            poseTranslation = floats(CameraCharacteristics.LENS_POSE_TRANSLATION, CaptureResult.LENS_POSE_TRANSLATION),
-            poseReference = when (chars.get(CameraCharacteristics.LENS_POSE_REFERENCE)) {
-                CameraMetadata.LENS_POSE_REFERENCE_PRIMARY_CAMERA -> "primary_camera"
-                CameraMetadata.LENS_POSE_REFERENCE_GYROSCOPE -> "gyroscope"
-                // LENS_POSE_REFERENCE_UNDEFINED, Android 11
-                2 -> "undefined"
-                // LENS_POSE_REFERENCE_AUTOMOTIVE, Android 14
-                3 -> "automotive"
-                else -> null
-            },
-            pixelArray = pixels?.let { it.width to it.height },
-            preCorrectionActiveArray = rect(chars.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)),
-            activeArrayRect = rect(active),
-            physicalSizeMm = physical?.let { it.width to it.height },
-            cropRegion = rect(r?.get(CaptureResult.SCALER_CROP_REGION)),
-            // the film's requests ask for both off where the camera offers it ([configure])
-            distortionCorrection = FilmFiles.modeInForce(
-                chars.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES),
-                r?.get(CaptureResult.DISTORTION_CORRECTION_MODE), FilmFiles.DISTORTION_CORRECTION_MODES,
-            ),
-            videoStabilization = FilmFiles.modeInForce(
-                chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES),
-                r?.get(CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE), FilmFiles.VIDEO_STABILIZATION_MODES,
-            ),
-        )
+        // the film's requests ask for distortion correction and stabilisation off where the camera offers it ([configure])
+        return cameraGeometry(chars, r)
     }
 
     private fun spec(setup: FilmEncoder.Setup, film: HostedFilm, p: HostedProfile, geometry: CameraGeometry) = FilmSpec(
