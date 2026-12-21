@@ -375,13 +375,20 @@ class CameraController(
 
                 override fun onDisconnected(d: CameraDevice) {
                     d.close()
-                    if (device === d) device = null
+                    if (device === d) gone()
                 }
 
                 override fun onError(d: CameraDevice, error: Int) {
                     d.close()
-                    if (device === d) device = null
+                    if (device === d) gone()
                     onError("camera error $error")
+                }
+
+                /** The device went under the session: a film's stretch ends here, and the next session takes it up again. */
+                private fun gone() {
+                    device = null
+                    session = null
+                    pauseFilm()
                 }
             })
         } catch (e: Exception) {
@@ -504,9 +511,11 @@ class CameraController(
             b.set(CaptureRequest.JPEG_QUALITY, 95.toByte())
             s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                    val frame = frameRecord(result)
+                    val film = request.tag as? CaptureFilm
+                    // the record only for a film or a capture's stills: an ordinary still needs none
+                    val frame = if (film != null || stillResultsWanted) frameRecord(result) else null
                     // the still's request feeds the film too: its frame is in the film like any other
-                    (request.tag as? CaptureFilm)?.let { f -> filmed(f, frame, result) }
+                    film?.let { f -> filmed(f, frame, result) }
                     if (stillResultsWanted && frame != null) {
                         stillResults[frame.tsNs] = frame
                         // results of stills whose JPEG never came are not kept for ever
