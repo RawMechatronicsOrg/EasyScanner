@@ -446,14 +446,11 @@ class CameraController(
      */
     fun dropFilm(f: CaptureFilm, done: () -> Unit) {
         val posted = handler.post {
-            if (film !== f) {
-                done()
-                return@post
-            }
-            film = null
-            // a session that has it, or is being made with it, is made again without it
+            if (film === f) film = null
+            // a session that has it, or is being made with it, is made again without it, even when another
+            // film was asked for since: until then the camera still feeds f's surface, which done may release
             if (sessionFilm === f || pendingFilm === f) {
-                pauseFilm()
+                if (sessionFilm === f) pauseFilm()
                 rebuild(done)
             } else {
                 done()
