@@ -347,6 +347,27 @@ sync type, so that real phones say what is possible before anything is
 designed for it. On iOS, `AVCaptureMultiCamSession` runs several cameras on
 recent iPhones; ARKit with LiDAR is one camera plus depth.
 
+**The A23, as its camera service lists it** (`adb shell dumpsys media.camera`,
+2026-12-21; read-only, nothing opened):
+
+| Id | Facing | Level | Sensor | Focal | Lenses | Notes |
+|---|---|---|---|---|---|---|
+| 0 | back | 3 | 4080×3060 | 4.00 mm | | the main camera the app uses; manual sensor, RAW |
+| 2 | back | LIMITED | 2576×1932 | 1.13 mm | | ultra-wide; no manual sensor, so no locked profile |
+| 52 | back | 3 | 1600×1200 | 1.96 mm | | 2 MP, manual sensor |
+| 54 | back | 3 | 1600×1200 | 2.13 mm | | 2 MP, manual sensor |
+| 20, 21 | back | 3 | 4080×3060 | 4.00 mm | 0 + 52 | logical multi-camera |
+| 23 | back | LIMITED | 2576×1932 | 1.13 mm | 0 + 2 | logical multi-camera |
+| 1, 41 / 3 | front | LIMITED | 3264×2448 | 2.67 mm | | 3 is secure-only |
+| 40, 50 | back | 3 / LIMITED | as 0 / as 2 | | | duplicates of 0 and 2 |
+
+It lists **no concurrent camera sets** (`Concurrent ID combinations: None`),
+so two cameras at once are only possible through a logical camera's
+physical streams: 23 (main + ultra-wide, LIMITED, no manual exposure) or
+20/21 (main + a 2 MP lens). Whether an app may open the ids above 3, and
+which physical stream combinations the HAL accepts, needs the probe in the
+app (`/capabilities`), not the dump.
+
 ## 6. Open questions for the owner
 
 | Question | Recommendation |
