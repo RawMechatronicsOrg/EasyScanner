@@ -160,6 +160,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             onStillFailed = { msg, fatal -> main.post { onStillFailed(msg, fatal) } },
         )
         b.overlay.source = processor.results
+        AppSettings.dropRemoved(this)
         settings = AppSettings.load(this)
         panel = ControlPanel(b) { renderPanel() }
 
@@ -1075,8 +1076,6 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 processor.command(Cmd.CLOUD_CLEAR)
                 processor.command(Cmd.PHOTOS_STOP) {
                     dir?.let {
-                        // marked as going before its files go, and until they are gone
-                        OpenSessions.discarding(it)
                         Thread {
                             it.deleteRecursively()
                             OpenSessions.forgotten(it)

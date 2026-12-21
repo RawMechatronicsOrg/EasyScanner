@@ -144,7 +144,6 @@ class LibraryActivity : AppCompatActivity() {
         val root = item.root ?: return
         val app = applicationContext
         val session = item.dir
-        session?.let { OpenSessions.discarding(it) }
         io.execute {
             val ok = root.deleteRecursively()
             session?.let { OpenSessions.forgotten(it) }

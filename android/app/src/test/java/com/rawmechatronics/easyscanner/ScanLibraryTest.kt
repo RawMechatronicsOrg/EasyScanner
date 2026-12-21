@@ -63,4 +63,20 @@ class ScanLibraryTest {
             files.deleteRecursively()
         }
     }
+
+    @Test
+    fun aSessionWithOnlyOtherFilesIsListedSoItCanBeDeleted() {
+        val dir = Files.createTempDirectory("session").toFile()
+        // dot-files alone (an older version's upload state) are not the scan
+        File(dir, ".upload.json").writeText("{}")
+        assertNull(ScanLibrary.session(dir, utc))
+        // an older version's laser sweep left only its film
+        File(dir, "sweep").mkdirs()
+        File(dir, "sweep/video_0001.mp4").writeBytes(ByteArray(16))
+        val item = ScanLibrary.session(dir, utc)!!
+        assertNull(item.cloud)
+        assertTrue(item.photos.isEmpty())
+        assertEquals(dir, item.root)
+        dir.deleteRecursively()
+    }
 }

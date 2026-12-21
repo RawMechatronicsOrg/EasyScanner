@@ -41,11 +41,15 @@ object ScanLibrary {
         return (sessions + scans).sortedByDescending { it.captured }
     }
 
-    /** A session folder as an item; null when it holds neither a cloud nor a photo (nothing to show). */
+    /**
+     * A session folder as an item; null when it holds no file of its own (dot-files aside). A folder
+     * with neither a cloud nor a photo is still listed, so the gallery can delete it: an older
+     * version's laser sweep left only its film, which can run to gigabytes.
+     */
     fun session(dir: File, zone: TimeZone = TimeZone.getDefault()): Item? {
         val cloud = cloudOf(dir)
         val photos = photos(dir)
-        if (cloud == null && photos.isEmpty()) return null
+        if (cloud == null && photos.isEmpty() && dir.walkTopDown().none { it.isFile && !it.name.startsWith(".") }) return null
         return Item(dir.name, capturedAt(dir.name, zone) ?: newest(dir), dir, cloud, cloud?.let(PlyCloud::vertexCount), photos, SessionExport.isCopied(dir))
     }
 
@@ -81,7 +85,7 @@ object ScanLibrary {
         (File(dir, "photos").listFiles { f -> f.name.endsWith(".jpg") && !f.name.startsWith(".") } ?: emptyArray())
             .sortedBy { it.name }
 
-    /** When the scan last changed; the dot-files the app keeps next to it (the export marker) are not the scan. */
+    /** When the scan last changed; dot-files next to it (an older version's upload state) are not the scan. */
     private fun newest(dir: File): Long =
         dir.walkTopDown().filter { it.isFile && !it.name.startsWith(".") }.maxOfOrNull { it.lastModified() } ?: dir.lastModified()
 

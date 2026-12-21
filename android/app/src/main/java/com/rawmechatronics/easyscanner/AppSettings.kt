@@ -1,5 +1,6 @@
 package com.rawmechatronics.easyscanner
 
+import android.app.job.JobScheduler
 import android.content.Context
 import android.os.SystemClock
 import androidx.preference.PreferenceManager
@@ -175,6 +176,24 @@ data class AppSettings(
     }.toString()
 
     companion object {
+        /**
+         * Settings of features this app no longer has (the uploads to a host, the rig control and the
+         * laser sweep, removed after v0.5.0) and the upload job they may have left pending: a host's token
+         * among them, which no screen shows any more. Cheap, so run at every start.
+         */
+        fun dropRemoved(ctx: Context) {
+            val p = PreferenceManager.getDefaultSharedPreferences(ctx)
+            val gone = p.all.keys.filter { it in REMOVED_KEYS || it.startsWith("sweep_") }
+            if (gone.isNotEmpty()) p.edit().apply { gone.forEach(::remove) }.apply()
+            ctx.getSystemService(JobScheduler::class.java)?.cancel(REMOVED_UPLOAD_JOB)
+        }
+
+        private val REMOVED_KEYS = setOf(
+            "host_address", "host_token", "host_wifi_only", "host_since_url", "host_since_ms",
+            "rig_address", "rig_mount_pitch_deg",
+        )
+        private const val REMOVED_UPLOAD_JOB = 7101
+
         fun load(ctx: Context): AppSettings {
             val p = PreferenceManager.getDefaultSharedPreferences(ctx)
             fun str(k: String, d: String) = p.getString(k, d) ?: d
