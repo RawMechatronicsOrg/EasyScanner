@@ -54,8 +54,7 @@ class HostedService : Service() {
         private set
     @Volatile var camera: HostedCamera2? = null
         private set
-    /** The camera's id, and the mode's hold on it ([SensorHead.lease]) from its open to its close; on the main thread. */
-    private var cameraId: String? = null
+    /** The mode's hold on the camera ([SensorHead.lease]) from its open to its close; on the main thread. */
     private var hold: CameraLease.Hold? = null
 
     private var node: HostedApi? = null
@@ -148,7 +147,6 @@ class HostedService : Service() {
             }
             if (cam != null) {
                 camera = cam
-                cameraId = id
                 // "0.3.1+installed.20261119T1930Z": the install time tells debug builds apart
                 val version = installedVersion(this)
                 node = HostedApi(
@@ -269,13 +267,12 @@ class HostedService : Service() {
         server = null
         node?.close()
         node = null
-        camera?.close()
+        // the camera passes on once its device is closed, a late open's too; a close that never ends is
+        // capped by the lease itself: the next holder takes the camera after CameraLease.WAIT_MS
+        val h = hold
+        hold = null
+        camera?.close { h?.release() }
         camera = null
-        // the camera passes on once it is free
-        hold?.let {
-            hold = null
-            SensorHead.releaseWhenClosed(this, it, cameraId)
-        }
         address = null
         wake?.let { if (it.isHeld) it.release() }
         wifiLock?.let { if (it.isHeld) it.release() }

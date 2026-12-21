@@ -191,6 +191,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
 
     /** An open of the device is under way: its answer is still to come; on the camera thread. */
     private var openPending = false
+    /** What [close] runs once the device is closed, when an open was still to be answered then: the late open runs it; on the camera thread. */
+    private var closedThen: (() -> Unit)? = null
     private var reopenDelayMs = REOPEN_DELAY_MS
     private var reopenScheduled = false
     private val reopen = Runnable {
@@ -295,6 +297,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
                     openPending = false
                     if (state != "closed") return false
                     d.close()
+                    closedThen?.invoke()
+                    closedThen = null
                     shutdown()
                     return true
                 }
@@ -380,14 +384,20 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         thread.quitSafely()
     }
 
-    /** Closes the camera; stills on their way fail. */
-    fun close() {
+    /**
+     * Closes the camera; stills on their way fail. [closed] runs once the
+     * device's close has run — on the camera thread, at once when that thread
+     * is gone — so the camera may pass to another holder then
+     * ([SensorHead.lease]); with an open still to be answered, once that open
+     * has closed what it opened.
+     */
+    fun close(closed: (() -> Unit)? = null) {
         sensors.unregisterListener(this)
         // the source is the process's: only this mode's cursors stop
         imuSource.stopAll(this)
         mgr.unregisterAvailabilityCallback(available)
         encoder?.quit()
-        handler.post {
+        val posted = handler.post {
             state = "closed"
             handler.removeCallbacks(reopen)
             reopenScheduled = false
@@ -399,9 +409,16 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             }
             session = null
             device = null
-            // an open that is still to be answered is answered on this thread: it closes what it opened, then the thread goes
-            if (!openPending) shutdown()
+            if (openPending) {
+                // an open that is still to be answered is answered on this thread: it closes what it opened, says so, then the thread goes
+                closedThen = closed
+            } else {
+                closed?.invoke()
+                shutdown()
+            }
         }
+        // the camera's thread is gone: no device of this camera is open
+        if (!posted) closed?.invoke()
         synchronized(results) { results.notifyAll() }
     }
 
