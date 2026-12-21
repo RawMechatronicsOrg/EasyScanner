@@ -33,15 +33,19 @@
 //!   (0 when the camera's timestamps are REALTIME, which is the sensors' own
 //!   CLOCK_BOOTTIME); `offset` is the small remainder the calibration finds
 //!   (sensor pipelines add their delay);
-//! - a frame's time `t_cam` is what the engine gives ([`FrameTime`]): the
-//!   sensor timestamp, which marks the start of the first row's exposure,
-//!   or — when the frame's exposure and readout skew are known — the middle
-//!   of the exposure of the rows the board lies on ([`crate::rolling`]), the
-//!   moment the board's pose belongs to. With the sensor timestamp the
-//!   offset also holds the half exposure and the readout down to the board,
-//!   which change from frame to frame; with the board's own time it is left
-//!   with the pipeline's delay alone. A calibration holds for the kind of
-//!   time it was solved on.
+//! - a frame's time `t_cam` is of one kind for a whole session
+//!   ([`FrameTime`], [`Inertial::frame_time`]): the sensor timestamp, which
+//!   marks the start of the first row's exposure, or — once the frames'
+//!   exposure is known — the middle of the exposure of the rows the board
+//!   lies on ([`crate::rolling`]), the moment the board's pose belongs to.
+//!   With the sensor timestamp the offset also holds the half exposure and
+//!   the readout down to the board, which change from frame to frame; with
+//!   the board's own time it is left with the pipeline's delay alone. A
+//!   calibration keeps the offset on sensor timestamps (`offset_ms`, what
+//!   every version reads) and, when the frames' exposure was known as it
+//!   was solved, the one on mid-exposure times (`mid_exposure_offset_ms`):
+//!   either translates into the other by the mean time from a frame's
+//!   timestamp to its board's mid-exposure over the frames it was solved on.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -70,23 +74,13 @@ pub const SOURCE_REALTIME: &str = "realtime";
 pub const IMU_CALIB_FILE: &str = "imu_calib.json";
 
 /// What the frame times given to [`Inertial`] mark.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FrameTime {
     /// The sensor timestamp: the start of the first row's exposure.
     #[default]
     Sensor,
     /// The middle of the exposure of the rows the board lies on.
     MidExposure,
-}
-
-impl FrameTime {
-    pub fn name(self) -> &'static str {
-        match self {
-            FrameTime::Sensor => "sensor timestamps",
-            FrameTime::MidExposure => "mid-exposure times",
-        }
-    }
 }
 
 // ── configuration ───────────────────────────────────────────────────────────
@@ -735,22 +729,19 @@ pub struct ImuCalib {
     pub timestamp_source: String,
     #[serde(default)]
     pub saved_unix_s: Option<f64>,
+    /// `t_imu = t_cam + base + offset` (ms) for frame times at the middle of
+    /// the board's exposure ([`FrameTime::MidExposure`]): the pipeline's
+    /// delay alone. Known when the frames' exposure was known while it was
+    /// solved; `offset_ms` is then its translation to sensor timestamps.
+    /// Absent otherwise, and then not written: such a file is as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mid_exposure_offset_ms: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
 struct ImuCalibFile {
     /// Keyed by camera id: each back camera is mounted on its own.
-    cameras: BTreeMap<String, CalibEntry>,
-}
-
-/// One camera's entry: the calibration and the frame times it was solved on
-/// (absent in files from before there was a choice: the sensor's).
-#[derive(Serialize, Deserialize)]
-struct CalibEntry {
-    #[serde(flatten)]
-    calib: ImuCalib,
-    #[serde(default)]
-    frame_time: FrameTime,
+    cameras: BTreeMap<String, ImuCalib>,
 }
 
 impl ImuCalib {
@@ -764,6 +755,7 @@ impl ImuCalib {
         (qn - 1.0).abs() < 1e-3
             && axis_alignment_deg(&self.r_ci()) <= 10.0
             && self.offset_ms.abs() <= 250.0
+            && self.mid_exposure_offset_ms.is_none_or(|o| o.abs() <= 250.0)
             && norm(self.gyro_bias_rad_s) <= 0.05
             && self.rms_deg.is_finite()
             && self.rms_deg <= 2.0
@@ -771,18 +763,25 @@ impl ImuCalib {
 }
 
 fn read_calib_file(dir: &Path) -> Option<ImuCalibFile> {
-    serde_json::from_str(&fs::read_to_string(dir.join(IMU_CALIB_FILE)).ok()?).ok()
+    let mut v: Value = serde_json::from_str(&fs::read_to_string(dir.join(IMU_CALIB_FILE)).ok()?).ok()?;
+    if let Some(cameras) = v.get_mut("cameras").and_then(Value::as_object_mut) {
+        // development builds of the mid-exposure times put that offset in `offset_ms` and said so in
+        // `frame_time`: an entry without the offset on sensor timestamps, which nothing can use as such
+        cameras.retain(|id, c| {
+            let mid_only = c.get("frame_time").and_then(Value::as_str) == Some("mid_exposure");
+            if mid_only {
+                log::warn!("{IMU_CALIB_FILE}: camera {id} holds a calibration without its offset on sensor timestamps — ignoring");
+            }
+            !mid_only
+        });
+    }
+    serde_json::from_value(v).ok()
 }
 
 /// This camera's saved calibration, when it is plausible and was solved with
 /// the camera's current timestamp source.
 pub fn load_imu_calib(dir: &Path, camera_id: &str, source: &str) -> Option<ImuCalib> {
-    load_imu_calib_timed(dir, camera_id, source).map(|(c, _)| c)
-}
-
-/// [`load_imu_calib`], and the frame times the calibration was solved on.
-pub fn load_imu_calib_timed(dir: &Path, camera_id: &str, source: &str) -> Option<(ImuCalib, FrameTime)> {
-    let CalibEntry { calib: c, frame_time } = read_calib_file(dir)?.cameras.remove(camera_id)?;
+    let c = read_calib_file(dir)?.cameras.remove(camera_id)?;
     if c.timestamp_source != source {
         log::warn!("{IMU_CALIB_FILE}: camera {camera_id} was calibrated with timestamps {:?}, not {source:?}", c.timestamp_source);
         return None;
@@ -791,19 +790,14 @@ pub fn load_imu_calib_timed(dir: &Path, camera_id: &str, source: &str) -> Option
         log::warn!("{IMU_CALIB_FILE}: camera {camera_id} holds an implausible calibration — ignoring");
         return None;
     }
-    Some((c, frame_time))
+    Some(c)
 }
 
-/// Save this camera's calibration, solved on sensor timestamps, keeping the
-/// other cameras' (through a temporary file: a reader never finds half of one).
+/// Save this camera's calibration, keeping the other cameras' (through a
+/// temporary file: a reader never finds half of one).
 pub fn save_imu_calib(dir: &Path, camera_id: &str, c: &ImuCalib) -> io::Result<()> {
-    save_imu_calib_timed(dir, camera_id, c, FrameTime::Sensor)
-}
-
-/// [`save_imu_calib`] for a calibration solved on `frame_time`.
-pub fn save_imu_calib_timed(dir: &Path, camera_id: &str, c: &ImuCalib, frame_time: FrameTime) -> io::Result<()> {
     let mut f = read_calib_file(dir).unwrap_or_default();
-    f.cameras.insert(camera_id.to_string(), CalibEntry { calib: c.clone(), frame_time });
+    f.cameras.insert(camera_id.to_string(), c.clone());
     let tmp = dir.join(format!("{IMU_CALIB_FILE}.tmp"));
     fs::write(&tmp, serde_json::to_string_pretty(&f)?)?;
     fs::rename(&tmp, dir.join(IMU_CALIB_FILE))
@@ -1118,10 +1112,16 @@ pub struct Inertial {
     /// decided between two close guesses.
     extra_range_ns: f64,
     calib: Option<ImuCalib>,
-    /// The frame times `calib` was solved on …
-    calib_time: FrameTime,
-    /// … and those of the frames now.
-    frame_time: FrameTime,
+    /// The kind of frame times this session runs on ([`Inertial::frame_time`]);
+    /// `None` until a frame's exposure is known, sensor timestamps meanwhile.
+    kind: Option<FrameTime>,
+    /// The last frame's mid-exposure time less its sensor timestamp (ns), as
+    /// known last.
+    shift_ns: Option<i64>,
+    /// Those of the good frames since the pairs were last forgotten: their
+    /// sum (ns), how many, and whether every one was known — the translation
+    /// of an offset solved on one kind of frame time into the other.
+    shifts: (f64, usize, bool),
     active: Option<Active>,
     loaded: bool,
     calibrator: Calibrator,
@@ -1179,8 +1179,9 @@ impl Inertial {
             base: None,
             extra_range_ns: 0.0,
             calib: None,
-            calib_time: FrameTime::Sensor,
-            frame_time: FrameTime::Sensor,
+            kind: None,
+            shift_ns: None,
+            shifts: (0.0, 0, true),
             active: None,
             loaded: false,
             calibrator: Calibrator::default(),
@@ -1221,9 +1222,9 @@ impl Inertial {
             self.dir = dir.to_path_buf();
             self.camera_id = camera_id.to_string();
             self.source = timestamp_source.to_string();
-            let loaded = load_imu_calib_timed(dir, camera_id, timestamp_source);
-            self.calib_time = loaded.as_ref().map_or(FrameTime::Sensor, |l| l.1);
-            self.calib = loaded.map(|l| l.0);
+            self.kind = None;
+            self.shift_ns = None;
+            self.calib = load_imu_calib(dir, camera_id, timestamp_source);
             self.loaded = self.calib.is_some();
             self.active = self.calib.as_ref().map(|c| Active { r_ci: c.r_ci(), offset_ns: c.offset_ms * 1e6, bias: c.gyro_bias_rad_s });
             self.rms_deg = self.calib.as_ref().map_or(f64::NAN, |c| c.rms_deg);
@@ -1232,35 +1233,50 @@ impl Inertial {
         self.events.message = true;
     }
 
-    /// The kind of time the frames from now on are given at (before
-    /// [`Inertial::hints`] and [`Inertial::observe`], every frame). Pairs of
-    /// the other kind are forgotten; a calibration solved on the other kind
-    /// is put aside, and one is solved anew on this kind.
-    pub fn set_frame_time(&mut self, t: FrameTime) {
-        if t != self.frame_time {
-            self.frame_time = t;
-            self.forget_pairs();
-            self.events.message = true;
+    /// The time to give a frame at ([`Inertial::hints`], [`Inertial::observe`],
+    /// [`Inertial::angular_velocity`], [`Inertial::smoothed`]): its sensor
+    /// timestamp `sensor_ns`, or `mid_ns`, the middle of its board's exposure
+    /// when the frame's exposure is known. One kind for the session: sensor
+    /// timestamps until the first frame with `mid_ns`, which decides — the
+    /// middle of the exposure unless the calibration in use has no offset for
+    /// it (one solved on sensor timestamps without the frames' exposure is
+    /// used on them, as it was solved). From then on the kind holds: a frame
+    /// without `mid_ns` in a mid-exposure session is taken at the last known
+    /// time from its timestamp to its board's mid-exposure, and a calibration
+    /// is never put aside for the kind of a frame. Pairs collected before the
+    /// decision, on sensor timestamps, are forgotten when it is the middle of
+    /// the exposure: a few frames whose capture result came late.
+    pub fn frame_time(&mut self, sensor_ns: i64, mid_ns: Option<i64>) -> i64 {
+        if let Some(m) = mid_ns {
+            self.shift_ns = Some(m - sensor_ns);
+            if self.kind.is_none() {
+                let mid = self.calib.as_ref().is_none_or(|c| c.mid_exposure_offset_ms.is_some());
+                self.kind = Some(if mid { FrameTime::MidExposure } else { FrameTime::Sensor });
+                if mid {
+                    self.forget_pairs();
+                    if let (Some(c), Some(a)) = (&self.calib, &mut self.active) {
+                        a.offset_ns = c.mid_exposure_offset_ms.unwrap_or(c.offset_ms) * 1e6;
+                    }
+                }
+                self.events.message = true;
+            }
         }
-        if self.calib.is_some() && self.calib_time != t {
-            self.note = format!("the calibration was solved on {}, the frames come with {}: calibrating again", self.calib_time.name(), t.name());
-            self.active = None;
-            self.calib = None;
-            self.loaded = false;
-            self.state = ImuState::Collecting;
-            self.progress = 0.0;
-            self.events.message = true;
+        match self.kind {
+            Some(FrameTime::MidExposure) => sensor_ns + self.shift_ns.unwrap_or(0),
+            _ => sensor_ns,
         }
     }
 
-    /// The kind of time the frames are given at.
-    pub fn frame_time(&self) -> FrameTime {
-        self.frame_time
+    /// The kind of frame times the session runs on; `None` until a frame's
+    /// exposure was known (sensor timestamps meanwhile).
+    pub fn time_kind(&self) -> Option<FrameTime> {
+        self.kind
     }
 
     fn forget_pairs(&mut self) {
         self.calibrator.clear();
         self.new_pairs = 0;
+        self.shifts = (0.0, 0, true);
         self.check.reset();
         self.smoother.reset();
     }
@@ -1429,6 +1445,8 @@ impl Inertial {
             }
             if good {
                 self.calibrator.add_frame(ts, o.r);
+                let (sum, n, known) = self.shifts;
+                self.shifts = (sum + self.shift_ns.unwrap_or(0) as f64, n + 1, known && self.shift_ns.is_some());
             }
         }
         let window = self.cfg.max_offset_ms * 1e6 + self.extra_range_ns;
@@ -1500,17 +1518,28 @@ impl Inertial {
                 self.note = format!("calibration rejected ({why}) — keep turning");
             }
             Ok(s) => {
+                // the offset on the kind of time it was solved on, and translated into the other by the
+                // mean time from the frames' timestamps to their boards' mid-exposure, where that is known
+                let solved_ms = s.offset_ns * 1e-6;
+                let (sum, n, known) = self.shifts;
+                let shift_ms = (known && n > 0).then(|| sum / n as f64 * 1e-6);
+                let (offset_ms, mid_exposure_offset_ms) = match (self.kind, shift_ms) {
+                    (Some(FrameTime::MidExposure), Some(d)) => (solved_ms + d, Some(solved_ms)),
+                    (Some(FrameTime::MidExposure), None) => (solved_ms + self.shift_ns.unwrap_or(0) as f64 * 1e-6, Some(solved_ms)),
+                    (_, d) => (solved_ms, d.map(|d| solved_ms - d)),
+                };
                 let calib = ImuCalib {
                     q_ci_wxyz: quat_from_mat(&s.r_ci),
-                    offset_ms: s.offset_ns * 1e-6,
+                    offset_ms,
                     gyro_bias_rad_s: s.bias,
                     rms_deg: s.rms_deg,
                     pairs: s.inliers,
                     spread_deg: s.spread_deg,
                     timestamp_source: self.source.clone(),
                     saved_unix_s: SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs_f64()),
+                    mid_exposure_offset_ms,
                 };
-                let saved = save_imu_calib_timed(&self.dir, &self.camera_id, &calib, self.frame_time);
+                let saved = save_imu_calib(&self.dir, &self.camera_id, &calib);
                 self.note = match saved {
                     Ok(()) => "SAVED".to_string(),
                     Err(e) => format!("solved but NOT saved: {e}"),
@@ -1518,7 +1547,6 @@ impl Inertial {
                 self.active = Some(Active { r_ci: s.r_ci, offset_ns: s.offset_ns, bias: s.bias });
                 self.rms_deg = s.rms_deg;
                 self.calib = Some(calib);
-                self.calib_time = self.frame_time;
                 self.loaded = false;
                 self.progress = 1.0;
                 self.check.reset();
@@ -1647,7 +1675,6 @@ impl Inertial {
             "camera_to_imu_base_ns": self.base,
             "boot_minus_mono_ns": self.cfg.boot_minus_mono_ns,
             "calibration": self.calib,
-            "calibration_frame_time": self.calib.as_ref().map(|_| self.calib_time),
             "requested_hz": self.cfg.requested_hz,
             "sensors": self.cfg.sensors,
         });
@@ -1683,7 +1710,7 @@ impl Inertial {
             (true, Err(e)) => self.record_note = format!("imu.bin: {e}"),
             (true, Ok(_)) => {
                 if let Some(c) = &self.calib
-                    && let Err(e) = save_imu_calib_timed(&dir, &self.camera_id, c, self.calib_time)
+                    && let Err(e) = save_imu_calib(&dir, &self.camera_id, c)
                 {
                     self.record_note = format!("{IMU_CALIB_FILE} NOT written: {e}");
                 }
@@ -2286,33 +2313,51 @@ mod tests {
             spread_deg: [6.0, 4.0, 2.0],
             timestamp_source: SOURCE_REALTIME.into(),
             saved_unix_s: Some(1.0),
+            mid_exposure_offset_ms: None,
         };
         save_imu_calib(&dir, "0", &c).unwrap();
         save_imu_calib(&dir, "2", &ImuCalib { offset_ms: -4.0, ..c.clone() }).unwrap();
         assert_eq!(load_imu_calib(&dir, "0", SOURCE_REALTIME).unwrap().offset_ms, 12.5);
         assert_eq!(load_imu_calib(&dir, "2", SOURCE_REALTIME).unwrap().offset_ms, -4.0);
+        // without a mid-exposure offset the file has the keys it always had, and no more
+        let text = fs::read_to_string(dir.join(IMU_CALIB_FILE)).unwrap();
+        let keys: Vec<String> = serde_json::from_str::<Value>(&text).unwrap()["cameras"]["0"].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["gyro_bias_rad_s", "offset_ms", "pairs", "q_ci_wxyz", "rms_deg", "saved_unix_s", "spread_deg", "timestamp_source"]);
+        // with one, an older reader still finds `offset_ms`, on sensor timestamps, and ignores the new key
+        save_imu_calib(&dir, "2", &ImuCalib { offset_ms: 21.0, mid_exposure_offset_ms: Some(0.5), ..c.clone() }).unwrap();
+        let old: Value = serde_json::from_str(&fs::read_to_string(dir.join(IMU_CALIB_FILE)).unwrap()).unwrap();
+        assert_eq!((old["cameras"]["2"]["offset_ms"].as_f64(), old["cameras"]["2"]["mid_exposure_offset_ms"].as_f64()), (Some(21.0), Some(0.5)));
+        assert_eq!(load_imu_calib(&dir, "2", SOURCE_REALTIME).unwrap().mid_exposure_offset_ms, Some(0.5));
         // a camera mounted 30° off the phone's axes is not a phone camera
         let skew = ImuCalib { q_ci_wxyz: quat_from_mat(&rodrigues([0.0, 0.0, 0.5])), ..c.clone() };
         save_imu_calib(&dir, "0", &skew).unwrap();
         assert!(load_imu_calib(&dir, "0", SOURCE_REALTIME).is_none());
         assert!(load_imu_calib(&dir, "2", SOURCE_REALTIME).is_some());
         assert!(!dir.join(format!("{IMU_CALIB_FILE}.tmp")).exists());
+        // a development build's entry of a mid-exposure offset alone is not taken for one on sensor timestamps
+        save_imu_calib(&dir, "0", &c).unwrap();
+        let mut dev: Value = serde_json::from_str(&fs::read_to_string(dir.join(IMU_CALIB_FILE)).unwrap()).unwrap();
+        dev["cameras"]["2"] = serde_json::to_value(ImuCalib { offset_ms: 0.5, ..c.clone() }).unwrap();
+        dev["cameras"]["2"]["frame_time"] = json!("mid_exposure");
+        fs::write(dir.join(IMU_CALIB_FILE), dev.to_string()).unwrap();
+        assert!(load_imu_calib(&dir, "2", SOURCE_REALTIME).is_none());
+        assert_eq!(load_imu_calib(&dir, "0", SOURCE_REALTIME).unwrap().offset_ms, 12.5);
         fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The board is seen in the middle of the exposure of the rows it lies
     /// on, not at the sensor timestamp (the start of the first row's). Given
     /// those times the calibration finds no offset where the pipeline adds
-    /// none; given the sensor timestamps it finds the half exposure and the
-    /// readout down to the board, on average, and fits worse for the board's
-    /// wandering up and down the image.
+    /// none, and translates it into the one on sensor timestamps for the
+    /// readers of those; given the sensor timestamps alone it finds the half
+    /// exposure and the readout down to the board, on average, and fits worse
+    /// for the board's wandering up and down the image.
     #[test]
     fn mid_exposure_times_leave_no_offset_to_find() {
         let (exposure, skew) = (12_000_000i64, 30_000_000i64);
-        let solve_with = |time: FrameTime| -> (ImuCalib, f64) {
-            let mut run = Run::new(&format!("{time:?}"));
+        let solve_with = |mid: bool| -> (ImuCalib, f64) {
+            let mut run = Run::new(&format!("mid-{mid}"));
             run.sim.offset_ns = 0.0;
-            run.imu.set_frame_time(time);
             let mut fracs = Vec::new();
             for _ in 0..2400 {
                 let t = run.advance();
@@ -2321,31 +2366,47 @@ mod tests {
                 fracs.push(frac);
                 let seen = t + exposure / 2 + (skew as f64 * frac) as i64;
                 let r = run.sim.board(seen);
-                run.imu.set_frame_time(time);
-                run.imu.observe(if time == FrameTime::MidExposure { seen } else { t }, Some(&Run::good(r)));
+                let at = run.imu.frame_time(t, mid.then_some(seen));
+                assert_eq!(at, if mid { seen } else { t });
+                run.imu.observe(at, Some(&Run::good(r)));
                 if run.imu.status().state == ImuState::Calibrated {
                     break;
                 }
             }
-            let c = run.imu.calibration().unwrap_or_else(|| panic!("{time:?}: {}", run.imu.message())).clone();
-            let (_, saved) = load_imu_calib_timed(&run.dir, "0", SOURCE_REALTIME).unwrap();
-            assert_eq!(saved, time, "saved with the frame times it was solved on");
+            let c = run.imu.calibration().unwrap_or_else(|| panic!("mid {mid}: {}", run.imu.message())).clone();
+            let saved = load_imu_calib(&run.dir, "0", SOURCE_REALTIME).expect("saved");
+            assert_eq!((saved.offset_ms, saved.mid_exposure_offset_ms, saved.pairs), (c.offset_ms, c.mid_exposure_offset_ms, c.pairs));
             (c, fracs.iter().sum::<f64>() / fracs.len() as f64)
         };
-        let (mid, _) = solve_with(FrameTime::MidExposure);
-        let (sensor, frac) = solve_with(FrameTime::Sensor);
+        let (mid, _) = solve_with(true);
+        let (sensor, frac) = solve_with(false);
         let expect_ms = (exposure / 2) as f64 * 1e-6 + skew as f64 * 1e-6 * frac;
+        let mid_ms = mid.mid_exposure_offset_ms.expect("solved on mid-exposure times");
         eprintln!(
-            "offset on mid-exposure times {:.2} ms (rms {:.3}°), on sensor timestamps {:.2} ms (rms {:.3}°; half exposure + readout to the board {expect_ms:.2} ms)",
-            mid.offset_ms, mid.rms_deg, sensor.offset_ms, sensor.rms_deg
+            "offset on mid-exposure times {mid_ms:.2} ms (rms {:.3}°, on sensor timestamps {:.2} ms), on sensor timestamps alone {:.2} ms (rms {:.3}°; half exposure + readout to the board {expect_ms:.2} ms)",
+            mid.rms_deg, mid.offset_ms, sensor.offset_ms, sensor.rms_deg
         );
-        assert!(mid.offset_ms.abs() < 1.0, "{} ms left on mid-exposure times", mid.offset_ms);
+        assert!(mid_ms.abs() < 1.0, "{mid_ms} ms left on mid-exposure times");
         assert!((sensor.offset_ms - expect_ms).abs() < 3.0, "{} ms on sensor timestamps", sensor.offset_ms);
+        // the translation is what a solve on the sensor timestamps finds
+        assert!((mid.offset_ms - expect_ms).abs() < 3.0 && (mid.offset_ms - sensor.offset_ms).abs() < 3.0, "{} ms translated", mid.offset_ms);
+        assert_eq!(sensor.mid_exposure_offset_ms, None, "no exposure known, no offset for it");
         assert!(mid.rms_deg <= sensor.rms_deg);
     }
 
+    /// The offset in use (ms, to the µs).
+    fn offset_in_use(imu: &Inertial) -> Option<f64> {
+        imu.active.map(|a| (a.offset_ns * 1e-3).round() * 1e-3)
+    }
+
+    /// A loaded calibration is used on the frame times it has an offset for,
+    /// and never put aside for the kind of a frame: one solved on sensor
+    /// timestamps alone keeps them for a session whose frames come with their
+    /// exposure; one with both offsets takes the sensor's until the first
+    /// frame with its exposure, then the mid-exposure one for good. The file
+    /// is never written.
     #[test]
-    fn a_calibration_holds_for_the_frame_times_it_was_solved_on() {
+    fn a_calibration_is_kept_whatever_the_frames_times() {
         let dir = std::env::temp_dir().join(format!("es-imu-frame-time-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -2358,28 +2419,111 @@ mod tests {
             spread_deg: [6.0, 4.0, 2.0],
             timestamp_source: SOURCE_REALTIME.into(),
             saved_unix_s: None,
+            mid_exposure_offset_ms: None,
         };
-        // a file from before the choice: no key, the sensor's
-        fs::write(dir.join(IMU_CALIB_FILE), serde_json::to_string(&json!({"cameras": {"0": c}})).unwrap()).unwrap();
-        assert_eq!(load_imu_calib_timed(&dir, "0", SOURCE_REALTIME).unwrap().1, FrameTime::Sensor);
+        let fresh = |c: &ImuCalib| {
+            save_imu_calib(&dir, "0", c).unwrap();
+            let mut imu = Inertial::new();
+            imu.configure(&dir, "0", SOURCE_REALTIME, &ImuCfg::default());
+            (imu, fs::read(dir.join(IMU_CALIB_FILE)).unwrap())
+        };
+        // solved on sensor timestamps alone: used on them, whatever the frames say
+        let (mut imu, file) = fresh(&c);
+        assert_eq!(imu.frame_time(1_000_000, None), 1_000_000);
+        assert_eq!(imu.time_kind(), None);
+        assert_eq!(imu.frame_time(2_000_000, Some(2_020_000)), 2_000_000);
+        assert_eq!(imu.time_kind(), Some(FrameTime::Sensor));
+        for i in 3..40 {
+            let ts = i * 33_000_000;
+            assert_eq!(imu.frame_time(ts, (i % 3 != 0).then_some(ts + 20_000_000)), ts);
+            imu.observe(ts, None);
+        }
+        assert_eq!((imu.calibration(), offset_in_use(&imu)), (Some(&c), Some(21.0)));
+        // with both offsets: the sensor's until a frame's exposure is known, then the mid-exposure one
+        let both = ImuCalib { mid_exposure_offset_ms: Some(0.4), ..c.clone() };
+        let (mut imu, file2) = fresh(&both);
+        for i in 0..5 {
+            assert_eq!(imu.frame_time(i * 33_000_000, None), i * 33_000_000);
+            assert_eq!(offset_in_use(&imu), Some(21.0));
+        }
+        assert_eq!(imu.frame_time(200_000_000, Some(219_000_000)), 219_000_000);
+        assert_eq!((imu.time_kind(), offset_in_use(&imu)), (Some(FrameTime::MidExposure), Some(0.4)));
+        // a frame without: the last known time from its timestamp to its board's mid-exposure; the kind holds
+        assert_eq!(imu.frame_time(233_000_000, None), 252_000_000);
+        assert_eq!(imu.frame_time(266_000_000, Some(281_000_000)), 281_000_000);
+        assert_eq!(imu.time_kind(), Some(FrameTime::MidExposure));
+        assert_eq!(imu.calibration(), Some(&both));
+        assert!(!imu.message().contains("again"), "{}", imu.message());
+        // no calibration: the first frame with its exposure decides for the middle of it
+        fs::remove_file(dir.join(IMU_CALIB_FILE)).unwrap();
         let mut imu = Inertial::new();
         imu.configure(&dir, "0", SOURCE_REALTIME, &ImuCfg::default());
-        imu.set_frame_time(FrameTime::Sensor);
-        assert!(imu.calibration().is_some());
-        // frames with their exposure known: the offset no longer holds
-        imu.set_frame_time(FrameTime::MidExposure);
-        assert!(imu.calibration().is_none() && imu.angular_velocity(0, 5_000_000).is_none());
-        assert!(imu.message().contains("calibrating again"), "{}", imu.message());
-        // one solved on mid-exposure times is kept for them
-        save_imu_calib_timed(&dir, "0", &ImuCalib { offset_ms: 0.4, ..c.clone() }, FrameTime::MidExposure).unwrap();
-        let text = fs::read_to_string(dir.join(IMU_CALIB_FILE)).unwrap();
-        assert!(text.contains(r#""frame_time": "mid_exposure""#), "{text}");
-        let mut imu = Inertial::new();
-        imu.configure(&dir, "0", SOURCE_REALTIME, &ImuCfg::default());
-        imu.set_frame_time(FrameTime::MidExposure);
-        assert_eq!(imu.calibration().map(|c| c.offset_ms), Some(0.4));
-        assert_eq!(load_imu_calib(&dir, "0", SOURCE_REALTIME).map(|c| c.offset_ms), Some(0.4));
+        assert_eq!(imu.frame_time(1_000_000, None), 1_000_000);
+        assert_eq!(imu.frame_time(2_000_000, Some(9_000_000)), 9_000_000);
+        assert_eq!(imu.time_kind(), Some(FrameTime::MidExposure));
+        // nothing was written over: a file of either kind stays as it was
+        save_imu_calib(&dir, "0", &c).unwrap();
+        assert_eq!(fs::read(dir.join(IMU_CALIB_FILE)).unwrap(), file);
+        save_imu_calib(&dir, "0", &both).unwrap();
+        assert_eq!(fs::read(dir.join(IMU_CALIB_FILE)).unwrap(), file2);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Frames of a session whose board is seen `exposure/2 + skew·frac` after
+    /// the timestamp; `with_time(i)`: frame `i` comes with that time.
+    fn mid_exposure_session(run: &mut Run, frames: usize, with_time: impl Fn(usize) -> bool) -> Vec<Option<f64>> {
+        let mut disagreement = Vec::new();
+        for i in 0..frames {
+            let t = run.advance();
+            let frac = 0.5 + 0.3 * (Sim::secs(t) * 0.7).sin();
+            let seen = t + 6_000_000 + (30e6 * frac) as i64;
+            let r = run.sim.board(seen);
+            let at = run.imu.frame_time(t, with_time(i).then_some(seen));
+            run.imu.observe(at, Some(&Run::good(r)));
+            disagreement.push(run.imu.disagreement_deg());
+        }
+        disagreement
+    }
+
+    /// The phone's first frames can reach the engine before their capture
+    /// result, without their exposure, and every later one with it. A
+    /// calibration solved on mid-exposure times, loaded, is neither put aside
+    /// nor solved again, and agrees with the board once the frames' times are
+    /// known.
+    #[test]
+    fn the_first_frames_without_their_exposure_keep_a_mid_exposure_calibration() {
+        let mut run = Run::new("late-result");
+        run.sim.offset_ns = 0.0;
+        mid_exposure_session(&mut run, 2400, |_| true);
+        let solved = run.imu.calibration().unwrap_or_else(|| panic!("{}", run.imu.message())).clone();
+        assert!(solved.mid_exposure_offset_ms.is_some_and(|o| o.abs() < 1.0), "{solved:?}");
+        let file = fs::read(run.dir.join(IMU_CALIB_FILE)).unwrap();
+        // the app starts again: a new session on the saved file
+        run.imu = Inertial::new();
+        run.imu.configure(&run.dir.clone(), "0", SOURCE_REALTIME, &ImuCfg::default());
+        let seen = mid_exposure_session(&mut run, 300, |i| i >= 4);
+        assert_eq!(run.imu.time_kind(), Some(FrameTime::MidExposure));
+        assert_eq!(run.imu.calibration(), Some(&solved));
+        assert!(!run.imu.take_events().calib_saved && run.imu.status().state == ImuState::Calibrated, "{}", run.imu.message());
+        assert_eq!(fs::read(run.dir.join(IMU_CALIB_FILE)).unwrap(), file);
+        let worst = seen[40..].iter().map(|d| d.expect("checked")).fold(0.0, f64::max);
+        assert!(worst < 0.6, "the gyro disagrees with the board by {worst:.2}°");
+    }
+
+    /// Frames that come with their exposure and without it in turn: the kind
+    /// of time holds, the pairs are kept, and the calibration is solved.
+    #[test]
+    fn frames_with_and_without_their_exposure_in_turn_still_calibrate() {
+        let mut run = Run::new("alternating");
+        run.sim.offset_ns = 0.0;
+        for i in 0..2400 {
+            mid_exposure_session(&mut run, 1, |_| i % 2 == 0);
+            if run.imu.status().state == ImuState::Calibrated {
+                break;
+            }
+        }
+        let c = run.imu.calibration().unwrap_or_else(|| panic!("{}", run.imu.message()));
+        assert!(c.mid_exposure_offset_ms.is_some_and(|o| o.abs() < 1.0), "{c:?}");
     }
 
     #[test]

@@ -21,7 +21,7 @@ use scan_algo::focus::laplacian_variance;
 use scan_algo::frame_pose::{Frame, FramePose, PoseSource};
 use scan_algo::gate::{self, FrameGate, FrameInput, FrameRow, PointCounts, PointFate, Verdict, Witness};
 use scan_algo::geom::{FaceOutFrame, Intrinsics, Pose, V3, euler_xyz_deg};
-use scan_algo::imu::{BoardObs, FrameTime, Inertial};
+use scan_algo::imu::{BoardObs, Inertial};
 use scan_algo::keyframe::{Due, Hold, Miss, PoseTrack, TrackedPose, Trigger};
 use scan_algo::laser::{LaserDetector, LaserParams, Roi, YuvFrame};
 use scan_algo::photo_session::{Cylinder, FRAMES_JSONL, PhotoSession, SessionInfo};
@@ -265,6 +265,11 @@ pub struct Engine {
     last_solve: Option<&'static str>,
     /// The last posed frame, for the camera's velocity over the next step.
     moved_from: Option<Moved>,
+    /// The last capture metadata given, for a frame given none after it
+    /// (its capture result came late): the same camera mode, the same
+    /// readout, and an exposure that changes slowly. Forgotten when the
+    /// frame size or the camera changes.
+    last_meta: FrameMeta,
 }
 
 /// A posed frame's moment (`rolling`) and its pose as solved, and as solved
@@ -362,6 +367,7 @@ impl Engine {
             solve_taken: None,
             last_solve: None,
             moved_from: None,
+            last_meta: FrameMeta::default(),
             cfg,
         };
         Ok(e)
@@ -399,6 +405,7 @@ impl Engine {
         }
         if cfg.camera.id != self.cfg.camera.id {
             self.close_photos("camera changed");
+            self.last_meta = FrameMeta::default();
         }
         self.calib.target = cfg.calib_views.max(4);
         self.plane_cal.min_lines = cfg.plane_views.max(3);
@@ -482,9 +489,11 @@ impl Engine {
     /// the exposure known the frame's moment is the middle of the board's
     /// exposure (the gyroscope is joined there) and its motion blur is
     /// judged (`gate.max_blur_px`); with the skew known each stripe point is
-    /// mapped from its own row's pose (`rolling_shutter.correct`). An empty
-    /// `meta` is [`Engine::process_from`] exactly. The control log keeps
-    /// `meta` with the frame, so a replay gives it again.
+    /// mapped from its own row's pose (`rolling_shutter.correct`). A frame
+    /// given an empty `meta` after frames given some takes the last one's;
+    /// before any, an empty `meta` is [`Engine::process_from`] exactly. The
+    /// control log keeps `meta` with the frame as given, so a replay gives it
+    /// again.
     pub fn process_with(&mut self, f: &YuvFrame, ts_ns: i64, meta: &FrameMeta, src: &str) -> Result<&[f32], String> {
         check_frame(f)?;
         self.ran = true;
@@ -507,14 +516,20 @@ impl Engine {
         }
     }
 
-    fn analyse(&mut self, f: &YuvFrame, ts_ns: i64, meta: &FrameMeta) -> opencv::Result<&[f32]> {
+    fn analyse(&mut self, f: &YuvFrame, ts_ns: i64, given: &FrameMeta) -> opencv::Result<&[f32]> {
         let t0 = Instant::now();
         let (w, hgt) = (f.width as u32, f.height as u32);
         if self.last_wh != (w, hgt) {
-            // sharpness is not comparable across resolutions
+            // sharpness is not comparable across resolutions, nor a readout across camera modes
             self.focus_max = 1e-6;
             self.last_wh = (w, hgt);
+            self.last_meta = FrameMeta::default();
         }
+        // a frame given no metadata after frames that had it takes the last one's
+        if !given.is_empty() {
+            self.last_meta = *given;
+        }
+        let meta = self.last_meta;
         self.frame_no += 1;
         self.poll_calibration();
 
@@ -529,14 +544,16 @@ impl Engine {
         let board_corners = ((board.squares_x - 1).max(0) * (board.squares_y - 1).max(0)) as usize;
         let pivot = [0.5 * board.width_mm(), 0.5 * board.height_mm(), 0.0];
         // the frame's moment: the middle of the exposure of the rows its board's corners lie on, when
-        // the exposure is known (`rolling`), else the sensor timestamp; the gyro is joined there
+        // the exposure is known (`rolling`), else the sensor timestamp; the gyro is joined there, or at
+        // the sensor timestamp where its calibration has no offset for the middle of the exposure
+        // (`Inertial::frame_time`: one kind of time for the session)
         let corners_row = (self.tracker.corners.len() >= 4)
             .then(|| self.tracker.corners.iter().map(|c| c.y as f64).sum::<f64>() / self.tracker.corners.len() as f64);
         let mid_row = 0.5 * (f.height as f64 - 1.0);
         let at_row = |y: f64| meta.row_time_ns(ts_ns, y, f.height).unwrap_or(ts_ns);
-        self.imu.set_frame_time(if meta.exposure().is_some() { FrameTime::MidExposure } else { FrameTime::Sensor });
+        let t_hints = self.imu.frame_time(ts_ns, meta.row_time_ns(ts_ns, corners_row.unwrap_or(mid_row), f.height));
         // gravity and the gyro decide between tied IPPE branches, then judge the pose
-        let hints = self.imu.hints(at_row(corners_row.unwrap_or(mid_row)));
+        let hints = self.imu.hints(t_hints);
         let board_pose = self.tracker.solve_pose(&k, &hints, &vol)?;
         // no markers while the camera is being calibrated: their map would be
         // in a camera model about to go
@@ -565,9 +582,10 @@ impl Engine {
             .or_else(|| pose_res.as_ref().and_then(|p| k.project(p.pose.to_cam(pivot))).map(|q| q[1].clamp(0.0, f.height as f64 - 1.0)))
             .unwrap_or(mid_row);
         let t_pose = at_row(y_ref);
+        let t_imu = self.imu.frame_time(ts_ns, meta.row_time_ns(ts_ns, y_ref, f.height));
         // the camera's motion at that moment: the gyro's turn, else the pose track's, and the pose track's
         // velocity from the frame before
-        let gyro_omega = self.imu.angular_velocity(t_pose, meta.skew().map_or(0, |s| s / 2).max(OMEGA_HALF_NS));
+        let gyro_omega = self.imu.angular_velocity(t_imu, meta.skew().map_or(0, |s| s / 2).max(OMEGA_HALF_NS));
         let motion_from = |from: Option<(i64, Pose)>, pose: &Pose| {
             let track = from
                 .and_then(|from| rolling::track_motion(from, (t_pose, *pose), MOTION_GAP_NS))
@@ -588,10 +606,10 @@ impl Engine {
             && let Some(p) = pose_res.as_mut().filter(|p| !p.from_markers)
         {
             let corners = self.tracker.matched();
-            if let Some((mut pose, mut rms)) = motion.and_then(|m| rolling::refine_pose(&k, &corners, &p.pose, &m, meta, f.height, y_ref)) {
+            if let Some((mut pose, mut rms)) = motion.and_then(|m| rolling::refine_pose(&k, &corners, &p.pose, &m, &meta, f.height, y_ref)) {
                 let before = self.moved_from.and_then(|m| m.refined.map(|r| (m.t_ns, r)));
                 if let Some(m2) = before.and_then(|from| motion_from(Some(from), &pose))
-                    && let Some((pose2, rms2)) = rolling::refine_pose(&k, &corners, &pose, &m2, meta, f.height, y_ref)
+                    && let Some((pose2, rms2)) = rolling::refine_pose(&k, &corners, &pose, &m2, &meta, f.height, y_ref)
                     && rms2 <= rms
                 {
                     (pose, rms, motion) = (pose2, rms2, Some(m2));
@@ -619,7 +637,7 @@ impl Engine {
             board_corners,
             margin: p.margin,
         });
-        self.imu.observe(t_pose, obs.as_ref());
+        self.imu.observe(t_imu, obs.as_ref());
         let imu_ev = self.imu.take_events();
         if imu_ev.calib_saved {
             self.events |= ev::IMU_CALIB_SAVED;
@@ -660,10 +678,10 @@ impl Engine {
         let t_laser0 = Instant::now();
         let params = self.laser_params();
         // the rotation steadied by the gyro, when `imu.smooth` is on
-        let pose = pose_res.as_ref().map(|p| self.imu.smoothed(t_pose, p.pose, pivot));
+        let pose = pose_res.as_ref().map(|p| self.imu.smoothed(t_imu, p.pose, pivot));
         // the pose of each row, and the blur over the exposure
         let shutter = match (self.cfg.rolling_shutter.correct, pose, motion) {
-            (true, Some(p), Some(m)) => Shutter::new(p, m, meta, y_ref, f.height),
+            (true, Some(p), Some(m)) => Shutter::new(p, m, &meta, y_ref, f.height),
             _ => None,
         };
         let blur = match (meta.exposure(), pose, motion) {

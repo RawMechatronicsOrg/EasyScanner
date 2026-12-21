@@ -241,11 +241,14 @@ impl Renderer {
 }
 
 /// A rolling shutter: image row `y` of `H` is exposed for `exposure_ns`
-/// from `skew_ns·(y + ½)/H` after the frame's timestamp (`scan_algo::rolling`).
+/// from `skew_ns·(y + ½)/H` after the frame's timestamp (`scan_algo::rolling`);
+/// `reversed`, the readout runs from the image's last row up instead (a
+/// sensor mounted the other way up), `skew_ns·(H − y − ½)/H`.
 #[derive(Clone, Copy, Debug)]
 pub struct Shutter {
     pub exposure_ns: i64,
     pub skew_ns: i64,
+    pub reversed: bool,
 }
 
 impl Shutter {
@@ -258,7 +261,8 @@ impl Shutter {
     /// Seconds after the timestamp of sample `j` of row `y`'s exposure.
     fn time_s(&self, y: usize, h: usize, j: usize) -> f64 {
         let n = self.samples();
-        (self.skew_ns as f64 * (y as f64 + 0.5) / h as f64 + self.exposure_ns as f64 * (j as f64 + 0.5) / n as f64) * 1e-9
+        let row = if self.reversed { (h - 1 - y) as f64 } else { y as f64 };
+        (self.skew_ns as f64 * (row + 0.5) / h as f64 + self.exposure_ns as f64 * (j as f64 + 0.5) / n as f64) * 1e-9
     }
 }
 
