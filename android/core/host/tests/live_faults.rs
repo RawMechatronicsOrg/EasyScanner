@@ -745,3 +745,24 @@ fn serve_refuses_a_configuration_of_its_own() {
     assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--config is live's"));
 }
+
+/// A `CODEC_CONFIG` of an SPS alone keeps the PPS that came before: a key
+/// frame without its parameter sets is still written.
+#[test]
+fn a_codec_config_of_one_kind_keeps_the_others() {
+    let o = options(root("params"));
+    let hello = phone_hello(STREAM_ID);
+    let st = new_stream(&o, &hello);
+    let phone = connect(&st, &hello);
+    let mut w = Writer::new(phone.try_clone().unwrap());
+    let (sps, pps) = (vec![0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e, 0xda], vec![0, 0, 0, 1, 0x68, 0xce, 0x38, 0x80]);
+    w.send(&Message::CodecConfig([sps.clone(), pps].concat())).unwrap();
+    w.send(&Message::CodecConfig(sps)).unwrap();
+    let record = Json::from_value(json!({"ts_ns": 1_000_000_000})).unwrap();
+    w.send(&Message::Frame(easyscanner_stream::message::Frame { pts_us: 1_000_000, flags: 1, record, access_unit: vec![0, 0, 0, 1, 0x65, 0x88, 0x84] })).unwrap();
+    w.flush().unwrap();
+    thread::sleep(Duration::from_millis(500));
+    st.end("done");
+    let s = st.wait(Duration::from_secs(10)).unwrap();
+    assert_eq!(s.frames_written, 1, "{s}");
+}

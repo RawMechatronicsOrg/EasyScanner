@@ -136,7 +136,7 @@ impl StreamCapture {
     /// A `CODEC_CONFIG`: the parameter sets of the key frames to come.
     pub fn codec_config(&mut self, data: &[u8]) {
         if let Some(p) = ParamSets::from_annexb(self.codec, data) {
-            self.params = Some(p);
+            ParamSets::merge_into(&mut self.params, p);
         }
     }
 
@@ -148,8 +148,9 @@ impl StreamCapture {
     /// One `FRAME`, its record's `ts_ns` given.
     pub fn frame(&mut self, f: &Frame, ts_ns: i64) -> Result<Filed, String> {
         if f.is_key() {
-            if let Some(p) = ParamSets::from_annexb(self.codec, &f.access_unit).filter(|p| p.complete(self.codec)) {
-                self.params = Some(p);
+            // the newest of each kind of parameter set: a key frame's own, whole or not
+            if let Some(p) = ParamSets::from_annexb(self.codec, &f.access_unit) {
+                ParamSets::merge_into(&mut self.params, p);
             }
             // a chunk begins with a key frame and ends at the first at or after chunk_s of film
             if self.chunk.as_ref().is_none_or(|c| (ts_ns - c.first_ts) as f64 >= self.chunk_s * 1e9) {

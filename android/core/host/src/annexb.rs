@@ -138,6 +138,28 @@ impl ParamSets {
         (!p.sps.is_empty() || !p.pps.is_empty() || !p.vps.is_empty()).then_some(p)
     }
 
+    /// `newer`'s sets in place of those of their kind, the others kept: a
+    /// `CODEC_CONFIG` of an SPS alone keeps the PPS (and VPS) before it.
+    pub fn merge(&mut self, newer: ParamSets) {
+        if !newer.vps.is_empty() {
+            self.vps = newer.vps;
+        }
+        if !newer.sps.is_empty() {
+            self.sps = newer.sps;
+        }
+        if !newer.pps.is_empty() {
+            self.pps = newer.pps;
+        }
+    }
+
+    /// `newer` merged into `sets`, or `sets` when there were none.
+    pub fn merge_into(sets: &mut Option<ParamSets>, newer: ParamSets) {
+        match sets {
+            Some(p) => p.merge(newer),
+            None => *sets = Some(newer),
+        }
+    }
+
     /// Enough to decode: an SPS and a PPS, and for HEVC a VPS.
     pub fn complete(&self, codec: Codec) -> bool {
         !self.sps.is_empty() && !self.pps.is_empty() && (codec == Codec::Avc || !self.vps.is_empty())
@@ -181,10 +203,18 @@ impl ParamSets {
             b.extend_from_slice(&(p.len() as u16).to_be_bytes());
             b.extend_from_slice(p);
         }
+        // the High profiles add the chroma format and bit depths (14496-15 5.3.3.1.2), 4:2:0 at 8 bits where the SPS cannot be read
+        if matches!(sps[1], 100 | 110 | 122 | 144) {
+            let i = sps_info(Codec::Avc, sps);
+            let (chroma, luma, chroma_depth) = i.map_or((1, 8, 8), |i| (i.chroma_format_idc, i.bit_depth_luma, i.bit_depth_chroma));
+            b.extend_from_slice(&[0xfc | (chroma & 3), 0xf8 | (luma.saturating_sub(8) & 7), 0xf8 | (chroma_depth.saturating_sub(8) & 7), 0]);
+        }
         Some(b)
     }
 
     fn hvcc(&self) -> Option<Vec<u8>> {
+        let info = sps_info(Codec::Hevc, self.sps.last()?);
+        let (chroma, luma, chroma_depth) = info.map_or((1, 8, 8), |i| (i.chroma_format_idc, i.bit_depth_luma, i.bit_depth_chroma));
         // the profile, tier and level from the SPS: they follow its first byte, byte-aligned
         let sps = rbsp(self.sps.last()?.get(2..)?);
         if sps.len() < 13 {
@@ -198,9 +228,10 @@ impl ParamSets {
         b.push(sps[12]); // general_level_idc
         b.extend_from_slice(&[0xf0, 0x00]); // min_spatial_segmentation_idc 0
         b.push(0xfc); // parallelismType 0
-        b.push(0xfd); // chroma_format_idc 1 (4:2:0)
-        b.push(0xf8); // bit_depth_luma_minus8 0
-        b.push(0xf8); // bit_depth_chroma_minus8 0
+        // the chroma format and bit depths, from the SPS (4:2:0 at 8 bits where it cannot be read)
+        b.push(0xfc | (chroma & 3));
+        b.push(0xf8 | (luma.saturating_sub(8) & 7));
+        b.push(0xf8 | (chroma_depth.saturating_sub(8) & 7));
         b.extend_from_slice(&[0, 0]); // avgFrameRate unknown
         b.push((sub_layers << 3) | (nested << 2) | 3); // constantFrameRate 0, lengthSizeMinusOne 3
         b.push(3);
@@ -473,16 +504,24 @@ mod tests {
     #[test]
     fn the_decoder_configuration_records() {
         let p = ParamSets { vps: vec![], sps: vec![vec![0x67, 0x64, 0x00, 0x28, 0xac]], pps: vec![vec![0x68, 0xee, 0x3c, 0x80]] };
+        // High profile: the chroma format and bit depths follow (an SPS cut short: 4:2:0 at 8 bits)
         assert_eq!(
             p.config_record(Codec::Avc).unwrap(),
-            [1, 0x64, 0, 0x28, 0xff, 0xe1, 0, 5, 0x67, 0x64, 0, 0x28, 0xac, 1, 0, 4, 0x68, 0xee, 0x3c, 0x80]
+            [1, 0x64, 0, 0x28, 0xff, 0xe1, 0, 5, 0x67, 0x64, 0, 0x28, 0xac, 1, 0, 4, 0x68, 0xee, 0x3c, 0x80, 0xfd, 0xf8, 0xf8, 0]
         );
+        let baseline = ParamSets { vps: vec![], sps: vec![vec![0x67, 0x42, 0x00, 0x28, 0xac]], pps: p.pps.clone() };
+        assert_eq!(baseline.config_record(Codec::Avc).unwrap().len(), 20, "no extension for Baseline");
+        // merged: an SPS alone keeps the PPS before it
+        let mut m = p.clone();
+        m.merge(ParamSets { vps: vec![], sps: vec![vec![0x67, 0x64, 0x00, 0x29]], pps: vec![] });
+        assert_eq!((m.sps[0][3], m.pps.len()), (0x29, 1));
         assert!(p.config_record(Codec::Hevc).is_none(), "HEVC needs a VPS");
         // an HEVC SPS: header, then vps id 0, one sub-layer, nested; Main profile, level 4.1 (an emulation prevention byte inside)
         let sps = vec![0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0, 0, 3, 0, 0, 0, 0x7b, 0xa0];
         let p = ParamSets { vps: vec![vec![0x40, 0x01, 0x0c]], sps: vec![sps], pps: vec![vec![0x44, 0x01, 0xc1]] };
         let h = p.config_record(Codec::Hevc).unwrap();
         assert_eq!(&h[..13], &[1, 0x01, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 0x7b]);
+        assert_eq!(&h[16..19], &[0xfd, 0xf8, 0xf8], "4:2:0, 8 bits: the SPS is cut short");
         assert_eq!(h[21], (1 << 3) | (1 << 2) | 3);
         assert_eq!(h[22], 3, "three arrays");
         assert_eq!(&h[23..26], &[0xa0, 0, 1]);

@@ -1197,7 +1197,7 @@ impl Ingest {
             Message::CodecConfig(b) => {
                 self.cap.codec_config(&b);
                 if let Some(p) = ParamSets::from_annexb(self.codec, &b) {
-                    self.params = Some(p);
+                    ParamSets::merge_into(&mut self.params, p);
                 }
             }
             Message::Imu(samples) => {
@@ -1316,8 +1316,9 @@ impl Ingest {
         }
         if f.is_key() {
             self.key_seen = true;
-            if let Some(p) = ParamSets::from_annexb(self.codec, &f.access_unit).filter(|p| p.complete(self.codec)) {
-                self.params = Some(p);
+            // the newest of each kind of parameter set: a key frame's own, whole or not
+            if let Some(p) = ParamSets::from_annexb(self.codec, &f.access_unit) {
+                ParamSets::merge_into(&mut self.params, p);
             }
         }
         // the decoder: from a key frame on, with its parameter sets
