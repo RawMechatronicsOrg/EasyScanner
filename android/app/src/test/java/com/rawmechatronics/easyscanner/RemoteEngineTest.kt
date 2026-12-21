@@ -26,6 +26,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The scan screen's engine on a PC (`docs/STREAM.md`, "Phone-led"): a
@@ -202,9 +203,9 @@ class RemoteEngineTest {
         device = { JSONObject().put("battery_pct", 64) }, tickMs = 10, stillWaitMs = stillWaitMs,
     )
 
-    private fun video() = RemoteEngine.Video(
+    private fun video(failure: () -> String? = { null }) = RemoteEngine.Video(
         camera, 30, "video/hevc", monotonicOffsetNs = null, keyFrame = { keyFrames.incrementAndGet() },
-        bootMinusMono = { 1_234_567L }, failure = { null },
+        bootMinusMono = { 1_234_567L }, failure = failure,
     )
 
     /** The engine's stream open and connecting to [port]. */
@@ -523,6 +524,24 @@ class RemoteEngineTest {
         val answers = LinkedBlockingQueue<String>()
         e.command(Cmd.SCAN_START) { answers.put(it) }
         assertEquals("refused: no connection to the PC", answers.poll(1, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun aFilmTheCameraRefusesEndsTheStreamAndTheScreenHearsWhy() {
+        val screen = Screen()
+        val e = engine(screen)
+        val pc = Pc()
+        val refusal = AtomicReference<String?>(null)
+        val s = e.open(id, StreamProtocol.phoneHello(id, "test", RemoteEngine.ACCEPTS), video { refusal.get() }, timing)
+        toClose += AutoCloseable { s.abandon("the test ended") }
+        StreamClient(s, "127.0.0.1", pc.port).start()
+        until("connected") { e.link is RemoteEngine.Link.Connected }
+        // the camera stops filming for good: the PC would get nothing more
+        refusal.set("the camera refused the film beside a 1280x960 analysis stream")
+        val reason = pc.next<StreamMessage.Json>(StreamProtocol.END).obj().getString("reason")
+        assertEquals("the video to the PC broke off: the camera refused the film beside a 1280x960 analysis stream", reason)
+        until("closed") { e.link is RemoteEngine.Link.Closed }
+        assertEquals(reason, (e.link as RemoteEngine.Link.Closed).why)
     }
 
     @Test

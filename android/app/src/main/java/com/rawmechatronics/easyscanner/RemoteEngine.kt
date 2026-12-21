@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -90,7 +91,7 @@ class RemoteEngine(
         val keyFrame: () -> Unit,
         /** `elapsedRealtimeNanos − System.nanoTime()`, read now. */
         val bootMinusMono: () -> Long,
-        /** Why the video broke off; null while it goes on. */
+        /** Why the video broke off for good (the film refused, the encoder failed); null while it goes on. Once it says why, the stream ends with it. */
         val failure: () -> String?,
         /** The exposure the stills are taken with now, ns; 0 when the camera's auto exposure picks it. */
         val exposureNs: () -> Long = { 0L },
@@ -134,6 +135,8 @@ class RemoteEngine(
     @Volatile private var codecConfig: ByteArray? = null
     @Volatile private var prependSeen = false
     @Volatile private var released = false
+    /** The video broke off and the stream is ending for it. */
+    private val videoFailed = AtomicBoolean(false)
 
     private val commandLock = Any()
     private var nextSeq = 0L
@@ -473,9 +476,10 @@ class RemoteEngine(
         }
     }
 
-    /** Every [tickMs]: the outputs that waited too long for their results, the stills, the requests the camera left unanswered, the sensors. */
+    /** Every [tickMs]: the video, the outputs that waited too long for their results, the stills, the requests the camera left unanswered, the sensors. */
     private fun tick() {
         try {
+            videoBroke()
             pairing?.expire(System.nanoTime())
             releaseStills()
             expireAsked()
@@ -483,6 +487,22 @@ class RemoteEngine(
         } catch (_: Exception) {
             // the next tick tries again
         }
+    }
+
+    /**
+     * The video broke off for good (the camera refused the film, the
+     * encoder failed): the PC would get nothing more, so the stream ends
+     * with why (`END`), and the screen hears it is over ([Link.Closed]).
+     */
+    private fun videoBroke() {
+        val why = try {
+            video?.failure?.invoke()
+        } catch (_: Exception) {
+            null
+        } ?: return
+        val s = session ?: return
+        if (!videoFailed.compareAndSet(false, true)) return
+        Thread({ s.end("the video to the PC broke off: $why") }, "remote-video-end").apply { isDaemon = true }.start()
     }
 
     /** A still the camera says nothing more about (its JPEG lost with a rebuilt session, the camera closed) fails. */
