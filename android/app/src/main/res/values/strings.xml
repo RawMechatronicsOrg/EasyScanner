@@ -164,6 +164,7 @@
     <string name="pc_no_address">there is no PC to connect to (%1$s). Give its address in Settings → Advanced → Engine</string>
     <string name="done_on_pc">The scan is saved on the PC, where its engine wrote it: %1$s</string>
     <string name="closed_on_pc">The PC\'s engine closed the scan session; its files are on the PC.</string>
+    <string name="pc_stop_refused">The scan session was not closed on the PC (%1$s), so it stays open here too. Try again once the PC is connected.</string>
     <string name="legend_title">Cloud</string>
     <string name="legend_0">Pending</string>
     <string name="legend_1">Confirmed</string>

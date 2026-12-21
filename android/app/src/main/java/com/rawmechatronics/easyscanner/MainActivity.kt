@@ -864,7 +864,27 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             .setTitle(R.string.recalibrate_title)
             .setMessage(if (open) R.string.recalibrate_body_session else R.string.recalibrate_body)
             .setPositiveButton(R.string.act_recalibrate) { _, _ ->
-                photoDir?.let { dir ->
+                val reset = {
+                    processor.command(Cmd.CLOUD_CLEAR)
+                    launch.boardConfirmed = false
+                    launch.focusLocked = false
+                    launch.cameraReady = false
+                    launch.planeReady = false
+                    launch.setupDone = false
+                    renderPanel()
+                }
+                val dir = photoDir
+                if (dir != null && remote != null) {
+                    // the PC's engine closes the session first; refused, nothing changes
+                    stopOnPc(dir) {
+                        endPhotos()
+                        exportClosed(dir)
+                        OpenSessions.closed(dir)
+                        reset()
+                    }
+                    return@setPositiveButton
+                }
+                dir?.let {
                     // the session is closed and kept, like a Finish without the Saved step
                     processor.command(Cmd.PHOTOS_STOP) {
                         exportClosed(dir)
@@ -873,13 +893,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     }
                     endPhotos()
                 }
-                processor.command(Cmd.CLOUD_CLEAR)
-                launch.boardConfirmed = false
-                launch.focusLocked = false
-                launch.cameraReady = false
-                launch.planeReady = false
-                launch.setupDone = false
-                renderPanel()
+                reset()
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
@@ -1214,17 +1228,49 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     /** Close the session (the core stops the scan and writes its clouds) and copy it to Download. */
     private fun finishScan() {
         val dir = photoDir ?: return
-        processor.command(Cmd.PHOTOS_STOP) { msg ->
-            // the PC's engine wrote the session on the PC: the Saved step says where
-            if (remote != null) savedOnPc(dir, msg) else exportSession(dir)
+        val finished = {
+            endPhotos()
+            copied = null
+            exporting = dir
+            copyNote = getString(R.string.done_saving)
+            wizard.finished()
+        }
+        if (remote != null) {
+            // the PC's engine wrote the session on the PC: the Saved step says where, once the PC has closed it
+            stopOnPc(dir) { msg ->
+                finished()
+                savedOnPc(dir, msg)
+                OpenSessions.closed(dir)
+            }
+            return
+        }
+        processor.command(Cmd.PHOTOS_STOP) {
+            exportSession(dir)
             // the core has written the session's last files: only now is it closed
             OpenSessions.closed(dir)
         }
-        endPhotos()
-        copied = null
-        exporting = dir
-        copyNote = getString(R.string.done_saving)
-        wizard.finished()
+        finished()
+    }
+
+    /**
+     * Phone-led: the PC's engine closes the scan session [dir]
+     * (`PHOTOS_STOP`), and only once it says it has is the session over here
+     * too ([then], with its answer). Refused (no connection to the PC), the
+     * session stays open on the PC and so here, and the screen says to try
+     * again. A session ended here meanwhile (another stop) hears nothing more.
+     */
+    private fun stopOnPc(dir: File, then: (String) -> Unit) {
+        processor.command(Cmd.PHOTOS_STOP) { msg ->
+            if (photoDir !== dir) return@command
+            if (msg.startsWith(REFUSED)) {
+                val text = getString(R.string.pc_stop_refused, msg.removePrefix(REFUSED).trim())
+                status(text)
+                Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+                renderPanel()
+                return@command
+            }
+            then(msg)
+        }
     }
 
     private fun discardScan() {
@@ -1235,6 +1281,15 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 val dir = photoDir
                 // cleared first, so closing the session writes no cloud just to delete it
                 processor.command(Cmd.CLOUD_CLEAR)
+                if (dir != null && remote != null) {
+                    // the PC's engine holds the session: it is gone here only once it is closed there
+                    stopOnPc(dir) {
+                        endPhotos(discard = true)
+                        OpenSessions.forgotten(dir)
+                        renderWizard()
+                    }
+                    return@setPositiveButton
+                }
                 processor.command(Cmd.PHOTOS_STOP) {
                     dir?.let {
                         Thread {
@@ -1434,6 +1489,14 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     private fun stopPhotos() {
         val dir = photoDir
+        if (dir != null && remote != null) {
+            stopOnPc(dir) { msg ->
+                endPhotos()
+                OpenSessions.closed(dir)
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            }
+            return
+        }
         processor.command(Cmd.PHOTOS_STOP) { msg ->
             dir?.let { OpenSessions.closed(it) }
             renderPanel()
@@ -1485,5 +1548,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         const val KV_COLUMN = 11
         /** See [uiReview]. */
         const val EXTRA_UI_REVIEW = "ui_review"
+        /** How a command's answer begins when the engine, or the way to a PC's, did not run it (`docs/STREAM.md`, COMMAND_ANSWER). */
+        const val REFUSED = "refused:"
     }
 }
