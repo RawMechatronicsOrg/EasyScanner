@@ -36,6 +36,9 @@ mod control_log;
 mod engine;
 mod frame_out;
 
+#[cfg(any(test, feature = "synth"))]
+pub mod synth;
+
 #[cfg(test)]
 mod e2e_tests;
 
