@@ -429,7 +429,12 @@ class StreamSession(
         }
     }
 
-    /** At most [MAX_STILL_REQUESTS] wait for the app; one more, or one without a good `id`, is answered at once. */
+    /**
+     * At most [MAX_STILL_REQUESTS] wait, for the app or as a `STILL` not yet
+     * written (a still is never dropped: a host asking faster than the link
+     * carries them would grow the queue without end); one more, or one
+     * without a good `id`, is answered at once.
+     */
     private fun stillRequested(m: StreamMessage.Json) {
         val id = try {
             m.obj().opt("id") as? String
@@ -439,7 +444,7 @@ class StreamSession(
         val error = when {
             id == null || !StreamProtocol.validId(id) -> "bad id"
             else -> synchronized(stillsAsked) {
-                if (stillsAsked.size >= MAX_STILL_REQUESTS) "busy" else null.also { stillsAsked += id }
+                if (stillsAsked.size + queue.stillsWaiting >= MAX_STILL_REQUESTS) "busy" else null.also { stillsAsked += id }
             }
         }
         if (error == null) {
