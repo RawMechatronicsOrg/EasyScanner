@@ -2,8 +2,6 @@ package com.rawmechatronics.easyscanner
 
 import android.content.Context
 import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraMetadata
-import android.media.MediaFormat
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -84,13 +82,6 @@ class DeviceCapture private constructor(
     private val closed = CountDownLatch(1)
 
     private val fps get() = settings.targetFps
-    private val autoExposure get() = !(settings.manualExposure && info.manualSensor)
-    /** The film's focus: the locked one, 0 on a lens that does not move, null while autofocus runs. */
-    private val focus: Double? get() = when {
-        !info.manualFocus -> 0.0
-        settings.manualFocus -> settings.focusDiopters.coerceIn(0f, info.maxDiopters).toDouble()
-        else -> null
-    }
 
     /** The IMU batches the engine gets, copied into the capture's files on its thread. */
     private val tap = object : ImuFanOut.Tap {
@@ -250,31 +241,9 @@ class DeviceCapture private constructor(
         headerWritten = true
     }
 
-    /** The camera block: how the film is made ([CaptureFiles.camera]). */
-    private fun cameraBlock(f: CaptureFilm): JSONObject {
-        val s = setup!!
-        val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
-        val ois = (chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0))
-            .any { it == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON }
-        val spec = FilmSpec(
-            cameraId = info.id, timestampSource = timestampSource,
-            activeArray = (active?.width() ?: 0) to (active?.height() ?: 0),
-            size = s.size, fps = fps, codec = s.codec, encoder = s.encoder, bitrate = s.bitrate,
-            bitrateMode = s.bitrateMode, quality = s.quality, keyFrameIntervalS = FilmEncoder.KEY_FRAME_INTERVAL_S,
-            chunkS = CHUNK_S, sensorOrientation = info.sensorOrientation,
-            exposureNs = if (autoExposure) 0L else (settings.exposureUs * 1000L).let { e -> info.exposureRangeNs?.clamp(e) ?: e },
-            iso = if (autoExposure) 0 else info.isoRange?.clamp(settings.iso) ?: settings.iso,
-            focusDiopters = focus ?: 0.0,
-            // on unless the camera can switch it off, where the camera has it at all
-            ois = !info.hasOisOff && ois,
-            geometry = cameraGeometry(chars, f.latest),
-        )
-        val color = f.encoder.outputFormat?.let { fmt ->
-            fun int(key: String) = if (fmt.containsKey(key)) fmt.getInteger(key) else null
-            CaptureFiles.videoColor(int(MediaFormat.KEY_COLOR_RANGE), int(MediaFormat.KEY_COLOR_STANDARD))
-        }
-        return CaptureFiles.camera(spec, HostedCalibration.at(intrinsics, focus), monotonic, autoExposure, focus != null, color)
-    }
+    /** The camera block: how the film is made, from its newest capture result ([CameraBlock], as a phone-led `HELLO`'s). */
+    private fun cameraBlock(f: CaptureFilm): JSONObject =
+        CameraBlock.scan(info, chars, settings, setup!!, FilmEncoder.KEY_FRAME_INTERVAL_S, CHUNK_S, monotonic, intrinsics).json(chars, f)
 
     /** A photo keyframe's JPEG (the still thread): `still_NNNN.jpg` and its line, on the capture's thread. */
     fun still(s: Still) {
