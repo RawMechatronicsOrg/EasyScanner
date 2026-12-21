@@ -57,9 +57,11 @@ guided scan leaves a scan session, the format of
 [`../docs/SCAN_SESSION.md`](../docs/SCAN_SESSION.md). With Settings → *Keep
 raw data* on it also leaves the raw input it can be replayed from on a PC, a
 [device capture](#keeping-raw-data-the-device-capture) of
-[`../docs/CAPTURE.md`](../docs/CAPTURE.md); the live stream to a PC that runs
-the engine, [`../docs/STREAM.md`](../docs/STREAM.md), is specified, not yet
-implemented.
+[`../docs/CAPTURE.md`](../docs/CAPTURE.md). The [live stream](#live-stream)
+to a PC that runs the engine, [`../docs/STREAM.md`](../docs/STREAM.md), goes
+either way: a PC in hosted mode streams from the phone and the phone draws
+its results, or the scan screen runs its [engine on a PC](#the-engine-on-a-pc)
+(Settings → Advanced → Engine).
 
 ## The scanner screen
 
@@ -578,18 +580,34 @@ the monotonic one of Android 12), `FilmEncoder`'s stream mode (the parameter
 sets in front of every key frame, realtime priority, low latency where the
 codec has it, sync frames on request) and `HostedCamera2`'s stream side (the
 encoder in the session, fed only while a host is connected, stills in one
-request with an encoder frame). The phone counts the host's `RESULT`s and
-how old they arrive; it does not draw them yet. The protocol under it:
+request with an encoder frame).
+
+**What the hosted screen shows of a stream.** While a PC streams from the
+phone, its engine's `RESULT`s are drawn over the preview by the overlay the
+scan screen uses, turned as the preview is (the preview is refreshed ten
+times a second then); its `CLOUD` turns in a small view beside the stream's
+lines (the dots in the confirmation colours; drag, pinch, double-tap to
+frame); and the lines say whether the PC is connected, how old the drawn
+results were, the PC's `HOST_STATUS` (frames in and processed, engine time,
+result latency, the capture it writes), a note when its engine is another
+version (its header length differs: the slots both know are drawn), and the
+engine's status lines (`MESSAGES`). The phone's `STATUS` says how old the
+results were when drawn (`result_latency_ms`). `StreamResults.kt` maps a
+`RESULT` into the app's `FrameResult` whatever the host's `header_len`, and
+holds the hosted screen's state (`StreamScreen`).
+
+The protocol under it:
 `StreamProtocol.kt` (every message, the reader, the `HELLO`s),
 `StreamQueue.kt` (the send queue: at most 150 ms of video waits, pings go
 first), `StreamSession.kt` (one stream across its connections: the writer,
 the ping and status beat, the takeover, the end), `HostedStream.kt` (the
 phone listens, the host connects) and `StreamClient.kt` (the phone connects
-to a host on the local network, for the phone-led way still to come). None
-of these but `HostedCamera2` and `FilmEncoder` has an Android class, and the
-JVM tests run them over HTTP and the loopback interface
+to a host on the local network, [the engine on a PC](#the-engine-on-a-pc)).
+None of these but `HostedCamera2` and `FilmEncoder` has an Android class, and
+the JVM tests run them over HTTP and the loopback interface
 (`StreamProtocolTest`, `StreamQueueTest`, `StreamSessionTest`,
-`StreamPairingTest`, `HostedStreamTest`). On the host,
+`StreamPairingTest`, `HostedStreamTest`, `StreamResultsTest`,
+`RemoteEngineTest`). On the host,
 the Rust crate `easyscanner-stream` (`core/stream`, no OpenCV: it builds and
 tests on Windows and Linux) has the same messages, the clock fit, the host's
 send queue and connection threads, and an echo host without an engine,
@@ -599,7 +617,50 @@ read the same golden messages, written from the specification alone by
 (`StreamFixturesTest`, `core/stream/tests/fixtures.rs`), and once `cargo test
 -p easyscanner-stream` (or `cargo build -p easyscanner-stream --examples`)
 has built the echo host, `StreamCrossTest` runs it against the Kotlin side
-both ways, and against a node whose stream it opened over HTTP.
+both ways, against a node whose stream it opened over HTTP, and against the
+scan screen's `RemoteEngine`.
+
+### The engine on a PC
+
+Settings → Advanced → Engine → *Run the engine on a PC*, and the PC's
+address as `easyscanner-host` shows it (`<ip>:<port>`, port 8090 when left
+out; a host on the local network only, an IP address or a `.local` name):
+the scan screen is the same screen, the guided flow the same steps, but the
+engine runs on the PC (the phone-led way of
+[`../docs/STREAM.md`](../docs/STREAM.md#two-ways-to-connect)). The phone
+connects to the PC, streams the camera (a hardware encoder filming the
+analysis stream in the same requests, as a device capture's film does), the
+gyroscope and the accelerometer, and drives the PC's engine with the calls it
+makes on its own: the settings as `CONFIG`, each button as a `COMMAND` whose
+`COMMAND_ANSWER` the screen acts on as on its own engine's answer. The PC's
+`RESULT`s drive the overlay, the chips, the read-out and the wizard; its
+`MESSAGES` the panel's lines; a photo it asks for (`STILL_REQUEST`) is taken
+as the phone's own engine's would be and goes to the PC, which poses it; a
+calibration it saves (`CALIBRATION`) is kept in the phone's files, so the next
+scan, on the phone or on the PC, starts from it. The phone acts on none of a
+result's one-shot events (the PC may replace a result with a newer one before
+it goes): the guided flow moves on from the `CALIBRATION`s and the
+calibration state instead (`RemoteEngine`).
+
+The PC writes the capture of the stream and the scan session: *Keep raw data*
+writes nothing on the phone, the Saved step says where the PC put the
+session, and an exported PLY stays on the PC. A chip under the frame rate says
+how the PC is reached: how old its results are when drawn, *reconnecting*
+(the phone connects again once a second; why it was lost is on the panel),
+*no engine* (a PC that runs none, such as the echo host), *gone*. A stream
+that is over (no connection for 60 s, the PC ended it, no encoder for the
+camera) offers this phone's engine, or the PC again. Moving the engine, or
+changing the camera or the frame rate, starts the screen again with a new
+stream; the stream films at the first analysis size an encoder takes, with no
+resolution governor. With the setting off the screen runs as it always did.
+
+`PhoneLed.kt` (the encoder, the camera's film, the `HELLO`, the connection),
+`RemoteEngine.kt` (`ScanEngine`, the interface the screen drives, which
+`FrameProcessor` also is; the commands, results, events, stills and sensors,
+no Android classes) and `MainActivity` (which engine; the chip and the
+offer). JVM tests: `RemoteEngineTest` against a PC made with the app's codec
+over the loopback interface, and `StreamCrossTest` against the Rust echo host.
+Not yet run on a phone or against `easyscanner-host`'s live engine.
 
 ## Gyroscope (IMU)
 
@@ -857,3 +918,8 @@ slashes.
 - After v0.6.0: Settings → Keep raw data writes a
   [device capture](#keeping-raw-data-the-device-capture) beside every scan
   session. JVM tests pass; not yet run on a phone.
+- After v0.6.0: the [live stream](#live-stream) both ways: a PC streams from
+  the phone in hosted mode and the hosted screen draws its results and its
+  cloud; the scan screen runs its [engine on a PC](#the-engine-on-a-pc). JVM
+  tests pass, also against the Rust echo host; not yet run on a phone nor
+  against `easyscanner-host`'s live engine.
