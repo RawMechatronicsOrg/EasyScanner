@@ -19,11 +19,13 @@ class SettingsXmlTest {
     private val xmlDir = File("src/main/res/xml")
 
     /**
-     * tag key default dependency [extra...] — preferences.xml as of 086ae28, and
-     * the hosted mode's port (prefs_hosted.xml) as feat/normal-node had it (530fb03).
+     * tag key default dependency [extra...] — preferences.xml as of 086ae28, the
+     * hosted mode's port (prefs_hosted.xml) as feat/normal-node had it (530fb03),
+     * and Keep raw data (the device capture, docs/CAPTURE.md), off unless asked for.
      */
     private val expected = """
         SwitchPreferenceCompat expert_mode false -
+        SwitchPreferenceCompat keep_raw false -
         ListPreference target_fps 30 - @array/fps_labels @array/fps_values
         SwitchPreferenceCompat auto_resolution true -
         ListPreference max_long_side 1920 - @array/long_side_labels @array/long_side_values

@@ -40,6 +40,11 @@ data class AppSettings(
     val imu: Imu,
     /** The four tool modes instead of the guided steps. */
     val expertMode: Boolean,
+    /**
+     * Beside every scan session, a device capture of what the sensors gave
+     * (`docs/CAPTURE.md`, [DeviceCapture]), to replay the scan on a computer.
+     */
+    val keepRaw: Boolean,
     /** [board] as last confirmed in the guided Board step, or null. */
     val boardConfirmed: String?,
 ) {
@@ -266,6 +271,7 @@ data class AppSettings(
                     record = p.getBoolean("imu_record", true),
                 ),
                 expertMode = p.getBoolean("expert_mode", false),
+                keepRaw = p.getBoolean("keep_raw", false),
                 boardConfirmed = p.getString("board_confirmed", null),
             )
         }
