@@ -1,4 +1,4 @@
-# Easy Scanner v0.2
+# Easy Scanner
 
 A hand-held laser line scanner built around an Android phone: the phone's
 camera, a cheap line laser clamped next to it, and a printed ChArUco board as
@@ -18,11 +18,19 @@ profile you have on the shelf.
 calibration and a hand-held scan exported as PLY ([first scan](#first-scan-on-a-real-phone)).
 On the emulator the engine's end-to-end tests put the camera within
 0.07–1.3 mm at ~500 mm and the laser plane within 0.005°; the accuracy of
-real scans has not been measured yet. v0.2 adds a ready
-[APK](https://github.com/RawMechatronicsOrg/EasyScanner/releases), the
-[assembly](cad/assembly/README.md) (STEP, FreeCAD, glTF), the flange clip for
-the laser mount, printable [ChArUco boards](#charuco-boards) from A4 to A0
-with their generator, and Z-up PLY exports shared straight from the phone.
+real scans has not been measured yet. There are ready
+[APKs](https://github.com/RawMechatronicsOrg/EasyScanner/releases), the
+[assembly](cad/assembly/README.md) (STEP, FreeCAD, glTF) and printable
+[ChArUco boards](#charuco-boards) from A4 to A0 with their generator.
+
+v0.5 calibrates on every launch and then leads through a scan of its own;
+only frames and points that can be trusted enter the cloud, and only points
+that independent views agree on are exported; the gyroscope checks the board
+pose; [ring markers](#ring-markers) carry the pose where the object hides
+the board; and the phone works with an [Orbiter rig](#with-an-orbiter-rig).
+The rules of what a scan may trust are shared with an iOS app
+([docs/SHARED_CORE.md](docs/SHARED_CORE.md)). These parts are tested on the
+host, the JVM and the emulator; v0.5 as a whole has not run on a phone yet.
 
 ## Required setup
 
@@ -52,6 +60,8 @@ What you need:
 - An M5 × 25 socket head cap screw and an M5 tap (for the ball).
 - The printed parts from [`cad/`](cad/README.md) (PLA is fine).
 - A ChArUco board printed flat on a stiff sheet — see [ChArUco boards](#charuco-boards).
+- Optional: printed [ring markers](#ring-markers), for objects that hide the
+  board.
 
 ## Quick start
 
@@ -72,24 +82,29 @@ What you need:
    .\gradlew assembleDebug
    adb install app\build\outputs\apk\debug\app-debug.apk
    ```
-4. **Print a board**, then follow the app's steps — each one says what to do
-   and moves on by itself when it is done; a finished step can be tapped to
-   do it again:
+4. **Print a board**, then follow the app. Every launch calibrates afresh,
+   one step at a time; each step says what to do and moves on by itself
+   when it is done:
    1. **Board**: pick the board you printed (its numbers are on the sheet)
-      and point the phone at it; Board OK once the grid lies on the print.
+      and point the phone at it.
    2. **Focus**: hold the phone at the scanning distance and lock the focus
       where autofocus settled (a calibration holds only at its focus).
-   3. **Camera**: Start, then move the phone slowly around the board at
-      varied tilts until it says SAVED.
-   4. **Laser plane**: Start, then sweep the stripe across the empty board at
-      varied tilts. A plane fitted with an earlier camera calibration is
-      refused, so a re-calibrated camera always gets a fresh plane.
-   5. **Scan**: put the object on the board, Start, sweep the laser over it
-      and walk around it; photos are taken on the way. Finish copies the
-      whole scan to `Download/EasyScanner/<time>/` — `scan.ply` (binary
-      PLY, mm, Z up, the object standing over the board), `laser.ply`, the
-      photos and `session.json` for `orbiter-recon` — where a computer sees
-      it over USB; Share PLY sends the cloud on.
+   3. **Camera**: a calibration saved for this focus is checked in a few
+      seconds while you tilt the phone around the board; without one, or
+      when it no longer fits, move the phone slowly around the board at
+      varied tilts until the calibration is saved.
+   4. **Laser plane**: laser on, nothing on the board; sweep the stripe
+      across the board, changing the phone's tilt and its distance between
+      sweeps. It is fitted afresh on every launch, since the mount may have
+      moved.
+
+   Then the scan's setup (photos, the object's size, the laser colour) and
+   the scan: put the object on the board, Start, sweep the laser over it
+   and walk slowly around it, the board always in view; photos are taken on
+   the way. Finish copies the whole scan to `Download/EasyScanner/<time>/` —
+   `scan.ply` (binary PLY, mm, Z up, the object standing over the board),
+   `laser.ply`, the photos and `session.json` for `orbiter-recon` — where a
+   computer sees it over USB.
 
    Nothing is lost on the way: the scan's cloud is written into its session
    on every pause and whenever the app leaves the screen, the session carries
@@ -97,9 +112,11 @@ What you need:
    was killed) is offered for copying on the next start. Settings → Expert
    mode brings back the four tool modes (View, Camera, Laser, Scan).
 
-   The gallery button next to Settings lists the scans on the phone: a tap
-   opens the cloud (drag to orbit, pinch to zoom, two fingers to pan, double
-   tap to frame it again) and the scan's photos, full screen on a tap.
+   The gallery button next to Settings lists the scans on the phone as
+   cards: share the PLY, copy the scan to Download, delete it. A tap opens
+   the cloud, coloured by height or in its own colours (drag to orbit, pinch
+   to zoom, two fingers to pan, double tap to frame it again), and the
+   scan's photos, full screen on a tap.
 
 ## First scan on a real phone
 
@@ -153,6 +170,25 @@ python make_board.py --check                                # rasterise the PDFs
 ArUco dictionary; a board needs at most as many markers as the dictionary has
 (half its squares).
 
+## Ring markers
+
+Where a large object hides the board, the pose can come from ring markers
+stuck on and around it: the app maps them while the board is in view and
+takes the pose from them where it is not. Print
+[`markers/sheets/rings_A4_0-14.pdf`](markers/sheets/rings_A4_0-14.pdf) at
+100 %, cut the markers out, stick them flat (never over a corner of the
+board's squares) and turn on Settings → Ring markers. How to place them and
+where the scale comes from: [`markers/README.md`](markers/README.md),
+[`docs/MARKER_POSE.md`](docs/MARKER_POSE.md).
+
+## With an Orbiter rig
+
+Settings → Orbiter connects the phone to an
+[Orbiter](https://github.com/RawMechatronicsOrg/Orbiter) rig: it finds the rig
+on the network and drives it by hand or films its laser sweeps, it serves as
+the Orbiter server's camera, and it sends scan sessions to a host in the
+background. How each works: [android/README.md](android/README.md#camera-for-the-orbiter-server).
+
 ## Repository map
 
 ```
@@ -166,7 +202,8 @@ EasyScanner/
 │   └── phone-clamp/ ← the phone clamp, a remix of a third-party model
 │       └── LICENSE  ← CC BY-NC-SA 4.0
 ├── charuco/         ← ChArUco board generator and ready PDFs (A4–A0)
-└── docs/images/     ← renders used in this README
+├── markers/         ← ring marker sheet and code table
+└── docs/            ← ring-marker pose, the core shared with iOS; images/: renders used here
 ```
 
 ## License
