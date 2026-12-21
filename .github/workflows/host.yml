@@ -66,8 +66,10 @@ jobs:
       - name: Test engine
         working-directory: android/core
         run: |
-          export PKG_CONFIG_PATH="$OPENCV_PREFIX/lib/pkgconfig:$OPENCV_PREFIX/lib/x86_64-linux-gnu/pkgconfig"
-          export LD_LIBRARY_PATH="$OPENCV_PREFIX/lib:$OPENCV_PREFIX/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
+          pc=$(find "$OPENCV_PREFIX" -name 'opencv4.pc' | head -1)
+          test -n "$pc" || { echo "opencv4.pc not found under $OPENCV_PREFIX"; find "$OPENCV_PREFIX" -maxdepth 3 | head -30; exit 1; }
+          export PKG_CONFIG_PATH="$(dirname "$pc")"
+          export LD_LIBRARY_PATH="$(dirname "$(dirname "$pc")"):${LD_LIBRARY_PATH:-}"
           export LIBCLANG_PATH="$(dirname "$(ls /usr/lib/llvm-*/lib/libclang.so* | sort -V | tail -1)")"
           pkg-config --modversion opencv4
           names=$(cargo metadata --no-deps --format-version 1 | grep -o '"name":"[^"]*"' | cut -d'"' -f4 | sort -u)
