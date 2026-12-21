@@ -328,11 +328,11 @@ class CaptureNode(
     private val previewStallMs: Long = 5000L,
     /** Where recordings are kept; null: the node does not record. */
     recordings: File? = null,
-    /** The rig a recording logs, at its base URL, over the network it is on. */
-    rigClient: (String) -> RigClient = { RigClient(it) },
+    /** The clock reference a recording makes its exchanges with, at its URL. */
+    clockClient: (String) -> ClockClient = { ClockClient(it) },
     /** No request for this long closes an open recording. */
     recordIdleMs: Long = NodeRecorder.IDLE_MS,
-    posePollMs: Long = PoseLogger.PERIOD_MS,
+    clockPeriodMs: Long = ClockLogger.PERIOD_MS,
 ) {
     private class Shot(val id: String, val meta: Any?, val createdMs: Long, val profile: NodeProfile) {
         @Volatile var state = QUEUED
@@ -357,7 +357,7 @@ class CaptureNode(
     @Volatile private var closed = false
 
     /** The recordings, where the camera can record and the node keeps them. */
-    private val recorder = recordings?.takeIf { camera.video() != null }?.let { NodeRecorder(it, camera, rigClient, nowMs, recordIdleMs, posePollMs) }
+    private val recorder = recordings?.takeIf { camera.video() != null }?.let { NodeRecorder(it, camera, clockClient, nowMs, recordIdleMs, clockPeriodMs) }
     /** Looks now and then for a recording whose server has gone quiet. */
     private val watchdog = recorder?.let { r ->
         java.util.concurrent.Executors.newSingleThreadScheduledExecutor { t -> Thread(t, "node-record-watchdog").apply { isDaemon = true } }.also {
@@ -490,7 +490,7 @@ class CaptureNode(
                 .put("version", NodeRecorder.VERSION)
                 .put("routes", JSONArray(NodeRecorder.ROUTES))
                 .put("idle_close_s", recorder.idleS)
-                .put("files", JSONArray(listOf("video_NNNN.mp4", "video_NNNN.json", "imu_NNNN.bin", "rig_NNNN.jsonl", "run.json")))
+                .put("files", JSONArray(listOf("video_NNNN.mp4", "video_NNNN.json", "imu_NNNN.bin", "clock_NNNN.jsonl", "run.json")))
                 .put("imu", imu ?: JSONObject.NULL))
         }
         return o

@@ -277,11 +277,14 @@ class SweepVideoTest {
     @Test
     fun namesAreNumberedFromOneWithFourToSixDigits() {
         assertEquals("video_0001.mp4", SweepFiles.name("video", 1, "mp4"))
-        assertEquals("rig_0132.jsonl", SweepFiles.name("rig", 132, "jsonl"))
+        assertEquals("clock_0132.jsonl", SweepFiles.name("clock", 132, "jsonl"))
         assertEquals("video_12345.json", SweepFiles.name("video", 12345, "json"))
         assertEquals(".video_0001.mp4.part", SweepFiles.partName("video_0001.mp4"))
-        for (n in listOf("video_0001.mp4", "video_123456.json", "rig_0001.jsonl", "run.json")) assertTrue(n, SweepFiles.FINAL_NAME.matches(n))
-        for (n in listOf(".video_0001.mp4.part", "video_001.mp4", "rig_0001.json", "notes.txt")) assertFalse(n, SweepFiles.FINAL_NAME.matches(n))
+        // rig_NNNN.jsonl: a clock log an earlier version left, still served
+        for (n in listOf("video_0001.mp4", "video_123456.json", "clock_0001.jsonl", "rig_0001.jsonl", "run.json")) assertTrue(n, SweepFiles.FINAL_NAME.matches(n))
+        for (n in listOf(".video_0001.mp4.part", "video_001.mp4", "clock_0001.json", ".clock_0001.jsonl.part", "notes.txt")) {
+            assertFalse(n, SweepFiles.FINAL_NAME.matches(n))
+        }
     }
 
     @Test
@@ -336,8 +339,8 @@ class SweepVideoTest {
         assertEquals("failed", o.getString("outcome"))
         assertEquals("the camera: lost", o.getString("reason"))
         assertEquals(132, o.getInt("video_chunks"))
-        assertEquals(133, o.getInt("rig_segments"))
-        // no rings: the key stays, empty
-        assertEquals(0, o.getJSONArray("rings").length())
+        assertEquals(133, o.getInt("clock_chunks"))
+        assertFalse(o.has("rig_segments"))
+        assertFalse(o.has("rings"))
     }
 }

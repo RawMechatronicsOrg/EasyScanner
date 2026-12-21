@@ -14,19 +14,16 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 /*
- * The capture node's recording (Orbiter `docs/SWEEP.md`, "Capture node:
- * recording"): in a scan the server runs, every move between two stops is a
- * sweep, and the node films it. One recording per scan: opened once, filmed
- * in stretches between the stops, closed at the end; its files — the chunks
- * and their sidecars, the rig log, `run.json` — are exactly those of a phone
- * sweep, kept until the server has fetched and deleted them. Record version 2
- * (Normal Scanner `docs/CAPTURE.md`) adds the phone's inertial samples, in
- * `imu_NNNN.bin` files beside the film, and the camera's geometry. No Android
- * classes: the camera is behind [NodeVideo], the sensors behind [NodeImu],
- * and all of this runs in JVM tests.
+ * A hosted recording (`docs/HOSTED.md`, "Recording"): the host films the
+ * stretches it chooses. One recording at a time: opened once, filmed in
+ * stretches between `start` and `stop`, closed at the end; its files — the
+ * chunks and their sidecars, the IMU files, the clock log, `run.json` — are
+ * kept until the host has fetched and deleted them. No Android classes: the
+ * camera is behind [NodeVideo], the sensors behind [NodeImu], and all of this
+ * runs in JVM tests.
  */
 
-/** What a recording is filmed with: `POST /record/open` less its id and the rig. */
+/** What a recording is filmed with: `POST /record/open` less its id and the clock. */
 data class NodeFilm(
     val fps: Int,
     val bitrate: Int,
@@ -69,41 +66,42 @@ class RecordException(val status: Int, message: String) : Exception(message)
 
 /**
  * The recordings of one capture node, kept in [root] (one directory each).
- * The state machine: `open` (the encoder set up, the rig's encoders logged),
- * `filming` (frames go into chunks), back to `open` at a stop, `closed` for
- * good. The rig log runs from open to close whatever is filmed, so the clock
- * fit sees the whole scan.
+ * The state machine: `open` (the encoder set up, the clock exchanges under
+ * way), `filming` (frames go into chunks), back to `open` at a stop, `closed`
+ * for good. The clock exchanges run from open to close whatever is filmed, so
+ * the host's clock fit sees the whole recording.
  *
- * The node is a camera on a stand, and the server is its master: when no
- * request about the recording or the stills has come for [idleMs] — the
- * server's monitor polling `/status` does not count, it runs whether a scan
- * does or not — an open recording is closed, the film stopped, `run.json`
- * written, as the rig's lease running out stops the spin and the laser. A
- * file is only ever deleted by the server's `DELETE`; a closed recording
- * whose last file is deleted goes with it. The recordings a node before this
- * one left behind are served as closed, without what it was still writing.
+ * The host is the node's master: when no request about the recording or the
+ * stills has come for [idleMs] — the host's monitor polling `/status` does
+ * not count, it runs whether a recording does or not — an open recording is
+ * closed, the film stopped, `run.json` written, as a lease running out would
+ * stop a machine. A file is only ever deleted by the host's `DELETE`; a
+ * closed recording whose last file is deleted goes with it. The recordings a
+ * node before this one left behind are served as closed, without what it was
+ * still writing.
  */
 class NodeRecorder(
     private val root: File,
     private val camera: NodeCamera,
-    /** The rig at a base URL, over the network the rig is on. */
-    private val rigClient: (String) -> RigClient,
+    /** The clock reference at a URL, over the network the node listens on. */
+    private val clockClient: (String) -> ClockClient,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val idleMs: Long = IDLE_MS,
-    private val pollPeriodMs: Long = PoseLogger.PERIOD_MS,
+    private val clockPeriodMs: Long = ClockLogger.PERIOD_MS,
     /** How often the sensors' samples go into the IMU files. */
     private val imuDrainMs: Long = IMU_DRAIN_MS,
 ) {
-    private class Recording(val id: String, val dir: File, val camera: JSONObject, val rig: JSONObject) {
+    /** [clockUrl]: the `clock` of the open; null without one. */
+    private class Recording(val id: String, val dir: File, val camera: JSONObject, val clockUrl: String?) {
         @Volatile var state = OPEN
-        var log: PoseLog? = null
-        var logger: PoseLogger? = null
+        var log: ClockLog? = null
+        var logger: ClockLogger? = null
         /** Each stretch filmed, from start to stop on the camera's clock; a stretch under way has no end yet. */
         val film = ArrayList<Pair<Long, Long?>>()
         var outcome = ""
         var reason = ""
         val sha = HashMap<String, String>()
-        /** What the film and the rig log came to, kept at the close: a closed recording answers with it. */
+        /** What the film and the clock exchanges came to, kept at the close: a closed recording answers with it. */
         var final: JSONObject? = null
         /** `imu_hz` as asked; 0: no IMU files. */
         var imuHz = 0
@@ -122,7 +120,7 @@ class NodeRecorder(
 
     init {
         root.mkdirs()
-        // what a node before this one recorded and the server has not fetched yet: there to be fetched
+        // what a node before this one recorded and the host has not fetched yet: there to be fetched
         for (d in (root.listFiles() ?: emptyArray()).filter { it.isDirectory }.sortedBy { it.name }) {
             val o = try {
                 JSONObject(File(d, META).readText())
@@ -131,7 +129,8 @@ class NodeRecorder(
             } catch (e: JSONException) {
                 continue
             }
-            val r = Recording(d.name, d, o.optJSONObject("camera") ?: JSONObject(), o.optJSONObject("rig") ?: JSONObject())
+            val clock = o.optJSONObject("clock")?.optString("url", "")?.ifEmpty { null }
+            val r = Recording(d.name, d, o.optJSONObject("camera") ?: JSONObject(), clock)
             r.state = CLOSED
             r.outcome = o.optString("outcome", "")
             recordings[d.name] = r
@@ -151,18 +150,18 @@ class NodeRecorder(
     /** The recording that is open, or null: for `/status`. */
     fun summary(): JSONObject? = current?.let { JSONObject().put("rec_id", it.id).put("state", it.state) }
 
-    /** The server has asked about the recording or the stills: it is still running its scan. */
+    /** The host has asked about the recording or the stills: it is still running its scan. */
     fun touch() {
         lastCallMs = nowMs()
     }
 
-    /** Closes an open recording that the server has not been heard from for [idleMs]; called now and then. */
+    /** Closes an open recording that the host has not been heard from for [idleMs]; called now and then. */
     fun tick() {
         val r = current ?: return
         if (r.state == CLOSED || nowMs() - lastCallMs <= idleMs) return
         ops.withLock {
             if (current === r && r.state != CLOSED && nowMs() - lastCallMs > idleMs) {
-                close(r, "failed", "no request from the server for ${idleMs / 1000} s: the node stopped filming and closed the recording")
+                close(r, "failed", "no request from the host for ${idleMs / 1000} s: the node stopped filming and closed the recording")
             }
         }
     }
@@ -174,8 +173,10 @@ class NodeRecorder(
     fun open(body: JSONObject): JSONObject = ops.withLock {
         val id = body.optString("rec_id", "")
         if (!ID.matches(id)) throw RecordException(400, "rec_id: a letter or digit, then up to 79 of A-Z a-z 0-9 _ -")
-        val rigText = if (body.has("rig") && !body.isNull("rig")) body.optString("rig") else throw RecordException(400, "rig: the rig's address is needed")
-        val rigUrl = RigAddress.baseUrl(rigText) ?: throw RecordException(400, "rig: \"$rigText\" is not an address on the local network")
+        val clockUrl = if (body.has("clock") && !body.isNull("clock")) {
+            val text = body.get("clock") as? String ?: throw RecordException(400, "clock must be a URL")
+            LocalAddress.httpUrl(text) ?: throw RecordException(400, "clock: \"$text\" is not an http:// URL of a host on the local network")
+        } else null
         val film = film(body)
         val imuHz = imuHz(body)
 
@@ -200,17 +201,14 @@ class NodeRecorder(
             throw RecordException(409, "the locked exposure of ${profile.exposureNs / 1e6} ms does not fit a frame at ${film.fps} fps: send exposure_ns (and iso) for the film")
         }
 
-        val rig = rigClient(rigUrl)
-        val health = try {
-            rig.health()
-        } catch (e: RigException) {
-            throw RecordException(502, "the rig at $rigText does not answer as a rig: ${e.message}")
-        }
-        if (!health.poses) throw RecordException(409, "the rig at $rigText does not log its encoders (no capabilities.poses): update its firmware")
-        val probe = try {
-            rig.poses(null, 0, video.clock)
-        } catch (e: RigException) {
-            throw RecordException(502, "the rig at $rigText does not answer GET /poses: ${e.message}")
+        // nothing is filmed against a clock that does not answer
+        val clock = clockUrl?.let(clockClient)
+        val first = clock?.let {
+            try {
+                it.exchange(video.clock)
+            } catch (e: ClockException) {
+                throw RecordException(502, "the clock reference does not answer: ${e.message}")
+            }
         }
 
         val dir = File(root, id)
@@ -221,18 +219,21 @@ class NodeRecorder(
             dir.deleteRecursively()
             throw RecordException(503, e.message ?: "the camera cannot record")
         }
-        val rigInfo = JSONObject().put("address", rigUrl.removePrefix("http://")).put("pose_hz", probe.hz ?: health.posesHz ?: JSONObject.NULL)
-        val r = Recording(id, dir, SweepFiles.cameraJson(spec), rigInfo)
+        val r = Recording(id, dir, SweepFiles.cameraJson(spec), clockUrl)
+        val log = if (clock != null) ClockLog(dir, (film.chunkS * 1e9).toLong()) else null
         try {
             writeMeta(r)
+            // the open's own exchange is the log's first line
+            if (log != null && first != null) log.add(first)
         } catch (e: IOException) {
             video.close()
             dir.deleteRecursively()
             throw RecordException(507, "the recording cannot be written: ${e.message}")
         }
-        val log = PoseLog(dir, (film.chunkS * 1e9).toLong())
-        r.log = log
-        r.logger = PoseLogger(log, { after, max -> rig.poses(after, max, video.clock) }, video.clock, pollPeriodMs).also { it.start(PoseLogger.BURST) }
+        if (clock != null && log != null) {
+            r.log = log
+            r.logger = ClockLogger(log, { clock.exchange(video.clock) }, video.clock, clockPeriodMs).also { it.start(ClockLogger.BURST) }
+        }
         if (imu != null) listen(r, imu, imuHz, film.chunkS, spec.timestampSource)
         recordings[id] = r
         current = r
@@ -395,7 +396,7 @@ class NodeRecorder(
         answer(r)
     }
 
-    /** Ends [r] for good: the film stopped and closed, the last rig segment, `run.json`. Under [ops]. */
+    /** Ends [r] for good: the film stopped and closed, the last clock file, `run.json`. Under [ops]. */
     private fun close(r: Recording, outcome: String, reason: String) {
         val video = video()
         var result = outcome
@@ -420,17 +421,18 @@ class NodeRecorder(
         closeImu(r)
         r.imuError?.let { failed(it) }
         r.logger?.stop()
+        r.logger?.fatal?.let { failed(it) }
         try {
             r.log?.close()
         } catch (e: IOException) {
-            failed("the rig log cannot be closed: ${e.message}")
+            failed("the clock log cannot be closed: ${e.message}")
         }
         val film = r.film.map { (a, b) -> a to (b ?: video.clock()) }
         try {
             SweepFiles.writeAtomically(
                 r.dir, SweepFiles.RUN_JSON,
                 SweepFiles.runJson(
-                    SweepFiles.utc(Date(nowMs())), result, why, video.chunks, r.log?.segments ?: 0, video.physicalIds, film,
+                    SweepFiles.utc(Date(nowMs())), result, why, video.chunks, r.log?.files ?: 0, video.physicalIds, film,
                     imu = r.imuFiles?.let { Triple(it.chunks, it.samples, r.imu?.dropped ?: 0L) },
                 ),
             )
@@ -456,7 +458,7 @@ class NodeRecorder(
         }
     }
 
-    // ── what the server fetches ─────────────────────────────────────────────
+    // ── what the host fetches ───────────────────────────────────────────────
 
     fun status(id: String): JSONObject {
         val r = recordings[id] ?: throw RecordException(404, "no recording $id")
@@ -471,13 +473,13 @@ class NodeRecorder(
         return f to sha(r, f)
     }
 
-    /** The server has stored [name]: the node frees it. */
+    /** The host has stored [name]: the node frees it. */
     fun delete(id: String, name: String): JSONObject {
         val (f, _) = file(id, name)
         val r = recordings.getValue(id)
         if (!f.delete()) throw RecordException(500, "$name cannot be deleted")
         synchronized(r) { r.sha.remove(name) }
-        // closed, and the server holds all of it: its directory goes, the record of it stays for this node's life
+        // closed, and the host holds all of it: its directory goes, the record of it stays for this node's life
         ops.withLock { if (r.state == CLOSED && finals(r.dir).isEmpty()) r.dir.deleteRecursively() }
         return JSONObject().put("deleted", name)
     }
@@ -490,23 +492,27 @@ class NodeRecorder(
         val o = JSONObject().put("rec_id", r.id).put("state", r.state).put("files", files).put("camera", r.camera)
         // while it is open, as it stands; once closed, as it ended (nothing for one a node before this one left)
         val stats = if (r === current && r.state != CLOSED) live(r) else r.final
-        o.put("rig", stats?.optJSONObject("rig") ?: JSONObject(r.rig.toString()))
+        // a recording a node before this one left: the clock's URL, without the figures (run.json has them)
+        o.put("clock", stats?.opt("clock") ?: r.clockUrl?.let { JSONObject().put("url", it) } ?: JSONObject.NULL)
         if (stats != null) for (key in listOf("frames", "chunks", "physical_ids", "error", "imu")) if (stats.has(key)) o.put(key, stats.get(key))
         if (r.state == CLOSED) o.put("outcome", r.outcome).put("reason", r.reason)
         return o
     }
 
-    /** The film and the rig log of [r] as they stand. */
+    /** The film and the clock exchanges of [r] as they stand. */
     private fun live(r: Recording): JSONObject {
         val video = camera.video()
-        val rig = JSONObject(r.rig.toString())
-        r.log?.let { rig.put("samples", it.samples).put("reboots", it.reboots).put("last_delay_ns", it.lastDelayNs ?: JSONObject.NULL) }
-        r.logger?.let { rig.put("polls", it.polls).put("last_error", it.lastError ?: JSONObject.NULL) }
+        val log = r.log
+        val logger = r.logger
+        val clock = if (r.clockUrl != null && log != null && logger != null) {
+            JSONObject().put("url", r.clockUrl).put("exchanges", log.exchanges).put("failed", logger.failed)
+                .put("last_delay_ns", log.lastDelayNs ?: JSONObject.NULL).put("last_error", logger.lastError ?: JSONObject.NULL)
+        } else null
         return JSONObject()
             .put("frames", video?.frames ?: 0).put("chunks", video?.chunks ?: 0)
             .put("physical_ids", JSONArray(video?.physicalIds ?: emptyList<String>()))
             .put("error", video?.failure ?: JSONObject.NULL)
-            .put("rig", rig)
+            .put("clock", clock ?: JSONObject.NULL)
             .apply {
                 val files = r.imuFiles
                 if (files != null) {
@@ -520,7 +526,7 @@ class NodeRecorder(
     private fun finals(dir: File): List<File> =
         (dir.listFiles() ?: emptyArray()).filter { it.isFile && isFinal(it.name) }.sortedBy { it.name }
 
-    /** A recording's file by its final name: the film's, the rig log's, `run.json`, the IMU's. */
+    /** A recording's file by its final name: the film's, the clock log's, `run.json`, the IMU's. */
     private fun isFinal(name: String) = SweepFiles.FINAL_NAME.matches(name) || IMU_NAME.matches(name)
 
     /** A file's SHA-256, worked out once: a file with its final name does not change. */
@@ -541,7 +547,8 @@ class NodeRecorder(
     }
 
     private fun writeMeta(r: Recording) {
-        val o = JSONObject().put("rec_id", r.id).put("camera", r.camera).put("rig", r.rig).put("outcome", r.outcome)
+        val o = JSONObject().put("rec_id", r.id).put("camera", r.camera)
+            .put("clock", r.clockUrl?.let { JSONObject().put("url", it) } ?: JSONObject.NULL).put("outcome", r.outcome)
         val part = File(r.dir, "$META.part")
         part.writeText(o.toString())
         val meta = File(r.dir, META)
@@ -552,8 +559,8 @@ class NodeRecorder(
     }
 
     companion object {
-        /** `capabilities.record.version`: 2 has `imu_hz`, the `imu_NNNN.bin` files and the camera's intrinsics. */
-        const val VERSION = 2
+        /** `capabilities.record.version`: 2 added `imu_hz`; 3 replaces the rig with the clock (`clock_NNNN.jsonl`). */
+        const val VERSION = 3
         /** 100 ms: 400 samples at four sensors and 1000 Hz, far from what the sensors' batches hold. */
         const val IMU_DRAIN_MS = 100L
         /** How long a close waits for a drain under way before it gives the last IMU file up. */

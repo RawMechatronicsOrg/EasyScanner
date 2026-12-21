@@ -1,15 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Plain HTTP is allowed because the Orbiter rig's ESP32 serves nothing else: it
-  has no TLS, and no certificate could name an address it gets from DHCP.
+  Plain HTTP is allowed because the clock reference of a hosted recording
+  (docs/HOSTED.md, "Clock") is a computer on the same Wi-Fi that serves
+  nothing else: no certificate could name an address it gets from DHCP.
 
   This is the narrowest switch the platform has for it. A <domain-config> can
   permit cleartext per host, but a <domain> is one exact name (or a name and
-  its subdomains): it cannot hold a private address range, and the rig's
+  its subdomains): it cannot hold a private address range, and the host's
   address is whatever the router handed out. So cleartext is permitted for the
-  app, and the limit to the local network is kept in code instead: RigClient,
-  the app's one HTTP client, gets nothing from RigAddress.baseUrl but private,
-  link-local and loopback IPv4 addresses and *.local names.
+  app, and the limit to the local network is kept in code instead: ClockClient,
+  the app's one HTTP client, gets nothing from LocalAddress.httpUrl but
+  private, link-local and loopback IPv4 addresses, localhost and *.local names.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true" />

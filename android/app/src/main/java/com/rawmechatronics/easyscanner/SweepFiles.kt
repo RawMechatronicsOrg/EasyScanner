@@ -106,8 +106,13 @@ object SweepFiles {
     const val MODE_VBR = "vbr"
     const val MODE_CQ = "cq"
 
-    /** The names of a film's finished files: the video chunks and their sidecars, the rig log, `run.json`; numbered with four to six digits. */
-    val FINAL_NAME = Regex("""video_\d{4,6}\.(mp4|json)|rig_\d{4,6}\.jsonl|run\.json""")
+    /**
+     * The names of a recording's finished files beside the IMU's: the video
+     * chunks and their sidecars, the clock log, `run.json`; numbered with four
+     * to six digits. `rig_NNNN.jsonl` is the clock log of a version before
+     * record version 3, still served from a recording such a version left.
+     */
+    val FINAL_NAME = Regex("""video_\d{4,6}\.(mp4|json)|clock_\d{4,6}\.jsonl|rig_\d{4,6}\.jsonl|run\.json""")
 
     /** `2026-11-18T17:31:02Z`: a time as `run.json` and `session.json` carry it. */
     fun utc(d: Date): String =
@@ -212,17 +217,17 @@ object SweepFiles {
 
     /**
      * `run.json`: what the recording came to, however it ended. [outcome] is
-     * `done`, `stopped` or `failed`; [physicalIds] the lenses of a logical
-     * camera the film's frames were taken with — more than one, and not every
-     * frame has the intrinsics of the calibration. [film]: for a recording
-     * that is filmed in stretches (a capture node's, between the stops of a
-     * scan), each stretch from start to stop on the camera's clock; a stretch
-     * still running when the recording closed ends where it closed. [imu]: a
-     * recording with `imu_hz`, its IMU files, samples written and samples
-     * dropped in all (drops after the last file began are in no header).
+     * `done` or `failed`; [clockChunks] the clock log's files; [physicalIds]
+     * the lenses of a logical camera the film's frames were taken with — more
+     * than one, and not every frame has the intrinsics of the calibration.
+     * [film]: each stretch filmed, from start to stop on the camera's clock;
+     * a stretch still running when the recording closed ends where it closed.
+     * [imu]: a recording with `imu_hz`, its IMU files, samples written and
+     * samples dropped in all (drops after the last file began are in no
+     * header).
      */
     fun runJson(
-        endedUtc: String, outcome: String, reason: String, videoChunks: Int, rigSegments: Int,
+        endedUtc: String, outcome: String, reason: String, videoChunks: Int, clockChunks: Int,
         physicalIds: List<String> = emptyList(), film: List<Pair<Long, Long>>? = null, imu: Triple<Int, Long, Long>? = null,
     ): String =
         JSONObject()
@@ -230,10 +235,8 @@ object SweepFiles {
             .put("outcome", outcome)
             .put("reason", reason)
             .put("video_chunks", videoChunks)
-            .put("rig_segments", rigSegments)
+            .put("clock_chunks", clockChunks)
             .put("physical_ids", JSONArray(physicalIds))
-            // the rings of a sweep the phone drove itself; a recording has none, and its readers expect the key
-            .put("rings", JSONArray())
             .apply {
                 if (film != null) put("film", JSONArray(film.map { (a, b) -> JSONObject().put("t_start_ns", a).put("t_end_ns", b) }))
                 if (imu != null) put("imu_chunks", imu.first).put("imu_samples", imu.second).put("imu_dropped", imu.third)

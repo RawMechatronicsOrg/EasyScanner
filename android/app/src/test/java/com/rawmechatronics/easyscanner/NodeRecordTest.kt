@@ -16,11 +16,11 @@ import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * The capture node's recording (`/record/...`, Orbiter `docs/SWEEP.md`,
- * "Capture node: recording") over real HTTP on the loopback interface, as the
- * server's scan drives it: open, film the sweeps between the stops, stills in
- * between, close, fetch every file and delete it. The camera's video side is
- * a fake that writes stand-in chunks; the rig is [FakeRig] with its encoder log.
+ * The hosted recording (`/record/...`, `docs/HOSTED.md`, "Recording") over
+ * real HTTP on the loopback interface, as a host drives it: open, film the
+ * stretches it chooses, stills in between, close, fetch every file and
+ * delete it. The camera's video side is a fake that writes stand-in chunks;
+ * the clock reference is [FakeClock].
  */
 class NodeRecordTest {
     /** The video side: a chunk for every stretch filmed, written when it stops. */
@@ -155,10 +155,7 @@ class NodeRecordTest {
         override fun imu(): NodeImu? = imu
     }
 
-    private val rig = FakeRig().apply {
-        control = true
-        poses = true
-    }
+    private val ref = FakeClock()
     private val video = FakeVideo()
     private val imu = FakeImu()
     private val camera = FakeCamera(video, imu)
@@ -169,8 +166,8 @@ class NodeRecordTest {
     private var base = serve(node)
 
     private fun node(cam: NodeCamera, idleMs: Long = NodeRecorder.IDLE_MS) = CaptureNode(
-        cam, store, version = "0.3.1", recordings = recordings, rigClient = { RigClient(it, connectTimeoutMs = 2000, readTimeoutMs = 2000) },
-        recordIdleMs = idleMs, posePollMs = 5,
+        cam, store, version = "0.3.1", recordings = recordings, clockClient = { ClockClient(it, connectTimeoutMs = 2000, readTimeoutMs = 2000) },
+        recordIdleMs = idleMs, clockPeriodMs = 5,
     )
 
     private fun serve(n: CaptureNode): String {
@@ -183,7 +180,7 @@ class NodeRecordTest {
     fun tearDown() {
         node.close()
         for (s in servers) s.close()
-        rig.close()
+        ref.close()
         store.deleteRecursively()
         recordings.deleteRecursively()
     }
@@ -209,10 +206,8 @@ class NodeRecordTest {
         return Reply(code, bytes, headers)
     }
 
-    private val rigAddress get() = rig.baseUrl.removePrefix("http://")
-
     private fun openBody(id: String = "scan-1", extra: String = "") =
-        """{"rec_id":"$id","rig":"$rigAddress","chunk_s":5,"fps":30,"bitrate":80000000$extra}"""
+        """{"rec_id":"$id","clock":"${ref.url}","chunk_s":5,"fps":30,"bitrate":80000000$extra}"""
 
     private fun open(id: String = "scan-1", extra: String = "") = call("POST", "/record/open", openBody(id, extra))
 
@@ -220,19 +215,24 @@ class NodeRecordTest {
 
     private fun files(id: String = "scan-1") = call("GET", "/record/$id").json.getJSONArray("files").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
 
-    // ── what the server detects ─────────────────────────────────────────────
+    private fun lines(id: String, name: String) =
+        String(call("GET", "/record/$id/files/$name").bytes).lines().filter { it.isNotBlank() }.map { JSONObject(it) }
+
+    // ── what the host detects ───────────────────────────────────────────────
 
     @Test
     fun aNodeThatRecordsSaysSoAndOneThatCannotDoesNot() {
         val caps = call("GET", "/capabilities").json
         val record = caps.getJSONObject("record")
-        assertEquals(2, record.getInt("version"))
+        assertEquals(3, record.getInt("version"))
         // what the phone's sensors are, for imu_hz
         val imuCaps = record.getJSONObject("imu")
         assertEquals(listOf(1, 2, 3), (0 until 3).map { imuCaps.getJSONArray("kinds").getInt(it) })
         assertEquals(3, imuCaps.getJSONArray("kinds").length())
         assertEquals(500, imuCaps.getInt("max_hz"))
         assertTrue(record.getJSONArray("files").toString().contains("imu_NNNN.bin"))
+        assertTrue(record.getJSONArray("files").toString().contains("clock_NNNN.jsonl"))
+        assertFalse(record.getJSONArray("files").toString().contains("rig_"))
         assertEquals(60.0, record.getDouble("idle_close_s"), 0.0)
         assertTrue(record.getJSONArray("routes").toString().contains("POST /record/open"))
         assertTrue(call("GET", "/status").json.isNull("recording"))
@@ -251,10 +251,10 @@ class NodeRecordTest {
         }
     }
 
-    // ── a scan with sweeps ──────────────────────────────────────────────────
+    // ── a recording filmed in stretches ─────────────────────────────────────
 
     @Test
-    fun aScanOpensFilmsBetweenStopsClosesAndFetchesEveryFile() {
+    fun aRecordingOpensFilmsStretchesClosesAndFetchesEveryFile() {
         val o = open(extra = ""","exposure_ns":2000000,"iso":400,"bitrate_mode":"cq"""")
         assertEquals(o.error, 200, o.code)
         assertEquals("open", o.json.getString("state"))
@@ -275,8 +275,12 @@ class NodeRecordTest {
         assertFalse(imu.listening)
         assertFalse(o.json.has("imu"))
         assertEquals(NodeFilm(30, 80_000_000, "cq", 5.0, 2_000_000, 400), video.opened)
-        assertEquals(rigAddress, o.json.getJSONObject("rig").getString("address"))
-        assertEquals(200, o.json.getJSONObject("rig").getInt("pose_hz"))
+        // the open's exchange is made and logged before it answers
+        val clock = o.json.getJSONObject("clock")
+        assertEquals(ref.url, clock.getString("url"))
+        assertTrue(clock.getLong("exchanges") >= 1)
+        assertEquals("GET /clock", ref.requests.first())
+        assertFalse(o.json.has("rig"))
         assertEquals("open", call("GET", "/status").json.getJSONObject("recording").getString("state"))
         // the same open again (its answer lost): the same recording
         assertEquals(200, open().code)
@@ -302,9 +306,9 @@ class NodeRecordTest {
         val names = files().map { it.getString("name") }.filter { it.startsWith("video_") }
         assertEquals((1..3).flatMap { listOf("video_%04d.json".format(it), "video_%04d.mp4".format(it)) }, names)
 
-        // a real scan takes longer than the burst of clock exchanges the log begins with
+        // a real recording takes longer than the burst of clock exchanges the log begins with
         val until = System.nanoTime() + 5_000_000_000L
-        while (call("GET", "/record/scan-1").json.getJSONObject("rig").getLong("polls") < PoseLogger.BURST + 2 && System.nanoTime() < until) Thread.sleep(20)
+        while (call("GET", "/record/scan-1").json.getJSONObject("clock").getLong("exchanges") < ClockLogger.BURST + 2 && System.nanoTime() < until) Thread.sleep(20)
         val closed = call("POST", "/record/close", "{}")
         assertEquals(200, closed.code)
         assertEquals("closed", closed.json.getString("state"))
@@ -320,7 +324,8 @@ class NodeRecordTest {
         val list = files()
         val all = list.map { it.getString("name") }
         assertTrue(all.toString(), all.contains("run.json"))
-        assertTrue(all.toString(), all.any { it.startsWith("rig_") && it.endsWith(".jsonl") })
+        assertTrue(all.toString(), all.any { it.startsWith("clock_") && it.endsWith(".jsonl") })
+        assertFalse(all.toString(), all.any { it.startsWith("rig_") })
         assertFalse(all.any { it.startsWith(".") })
         for (f in list) {
             val name = f.getString("name")
@@ -339,20 +344,22 @@ class NodeRecordTest {
         val film = run.getJSONArray("film")
         assertEquals(3, film.length())
         for (i in 0 until 3) assertTrue(film.getJSONObject(i).getLong("t_end_ns") >= film.getJSONObject(i).getLong("t_start_ns"))
-        assertEquals(0, run.getJSONArray("rings").length())
+        assertFalse(run.has("rings"))
+        assertFalse(run.has("rig_segments"))
         assertFalse(run.has("imu_chunks"))
         assertFalse(all.any { it.startsWith("imu_") })
 
-        // the rig log ran from open to close: the burst of clock exchanges and the samples
-        val log = list.filter { it.getString("name").startsWith("rig_") }.flatMap { f ->
-            String(call("GET", "/record/scan-1/files/${f.getString("name")}").bytes).lines().filter { it.isNotBlank() }.map { JSONObject(it) }
-        }
-        assertTrue(log.count { it.getString("k") == "x" } >= PoseLogger.BURST)
-        assertTrue(log.any { it.getString("k") == "s" })
-        assertTrue(log.first { it.getString("k") == "x" }.has("boot"))
-        assertEquals(run.getInt("rig_segments"), list.count { it.getString("name").startsWith("rig_") })
+        // the clock log ran from open to close: the open's exchange, the burst and the rest, one x line each
+        val log = list.filter { it.getString("name").startsWith("clock_") }.flatMap { lines("scan-1", it.getString("name")) }
+        assertTrue(log.all { it.getString("k") == "x" })
+        assertTrue(log.size >= ClockLogger.BURST + 2)
+        assertEquals(closed.json.getJSONObject("clock").getLong("exchanges"), log.size.toLong())
+        assertEquals(ref.requests.size, log.size)
+        assertTrue(log.all { it.getLong("boot") == ref.boot })
+        assertTrue(log.all { it.getLong("t4_ns") >= it.getLong("t1_ns") && it.getLong("t3_us") > it.getLong("t2_us") })
+        assertEquals(run.getInt("clock_chunks"), list.count { it.getString("name").startsWith("clock_") })
 
-        // the server stored them: freed, and gone from the list
+        // the host stored them: freed, and gone from the list
         for (f in list) assertEquals(200, call("DELETE", "/record/scan-1/files/${f.getString("name")}").code)
         assertTrue(files().isEmpty())
         assertEquals(404, call("GET", "/record/scan-1/files/run.json").code)
@@ -362,21 +369,21 @@ class NodeRecordTest {
     @Test
     fun aRecordingIsRefusedWhatItCannotBeOpenedWith() {
         // nothing that is not an address of the local network, and nothing without its numbers
-        assertEquals(400, call("POST", "/record/open", """{"rec_id":"scan-1","rig":"example.com","chunk_s":5,"fps":30,"bitrate":80000000}""").code)
-        assertEquals(400, call("POST", "/record/open", """{"rec_id":"scan-1","rig":"$rigAddress","fps":30,"bitrate":80000000}""").code)
-        assertEquals(400, call("POST", "/record/open", """{"rec_id":"bad id","rig":"$rigAddress","chunk_s":5,"fps":30,"bitrate":80000000}""").code)
+        for (clock in listOf("\"http://example.com/clock\"", "\"https://127.0.0.1/clock\"", "\"127.0.0.1:8000\"", "42", "{}")) {
+            val r = call("POST", "/record/open", """{"rec_id":"scan-1","clock":$clock,"chunk_s":5,"fps":30,"bitrate":80000000}""")
+            assertEquals(clock, 400, r.code)
+            assertTrue(r.error, r.error.contains("clock"))
+        }
+        assertEquals(400, call("POST", "/record/open", """{"rec_id":"scan-1","clock":"${ref.url}","fps":30,"bitrate":80000000}""").code)
+        assertEquals(400, call("POST", "/record/open", """{"rec_id":"bad id","clock":"${ref.url}","chunk_s":5,"fps":30,"bitrate":80000000}""").code)
+        // nothing was asked of the clock for a refused open
+        assertTrue(ref.requests.isEmpty())
         assertEquals(400, open(extra = ""","exposure_ns":40000000""").code)
         assertEquals(400, open(extra = ""","bitrate_mode":"abr"""").code)
         // a white balance only frozen where the metering left it does not survive the session the recording builds
         camera.wbMode = "auto_locked"
         assertEquals(409, open().code)
         camera.wbMode = "manual"
-        // a rig without the encoder log
-        rig.poses = false
-        val noLog = open()
-        assertEquals(409, noLog.code)
-        assertTrue(noLog.error, noLog.error.contains("capabilities.poses"))
-        rig.poses = true
         // the camera cannot film next to full-size stills
         video.openFails = "the camera cannot film next to full-size 4080x3060 stills"
         val camFails = open()
@@ -396,29 +403,56 @@ class NodeRecordTest {
     }
 
     @Test
-    fun aRigThatDoesNotAnswerIsABadGateway() {
-        val gone = FakeRig()
-        val address = gone.baseUrl.removePrefix("http://")
+    fun aClockThatDoesNotAnswerIsABadGatewayAndNothingIsKept() {
+        val gone = FakeClock()
+        val url = gone.url
         gone.close()
-        val r = call("POST", "/record/open", """{"rec_id":"scan-1","rig":"$address","chunk_s":5,"fps":30,"bitrate":80000000}""")
+        val r = call("POST", "/record/open", """{"rec_id":"scan-1","clock":"$url","chunk_s":5,"fps":30,"bitrate":80000000}""")
         assertEquals(502, r.code)
+        assertTrue(r.error, r.error.contains("clock"))
+        // one that answers, but not as a clock
+        ref.intercept = { _, _ -> FakeClock.Response(200, """{"status":"ok"}""") }
+        assertEquals(502, open().code)
+        ref.intercept = { _, _ -> FakeClock.Response(404, "no") }
+        assertEquals(502, open().code)
         assertTrue(call("GET", "/status").json.isNull("recording"))
+        assertFalse(File(recordings, "scan-1").exists())
+        assertEquals(null, video.opened)
+        // and once it answers, the same id opens
+        ref.intercept = null
+        assertEquals(200, open().code)
     }
 
     @Test
-    fun aServerThatGoesQuietHasItsRecordingClosed() {
+    fun aRecordingWithoutAClockHasNoClockFiles() {
+        val o = call("POST", "/record/open", """{"rec_id":"scan-1","chunk_s":5,"fps":30,"bitrate":80000000}""")
+        assertEquals(o.error, 200, o.code)
+        assertTrue(o.json.isNull("clock"))
+        call("POST", "/record/start", "{}")
+        call("POST", "/record/stop", "{}")
+        Thread.sleep(100)
+        val closed = call("POST", "/record/close", "{}").json
+        assertEquals("done", closed.getString("outcome"))
+        assertTrue(closed.isNull("clock"))
+        assertTrue(files().none { it.getString("name").startsWith("clock_") })
+        assertEquals(0, JSONObject(String(call("GET", "/record/scan-1/files/run.json").bytes)).getInt("clock_chunks"))
+        assertTrue(ref.requests.isEmpty())
+    }
+
+    @Test
+    fun aHostThatGoesQuietHasItsRecordingClosed() {
         node.close()
         node = node(camera, idleMs = 300)
         base = serve(node)
         assertEquals(200, open().code)
         assertEquals(200, call("POST", "/record/start", "{}").code)
-        // nothing more from the server
+        // nothing more from the host
         Thread.sleep(1200)
         assertFalse(video.filming)
         val s = call("GET", "/record/scan-1").json
         assertEquals("closed", s.getString("state"))
         assertEquals("failed", s.getString("outcome"))
-        assertTrue(s.getString("reason"), s.getString("reason").contains("no request from the server"))
+        assertTrue(s.getString("reason"), s.getString("reason").contains("no request from the host"))
         val run = JSONObject(File(recordings, "scan-1/run.json").readText())
         assertEquals("failed", run.getString("outcome"))
         // the chunk under way was closed
@@ -426,26 +460,26 @@ class NodeRecordTest {
     }
 
     @Test
-    fun theMonitorPollingStatusDoesNotKeepARecordingOpenTheScanAskingAboutItDoes() {
+    fun theMonitorPollingStatusDoesNotKeepARecordingOpenTheHostAskingAboutItDoes() {
         node.close()
         node = node(camera, idleMs = 400)
         base = serve(node)
         assertEquals(200, open().code)
         assertEquals(200, call("POST", "/record/start", "{}").code)
-        // the scan asks about its recording now and then: it stays open
+        // the host asks about its recording now and then: it stays open
         repeat(12) {
             Thread.sleep(100)
             assertEquals(200, call("GET", "/record/scan-1").code)
         }
         assertEquals("filming", call("GET", "/record/scan-1").json.getString("state"))
-        // the scan is gone; only the server's camera monitor polls /status
+        // the host's scan is gone; only its camera monitor polls /status
         repeat(12) {
             Thread.sleep(100)
             call("GET", "/status")
         }
         assertFalse(video.filming)
         assertEquals("closed", call("GET", "/record/scan-1").json.getString("state"))
-        // and the next scan can open its own
+        // and the next one can open its own
         assertEquals(200, open("scan-2").code)
     }
 
@@ -467,7 +501,7 @@ class NodeRecordTest {
     }
 
     @Test
-    fun theCloseAnswersWithWhatTheFilmAndTheRigLogCameTo() {
+    fun theCloseAnswersWithWhatTheFilmAndTheClockExchangesCameTo() {
         assertEquals(200, open().code)
         call("POST", "/record/start", "{}")
         call("POST", "/record/stop", "{}")
@@ -477,11 +511,13 @@ class NodeRecordTest {
         assertEquals(30, closed.getInt("frames"))
         assertEquals("5", closed.getJSONArray("physical_ids").getString(0))
         assertTrue(closed.isNull("error"))
-        val rig = closed.getJSONObject("rig")
-        assertTrue(rig.getLong("polls") > 0)
-        assertTrue(rig.has("samples"))
-        assertTrue(rig.has("reboots"))
-        assertTrue(rig.has("last_error"))
+        val clock = closed.getJSONObject("clock")
+        assertEquals(ref.url, clock.getString("url"))
+        // the open's and the close's at least
+        assertTrue(clock.getLong("exchanges") >= 2)
+        assertEquals(0L, clock.getLong("failed"))
+        assertFalse(clock.isNull("last_delay_ns"))
+        assertTrue(clock.isNull("last_error"))
         // and so does the status afterwards
         assertEquals(1, call("GET", "/record/scan-1").json.getInt("chunks"))
     }
@@ -518,11 +554,11 @@ class NodeRecordTest {
         call("POST", "/record/stop", "{}")
         File(recordings, "scan-2/.video_0002.mp4.part").writeText("half")
         node.close()
-        File(recordings, "scan-2/.rig_0009.jsonl.part").writeText("half")
+        File(recordings, "scan-2/.clock_0009.jsonl.part").writeText("half")
         node = node(camera)
         base = serve(node)
         assertFalse(File(recordings, "scan-2/.video_0002.mp4.part").exists())
-        assertFalse(File(recordings, "scan-2/.rig_0009.jsonl.part").exists())
+        assertFalse(File(recordings, "scan-2/.clock_0009.jsonl.part").exists())
         assertTrue(File(recordings, "scan-2/video_0001.mp4").isFile)
         assertEquals("closed", call("GET", "/record/scan-2").json.getString("state"))
     }
@@ -540,10 +576,37 @@ class NodeRecordTest {
         base = serve(node)
         val s = call("GET", "/record/scan-1").json
         assertEquals("closed", s.getString("state"))
+        assertEquals("done", s.getString("outcome"))
+        // the clock as at the open, without the figures: run.json has them
+        assertEquals(JSONObject().put("url", ref.url).toString(), s.getJSONObject("clock").toString())
         assertEquals(before, files().map { it.getString("name") to it.getString("sha256") })
         assertEquals(200, call("GET", "/record/scan-1/files/video_0001.mp4").code)
         // and its id is not taken again
         assertEquals(409, open().code)
+    }
+
+    @Test
+    fun aRecordingAnEarlierVersionLeftIsServedWithItsRigLog() {
+        node.close()
+        // as a version before record version 3 left it: the rig in its note, the clock log as rig_NNNN.jsonl
+        val dir = File(recordings, "old-1").apply { mkdirs() }
+        File(dir, NodeRecorder.META).writeText("""{"rec_id":"old-1","camera":{"camera_id":"0"},"rig":{"address":"192.168.0.20","pose_hz":200},"outcome":"done"}""")
+        File(dir, "video_0001.mp4").writeText("mp4")
+        File(dir, "rig_0001.jsonl").writeText("""{"k":"x","t1_ns":1,"t2_us":2,"t3_us":3,"t4_ns":4}""" + "\n")
+        File(dir, "run.json").writeText("""{"outcome":"done","rig_segments":1,"rings":[]}""")
+        node = node(camera)
+        base = serve(node)
+        val s = call("GET", "/record/old-1").json
+        assertEquals("closed", s.getString("state"))
+        assertEquals("done", s.getString("outcome"))
+        assertTrue(s.isNull("clock"))
+        assertEquals(listOf("rig_0001.jsonl", "run.json", "video_0001.mp4"), files("old-1").map { it.getString("name") })
+        val got = call("GET", "/record/old-1/files/rig_0001.jsonl")
+        assertEquals(200, got.code)
+        assertArrayEquals(File(dir, "rig_0001.jsonl").readBytes(), got.bytes)
+        // fetched and freed like any other, and the recording goes with its last file
+        for (n in listOf("rig_0001.jsonl", "run.json", "video_0001.mp4")) assertEquals(200, call("DELETE", "/record/old-1/files/$n").code)
+        assertFalse(dir.exists())
     }
 
     @Test
@@ -631,7 +694,7 @@ class NodeRecordTest {
     }
 
     @Test
-    fun aRecordingTheServerLeavesHasItsSensorsStoppedAndItsLastImuFileFinished() {
+    fun aRecordingTheHostLeavesHasItsSensorsStoppedAndItsLastImuFileFinished() {
         node.close()
         node = node(camera, idleMs = 300)
         base = serve(node)
