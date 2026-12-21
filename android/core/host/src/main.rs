@@ -54,6 +54,8 @@ every frame.
                      one), plane (calibrate the laser plane unless the engine
                      has one), scan (to the end); default calib,plane,scan
   --force            replay a log opened on an engine that had already run
+                     (fresh: false) of a capture without a calibration/
+                     snapshot to start from (with one it needs no --force)
 
 The film is decoded with ffmpeg and ffprobe, which must be on the PATH.
 Log level: EASYSCANNER_LOG=error|warn|info|debug (default warn).";

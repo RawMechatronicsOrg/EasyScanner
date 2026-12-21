@@ -739,8 +739,12 @@ then refuses the open with `502` (the clock reference does not answer).
 `easyscanner-host replay <capture> [--out <dir>]` gives a new engine what
 the capture holds. With the engine's log (`engine.jsonl`) it gives the same
 inputs in the same order, the commands' paths moved into the output folder,
-and compares the engine's events, check values and answers with the log's;
-without one it runs a script over every frame: check the capture's camera
+and compares the engine's events, check values and answers with the log's
+(a calibration's solve is taken up at the frame the log names). A device
+capture's log opens with its scan session on an engine that has run
+(`fresh: false`): the replay starts from the capture's `calibration/`
+snapshot and says from which frame on the comparison is exact. Without a
+log it runs a script over every frame: check the capture's camera
 calibration (or solve one), calibrate the laser plane unless the engine
 has one, scan. Frames come from the raw frames where they hold them, else
 from the film (`--source raw` or `film` to choose; `film` measures what the

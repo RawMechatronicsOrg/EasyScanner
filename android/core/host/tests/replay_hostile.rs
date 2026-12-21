@@ -190,3 +190,18 @@ fn names_in_capture_json_that_would_be_paths_are_not_taken() {
     assert_eq!(arg["session_id"], "20261221-130500");
     assert!(!base.join("evil").exists() && !Path::new("/tmp/evil-session").exists());
 }
+
+#[test]
+fn a_log_of_a_used_engine_without_a_snapshot_is_refused_before_anything_is_written() {
+    let base = root("not-fresh");
+    let cap = capture(&base, &[]);
+    let text = fs::read_to_string(cap.join("engine.jsonl")).unwrap().replace("\"fresh\":true", "\"fresh\":false");
+    fs::write(cap.join("engine.jsonl"), text).unwrap();
+    let out = base.join("replay");
+    let o = Options { capture: cap.clone(), out: out.clone(), source: Source::Auto, config: None, script: vec![], force: false };
+    let e = replay::run(&o).unwrap_err();
+    assert!(e.contains("no calibration/ snapshot") && e.contains("--force"), "{e}");
+    assert!(!out.exists(), "refused before anything was written");
+    let forced = replay::run(&Options { force: true, ..o }).unwrap();
+    assert!(forced.to_string().contains("NOT fresh, forced"), "{forced}");
+}

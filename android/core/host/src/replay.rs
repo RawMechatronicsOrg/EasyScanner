@@ -101,6 +101,14 @@ pub struct Options {
 #[derive(Clone, Debug, Default)]
 pub struct LogReport {
     pub fresh: bool,
+    /// `fresh: false`: the replay's engine started from the capture's
+    /// `calibration/` snapshot, not from what the phone's engine held.
+    pub from_snapshot: bool,
+    /// The processed frame (counted from 1) from which on every frame's
+    /// events and check are as logged; `None`: the last one differs.
+    pub as_logged_from: Option<usize>,
+    /// Frames processed of the log, for `as_logged_from`.
+    pub processed: usize,
     pub frames_logged: usize,
     /// Of the frames processed, those whose events and check values equal the log's.
     pub ev_equal: usize,
@@ -164,7 +172,13 @@ impl fmt::Display for Summary {
                 writeln!(
                     f,
                     "replay of engine.jsonl ({}, {} frames logged): {} processed ({} raw, {} film), {} in no file",
-                    if r.fresh { "fresh" } else { "NOT fresh" },
+                    if r.fresh {
+                        "fresh"
+                    } else if r.from_snapshot {
+                        "not fresh: started from calibration/"
+                    } else {
+                        "NOT fresh, forced"
+                    },
                     r.frames_logged,
                     self.frames,
                     self.from_raw,
@@ -186,6 +200,19 @@ impl fmt::Display for Summary {
                 )?;
                 if r.solves > 0 {
                     writeln!(f, "  calibration solves taken up as logged: {}/{}", r.solves_equal, r.solves)?;
+                }
+                if !r.fresh {
+                    let from = match r.as_logged_from {
+                        Some(1) => "every frame is as logged".to_string(),
+                        Some(k) => format!("every frame from frame {k} of {} on is as logged; before it the comparison is approximate", r.processed),
+                        None => "the last frame still differs: the whole comparison is approximate".to_string(),
+                    };
+                    writeln!(
+                        f,
+                        "  the phone's engine had run before its log opened: this replay started from the calibration/ snapshot \
+                         and the IMU samples up to the open line's, not from what the phone's engine held (the tracker, the gate, \
+                         a calibration under way); {from}"
+                    )?;
                 }
                 for d in &r.differences {
                     writeln!(f, "  differs: {d}")?;
@@ -314,11 +341,44 @@ struct Replay<'a> {
     s: Summary,
 }
 
+/// `p` with its longest existing part's links resolved, the rest appended.
+fn resolved(p: &Path) -> PathBuf {
+    let mut tail = Vec::new();
+    let mut at = p.to_path_buf();
+    loop {
+        if let Ok(c) = fs::canonicalize(&at) {
+            return tail.iter().rev().fold(c, |acc: PathBuf, n: &std::ffi::OsString| acc.join(n));
+        }
+        match (at.file_name().map(|n| n.to_os_string()), at.parent()) {
+            (Some(n), Some(parent)) => {
+                tail.push(n);
+                at = parent.to_path_buf();
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
 pub fn run(o: &Options) -> Result<Summary, String> {
     let cap = Capture::open(&o.capture)?;
+    // what the engine starts with, and whether the log can be replayed at all: before anything is written
+    let (start, snapshot) = match &cap.engine_log {
+        Some(lines) => {
+            let LogLine::Open(open) = &lines[0] else { unreachable!("the reader checks the open line") };
+            if !open.fresh && cap.calibration.files.is_empty() && !o.force {
+                return Err("engine.jsonl was opened on an engine that had already run (fresh: false) and the capture has \
+                            no calibration/ snapshot to start a new engine from: its replay is not the phone's run; --force \
+                            replays it anyway"
+                    .into());
+            }
+            ((!open.config.is_null()).then(|| open.config.to_string()), !open.fresh && !cap.calibration.files.is_empty())
+        }
+        None => (Some(script_config(&cap, o.config.clone().unwrap_or_else(|| json!({}))).to_string()), false),
+    };
     let out = std::path::absolute(&o.out).map_err(|e| format!("{}: {e}", o.out.display()))?;
     let inside = std::path::absolute(&cap.dir).map_err(|e| e.to_string())?;
-    if out.starts_with(&inside) {
+    // through links too: the capture's real folder against where out really is
+    if out.starts_with(&inside) || resolved(&out).starts_with(resolved(&inside)) {
         return Err("the replay writes outside the capture: give --out another folder".into());
     }
     if out.exists() && fs::read_dir(&out).map_err(|e| format!("{}: {e}", out.display()))?.next().is_some() {
@@ -330,7 +390,18 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         let to = engine_dir.join(f.file_name().expect("a file"));
         fs::copy(f, &to).map_err(|e| format!("{}: {e}", f.display()))?;
     }
-    let mut engine = Engine::new(engine_dir)?;
+    let mut notes = cap.notes.clone();
+    // configured before it reads the calibrations, so it reads them once, for the capture's camera
+    let mut engine = match &start {
+        Some(cfg) => match Engine::with_config(engine_dir.clone(), cfg) {
+            Ok(e) => e,
+            Err(e) => {
+                notes.push(format!("the starting configuration: {e}"));
+                Engine::new(engine_dir)?
+            }
+        },
+        None => Engine::new(engine_dir)?,
+    };
     let open = json!({"path": out.join("engine.jsonl"), "app_version": concat!("easyscanner-host ", env!("CARGO_PKG_VERSION"))});
     let answer = engine.command_from(cmd::LOG_OPEN, &open.to_string(), "host");
     if answer != "ok" {
@@ -352,12 +423,12 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         sessions: Vec::new(),
         exports: Vec::new(),
         release_due: false,
-        s: Summary { capture: describe(&cap), notes: cap.notes.clone(), out, ..Summary::default() },
+        s: Summary { capture: describe(&cap), notes, out, ..Summary::default() },
         cap: &cap,
     };
     match &cap.engine_log {
-        Some(lines) => r.follow(lines, o.force)?,
-        None => r.script(&o.script, o.config.clone().unwrap_or_else(|| json!({})))?,
+        Some(lines) => r.follow(lines, snapshot)?,
+        None => r.script(&o.script)?,
     }
     r.engine.command_from(cmd::LOG_CLOSE, "", "host");
     r.results.flush().map_err(|e| e.to_string())?;
@@ -366,6 +437,34 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         r.s.notes.extend(f.notes.iter().cloned());
     }
     Ok(r.s)
+}
+
+/// The configuration of a run without a log: the given one, with the
+/// camera as the capture has it where the given one says nothing.
+fn script_config(cap: &Capture, mut cfg: Value) -> Value {
+    let m = &cap.meta;
+    let cam = m.camera.clone().unwrap_or_default();
+    if !cfg.is_object() {
+        cfg = json!({});
+    }
+    let set = |v: &mut Value, section: &str, key: &str, x: Option<Value>| {
+        if let Some(x) = x.filter(|x| !x.is_null()) {
+            let s = v.as_object_mut().expect("object").entry(section).or_insert_with(|| json!({}));
+            if let Some(s) = s.as_object_mut() {
+                s.entry(key).or_insert(x);
+            }
+        }
+    };
+    set(&mut cfg, "camera", "id", Some(json!(cam.camera_id.clone().unwrap_or_else(|| "0".into()))));
+    let ts_source = m.clocks.timestamp_source.clone().or(cam.timestamp_source.clone());
+    set(&mut cfg, "camera", "timestamp_source", ts_source.map(Value::from));
+    set(&mut cfg, "camera", "focus_diopters", cam.focus_diopters.map(Value::from));
+    let guess = cam.intrinsics.as_ref().map(|k| {
+        json!({"fx": k["fx"], "fy": k["fy"], "cx": k["cx"], "cy": k["cy"], "dist": k["dist"], "width": k["width"], "height": k["height"]})
+    });
+    set(&mut cfg, "camera", "guess", guess);
+    set(&mut cfg, "imu", "boot_minus_mono_ns", m.clocks.boot_minus_mono_ns.map(Value::from));
+    cfg
 }
 
 /// One line on what the capture holds.
@@ -472,21 +571,30 @@ impl Replay<'_> {
 
     // ── with the engine's log ───────────────────────────────────────────
 
-    fn follow(&mut self, lines: &[LogLine], force: bool) -> Result<(), String> {
+    /// The log's lines through a new engine (configured with the open
+    /// line's configuration already). `snapshot`: the log was opened on an
+    /// engine that had run, and the replay starts from `calibration/`.
+    fn follow(&mut self, lines: &[LogLine], snapshot: bool) -> Result<(), String> {
         let LogLine::Open(open) = &lines[0] else { unreachable!("the reader checks the open line") };
-        if !open.fresh && !force {
-            return Err("engine.jsonl was opened on an engine that had already run (fresh: false): \
-                        its replay is not the phone's run; --force replays it anyway"
-                .into());
-        }
         let frames_logged = lines.iter().filter(|l| matches!(l, LogLine::Frame(_))).count();
-        self.s.log = Some(LogReport { fresh: open.fresh, frames_logged, ..LogReport::default() });
+        self.s.log = Some(LogReport { fresh: open.fresh, from_snapshot: snapshot, frames_logged, ..LogReport::default() });
+        if open.engine_version != env!("CARGO_PKG_VERSION") || open.frame_out_header != h::LEN {
+            self.s.notes.push(format!(
+                "the log's engine is {} {} with a result header of {}; this one is {} with {}",
+                open.engine,
+                open.engine_version,
+                open.frame_out_header,
+                env!("CARGO_PKG_VERSION"),
+                h::LEN
+            ));
+        }
         // a solve's outcome is taken up where the log says the phone took it up, not where this machine finishes it
         self.engine.hold_solves(true);
-        if !open.config.is_null()
-            && let Err(e) = self.engine.configure(&open.config.to_string())
-        {
-            self.s.notes.push(format!("the open line's configuration: {e}"));
+        // what the phone's engine had been given before the log opened, as far as the IMU files hold it
+        for kind in [KIND_GYRO, KIND_ACCEL] {
+            if let Some(&hi) = open.imu.get(&kind) {
+                self.give_imu(kind, None, hi);
+            }
         }
         let mut prev = open.imu.clone();
         for line in &lines[1..] {
@@ -559,6 +667,12 @@ impl Replay<'_> {
         let e = o[h::EVENTS] as u32;
         let check = (count(o[h::N_CORNERS]), count(o[h::GATE_REASON]), count(o[h::CLOUD_RAW]));
         let r = self.s.log.as_mut().expect("set");
+        r.processed += 1;
+        if e == fl.ev && check == (fl.check.corners, fl.check.gate, fl.check.points) && fl.error.is_none() {
+            r.as_logged_from = Some(r.as_logged_from.unwrap_or(r.processed));
+        } else {
+            r.as_logged_from = None;
+        }
         if e == fl.ev {
             r.ev_equal += 1;
         } else {
@@ -676,37 +790,7 @@ impl Replay<'_> {
 
     // ── without a log ───────────────────────────────────────────────────
 
-    /// The configuration of a run without a log: the given one, with the
-    /// camera as the capture has it where the given one says nothing.
-    fn config(&self, mut cfg: Value) -> Value {
-        let m = &self.cap.meta;
-        let cam = m.camera.clone().unwrap_or_default();
-        if !cfg.is_object() {
-            cfg = json!({});
-        }
-        let set = |v: &mut Value, section: &str, key: &str, x: Option<Value>| {
-            if let Some(x) = x.filter(|x| !x.is_null()) {
-                let s = v.as_object_mut().expect("object").entry(section).or_insert_with(|| json!({}));
-                if let Some(s) = s.as_object_mut() {
-                    s.entry(key).or_insert(x);
-                }
-            }
-        };
-        set(&mut cfg, "camera", "id", Some(json!(cam.camera_id.clone().unwrap_or_else(|| "0".into()))));
-        let ts_source = m.clocks.timestamp_source.clone().or(cam.timestamp_source.clone());
-        set(&mut cfg, "camera", "timestamp_source", ts_source.map(Value::from));
-        set(&mut cfg, "camera", "focus_diopters", cam.focus_diopters.map(Value::from));
-        let guess = cam.intrinsics.as_ref().map(|k| {
-            json!({"fx": k["fx"], "fy": k["fy"], "cx": k["cx"], "cy": k["cy"], "dist": k["dist"], "width": k["width"], "height": k["height"]})
-        });
-        set(&mut cfg, "camera", "guess", guess);
-        set(&mut cfg, "imu", "boot_minus_mono_ns", m.clocks.boot_minus_mono_ns.map(Value::from));
-        cfg
-    }
-
-    fn script(&mut self, steps: &[Step], cfg: Value) -> Result<(), String> {
-        let cfg = self.config(cfg);
-        self.engine.configure(&cfg.to_string()).map_err(|e| format!("configuration: {e}"))?;
+    fn script(&mut self, steps: &[Step]) -> Result<(), String> {
         let mut times: Vec<i64> = Vec::new();
         if self.source != Source::Film {
             times.extend(self.clips.timestamps());

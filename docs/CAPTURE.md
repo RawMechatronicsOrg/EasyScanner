@@ -437,17 +437,22 @@ engine commands (`engine::cmd`, `Cmd` in `app/NativeLib.kt`) open and close it:
 
 Neither is logged.
 
-**When it opens.** A log is meant to be opened on a new engine: `LOG_OPEN`
-comes after `Engine::new` and before any command or frame (`fresh: true`); a
-configuration applied before it is the `open` line's `config`. The phone opens a device capture's log so when the
-capture keeps the engine's log: the capture then opens with the scanner
-screen's engine (`FrameProcessor`'s `init`) and closes when that engine goes.
-A host opens its engine's log so for every stream. A log opened on an engine
-that has already run (`fresh: false`) is for diagnosis only: the engine held
-state the log does not (the scan or a calibration running, an open photo
-session, the cloud, the board tracker's last position, the gate's
-hysteresis), and its replay is not the phone's run. A replay refuses such a
-log unless told to go on.
+**When it opens.** A log opened on a new engine, after `Engine::new` and
+before any command or frame, is `fresh: true`; a configuration applied before
+it is the `open` line's `config`. A host opens its engine's log so for every
+stream. The phone opens a device capture's log when the scan session opens,
+just before `PHOTOS_START`, on the scanner screen's engine, which has
+usually run already (a device capture follows the session, not the screen,
+and the screen's engine is not restarted for it): `fresh: false` with a
+`calibration/` snapshot is the normal case of a device capture. Such an
+engine held state the log does not (the board tracker's last position, the
+gate's hysteresis, a calibration under way, the cloud): a replay starts a
+new engine from the `calibration/` snapshot and the IMU samples up to the
+`open` line's `imu`, which is the phone's state as far as the capture holds
+it, and says that its comparison is approximate until the frames are as
+logged. A log opened on an engine that had run, of a capture without a
+`calibration/` snapshot, is for diagnosis only: a replay refuses it unless
+told to go on.
 
 One line per JSON object, in the order the engine ran it:
 
@@ -473,8 +478,13 @@ free) have no line; they are still in the film.
 ### Replaying a log
 
 1. Make an empty directory, copy `calibration/`'s files (not `close/`) into
-   it, and create the engine on it (`Engine::new`).
-2. Configure it with the `open` line's `config`, unless that is `null`.
+   it, and create the engine on it, configured with the `open` line's
+   `config` unless that is `null` (`Engine::with_config`: configured before
+   it reads the files, so it reads them for the configured camera).
+2. Hand the engine, kind 1 then kind 2, the samples of the IMU files of
+   that kind with `t_ns` at most the `open` line's `imu` value for the kind:
+   what the phone's engine had been given before the log opened, as far as
+   the files hold it.
 3. For each line, in order:
    - `config`: configure with its `config`.
    - `cmd`: run its `code` and `arg`, but every path in an argument becomes
@@ -508,7 +518,9 @@ How exact it is:
 - From the film of a device capture, the pixels differ
   ([lossy video](#lossy-video-and-the-laser-stripe)), and so do the results
   in detail.
-- `fresh: false`: not the phone's run ([above](#the-engines-log-enginejsonl)).
+- `fresh: false` ([above](#the-engines-log-enginejsonl)): started from the
+  snapshot, not from what the phone's engine held; the first frames may
+  differ, and the replay says from which frame on every one is as logged.
 - The camera calibration is solved on a thread of its own and taken up at the
   first frame after it finishes (`calib.rs`), which on another machine would
   be another frame. The log names the frame (`solve`), and the replay takes

@@ -584,3 +584,25 @@ fn a_logged_calibration_solve_is_taken_up_where_the_phone_took_it() {
         assert!((x - y).abs() <= 1e-9 * x.abs().max(1.0), "{a:?} vs {b:?}");
     }
 }
+
+/// A device capture's log opens with its scan session, on an engine that has
+/// run (`fresh: false`): with the capture's calibration/ snapshot it is
+/// replayed without --force, from the snapshot, and the summary says so.
+#[test]
+fn a_log_opened_on_a_used_engine_replays_from_the_calibration_snapshot() {
+    let s = synth();
+    let cap = without("not-fresh", &["engine.jsonl"]);
+    let text = fs::read_to_string(s.capture.join("engine.jsonl")).unwrap();
+    let (first, rest) = text.split_once('\n').unwrap();
+    let mut open: Value = serde_json::from_str(first).unwrap();
+    open["fresh"] = json!(false);
+    fs::write(cap.join("engine.jsonl"), format!("{open}\n{rest}")).unwrap();
+    let out = root().join("not-fresh.replay");
+    let _ = fs::remove_dir_all(&out);
+    let summary = host(&["replay", cap.to_str().unwrap(), "--out", out.to_str().unwrap()]);
+    let logged = s.frames.iter().filter(|f| f.processed).count();
+    assert!(summary.contains(&format!("(not fresh: started from calibration/, {logged} frames logged)")), "{summary}");
+    assert!(summary.contains("started from the calibration/ snapshot") && summary.contains("every frame is as logged"), "{summary}");
+    let (evs, check, _) = as_logged(&summary);
+    assert_eq!((evs, check), ((logged, logged), (logged, logged)));
+}
