@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
@@ -220,6 +221,8 @@ class StreamSession(
         @Volatile var hostEnd: String? = null
         /** Why this side dropped it, when it did. */
         @Volatile var droppedWhy: String? = null
+        /** Its `HELLO`s are over, either way: the deadline no longer closes it. */
+        var helloOver = false
         /** The ping beat of this connection: pings of the burst left, when the next ping and status go. */
         var burstLeft = timing.pingBurst
         var nextPingNs = 0L
@@ -234,14 +237,19 @@ class StreamSession(
      * Runs one connection on the calling thread until it ends: the `HELLO`s
      * ([opener]: this side's first, else the host's first, and then the
      * takeover rule: a connection whose host is still heard is not
-     * replaced), then the host's messages. Returns null when the stream
-     * ended on purpose, else why the connection is over. Never throws.
+     * replaced), then the host's messages. [shaken] hears once the `HELLO`s
+     * are over, either way. Returns null when the stream ended on purpose,
+     * else why the connection is over. Never throws.
      */
-    internal fun serve(socket: Socket, opener: Boolean): String? {
+    internal fun serve(socket: Socket, opener: Boolean, shaken: () -> Unit = {}): String? {
         val c = Conn(socket)
         var why: String? = null
         try {
-            val reader = handshake(c, opener)
+            val reader = try {
+                handshake(c, opener)
+            } finally {
+                shaken()
+            }
             begin(c)
             socket.soTimeout = timing.silentMs
             while (true) {
@@ -283,7 +291,35 @@ class StreamSession(
         }
     }
 
+    /**
+     * The `HELLO`s, within [StreamTiming.helloWaitMs] in all: a host that
+     * sends its `HELLO` a byte at a time is closed at the deadline as one
+     * that sends nothing, and its first message is read only up to
+     * [StreamProtocol.MAX_HELLO_LENGTH].
+     */
     private fun handshake(c: Conn, opener: Boolean): StreamReader {
+        val deadline = try {
+            beat.schedule(Runnable {
+                synchronized(c) {
+                    if (!c.helloOver) {
+                        c.droppedWhy = "no HELLO within ${timing.helloWaitMs} ms"
+                        closeSocket(c)
+                    }
+                }
+            }, timing.helloWaitMs.toLong(), TimeUnit.MILLISECONDS)
+        } catch (_: RejectedExecutionException) {
+            // the stream is closing: the connection goes with it
+            null
+        }
+        try {
+            return hello(c, opener)
+        } finally {
+            synchronized(c) { c.helloOver = true }
+            deadline?.cancel(false)
+        }
+    }
+
+    private fun hello(c: Conn, opener: Boolean): StreamReader {
         val s = c.socket
         s.tcpNoDelay = true
         s.sendBufferSize = SEND_BUFFER_BYTES
@@ -296,7 +332,7 @@ class StreamSession(
             out.flush()
         }
         if (opener) say(hello)
-        val first = reader.next() ?: throw EOFException("the connection ended before the host's HELLO")
+        val first = reader.next(StreamProtocol.MAX_HELLO_LENGTH) ?: throw EOFException("the connection ended before the host's HELLO")
         if (first !is StreamMessage.Json || first.type != StreamProtocol.HOST_HELLO) {
             throw StreamProtocolException("the host's first message is ${StreamProtocol.name(first.type)}, not HELLO")
         }
