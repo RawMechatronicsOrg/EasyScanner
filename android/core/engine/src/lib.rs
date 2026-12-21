@@ -21,18 +21,28 @@
 //!   a line for the user, and [`Engine::messages`] for the status lines as
 //!   JSON.
 //!
+//! The engine keeps its own control log on request: [`cmd::LOG_OPEN`] opens
+//! it (a capture's `engine.jsonl`, `docs/CAPTURE.md`), and from then on every
+//! configuration, command and processed frame is a line in it, until
+//! [`cmd::LOG_CLOSE`]. [`Engine::command_from`] and [`Engine::process_from`]
+//! say who sent a command and where a frame came from, for the log.
+//!
 //! Errors come back as text. Logging goes through the `log` crate: the host
 //! installs the logger.
 
 mod board;
 mod calib;
+mod control_log;
 mod engine;
 mod frame_out;
+
+#[cfg(any(test, feature = "synth"))]
+pub mod synth;
 
 #[cfg(test)]
 mod e2e_tests;
 
-pub use engine::{Engine, cmd};
+pub use engine::{Engine, PhotoAddArg, PhotosStartArg, cmd};
 pub use frame_out::{ev, h, layer, photo_state};
 pub use scan_algo::imu::{KIND_ACCEL, KIND_GYRO};
 pub use scan_algo::laser::YuvFrame;

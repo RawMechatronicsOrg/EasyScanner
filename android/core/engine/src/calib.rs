@@ -123,6 +123,12 @@ impl LiveCalibrator {
         self.job.is_some()
     }
 
+    /// The solve's thread has not finished yet (`solving` stays true until
+    /// a frame takes its outcome up).
+    pub fn running(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| !j.is_finished())
+    }
+
     /// Store one detected view. Rejects too few corners and near-duplicates
     /// (same corner count, centroid moved less than ~8 px at 1920 px), so
     /// holding the board still does not flood the set. Views must share one

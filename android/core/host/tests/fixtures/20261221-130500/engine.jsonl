@@ -1,0 +1,8 @@
+{"k":"open","engine":"easyscanner-core","engine_version":"0.1.0","app_version":"0.7.0","frame_out_header":78,"fresh":true,"config":{"camera":{"id":"0"}},"imu":{}}
+{"k":"config","config":{"camera":{"id":"0"},"laser":{"color":"green"}},"result":"ok"}
+{"k":"cmd","code":8,"name":"SCAN_START","arg":null,"answer":"scanning…","from":"app"}
+{"k":"frame","ts_ns":218388412345678,"w":1280,"h":960,"src":"analysis","imu":{"1":218388420001234,"2":218388419876543},"ev":0,"ms":23.4,"check":{"corners":49,"gate":0,"points":12345}}
+{"k":"a_later_kind","x":1}
+{"k":"frame","ts_ns":218388445679011,"w":1280,"h":960,"src":"analysis","imu":{"1":218388453001234},"ev":9,"ms":null,"check":{"corners":0,"gate":3,"points":12345},"solve":"rejected","extra":"ignored"}
+{"k":"cmd","code":14,"name":"PHOTOS_START","arg":"{\"dir\":\"/sdcard/x/sessions/s1\"}","answer":"photos on -> /sdcard/x/sessions/s1","from":"phone"}
+{"k":"close","frames":2}

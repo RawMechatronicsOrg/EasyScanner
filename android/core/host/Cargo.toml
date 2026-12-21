@@ -1,0 +1,20 @@
+[package]
+name = "easyscanner-host"
+version = "0.1.0"
+edition = "2024"
+description = "EasyScanner on a PC: reads easyscanner.capture.v1 captures and replays them through the phone's engine (easyscanner-engine, OpenCV from the PC); FFmpeg decodes the film"
+
+[[bin]]
+name = "easyscanner-host"
+path = "src/main.rs"
+
+[dependencies]
+easyscanner-engine = { path = "../engine" }
+scan-algo = { path = "../algo" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+
+[dev-dependencies]
+# the synthetic camera the end-to-end test makes its capture with
+easyscanner-engine = { path = "../engine", features = ["synth"] }

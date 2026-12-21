@@ -13,22 +13,25 @@ A capture is not the result of a scan. The scan's result is the scan session,
 [SCAN_SESSION.md](SCAN_SESSION.md). A capture is the input that a scan
 session can be made from again.
 
-**Status.** The files a hosted recording has today ([HOSTED.md](HOSTED.md),
-app 0.6.0) are part of this format unchanged and are implemented:
-`video_NNNN.mp4`, `video_NNNN.json`, `imu_NNNN.bin`, `clock_NNNN.jsonl`,
-`run.json`. The phone writes `device` captures (Settings → Keep raw data,
-`app/DeviceCapture.kt`, `app/CaptureFiles.kt`; tested on the JVM, not yet
-run on a phone): `capture.json`, the film of the analysis stream with its
-sidecars, `imu_NNNN.bin`, `stills.jsonl` with the `still_NNNN.jpg` files,
-`calibration/` with `close/`, `run.json` with this format's keys, and it
-sends `LOG_OPEN` and `LOG_CLOSE` for `engine.jsonl`, which the engine writes
-once it has the two commands. A device capture opens and closes with the
-scan session it is beside (not with the scanner screen's engine, as
-[below](#the-engines-log-enginejsonl) has it), so its log is opened on an
-engine that has run: `fresh: false`. Not written by the phone yet: the raw
-frames, clock files (the phone is given no reference), and IMU kinds 3 and
-4. The captures a host writes and the host's replay are specified, not yet
-implemented.
+**Status.** Partly implemented. The files a hosted recording has today
+([HOSTED.md](HOSTED.md), app 0.6.0) are part of this format unchanged and are
+implemented: `video_NNNN.mp4`, `video_NNNN.json`, `imu_NNNN.bin`,
+`clock_NNNN.jsonl`, `run.json`. The phone writes `device` captures (Settings →
+Keep raw data, `app/DeviceCapture.kt`, `app/CaptureFiles.kt`; tested on the
+JVM, not yet run on a phone): `capture.json`, the film of the analysis stream
+with its sidecars, `imu_NNNN.bin`, `stills.jsonl` with the `still_NNNN.jpg`
+files, `calibration/` with `close/`, `run.json` with this format's keys, and
+`engine.jsonl`, which the engine writes between `LOG_OPEN` and `LOG_CLOSE`. A
+device capture opens and closes with its scan session, so its log is opened
+on an engine that has run ([below](#the-engines-log-enginejsonl)). Not
+written by the phone yet: the raw frames, clock files (the phone is given no
+reference), and IMU kinds 3 and 4. `easyscanner-host` reads every file of a
+capture and replays it (`easyscanner-host replay`, android/README.md, "The
+host on a PC"), checked on synthetic device captures and on captures written
+by the phone's own writers on the JVM; `easyscanner-host record` writes the
+capture of a hosted recording (`capture.json`, the stills,
+`calibration/live_intrinsics.json`), checked against a fake phone. Not yet
+implemented: the captures a host writes of a stream.
 
 Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
 `core/` is `android/core/`. Code is cited by file and function, not by line.
@@ -39,7 +42,7 @@ writes what it receives as a capture of this format.
 
 Three programs touch a capture: the app on the phone (Kotlin), the host
 program `easyscanner-host` on a PC (Rust), and the engine (Rust,
-`core/android/src/engine.rs`), which runs inside either of them. The engine
+`core/engine/src/engine.rs`), which runs inside either of them. The engine
 writes one file, `engine.jsonl`, on whichever machine runs it. The app or the
 host writes the rest.
 
@@ -101,25 +104,32 @@ Every file is optional except `capture.json`. A capture without a film (stills
 and IMU only) is a capture.
 
 - `capture_id` is the folder's name: a letter or digit, then up to 79 of
-  `A-Z a-z 0-9 _ -`. The app names a device capture by the local time it
-  opened, `yyyyMMdd-HHmmss`, with `-2`, `-3`, … when that name is taken. A
-  hosted capture takes the `rec_id`. A host names a stream's capture as it
-  likes.
+  `A-Z a-z 0-9 _ -`. The app names a device capture after the scan session
+  it is made beside: that session folder's name (the local time the session
+  opened, `yyyyMMdd-HHmmss`, with `-2`, `-3`, … where a name was taken, e.g.
+  `20261221-130500-2-2`), not the capture's own opening time. A hosted
+  capture takes the `rec_id`. A host names a stream's capture as it likes.
+  A reader takes `capture_id` and `record.session_id` only of this form (a
+  replay makes folders by them): another `capture_id` is noted and read as
+  the folder's name, another `session_id` noted and left out.
 - On the phone, device captures are in
   `/sdcard/Android/data/com.rawmechatronics.easyscanner/files/captures/<capture_id>/`.
   A folder that exists is never written into.
 - Numbered files (`video_`, `imu_`, `clock_`, `still_`, `yuv_`) are numbered
   from `0001`, at least four digits, each series on its own and without gaps.
+  A reader notes a gap, and a number two files claim (`video_0001.mp4` and
+  `video_00001.mp4`), of which it keeps the canonical name.
 - A numbered file and `run.json` are written as `.<name>.part` and renamed
   when complete; a file with its final name never changes. `capture.json` is
   written once, the same way, at the open, and never changes either: what the
   capture came to is in `run.json`.
 - `stills.jsonl`, `engine.jsonl` and `stream.jsonl` grow line by line under
   their final names. Every line ends with `\n`; a reader drops a last line
-  without one (the writer died while writing it).
+  without one (the writer died while writing it), and skips with a note a
+  line that is not a JSON object (spoiled in the middle).
 - Not part of the capture, and skipped by readers: names that begin with `.`
-  (a file being written, the phone's own `.recording.json`), and anything a
-  reader does not know.
+  (a file being written, the phone's own `.recording.json`), symbolic links
+  (a capture's files are its own), and anything a reader does not know.
 - A capture is complete when `run.json` is there and every numbered series
   it counts runs from `0001` up to that count. Without `run.json` the writer
   died; the complete files are still good. The stills are counted by their
@@ -234,7 +244,7 @@ Written once, at the open.
 | `rec_id` | Hosted: the recording's id. Else `null` |
 | `stream_id` | Stream: the stream's id. Else `null` |
 | `address` | Hosted and stream: the phone's address, `http://<ip>:<port>`. Else `null` |
-| `session_id` | Device: the scan session made beside it ([SCAN_SESSION.md](SCAN_SESSION.md)), else `null` |
+| `session_id` | Device: the scan session made beside it ([SCAN_SESSION.md](SCAN_SESSION.md)), its folder's name, else `null`. A replay without a log names its scan's session so |
 | `notes` | Sentences for a person: what the writer had to give up, e.g. `no stills: the camera refused four outputs`. Not to be parsed; `[]` when nothing |
 
 `device`: `platform` (`android`; `ios` is reserved), `manufacturer` and
@@ -288,6 +298,11 @@ and the reader re-aligns by time. With `video_timebase` `monotonic` the
 absolute presentation time is `(ts_ns − boot_minus_mono_ns) / 1000`; the
 relative check is the same.
 
+A record and a frame's time elsewhere (an `engine.jsonl` frame, a still) are
+the same frame within the MP4's precision, 5 µs: a frame whose capture
+result never came has the MP4's presentation time in its record, cut to µs
+(and, through the monotonic timebase, a few µs off its sensor time).
+
 A host that writes a stream's film times it from the records: presentation
 time `ts_ns / 1000`, absolute, as `MediaMuxer` writes a phone's, so its
 captures always say `sensor`.
@@ -308,8 +323,12 @@ frame's time either way.
 
 The encoder's surface is in the same repeating request as the engine's
 analysis stream, so every film frame has an analysis twin with the same
-`ts_ns`, and every frame the engine processed is in the film (the engine skips
-some; the film skips none). The film is the analysis stream's size: some HALs
+`ts_ns`, and every frame the engine processed once the film runs is in the
+film (the engine skips some; the film skips none). The first frames of a
+log may have no film twin: the log opens just before `PHOTOS_START`, and
+the encoder joins only once the camera session is rebuilt with it, so one
+to three frames are logged before the film's first frame. A replay skips
+them and reports them as frames in no file. The film is the analysis stream's size: some HALs
 cut the smaller streams of a session from a corner of the largest
 (`CameraInfo.previewFor`), so no stream may be larger than the analysis one,
 and a film of the same size is the same view. A replay then gives the engine
@@ -387,12 +406,12 @@ its JPEG has its final name, in the order the stills were taken.
 | Key | Meaning |
 |---|---|
 | `n` | The still's number, from 1: `file` is `still_NNNN.jpg` with it |
-| `file` | Relative to the capture |
+| `file` | `still_NNNN.jpg` with `n`, beside `stills.jsonl`. A reader takes no other name: it reads one that is not of that form as the name `n` gives |
 | `ts_ns` | The exposure's `SENSOR_TIMESTAMP`, camera clock: the key that joins a still to the film's frames, the engine's frames, the IMU and the poses |
 | `w`, `h` | The JPEG's size |
 | `bytes`, `sha256` | The file; `sha256` lower-case hex |
 | `exposure_ns`, `iso`, `focus_diopters`, `physical_id` | The capture result's; `null` where it reported nothing |
-| `paired` | How the JPEG was paired with its capture result: `timestamp` (both carried it) or `order` (a camera that does not stamp its JPEGs, with nothing to confuse) ([HOSTED.md](HOSTED.md#shot-record)) |
+| `paired` | How the JPEG was paired with its capture result: `timestamp` (both carried it) or `order` (a camera that does not stamp its JPEGs, with nothing to confuse) ([HOSTED.md](HOSTED.md#shot-record)); `null` when it is not known: no capture result came within 300 ms on the phone, or a hosted shot record, which does not say |
 | `same_request` | `true`: taken in one request with the film's and the analysis stream's frame of the same `ts_ns`, as the app's photo keyframes are. `false`: taken on its own (a hosted shot, between stretches of film) |
 | `id` | The name the still was asked for under: a hosted shot's `id`, a stream's `STILL_REQUEST` `id`; `null` when none |
 | `intrinsics` | The app's [calibration](HOSTED.md#intrinsics) when it holds at the still's focus; absent otherwise |
@@ -436,17 +455,22 @@ engine commands (`engine::cmd`, `Cmd` in `app/NativeLib.kt`) open and close it:
 
 Neither is logged.
 
-**When it opens.** A log is meant to be opened on a new engine: `LOG_OPEN`
-comes after `Engine::new` and before any command or frame (`fresh: true`); a
-configuration applied before it is the `open` line's `config`. The phone opens a device capture's log so when the
-capture keeps the engine's log: the capture then opens with the scanner
-screen's engine (`FrameProcessor`'s `init`) and closes when that engine goes.
-A host opens its engine's log so for every stream. A log opened on an engine
-that has already run (`fresh: false`) is for diagnosis only: the engine held
-state the log does not (the scan or a calibration running, an open photo
-session, the cloud, the board tracker's last position, the gate's
-hysteresis), and its replay is not the phone's run. A replay refuses such a
-log unless told to go on.
+**When it opens.** A log opened on a new engine, after `Engine::new` and
+before any command or frame, is `fresh: true`; a configuration applied before
+it is the `open` line's `config`. A host opens its engine's log so for every
+stream. The phone opens a device capture's log when the scan session opens,
+just before `PHOTOS_START`, on the scanner screen's engine, which has
+usually run already (a device capture follows the session, not the screen,
+and the screen's engine is not restarted for it): `fresh: false` with a
+`calibration/` snapshot is the normal case of a device capture. Such an
+engine held state the log does not (the board tracker's last position, the
+gate's hysteresis, a calibration under way, the cloud): a replay starts a
+new engine from the `calibration/` snapshot and the IMU samples up to the
+`open` line's `imu`, which is the phone's state as far as the capture holds
+it, and says that its comparison is approximate until the frames are as
+logged. A log opened on an engine that had run, of a capture without a
+`calibration/` snapshot, is for diagnosis only: a replay refuses it unless
+told to go on.
 
 One line per JSON object, in the order the engine ran it:
 
@@ -463,7 +487,7 @@ One line per JSON object, in the order the engine ran it:
 | `open` | The first line. `engine`: `easyscanner-core`. `engine_version`: its crate version. `app_version`: the program that drives it. `frame_out_header`: the length of the per-frame result's header (`frame_out::h::LEN`). `fresh`: `true` when the engine had processed no frame and run no command before the log opened (configurations do not count: the last is `config`). `config`: the configuration in force, as the JSON object last applied; `null` when none was (the engine's defaults). `imu`: as a `frame` line's, the newest sample of each kind given before the log opened; `{}` when none |
 | `config` | A configuration applied: `config`, the JSON object as given (`AppSettings.nativeConfig` on the phone); `result`: `ok`, or the error the engine answered |
 | `cmd` | A command: `code` (`engine::cmd`), `name` (`SCAN_START`, …), `arg` (the argument string exactly as given, or `null`), `answer` (the string the engine answered), `from` (`app`: the phone's own UI; `phone`: a phone's `COMMAND` over a stream; `host`: the host itself) |
-| `frame` | A processed frame. `ts_ns`: its sensor timestamp. `w`, `h`: the size the engine got. `src`: `analysis` (the camera's YUV, on the phone) or `film` (a decoded film frame, on a host). `imu`: by kind (`"1"`, `"2"`, …), the `t_ns` of the newest sample of that kind given to the engine before this frame, over the whole run; a kind never given is absent. `ev`: the frame's event flags (`frame_out::ev`, the header's `EVENTS`), as the frame's result has them, before the driver clears them (`clear_events`). `ms`: the engine's time for it (`h::T_TOTAL_MS`). `check`: three header values to see a replay part ways: `corners` (`h::N_CORNERS`), `gate` (`h::GATE_REASON`), `points` (`h::CLOUD_RAW`) |
+| `frame` | A processed frame. `ts_ns`: its sensor timestamp. `w`, `h`: the size the engine got. `src`: `analysis` (the camera's YUV, on the phone) or `film` (a decoded film frame, on a host). `imu`: by kind (`"1"`, `"2"`, …), the `t_ns` of the newest sample of that kind given to the engine before this frame, over the whole run; a kind never given is absent. `ev`: the frame's event flags (`frame_out::ev`, the header's `EVENTS`), as the frame's result has them, before the driver clears them (`clear_events`). `ms`: the engine's time for it (`h::T_TOTAL_MS`). `check`: three header values to see a replay part ways: `corners` (`h::N_CORNERS`), `gate` (`h::GATE_REASON`), `points` (`h::CLOUD_RAW`). `solve`: present on the frame that took up the outcome of a camera calibration's solve, which runs on a thread of its own: `solved`, `rejected`, `holds` (a check held), `drifted` (a check failed). `error`: present instead of `ev`, `ms` and `check` when the engine failed on the frame, after it may have changed its state (a solve taken up) |
 | `close` | The last line when the log was closed: `frames`, the frame lines written |
 
 Frames the engine skipped (the phone takes the newest image when its thread is
@@ -472,13 +496,19 @@ free) have no line; they are still in the film.
 ### Replaying a log
 
 1. Make an empty directory, copy `calibration/`'s files (not `close/`) into
-   it, and create the engine on it (`Engine::new`).
-2. Configure it with the `open` line's `config`, unless that is `null`.
+   it, and create the engine on it, configured with the `open` line's
+   `config` unless that is `null` (`Engine::with_config`: configured before
+   it reads the files, so it reads them for the configured camera).
+2. Hand the engine, kind 1 then kind 2, the samples of the IMU files of
+   that kind with `t_ns` at most the `open` line's `imu` value for the kind:
+   what the phone's engine had been given before the log opened, as far as
+   the files hold it.
 3. For each line, in order:
    - `config`: configure with its `config`.
    - `cmd`: run its `code` and `arg`, but every path in an argument becomes
      one inside the replay's directory: `PHOTOS_START`'s `dir` a new
-     directory there; `EXPORT_PLY`'s file a file there, of the same name;
+     directory there (the same one for the same `dir`); `EXPORT_PLY`'s file
+     a file of the same name there;
      `PHOTO_ADD`'s `file` a copy of the still whose `ts_ns` is the arg's
      `ts`, made as `photos/.pending_<ts>.jpg` in that session's directory
      (the engine moves it). Compare the answer.
@@ -490,7 +520,11 @@ free) have no line; they are still in the film.
      `ts_ns`, decoded, turned into full-range BT.601 4:2:0 and scaled to
      `w` × `h` (a device capture's film already has that size). Read the
      result's `EVENTS`, then clear them (`clear_events`), as the phone's JNI
-     call does. Compare `ev` and `check`.
+     call does. Compare `ev` and `check`, or the failure where the line has
+     `error`. A calibration solve's outcome is taken up at the frame whose
+     line has `solve` and at no other: the replay's engine holds a finished
+     solve until then (`Engine::hold_solves`, `release_solve`), and waits for
+     the solve's thread before that frame.
 4. A frame that is in no file is skipped and reported.
 
 How exact it is:
@@ -502,11 +536,16 @@ How exact it is:
 - From the film of a device capture, the pixels differ
   ([lossy video](#lossy-video-and-the-laser-stripe)), and so do the results
   in detail.
-- `fresh: false`: not the phone's run ([above](#the-engines-log-enginejsonl)).
+- `fresh: false` ([above](#the-engines-log-enginejsonl)): started from the
+  snapshot, not from what the phone's engine held; the first frames may
+  differ, and the replay says from which frame on every one is as logged.
 - The camera calibration is solved on a thread of its own and taken up at the
-  first frame after it finishes (`calib.rs`). A replay on another machine may
-  take it up at another frame. The frame whose `ev` has the flag
-  `INTRINSICS_SAVED` (2) is where the phone took it.
+  first frame after it finishes (`calib.rs`), which on another machine would
+  be another frame. The log names the frame (`solve`), and the replay takes
+  the outcome up there, whatever it is, so its commands meanwhile get the
+  answers the phone's did. A log of an engine before `solve` was logged says
+  so only for an outcome saved or verified (`ev` `INTRINSICS_SAVED` or
+  `INTRINSICS_VERIFIED`), and the replay takes those up there.
 
 A replay that ran writes its own `engine.jsonl` elsewhere, never into the
 capture.
@@ -534,6 +573,9 @@ this, keeping every value: the replay builds a `YuvFrame` with
 `uv_pixel_stride` 1. Each frame has its own head, so a size may change between
 frames.
 
+A reader skips, with a note, a file whose header is over 64 KiB or of
+another `schema`, and a frame over 16384 pixels a side.
+
 Header keys: `schema` (`easyscanner.yuv.v1`), `chunk` (the file's number),
 `source` (`analysis`: the engine's stream), `camera_id`, `range` (`full`),
 `standard` (`bt601`).
@@ -553,8 +595,9 @@ Written at the close, last: the keys of a hosted recording's
 | `stills` | Stills written |
 | `engine_frames` | `frame` lines in `engine.jsonl`; absent without a log |
 | `yuv_chunks`, `yuv_frames` | Raw frame files and frames; absent without them |
-| `boot_minus_mono_ns_end` | Read again at the close ([Clocks](#clocks)) |
+| `boot_minus_mono_ns_end` | Read again at the close ([Clocks](#clocks)); a reader notes a sleep when it differs from the open's by more than 1 ms |
 | `stream` | Stream captures: what the host saw, [STREAM.md](STREAM.md#the-capture-the-host-writes) |
+| `notes` | Sentences for a person, as `record.notes`: what the writer had to give up by the close. Written when there is something to say; a reader prints them and the `record.notes` |
 
 In a hosted capture `run.json` is the phone's, as fetched.
 
@@ -625,11 +668,15 @@ For later versions, not specified here. A v1 reader ignores them.
 
 ### Host (Rust, `easyscanner-host`)
 
-- A new crate in the `android/core` workspace, beside `scan-algo` and
-  `easyscanner-core`. `easyscanner-core` is already built as an `rlib` too,
-  so the host links the same `Engine` once `lib.rs` makes `engine` and
-  `frame_out` public modules (they are private today); OpenCV comes from the
-  PC.
+`core/host`, implemented apart from a stream's capture (the last point):
+`capture` (the reader), `writer`, `yuv` (frames, colours, raw frames), `film`
+(FFmpeg), `replay`, `hosted` (the client of HOSTED.md), `clock` (the
+reference), `record`, and the binary.
+
+- A crate in the `android/core` workspace, beside `scan-algo`,
+  `easyscanner-engine` and `easyscanner-jni`: it links the engine's `rlib`
+  (`easyscanner_engine::Engine` and what `lib.rs` re-exports); OpenCV comes
+  from the PC. Gradle builds only `easyscanner-jni`.
 - **Driving the engine** as the JNI calls do: after each `process`, read the
   result's `EVENTS`, then call `clear_events` (`nativeProcess` does both
   today; without it the flags stay set, and `PHOTO_DUE` would fire on every
@@ -637,27 +684,98 @@ For later versions, not specified here. A v1 reader ignores them.
 - **Reading.** `capture.json` with serde, every struct `#[serde(default)]`
   and none `deny_unknown_fields`; the sidecars; the IMU series through
   `scan_algo::imu_record::read`, one file after another; the clock fit with
-  the formulas of HOSTED.md; the MP4 chunks demuxed and decoded (FFmpeg,
-  hardware where it has it), converted to full-range BT.601 I420 and given to
-  the engine as a `YuvFrame` (`core/algo/src/laser.rs`).
+  the formulas of HOSTED.md (in each second of camera time the exchange with
+  the least round trip, a line through those, one fit per reference clock);
+  the MP4 chunks demuxed and decoded (FFmpeg's `ffprobe` and `ffmpeg` as
+  child processes, in software), converted to full-range BT.601 I420 and
+  given to the engine as a `YuvFrame` (`core/algo/src/laser.rs`). The colour
+  description is the stream's (`yuvj` formats, `color_range`,
+  `color_space`), else `camera.video_color`, else limited range and BT.709.
+  Frames are matched to records by time relative to the chunk's first frame;
+  where `video_timebase` says the container's times are the phone's, the
+  absolute times are tried first, since relative times alone cannot tell a
+  first frame dropped from times shifted by a frame. The shift is found on
+  the packets' times (`ffprobe`); each decoded frame is then matched by the
+  time the decoder itself gives it (FFmpeg's `showinfo`, read from its log
+  in step with the frames), so a packet that does not decode shifts no
+  later frame. The decoder's exit status and errors, and its frames against
+  the chunk's packets, are checked and noted; a chunk FFmpeg cannot read is
+  noted and skipped. FFmpeg gets a chunk as `file:<absolute path>`, the MP4
+  demuxer forced, no protocol but `file` (and `pipe`), no rotation by its
+  metadata. What the reader reads past (a gap in a series, a cut last line,
+  a missing close line) is a note.
 - **Replay** of `engine.jsonl` as [above](#replaying-a-log); without a log, every
-  film frame in order, with the IMU samples up to 50 ms past the frame's time
-  on the IMU clock (about what a phone has been given when it processes a
-  frame).
-- **Writing** a hosted capture (fetch per [HOSTED.md](HOSTED.md#files-fetch-and-delete),
-  then `capture.json`, stills from `/shots`, `calibration/live_intrinsics.json`)
-  and a stream capture ([STREAM.md](STREAM.md#the-capture-the-host-writes)).
+  frame in order (the raw frames and the film's, as `--source` allows), with
+  the IMU samples up to 50 ms past the frame's time on the IMU clock (about
+  what a phone has been given when it processes a frame; the clocks joined
+  by `realtime` or `boot_minus_mono_ns`, without `imu_calib.json`'s offset),
+  and a script: check `calibration/`'s camera calibration (or solve one),
+  calibrate the laser plane unless the engine has one it can use, then scan
+  into a session to the end. As implemented:
+  - A logged frame whose pixels are in no file still gets its IMU samples,
+    so the engine's IMU stream stays the phone's.
+  - The replay's engine holds a finished solve (`Engine::hold_solves`)
+    and releases it (`release_solve`) at the frame whose line has `solve`
+    (or, in an older log, whose `ev` has `INTRINSICS_SAVED` or
+    `INTRINSICS_VERIFIED`), after waiting for the solve's thread
+    (`Engine::calibration_solving`); a marked frame in no file releases it
+    at the next one processed. The summary counts the outcomes taken up as
+    logged. The run without a log waits for the thread before every frame
+    and holds nothing.
+  - A frame the engine fails on is a difference, not the replay's end; a
+    line with `error` expects the failure.
+  - Answers are compared after the rewritten paths are put back, the
+    longest first. A `PHOTO_ADD` of a still whose session the log never
+    opened gets a path outside every session, so the engine drops it as the
+    phone did.
+  - A log is data from elsewhere: no path in it reaches the engine as it
+    is. A path-carrying command (`PHOTOS_START`, `PHOTO_ADD`, `EXPORT_PLY`)
+    runs only when its argument reads as the engine's own (a JSON object
+    for the first two, a file for the last) and its path was moved into the
+    output folder; otherwise it is not run, and the replay counts it as an
+    answer that differs. `LOG_OPEN` and `LOG_CLOSE` are never logged: a
+    line of either is not run.
+  - The replay writes into a new or empty folder outside the capture
+    (default `<capture>.replay`): `engine/` (the engine's folder),
+    `engine.jsonl` (its own log), `results.jsonl` (each frame's pose,
+    corners, gate, laser and cloud counts, events), `sessions/<name>/` and
+    `exports/`, the exported clouds.
+- **Writing** (`writer`): `capture.json` once, the stills (JPEG in place,
+  then its line), `calibration/` and `calibration/close/`, any other file as
+  `.<name>.part` renamed into place, `run.json` last where it is not the
+  phone's. A hosted capture (`record`): the files fetched per
+  [HOSTED.md](HOSTED.md#files-fetch-and-delete), each freed on the phone once
+  it is in place; `calibration/live_intrinsics.json` from `/capabilities`
+  before the open; the stills from `/shots` before the film, each line from
+  its shot record (`paired` `null`: the shot record does not say how its
+  JPEG was paired; `same_request` `false`; `shot` the record); and
+  `capture.json` written last, once the IMU files' header says what sensors
+  there were (`device` has only `platform` and `app_version`,
+  `clocks.boot_minus_mono_ns` is `null`, `source` the answers at the open).
+  Not yet: a stream capture ([STREAM.md](STREAM.md#the-capture-the-host-writes)).
 
-### Engine (Rust, `core/android/src/engine.rs`)
+### Engine (Rust, `core/engine/src/engine.rs`)
 
-- The control log: `LOG_OPEN` and `LOG_CLOSE` in `cmd`; the text of the last
-  configuration kept for the `open` line (`Config` is not `Serialize`); the
-  newest `t_ns` per kind kept in `imu_samples`; a line written in
-  `configure`, `command` and `process`, flushed at least once a second.
-- `command` learns who sent a command, for `from` (`app` when the caller
-  does not say: the JNI path stays as it is).
+Implemented (`core/engine/src/control_log.rs`).
+
+- The control log: `LOG_OPEN` and `LOG_CLOSE` in `cmd`; the last
+  configuration kept as the JSON it came as for the `open` line (`Config` is
+  not `Serialize`); the newest `t_ns` per kind kept in `imu_samples`; a line
+  written in `configure`, `command` and `process`.
+- `command_from` learns who sent a command, for `from`; `command` is `app`
+  (the JNI path stays as it is). `process_from` learns where a frame came
+  from, for `src`; `process` is `analysis`.
 - `fresh`: no frame processed and no command run since `Engine::new`.
-- `lib.rs`: `pub mod engine; pub mod frame_out;` so `easyscanner-host` can
-  link them.
+- `lib.rs` re-exports `Engine`, `cmd`, `h`, `ev` and the rest a host needs.
 - The log is not part of `frames.jsonl` or the scan session, which do not
   change.
+- Where this text leaves room, the engine does this: `LOG_OPEN` answers
+  `ok`, or why not (a log open already, a bad argument, a file that exists);
+  `LOG_CLOSE` answers `ok`, or `no control log open`. A command's empty
+  argument is `arg` `null`; a code the engine does not know has `name`
+  `null`. A configuration is written as the JSON value it parses to (keys in
+  their sorted order), or as a string when it is not JSON. `ms` has two
+  decimals. `config` and `cmd` lines reach the disk at once, `frame` lines
+  at least once a second while frames come. A log the engine cannot write
+  is closed with a warning. An engine dropped with its log open leaves it
+  flushed and without a `close` line.

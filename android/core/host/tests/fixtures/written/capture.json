@@ -1,0 +1,29 @@
+{
+  "schema": "easyscanner.capture.v1",
+  "capture_id": "scan-20261221-120000-a1b2c3",
+  "started_utc": "2026-12-21T12:00:00Z",
+  "record": {
+    "mode": "hosted",
+    "writer": {"app": "easyscanner-host", "version": "0.1.0"},
+    "chunk_s": 5, "fps": 30, "imu_hz": 400,
+    "film": true, "stills": true, "engine_log": false, "yuv": false,
+    "analysis_size": null,
+    "rec_id": "scan-20261221-120000-a1b2c3", "stream_id": null, "address": "http://192.168.0.42:8080",
+    "session_id": null,
+    "notes": ["the phone does not say how a still's JPEG was paired with its capture result: paired is null"]
+  },
+  "device": {"platform": "android", "manufacturer": null, "model": null, "sdk": null,
+             "app_version": "0.6.0+installed.20261221T1200Z"},
+  "clocks": {"timestamp_source": "realtime", "video_timebase": "sensor", "boot_minus_mono_ns": null,
+             "reference": {"kind": "http", "url": "http://192.168.0.10:47123/clock"}},
+  "camera": {"camera_id": "0", "timestamp_source": "realtime", "video_pts": "sensor_timestamp_us",
+             "active_array": [4080, 3060], "video_size": [3840, 2880], "fps": 30, "codec": "video/hevc",
+             "bitrate": 40000000, "bitrate_mode": "vbr", "key_frame_interval_s": 1, "chunk_s": 5,
+             "sensor_orientation": 90, "exposure_ns": 4000000, "iso": 200, "focus_diopters": 2.22,
+             "ois": false, "zoom": 1.0, "intrinsics": null, "geometry": null},
+  "imu": {"requested_hz": 400, "sensors": [{"kind": 1, "name": "gyro", "vendor": "x", "resolution": 0.0011,
+                                            "max_range": 34.9, "min_delay_us": 2500}]},
+  "calibration": {"files": ["live_intrinsics.json"], "complete": false},
+  "source": {"address": "http://192.168.0.42:8080", "status": {"app": "easyscanner"}, "capabilities": {"camera_id": "0"},
+             "record": {"rec_id": "scan-20261221-120000-a1b2c3", "state": "open"}}
+}

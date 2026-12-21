@@ -18,11 +18,12 @@ Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
 
 The scan output the app writes on its own, without a host, is a different
 format: [SCAN_SESSION.md](SCAN_SESSION.md). A recording becomes a capture
-when a host adds files to it, [CAPTURE.md](CAPTURE.md) (specified, not yet
-implemented by a host). The live stream to a host is
-[STREAM.md](STREAM.md): this protocol opens and closes it
+when a host adds files to it, [CAPTURE.md](CAPTURE.md). The live stream to a
+host is [STREAM.md](STREAM.md): this protocol opens and closes it
 ([Stream](#stream-post-streamopen-post-streamclose)); its connection is that
-document's.
+document's. A host on a PC that speaks this protocol: `easyscanner-host record`
+(android/README.md, "The host on a PC"), checked against a fake phone, not yet
+against a phone.
 
 ## Transport
 

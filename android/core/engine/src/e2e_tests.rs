@@ -3,211 +3,24 @@
 //! through `Engine::process` as YUV 4:2:0, and the recovered pose,
 //! intrinsics and laser plane are checked against the truth.
 //!
-//! They need `libopencv_java4.so`, so they run on an Android device or
-//! emulator (see README → Toolchain), not on the host.
+//! They need OpenCV: `libopencv_java4.so` on an Android device or emulator,
+//! or a desktop OpenCV on a Linux host (README → Toolchain). Their files go
+//! into the system's temporary directory.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
-use opencv::core::{self, Mat, Scalar, Size};
-use opencv::prelude::*;
-use opencv::imgproc;
-use scan_algo::config::{self, BoardSpec};
-use scan_algo::geom::{Intrinsics, M3, Pose, V3, dot, mat_mul, mat_vec, normalize, rodrigues, sub};
-use scan_algo::laser::YuvFrame;
+use opencv::core::{self, Mat, Scalar};
+use scan_algo::config;
+use scan_algo::geom::{Intrinsics, M3, Pose, dot, mat_mul, sub};
 
-use crate::board::make_board;
 use crate::engine::{Engine, cmd};
 use crate::frame_out::{ev, h, photo_state};
-
-const W: usize = 1280;
-const H: usize = 960;
-/// Board image resolution, px per mm.
-const BOARD_PX: i32 = 1600;
-
-fn truth_k() -> Intrinsics {
-    Intrinsics { fx: 1000.0, fy: 1000.0, cx: 639.5, cy: 479.5, dist: [0.0; 5], width: W as f64, height: H as f64 }
-}
-
-/// The laser plane of the desktop prototype's saved calibration.
-fn truth_plane() -> (V3, f64) {
-    (normalize([0.8635, -0.2199, -0.4538]).unwrap(), -165.636)
-}
-
-fn spec() -> BoardSpec {
-    BoardSpec::default()
-}
-
-/// Board→camera pose looking at the printed face of the board (its +Z points
-/// away from the camera, as OpenCV defines it) at the board centre from `dist`
-/// mm, tilted by (`ax`, `ay`) rad about the board axes and spun by `spin`
-/// about the view axis.
-fn pose(dist: f64, ax: f64, ay: f64, spin: f64, off: [f64; 2]) -> Pose {
-    let c = [spec().width_mm() / 2.0, spec().height_mm() / 2.0, 0.0];
-    let r: M3 = mat_mul(
-        &rodrigues([0.0, 0.0, spin]),
-        &mat_mul(&rodrigues([ax, 0.0, 0.0]), &rodrigues([0.0, ay, 0.0])),
-    );
-    let t = sub([off[0], off[1], dist], mat_vec(&r, c));
-    Pose { r, t }
-}
-
-fn inv3(m: &M3) -> M3 {
-    let [[a, b, c], [d, e, f], [g, h, i]] = *m;
-    let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
-    [
-        [(e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det],
-        [(f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det],
-        [(d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det],
-    ]
-}
-
-struct Renderer {
-    board_img: Mat,
-}
-
-impl Renderer {
-    fn new() -> Renderer {
-        let board = make_board(&spec()).unwrap();
-        let mut board_img = Mat::default();
-        board.generate_image(Size::new(BOARD_PX, BOARD_PX), &mut board_img, 0, 1).unwrap();
-        Renderer { board_img }
-    }
-
-    /// The board with ring markers stuck on it (id, centre in board mm);
-    /// `hidden`: all of the board but the markers under something grey.
-    fn with_rings(rings: &[(u32, [f64; 2])], hidden: bool) -> Renderer {
-        use scan_algo::ring::{CodeTable, DOT_R, GAP_R, QUIET_R, RING_R};
-        let mut r = Renderer::new();
-        let (s, table) = (BOARD_PX as f64 / spec().width_mm(), CodeTable::builtin());
-        let px = r.board_img.data_typed_mut::<u8>().unwrap();
-        for (i, p) in px.iter_mut().enumerate() {
-            let x = ((i as i32 % BOARD_PX) as f64 + 0.5) / s;
-            let y = ((i as i32 / BOARD_PX) as f64 + 0.5) / s;
-            if hidden {
-                *p = 150;
-            }
-            for &(id, c) in rings {
-                let (dx, dy) = (x - c[0], y - c[1]);
-                let d = dx.hypot(dy);
-                if d < QUIET_R {
-                    let turn = dy.atan2(dx).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU;
-                    let bit = (turn * table.bits() as f64) as u32 % table.bits();
-                    let ink = d < DOT_R || ((GAP_R..RING_R).contains(&d) && table.words()[id as usize] >> bit & 1 == 1);
-                    *p = if ink { 25 } else { 235 };
-                }
-            }
-        }
-        r
-    }
-
-    /// RGB frame of the board at `pose`, with the laser stripe where the
-    /// plane meets the board.
-    fn render(&self, k: &Intrinsics, pose: &Pose, laser: Option<(V3, f64)>) -> Yuv {
-        let (w, hh) = (k.width as usize, k.height as usize);
-        let s = BOARD_PX as f64 / spec().width_mm();
-        let kk: M3 = [[k.fx, 0.0, k.cx], [0.0, k.fy, k.cy], [0.0, 0.0, 1.0]];
-        let rt: M3 = [
-            [pose.r[0][0], pose.r[0][1], pose.t[0]],
-            [pose.r[1][0], pose.r[1][1], pose.t[1]],
-            [pose.r[2][0], pose.r[2][1], pose.t[2]],
-        ];
-        let hb = mat_mul(&kk, &rt); // board mm → frame px
-        let m = mat_mul(&hb, &[[1.0 / s, 0.0, 0.0], [0.0, 1.0 / s, 0.0], [0.0, 0.0, 1.0]]);
-        let m_mat = Mat::from_slice_2d(&m).unwrap();
-        let mut warped = Mat::default();
-        imgproc::warp_perspective(
-            &self.board_img,
-            &mut warped,
-            &m_mat,
-            Size::new(w as i32, hh as i32),
-            imgproc::INTER_LINEAR,
-            core::BORDER_CONSTANT,
-            Scalar::all(110.0),
-        )
-        .unwrap();
-        let gray = warped.data_typed::<u8>().unwrap();
-        let hinv = inv3(&hb);
-        // laser ∩ board: n·(R·[x y 0] + t) = d  →  a·x + b·y = c
-        let line = laser.map(|(n, d)| {
-            let a = dot(n, [pose.r[0][0], pose.r[1][0], pose.r[2][0]]);
-            let b = dot(n, [pose.r[0][1], pose.r[1][1], pose.r[2][1]]);
-            (a, b, d - dot(n, pose.t), (a * a + b * b).sqrt())
-        });
-        let mut rgb = vec![0u8; w * hh * 3];
-        for y in 0..hh {
-            for x in 0..w {
-                let g = gray[y * w + x] as f64;
-                let mut px = [g, g, g];
-                if let Some((a, b, c, ab)) = line {
-                    let q = mat_vec(&hinv, [x as f64, y as f64, 1.0]);
-                    let (bx, by) = (q[0] / q[2], q[1] / q[2]);
-                    let on_board = (0.0..=spec().width_mm()).contains(&bx) && (0.0..=spec().height_mm()).contains(&by);
-                    if on_board {
-                        let dmm = (a * bx + b * by - c).abs() / ab;
-                        let kk = (-0.5 * (dmm / 0.45).powi(2)).exp();
-                        let laser = [255.0, 40.0, 70.0];
-                        for i in 0..3 {
-                            px[i] = px[i] * (1.0 - 0.6 * kk) + laser[i] * kk;
-                        }
-                    }
-                }
-                for i in 0..3 {
-                    rgb[(y * w + x) * 3 + i] = px[i].round().clamp(0.0, 255.0) as u8;
-                }
-            }
-        }
-        Yuv::from_rgb(&rgb, w, hh)
-    }
-}
-
-/// Camera-ISP-like YUV 4:2:0 (JFIF matrix, 2x2-averaged chroma).
-struct Yuv {
-    w: usize,
-    h: usize,
-    y: Vec<u8>,
-    u: Vec<u8>,
-    v: Vec<u8>,
-}
-
-impl Yuv {
-    fn from_rgb(rgb: &[u8], w: usize, h: usize) -> Yuv {
-        let (cw, ch) = (w / 2, h / 2);
-        let mut y = vec![0u8; w * h];
-        let mut uf = vec![0f64; cw * ch];
-        let mut vf = vec![0f64; cw * ch];
-        for yy in 0..h {
-            for xx in 0..w {
-                let i = (yy * w + xx) * 3;
-                let (r, g, b) = (rgb[i] as f64, rgb[i + 1] as f64, rgb[i + 2] as f64);
-                y[yy * w + xx] = (0.299 * r + 0.587 * g + 0.114 * b).round().clamp(0.0, 255.0) as u8;
-                let ci = (yy / 2) * cw + xx / 2;
-                uf[ci] += 0.25 * (128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b);
-                vf[ci] += 0.25 * (128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b);
-            }
-        }
-        let q = |c: &f64| c.round().clamp(0.0, 255.0) as u8;
-        Yuv { w, h, y, u: uf.iter().map(q).collect(), v: vf.iter().map(q).collect() }
-    }
-
-    fn frame(&self) -> YuvFrame<'_> {
-        YuvFrame {
-            width: self.w,
-            height: self.h,
-            y: &self.y,
-            y_stride: self.w,
-            u: &self.u,
-            v: &self.v,
-            uv_stride: self.w / 2,
-            uv_pixel_stride: 1,
-        }
-    }
-}
+use crate::synth::{FRAME_NS, H, Renderer, W, Yuv, pose, spec, truth_k, truth_plane, viewpoints};
 
 /// Sensor timestamps of the frames the tests feed: 30 fps, never repeating.
 static CLOCK_NS: AtomicI64 = AtomicI64::new(1_000_000_000);
-const FRAME_NS: i64 = 33_333_333;
 
 /// One frame through the engine, as the JNI bridge does it.
 fn step(e: &mut Engine, yuv: &Yuv) -> Vec<f32> {
@@ -220,8 +33,16 @@ fn step_at(e: &mut Engine, yuv: &Yuv, ts_ns: i64) -> Vec<f32> {
     out
 }
 
+/// Where a test keeps its engine's files: in the system's temporary
+/// directory, never the source tree, in a folder of this run's own (two runs
+/// at once do not share one). Each test empties its own on start and leaves
+/// it for a look afterwards.
+fn test_dir(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("easyscanner-e2e-{}", std::process::id())).join(name)
+}
+
 fn engine(name: &str, guess: Intrinsics) -> (Engine, PathBuf) {
-    let dir = PathBuf::from(format!("./e2e_{name}"));
+    let dir = test_dir(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut e = Engine::new(dir.clone()).unwrap();
@@ -233,32 +54,16 @@ fn engine(name: &str, guess: Intrinsics) -> (Engine, PathBuf) {
     (e, dir)
 }
 
-/// A spread of viewpoints: distances, tilts about both board axes, spins.
-fn viewpoints(n: usize) -> Vec<Pose> {
-    (0..n)
-        .map(|i| {
-            let f = i as f64;
-            pose(
-                480.0 + 90.0 * (f * 0.7).sin(),
-                0.45 * (f * 1.3).sin(),
-                0.45 * (f * 0.9 + 1.0).cos(),
-                0.6 * (f * 0.5).sin(),
-                [25.0 * (f * 1.7).cos(), 20.0 * (f * 2.3).sin()],
-            )
-        })
-        .collect()
-}
-
 #[test]
 fn pose_matches_the_rendered_board() {
     let k = truth_k();
-    let (mut e, _) = engine("pose", k);
+    let (mut e, dir) = engine("pose", k);
     let r = Renderer::new();
     for (i, p) in viewpoints(6).iter().enumerate() {
         let yuv = r.render(&k, p, None);
         let out = step(&mut e, &yuv);
         if out[h::DETECTED] != 1.0 {
-            let _ = std::fs::write(format!("./e2e_pose_view{i}.gray"), &yuv.y);
+            let _ = std::fs::write(dir.join(format!("view{i}.gray")), &yuv.y);
         }
         assert_eq!(out[h::DETECTED], 1.0, "view {i}: board not found ({} corners)", out[h::N_CORNERS]);
         let truth = p.camera_position();
@@ -348,6 +153,65 @@ fn live_calibration_converges_from_a_wrong_guess() {
     assert!((f.fx / k.fx - 1.0).abs() < 0.005, "fx {}", f.fx);
     assert!((f.fy / k.fy - 1.0).abs() < 0.005, "fy {}", f.fy);
     assert!((f.cx - k.cx).abs() < 3.0 && (f.cy - k.cy).abs() < 3.0);
+}
+
+/// A replay's engine takes a solve's outcome up only at the frame it is
+/// released for, however early the solve finished; and the control log
+/// names the outcome on the frame that took it up, whatever it was.
+#[test]
+fn a_held_solve_is_taken_up_where_it_is_released_and_the_log_says_where() {
+    let k = truth_k();
+    let (mut e, dir) = engine("held-solve", Intrinsics { fx: k.fx * 1.08, fy: k.fy * 1.08, ..k });
+    let log = dir.join("engine.jsonl");
+    assert_eq!(e.command(cmd::LOG_OPEN, &serde_json::json!({"path": log, "app_version": "t"}).to_string()), "ok");
+    e.hold_solves(true);
+    e.command(cmd::CALIB_START, "");
+    let r = Renderer::new();
+    let views = viewpoints(80);
+    let mut taken = Vec::new();
+    let start = Instant::now();
+    let mut i = 0;
+    while !taken.iter().any(|(_, s)| *s == "solved") && start.elapsed() < Duration::from_secs(120) {
+        let yuv = r.render(&k, &views[i % views.len()], None);
+        i += 1;
+        let out = step(&mut e, &yuv);
+        assert_eq!(e.last_solve(), None, "nothing is taken up before its release");
+        assert_eq!(out[h::EVENTS] as u32 & (ev::INTRINSICS_SAVED | ev::INTRINSICS_VERIFIED), 0);
+        if !e.messages().contains("solving") {
+            continue;
+        }
+        // finished, and still held over frames
+        while e.calibration_solving() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for _ in 0..3 {
+            step(&mut e, &r.render(&k, &views[0], None));
+            assert_eq!(e.last_solve(), None);
+            assert!(e.messages().contains("solving"), "still the solve's: {}", e.messages());
+        }
+        assert_eq!(e.command(cmd::CALIB_STOP, ""), "solving… please wait");
+        e.release_solve();
+        let out = step(&mut e, &r.render(&k, &views[1], None));
+        let s = e.last_solve().expect("taken up at its release");
+        if s == "solved" {
+            assert_ne!(out[h::EVENTS] as u32 & ev::INTRINSICS_SAVED, 0);
+        }
+        taken.push((out[h::EVENTS] as u32, s));
+        // a release is for one frame
+        e.release_solve();
+        step(&mut e, &r.render(&k, &views[2], None));
+        assert_eq!(e.last_solve(), None);
+    }
+    assert!(taken.iter().any(|(_, s)| *s == "solved"), "never solved: {}", e.messages());
+    assert_eq!(e.command(cmd::LOG_CLOSE, ""), "ok");
+    let lines: Vec<serde_json::Value> =
+        std::fs::read_to_string(&log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let marked: Vec<(u32, String)> = lines
+        .iter()
+        .filter(|l| l["k"] == "frame" && l.get("solve").is_some())
+        .map(|l| (l["ev"].as_u64().unwrap() as u32, l["solve"].as_str().unwrap().to_string()))
+        .collect();
+    assert_eq!(marked, taken.iter().map(|(ev, s)| (*ev, s.to_string())).collect::<Vec<_>>());
 }
 
 /// A check of the saved calibration [saved] on frames rendered with the true

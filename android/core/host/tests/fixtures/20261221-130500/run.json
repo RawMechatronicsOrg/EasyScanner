@@ -1,0 +1,4 @@
+{"ended_utc": "2026-12-21T12:08:00Z", "outcome": "done", "reason": "", "video_chunks": 1, "clock_chunks": 1,
+ "physical_ids": [], "film": [{"t_start_ns": 218388412345678, "t_end_ns": 218388445679011}],
+ "imu_chunks": 1, "imu_samples": 4, "imu_dropped": 0, "stills": 1, "engine_frames": 2,
+ "boot_minus_mono_ns_end": 1234567890999, "later": true}

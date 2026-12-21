@@ -1,0 +1,4 @@
+{"chunk":1,"file":"video_0001.mp4","codec":"video/hevc","size":[1280,960],"frames":[
+{"ts_ns":218388412345678,"frame_number":4411,"exposure_ns":4000000,"iso":200,"skew_ns":16500000,"duration_ns":33333333,"focus_diopters":2.22,"physical_id":null,"focal_length_mm":5.43,"lens_state":"stationary","intrinsic":[3125.0,3125.0,2040.0,1530.0,0.0]},
+{"ts_ns":218388445679011,"frame_number":4412,"exposure_ns":null,"iso":null,"skew_ns":null,"duration_ns":null,"focus_diopters":null,"physical_id":null,"focal_length_mm":null,"lens_state":null,"intrinsic":null,"camera":"reserved"}
+]}

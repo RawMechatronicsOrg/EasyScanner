@@ -30,10 +30,12 @@ use scan_algo::stripe::{self, BoardStripe};
 use scan_algo::volume::Volume;
 use scan_algo::voxel::LEVELS;
 use scan_algo::overlay;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::board::{BoardTracker, corner_bbox, distance};
 use crate::calib::{CalibState, LiveCalibrator, Outcome, Purpose};
+use crate::control_log::{self, ControlLog, ImuNewest};
 use crate::frame_out::{FrameOut, ev, h, layer, photo_state};
 
 /// Commands from the app (`NativeCore.Cmd`).
@@ -67,6 +69,40 @@ pub mod cmd {
     pub const PHOTOS_OFF: i32 = 20;
     /// check the saved calibration on a few views (a full one when none is saved at this focus)
     pub const CALIB_CHECK: i32 = 21;
+    /// arg: `{"path", "app_version"}` — open the control log (`control_log`); not logged itself
+    pub const LOG_OPEN: i32 = 22;
+    /// write the control log's `close` line and close it; not logged itself
+    pub const LOG_CLOSE: i32 = 23;
+
+    /// A command's name, as the control log writes it.
+    pub fn name(code: i32) -> Option<&'static str> {
+        Some(match code {
+            CALIB_START => "CALIB_START",
+            CALIB_STOP => "CALIB_STOP",
+            CALIB_CAPTURE => "CALIB_CAPTURE",
+            CALIB_RESET => "CALIB_RESET",
+            PLANE_START => "PLANE_START",
+            PLANE_STOP => "PLANE_STOP",
+            PLANE_FORCE => "PLANE_FORCE",
+            SCAN_START => "SCAN_START",
+            SCAN_STOP => "SCAN_STOP",
+            CLOUD_CLEAR => "CLOUD_CLEAR",
+            EXPORT_PLY => "EXPORT_PLY",
+            FORGET_INTRINSICS => "FORGET_INTRINSICS",
+            FORGET_PLANE => "FORGET_PLANE",
+            PHOTOS_START => "PHOTOS_START",
+            PHOTOS_STOP => "PHOTOS_STOP",
+            PHOTO_SNAP => "PHOTO_SNAP",
+            PHOTO_ADD => "PHOTO_ADD",
+            PHOTO_FAILED => "PHOTO_FAILED",
+            CHECKPOINT => "CHECKPOINT",
+            PHOTOS_OFF => "PHOTOS_OFF",
+            CALIB_CHECK => "CALIB_CHECK",
+            LOG_OPEN => "LOG_OPEN",
+            LOG_CLOSE => "LOG_CLOSE",
+            _ => return None,
+        })
+    }
 }
 
 /// The Z-up cloud a session keeps next to `laser.ply`, over the board's corner.
@@ -117,32 +153,36 @@ struct Still {
     frames_waited: u32,
 }
 
-#[derive(Deserialize)]
-struct PhotosStartArg {
-    dir: PathBuf,
-    session_id: String,
-    started_utc: String,
+/// `cmd::PHOTOS_START`'s argument, a JSON object.
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct PhotosStartArg {
+    /// The session's folder: made, and written into.
+    pub dir: PathBuf,
+    pub session_id: String,
+    pub started_utc: String,
     #[serde(default)]
-    serial: f64,
+    pub serial: f64,
     /// take photo keyframes; without them the session only keeps the scan
     #[serde(default = "yes")]
-    photos: bool,
+    pub photos: bool,
     /// a new scan: start from an empty cloud, unless it holds points no
     /// session has saved yet (those go into this one rather than away)
     #[serde(default)]
-    fresh: bool,
+    pub fresh: bool,
 }
 
 fn yes() -> bool {
     true
 }
 
-#[derive(Deserialize)]
-struct PhotoAddArg {
-    file: PathBuf,
-    ts: i64,
-    w: u32,
-    h: u32,
+/// `cmd::PHOTO_ADD`'s argument, a JSON object: a still's file, which the
+/// engine moves into its session or deletes.
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct PhotoAddArg {
+    pub file: PathBuf,
+    pub ts: i64,
+    pub w: u32,
+    pub h: u32,
 }
 
 pub struct Engine {
@@ -194,15 +234,60 @@ pub struct Engine {
     imu: Inertial,
     /// The board's pose or the ring markers', and the map of those.
     source: PoseSource,
+    /// The control log, while one is open.
+    log: Option<ControlLog>,
+    /// The configuration last applied, as the JSON it came as; null: none (the defaults).
+    config_json: Value,
+    /// By kind, the newest inertial sample given.
+    imu_newest: ImuNewest,
+    /// A frame was processed or a command run (the control log's `fresh`).
+    ran: bool,
+    /// Replay only: a finished calibration solve is taken up at a frame the
+    /// driver releases it for ([`Engine::release_solve`]), not at the first
+    /// frame after it finished.
+    hold_solves: bool,
+    solve_released: bool,
+    /// The outcome the frame being processed took up, for its log line.
+    solve_taken: Option<&'static str>,
+    /// The outcome the last frame took up.
+    last_solve: Option<&'static str>,
+}
+
+/// One line into the control log when one is open; a log that cannot be
+/// written is closed with a warning, and the engine goes on without it.
+fn log_to(log: &mut Option<ControlLog>, line: impl FnOnce(&mut ControlLog) -> std::io::Result<()>) {
+    if let Some(l) = log.as_mut()
+        && let Err(e) = line(l)
+    {
+        log::warn!("{}: {e} — the control log is closed", l.path().display());
+        *log = None;
+    }
 }
 
 impl Engine {
     /// An engine keeping its calibrations and exports in `dir`.
     pub fn new(dir: PathBuf) -> Result<Engine, String> {
+        let mut e = Engine::build(dir)?;
+        e.reload_calibrations();
+        Ok(e)
+    }
+
+    /// An engine on `dir` configured with `json` before it loads the
+    /// calibrations there: as [`Engine::new`] then [`Engine::configure`],
+    /// but the files are read once, for the configured camera. The
+    /// configuration is the control log's `open` line's, not a line of its own.
+    pub fn with_config(dir: PathBuf, json: &str) -> Result<Engine, String> {
+        let mut e = Engine::build(dir)?;
+        e.apply_config(json)?;
+        e.config_json = serde_json::from_str(json).unwrap_or(Value::Null);
+        Ok(e)
+    }
+
+    fn build(dir: PathBuf) -> Result<Engine, String> {
         let cfg = Config::default();
         let tracker =
             BoardTracker::new(cfg.board, cfg.detector.aruco3, cfg.detector.roi_tracking).map_err(|e| e.to_string())?;
-        let mut e = Engine {
+        let e = Engine {
             calib: LiveCalibrator::new(cfg.calib_views),
             plane_cal: PlaneCalibrator::new(cfg.plane_views),
             cloud: PointCloud::new(cfg.max_cloud_points),
@@ -243,14 +328,32 @@ impl Engine {
             stripe_seen: VecDeque::new(),
             imu: Inertial::new(),
             source: PoseSource::default(),
+            log: None,
+            config_json: Value::Null,
+            imu_newest: ImuNewest::new(),
+            ran: false,
+            hold_solves: false,
+            solve_released: false,
+            solve_taken: None,
+            last_solve: None,
             cfg,
         };
-        e.reload_calibrations();
         Ok(e)
     }
 
     /// Apply a new configuration (JSON from the app).
     pub fn configure(&mut self, json: &str) -> Result<(), String> {
+        let result = self.apply_config(json);
+        // as given; text that is not JSON at all goes in as a string
+        let given = serde_json::from_str(json).unwrap_or_else(|_| Value::String(json.to_string()));
+        log_to(&mut self.log, |l| l.config(&given, result.as_ref().err().map_or("ok", String::as_str)));
+        if result.is_ok() {
+            self.config_json = given;
+        }
+        result
+    }
+
+    fn apply_config(&mut self, json: &str) -> Result<(), String> {
         let cfg: Config = serde_json::from_str(json).map_err(|e| format!("bad config: {e}"))?;
         if cfg.board != self.cfg.board || cfg.detector != self.cfg.detector {
             self.tracker =
@@ -338,8 +441,31 @@ impl Engine {
     /// stills of a photo session are matched on. Returns the frame's result
     /// (`frame_out`); its one-shot events stay set until `clear_events`.
     pub fn process(&mut self, f: &YuvFrame, ts_ns: i64) -> Result<&[f32], String> {
+        self.process_from(f, ts_ns, "analysis")
+    }
+
+    /// [`Engine::process`] for a frame whose source the control log names:
+    /// `analysis` (a camera's YUV, as on the phone) or `film` (a decoded
+    /// film frame, on a host).
+    pub fn process_from(&mut self, f: &YuvFrame, ts_ns: i64, src: &str) -> Result<&[f32], String> {
         check_frame(f)?;
-        self.analyse(f, ts_ns).map_err(|e| e.to_string())
+        self.ran = true;
+        self.solve_taken = None;
+        let done = self.analyse(f, ts_ns).map(|_| ()).map_err(|e| e.to_string());
+        let solve = self.solve_taken.take();
+        self.last_solve = solve;
+        let wh = (f.width, f.height);
+        match done {
+            Ok(()) => {
+                log_to(&mut self.log, |l| l.frame(ts_ns, wh, src, &self.imu_newest, &self.out.buf, solve));
+                Ok(&self.out.buf)
+            }
+            Err(e) => {
+                // the frame may have changed the engine before it failed (a solve taken up): a replay must see it
+                log_to(&mut self.log, |l| l.failed_frame(ts_ns, wh, src, &self.imu_newest, solve, &e));
+                Err(e)
+            }
+        }
     }
 
     fn analyse(&mut self, f: &YuvFrame, ts_ns: i64) -> opencv::Result<&[f32]> {
@@ -633,6 +759,41 @@ impl Engine {
         }
     }
 
+    /// A camera calibration is being solved on its own thread, and the
+    /// thread has not finished: the first frame after it does takes the
+    /// outcome up. A replay that wants a solve taken up at a given frame
+    /// waits for this to turn false before it processes that frame.
+    pub fn calibration_solving(&self) -> bool {
+        self.calib.running()
+    }
+
+    /// Replay only. `true`: a finished calibration solve waits to be taken
+    /// up until [`Engine::release_solve`], so a replay takes it up at the
+    /// frame the phone did (the log's `solve`), however fast this machine
+    /// solves; meanwhile commands see the solve running, as the phone's did.
+    pub fn hold_solves(&mut self, on: bool) {
+        self.hold_solves = on;
+    }
+
+    /// The next frame takes up the finished solve's outcome (wait for
+    /// [`Engine::calibration_solving`] to turn false first). Only the next
+    /// frame: a release no outcome was there for is spent.
+    pub fn release_solve(&mut self) {
+        self.solve_released = true;
+    }
+
+    /// The solve's outcome the last frame took up, as its log line names
+    /// it: `solved`, `rejected`, `holds`, `drifted`; `None` for none.
+    pub fn last_solve(&self) -> Option<&'static str> {
+        self.last_solve
+    }
+
+    /// A laser plane is loaded that fits the camera in use: a scan can use it
+    /// without calibrating one.
+    pub fn has_usable_plane(&self) -> bool {
+        self.usable_plane().is_some()
+    }
+
     /// The last result reached the app: its one-shot events are delivered.
     pub fn clear_events(&mut self) {
         self.events = 0;
@@ -640,11 +801,26 @@ impl Engine {
 
     /// Inertial samples from the app (`nativeImu`), before the frame they precede.
     pub fn imu_samples(&mut self, kind: i32, ts: &[i64], xyz: &[f32]) {
+        if let Some(&t) = ts.iter().max() {
+            let newest = self.imu_newest.entry(kind).or_insert(t);
+            *newest = (*newest).max(t);
+        }
         self.imu.push(kind, ts, xyz);
     }
 
     fn poll_calibration(&mut self) {
-        match self.calib.poll() {
+        let released = std::mem::take(&mut self.solve_released);
+        if self.hold_solves && !released {
+            return;
+        }
+        let outcome = self.calib.poll();
+        self.solve_taken = outcome.as_ref().map(|o| match o {
+            Outcome::Solved { .. } => "solved",
+            Outcome::Rejected { .. } => "rejected",
+            Outcome::Holds { .. } => "holds",
+            Outcome::Drifted { .. } => "drifted",
+        });
+        match outcome {
             Some(Outcome::Solved { k, rms }) => {
                 let file = IntrinsicsFile {
                     fx: k.fx,
@@ -873,7 +1049,53 @@ impl Engine {
         }
     }
 
+    /// A command from the app; see [`Engine::command_from`].
     pub fn command(&mut self, code: i32, arg: &str) -> String {
+        self.command_from(code, arg, "app")
+    }
+
+    /// A [`cmd`] code and its argument; answers a line for the user. `from`
+    /// says who sent it, for the control log: `app` (the phone's own UI),
+    /// `phone` (a phone's command over a stream) or `host`.
+    pub fn command_from(&mut self, code: i32, arg: &str, from: &str) -> String {
+        // the log's own commands leave the engine as it was: not logged, not counted
+        match code {
+            cmd::LOG_OPEN => return self.open_log(arg),
+            cmd::LOG_CLOSE => return self.close_log(),
+            _ => {}
+        }
+        self.ran = true;
+        let answer = self.run_command(code, arg);
+        log_to(&mut self.log, |l| l.command(code, arg, &answer, from));
+        answer
+    }
+
+    fn open_log(&mut self, arg: &str) -> String {
+        if let Some(l) = &self.log {
+            return format!("a control log is open already: {}", l.path().display());
+        }
+        let a: control_log::OpenArg = match serde_json::from_str(arg) {
+            Ok(a) => a,
+            Err(e) => return format!("bad log request: {e}"),
+        };
+        match ControlLog::open(&a.path, a.app_version.as_deref(), !self.ran, &self.config_json, &self.imu_newest) {
+            Ok(l) => {
+                self.log = Some(l);
+                "ok".to_string()
+            }
+            Err(e) => format!("{}: {e}", a.path.display()),
+        }
+    }
+
+    fn close_log(&mut self) -> String {
+        match self.log.take().map(|l| (l.path().to_path_buf(), l.close())) {
+            None => "no control log open".to_string(),
+            Some((_, Ok(_))) => "ok".to_string(),
+            Some((path, Err(e))) => format!("{}: {e}", path.display()),
+        }
+    }
+
+    fn run_command(&mut self, code: i32, arg: &str) -> String {
         self.events |= ev::MESSAGES;
         let solving = self.calib.solving();
         let msg = match code {

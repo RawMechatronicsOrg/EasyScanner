@@ -10,3 +10,7 @@ opencv = { version = "0.101.1", default-features = false, features = ["calib3d",
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
+
+[features]
+# `synth`: the synthetic camera of the end-to-end tests, for other crates' tests
+synth = []
