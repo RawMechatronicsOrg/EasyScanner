@@ -302,6 +302,12 @@ object CaptureFiles {
         }
     }
 
+    /** Where the captures beside a scan session's folder are: `<files>/sessions/<id>` → `<files>/captures`. */
+    fun rootFor(session: File): File? = session.parentFile?.parentFile?.let { File(it, DIR) }
+
+    /** The captures made beside the scan session in [session]'s folder ([forSession]). */
+    fun of(session: File): List<File> = rootFor(session)?.let { forSession(it, session.name) } ?: emptyList()
+
     /**
      * The captures under [root] made beside scan session [sessionId]: those
      * whose `capture.json` names it, and a folder of the session's own name

@@ -15,12 +15,15 @@ import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.ImageReader
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.util.Range
 import android.util.Size
 import android.view.Surface
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executor
 import kotlin.math.abs
 
@@ -61,6 +64,8 @@ data class CameraInfo(
      * lines up with them up to a small calibrated offset.
      */
     val timestampRealtime: Boolean,
+    /** A logical camera of several lenses: its results name the lens a frame came from. */
+    val logical: Boolean = false,
 ) {
     /**
      * The preview stream next to an [analysis] stream: the same size when the
@@ -147,6 +152,7 @@ data class CameraInfo(
                     (c.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: IntArray(0)),
                 timestampRealtime = c.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
                     CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME,
+                logical = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA in caps,
             )
         }
 
@@ -186,8 +192,48 @@ data class CameraInfo(
     }
 }
 
-/** A JPEG still and the sensor timestamp of its exposure. */
-class Still(val jpeg: ByteArray, val timestampNs: Long, val width: Int, val height: Int)
+/**
+ * A JPEG still and the sensor timestamp of its exposure; with a device
+ * capture open, the still's own capture result ([CameraController.stillResults]),
+ * null when it did not come in time.
+ */
+class Still(val jpeg: ByteArray, val timestampNs: Long, val width: Int, val height: Int, val result: FilmFrame? = null)
+
+/**
+ * A device capture's film (`docs/CAPTURE.md`, "What feeds the encoder in a
+ * device capture"): [encoder]'s [surface] is a fourth output beside the
+ * preview, the analysis stream and the stills, fed by the same requests as
+ * the analysis stream, at its size, so every frame the engine gets has a
+ * twin in the film with the same timestamp. [ptsClock] is the clock of the
+ * encoder's presentation times, [cameraClock] the camera's (they differ on
+ * Android 12 with a REALTIME camera: the monotonic clock and the boot one).
+ */
+class CaptureFilm(
+    val encoder: FilmEncoder,
+    val surface: Surface,
+    val width: Int,
+    val height: Int,
+    val ptsClock: () -> Long,
+    val cameraClock: () -> Long,
+) {
+    /** Why the camera does not film it any more; null while it does or may. */
+    @Volatile var refusal: String? = null
+        internal set
+    /** Why the stills gave way to it (the camera refused four outputs); null when they did not. */
+    @Volatile var stillsRefused: String? = null
+        internal set
+    /** The newest capture result of a request that fed it: the camera block's geometry. */
+    @Volatile var latest: CaptureResult? = null
+        internal set
+    /** Each stretch filmed, start and end on the camera clock; [OPEN] while it runs. */
+    val stretches = CopyOnWriteArrayList<LongArray>()
+    /** The film takes the camera's frames now (camera thread). */
+    internal var filming = false
+
+    companion object {
+        const val OPEN = Long.MIN_VALUE
+    }
+}
 
 /**
  * Camera2 pipeline: a hardware-composited preview plus a YUV ImageReader at
@@ -199,6 +245,12 @@ class Still(val jpeg: ByteArray, val timestampNs: Long, val width: Int, val heig
  * A still is captured in one request together with the preview and the
  * analysis stream, so the analysis frame of the same exposure (same sensor
  * timestamp) carries its board pose.
+ *
+ * While a device capture is open its film ([setFilm]) is part of the session
+ * and of every request, stills' included, and the stills' capture results
+ * are kept for it ([stillResults]). Where the camera refuses the session
+ * with four outputs the stills give way; where it refuses the film beside
+ * the analysis stream alone, the film does (`docs/CAPTURE.md`).
  */
 class CameraController(
     private val mgr: CameraManager,
@@ -238,7 +290,25 @@ class CameraController(
     private var preview: Surface? = null
     private var info: CameraInfo? = null
     private var settings: AppSettings? = null
-    private var analysisSize: Size? = null
+    @Volatile private var analysisSize: Size? = null
+    /** A device capture's film, while one is open (camera thread). */
+    private var film: CaptureFilm? = null
+    /** The film the session in place was built with. */
+    private var sessionFilm: CaptureFilm? = null
+    /** The film of a session asked for and not yet configured. */
+    private var pendingFilm: CaptureFilm? = null
+    /** A session rebuild is posted and has not run. */
+    private var rebuildPosted = false
+    /** What waits for that rebuild. */
+    private val afterRebuild = ArrayList<() -> Unit>()
+    /** Stills' capture results by their timestamp, for a device capture's stills (written on the camera thread). */
+    private val stillResults = ConcurrentHashMap<Long, FilmFrame>()
+
+    /** The analysis stream's size, as last asked for. */
+    val analysis: Size? get() = analysisSize
+
+    /** A device capture is open: each still is delivered with its capture result ([Still.result]). */
+    @Volatile var stillResultsWanted = false
 
     /** Lens focus of the last frame (diopters), for locking it where autofocus settled. */
     @Volatile var focusDiopters: Float? = null
@@ -249,6 +319,7 @@ class CameraController(
 
     private val frameCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            (request.tag as? CaptureFilm)?.let { f -> filmed(f, frameRecord(result), result) }
             val af = result.get(CaptureResult.CONTROL_AF_STATE)
             focusDiopters = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
             focusSettled = request.get(CaptureRequest.CONTROL_AF_MODE) == CameraMetadata.CONTROL_AF_MODE_OFF ||
@@ -308,7 +379,61 @@ class CameraController(
         if (sizes == stillSizes) return@post
         stillSizes = sizes
         stillWanted = false
-        startSession()
+        rebuild()
+    }
+
+    /**
+     * A device capture's film joins the session (rebuilt once with the
+     * stills asked for beside it): from its first frame on, the requests
+     * feed it as they feed the analysis stream.
+     */
+    fun setFilm(f: CaptureFilm) = handler.post {
+        if (f === film) return@post
+        film = f
+        rebuild()
+    }
+
+    /**
+     * The film [f] leaves the session: its stretch ends, and the session is
+     * rebuilt without it (with the stills asked for meanwhile) before [done]
+     * runs, on the camera's thread, or at once when that is gone; then the
+     * encoder can be ended.
+     */
+    fun dropFilm(f: CaptureFilm, done: () -> Unit) {
+        val posted = handler.post {
+            if (film !== f) {
+                done()
+                return@post
+            }
+            film = null
+            // a session that has it, or is being made with it, is made again without it
+            if (sessionFilm === f || pendingFilm === f) {
+                pauseFilm()
+                rebuild(done)
+            } else {
+                done()
+            }
+        }
+        if (!posted) done()
+    }
+
+    /**
+     * One rebuild for the changes posted before it runs (the stills and the
+     * film asked for together, or given back together); [then] runs after it.
+     */
+    private fun rebuild(then: (() -> Unit)? = null) {
+        then?.let { afterRebuild += it }
+        if (rebuildPosted) return
+        rebuildPosted = true
+        val run = Runnable {
+            rebuildPosted = false
+            startSession()
+            val waiting = afterRebuild.toList()
+            afterRebuild.clear()
+            waiting.forEach { it() }
+        }
+        // the camera's thread is going (quit): nothing more is filmed, the callers hear so at once
+        if (!handler.post(run)) run.run()
     }
 
     /** Take one still with the current focus and exposure. */
@@ -336,6 +461,17 @@ class CameraController(
             b.set(CaptureRequest.JPEG_ORIENTATION, 0)
             b.set(CaptureRequest.JPEG_QUALITY, 95.toByte())
             s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                    val frame = frameRecord(result)
+                    // the still's request feeds the film too: its frame is in the film like any other
+                    (request.tag as? CaptureFilm)?.let { f -> filmed(f, frame, result) }
+                    if (stillResultsWanted && frame != null) {
+                        stillResults[frame.tsNs] = frame
+                        // results of stills whose JPEG never came are not kept for ever
+                        if (stillResults.size > MAX_STILL_RESULTS) stillResults.keys.sorted().take(stillResults.size - MAX_STILL_RESULTS).forEach(stillResults::remove)
+                    }
+                }
+
                 override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
                     onStillFailed("still capture failed (reason ${failure.reason})", false)
                 }
@@ -368,6 +504,13 @@ class CameraController(
         session?.close()
         session = null
         retireReader()
+        // the film goes into the session while the camera takes it, at the analysis stream's size
+        var f = film?.takeIf { it.refusal == null }
+        if (f != null && (f.width != size.width || f.height != size.height)) {
+            refuse(f, "the analysis stream went to ${size.width}x${size.height}, the film is ${f.width}x${f.height}")
+            f = null
+        }
+        if (sessionFilm !== f) pauseFilm()
         inf.previewFor(size).let { texture?.setDefaultBufferSize(it.width, it.height) }
         val r = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 3)
         r.setOnImageAvailableListener(imageListener, imageHandler)
@@ -377,7 +520,14 @@ class CameraController(
         sr?.setOnImageAvailableListener(::deliverStill, stillHandler)
         stillReader = sr
         val outputs = listOfNotNull(OutputConfiguration(surface), OutputConfiguration(r.surface),
-            sr?.let { OutputConfiguration(it.surface) })
+            sr?.let { OutputConfiguration(it.surface) },
+            f?.let {
+                OutputConfiguration(it.surface).apply {
+                    // the encoder's frames carry the sensor timestamp, as the analysis frames do; before
+                    // Android 13 a REALTIME camera hands them the monotonic clock (CaptureFilm.ptsClock)
+                    if (Build.VERSION.SDK_INT >= 33) setTimestampBase(OutputConfiguration.TIMESTAMP_BASE_SENSOR)
+                }
+            })
         val cfg = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, executor,
             object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) {
@@ -385,7 +535,11 @@ class CameraController(
                         s.close()
                         return
                     }
+                    pendingFilm = null
                     session = s
+                    sessionFilm = f
+                    // the stretch begins before the first request that feeds it
+                    if (f != null && !f.filming) resumeFilm(f)
                     repeat(s)
                     if (stillWanted && sr != null) {
                         stillWanted = false
@@ -395,7 +549,24 @@ class CameraController(
 
                 override fun onConfigureFailed(s: CameraCaptureSession) {
                     if (reader !== r) return
+                    pendingFilm = null
+                    if (stillSize != null && f != null) {
+                        // four outputs refused: the stills give way, the film stays (docs/CAPTURE.md)
+                        val why = "the camera cannot add photos to a ${size.width}x${size.height} analysis stream and its film"
+                        f.stillsRefused = why
+                        stillSizes = emptyList()
+                        stillWanted = false
+                        onStillFailed(why, true)
+                        startSession()
+                        return
+                    }
                     if (stillSize == null) {
+                        if (f != null) {
+                            // three refused with the film too: no film, the scan goes on as without a capture
+                            refuse(f, "the camera refused the film beside a ${size.width}x${size.height} analysis stream")
+                            startSession()
+                            return
+                        }
                         onSizeFailed(size)
                         return
                     }
@@ -408,9 +579,11 @@ class CameraController(
                     startSession()
                 }
             })
+        pendingFilm = f
         try {
             d.createCaptureSession(cfg)
         } catch (e: Exception) {
+            pendingFilm = null
             onError("cannot configure camera: ${e.message}")
         }
     }
@@ -434,6 +607,11 @@ class CameraController(
         return d.createCaptureRequest(template).also { b ->
             preview?.let { b.addTarget(it) }
             b.addTarget(r.surface)
+            // a capture's film, in the same request as the analysis stream: the same exposures
+            sessionFilm?.let {
+                b.addTarget(it.surface)
+                b.setTag(it)
+            }
             b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
             pickFpsRange(inf.fpsRanges, st.targetFps)?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
             // geometry must stay fixed for the calibration to hold
@@ -471,13 +649,71 @@ class CameraController(
         } catch (e: IllegalStateException) {
             null // reader closed by a session rebuild
         } ?: return
-        try {
+        val still = try {
             val buf = img.planes[0].buffer
             val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
-            onStill(Still(bytes, img.timestamp, img.width, img.height))
+            Still(bytes, img.timestamp, img.width, img.height)
         } finally {
             img.close()
         }
+        onStill(if (stillResultsWanted) Still(still.jpeg, still.timestampNs, still.width, still.height, stillResult(still.timestampNs)) else still)
+    }
+
+    /**
+     * The capture result of the still exposed at [ts], paired by the
+     * timestamp the JPEG carries; it usually came first, else it is waited
+     * for a little (on the still thread).
+     */
+    private fun stillResult(ts: Long): FilmFrame? {
+        val until = System.nanoTime() + STILL_RESULT_WAIT_NS
+        while (true) {
+            stillResults.remove(ts)?.let { return it }
+            if (System.nanoTime() >= until) return null
+            Thread.sleep(5)
+        }
+    }
+
+    /** A frame's sidecar record ([filmFrame]); a lens that does not move is at 0 dpt. */
+    private fun frameRecord(result: CaptureResult): FilmFrame? {
+        val inf = info ?: return null
+        return filmFrame(result, inf.logical) { d -> if (inf.manualFocus) d else 0f }
+    }
+
+    /** A request that fed [f] completed (camera thread). */
+    private fun filmed(f: CaptureFilm, frame: FilmFrame?, result: CaptureResult) {
+        f.latest = result
+        frame?.let(f.encoder::result)
+    }
+
+    /** The film goes on with the frames from now on, in a new chunk (camera thread). */
+    private fun resumeFilm(f: CaptureFilm) {
+        try {
+            f.encoder.resume(f.ptsClock() / 1000)
+            f.filming = true
+            f.stretches += longArrayOf(f.cameraClock(), CaptureFilm.OPEN)
+        } catch (e: FilmException) {
+            refuse(f, "the encoder does not answer: ${e.message}")
+        }
+    }
+
+    /** The session's film stops: its chunk under way gets its final name (camera thread). */
+    private fun pauseFilm() {
+        val f = sessionFilm ?: return
+        sessionFilm = null
+        if (!f.filming) return
+        f.filming = false
+        f.stretches.lastOrNull()?.let { if (it[1] == CaptureFilm.OPEN) it[1] = f.cameraClock() }
+        try {
+            f.encoder.pause()
+        } catch (e: FilmException) {
+            refuse(f, "the film could not be paused: ${e.message}")
+        }
+    }
+
+    /** The camera will not film [f] any more; the capture goes on without it. */
+    private fun refuse(f: CaptureFilm, why: String) {
+        if (f.refusal == null) f.refusal = why
+        Log.w(TAG, "film: $why")
     }
 
     /** Close the old readers on their threads, after any image they are still handling. */
@@ -497,6 +733,9 @@ class CameraController(
         generation++
         session?.close()
         session = null
+        // a film under way ends its stretch; the next open's session takes it up again
+        pauseFilm()
+        pendingFilm = null
         device?.close()
         device = null
         retireReader()
@@ -507,6 +746,9 @@ class CameraController(
 
     companion object {
         private const val TAG = "EasyScanner"
+        /** How long a still's JPEG waits for its capture result. */
+        private const val STILL_RESULT_WAIT_NS = 300_000_000L
+        private const val MAX_STILL_RESULTS = 8
 
         /** A steady `[fps, fps]` when offered, else the closest range reaching fps. */
         fun pickFpsRange(ranges: Array<Range<Int>>, fps: Int): Range<Int>? =

@@ -135,17 +135,8 @@ class HostedService : Service() {
             }
             if (cam != null) {
                 camera = cam
-                // "0.3.1+installed.20261119T1930Z": a debug build keeps the version name,
-                // so the install time is what tells which build is on the phone
-                val version = try {
-                    val p = packageManager.getPackageInfo(packageName, 0)
-                    val at = java.text.SimpleDateFormat("yyyyMMdd'T'HHmm'Z'", java.util.Locale.ROOT)
-                        .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
-                        .format(java.util.Date(p.lastUpdateTime))
-                    "${p.versionName ?: "?"}+installed.$at"
-                } catch (e: Exception) {
-                    "?"
-                }
+                // "0.3.1+installed.20261119T1930Z": the install time tells debug builds apart
+                val version = installedVersion(this)
                 node = HostedApi(
                     cam, File(cacheDir, "node-shots"), version,
                     // the recordings are large, and kept until the PC has fetched them: not in the cache

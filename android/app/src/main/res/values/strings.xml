@@ -100,6 +100,7 @@
     <string name="closed_kept">The scan session was closed; copying it to Download failed, it stays in the app (%1$s) and is offered at the next start.</string>
     <string name="done_failed">The copy to Download failed (%1$s). The scan stays in the app\'s files: %2$s</string>
     <string name="done_empty">Nothing was captured: the scan had no confirmed points and no photos.</string>
+    <string name="capture_failed">Keep raw data: the capture folder could not be made. The scan goes on without it.</string>
     <string name="act_new_scan">New scan</string>
     <string name="act_share_ply">Share PLY</string>
 
