@@ -259,10 +259,15 @@ class ImuFanOut(private val engine: (kind: Int, n: Int, ts: LongArray, xyz: Floa
     /** Everything [source] collected since the last drain, to the engine and to the [tap]. */
     fun drain(source: HostedImu) {
         val t = tap
+        if (t == null) {
+            // every frame: no lambda made for it while no capture copies the batches
+            source.drain(engine)
+            return
+        }
         source.drain { kind, n, ts, xyz ->
             engine(kind, n, ts, xyz)
-            t?.batch(kind, ts.copyOf(n), xyz.copyOf(3 * n))
+            t.batch(kind, ts.copyOf(n), xyz.copyOf(3 * n))
         }
-        t?.drained()
+        t.drained()
     }
 }
