@@ -85,7 +85,7 @@ class ClockLog(private val dir: File, private val fileNs: Long) {
 
 /**
  * Makes the exchanges of a recording on a thread of its own and writes the
- * ones that work into a [ClockLog]: [burst] of them [burstPeriodMs] apart
+ * ones that work into a [ClockLog]: [burst] attempts [burstPeriodMs] apart
  * first, which give the host's clock fit a good start, then one about every
  * [periodMs] until [stop], which makes one more. An exchange that fails is
  * counted and the next one tried; the log shows the hole by its times.
@@ -152,6 +152,8 @@ class ClockLogger(
 
     private fun once() {
         try {
+            // the burst counts attempts: a reference that refuses is not asked every 25 ms for the whole recording
+            if (burstLeft > 0) burstLeft--
             val x = try {
                 exchange()
             } catch (e: ClockException) {
@@ -162,7 +164,6 @@ class ClockLogger(
             }
             log.add(x)
             lastError = null
-            if (burstLeft > 0) burstLeft--
         } catch (e: IOException) {
             // the phone's storage: nothing more can be logged
             fatal = "the clock log cannot be written (${e.message})"

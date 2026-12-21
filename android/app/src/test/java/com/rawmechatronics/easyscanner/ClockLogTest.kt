@@ -129,6 +129,21 @@ class ClockLogTest {
         assertTrue(logger.failed >= 3)
     }
 
+    @Test
+    fun theBurstCountsAttemptsSoARefusingReferenceIsNotAskedAt25MsForever() {
+        val at = AtomicLong()
+        val tries = java.util.concurrent.atomic.AtomicInteger()
+        val logger = ClockLogger(log, { tries.incrementAndGet(); at.addAndGet(1); throw ClockException("refused") }, { at.get() }, periodMs = 1000, burstPeriodMs = 1)
+        logger.start(burst = 5)
+        val until = System.nanoTime() + 5_000_000_000L
+        while (logger.burstLeft > 0 && System.nanoTime() < until) Thread.sleep(1)
+        assertEquals(0, logger.burstLeft)
+        Thread.sleep(100)
+        // five attempts in the burst, then the long period: no more than one more in 100 ms
+        assertTrue("${tries.get()} attempts", tries.get() <= 6)
+        logger.stop()
+    }
+
     private companion object {
         const val FILE_NS = 5_000_000_000L
     }
