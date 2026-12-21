@@ -199,25 +199,25 @@
     <string name="setup_locked_session">Finish or discard the scan first.</string>
     <string name="photo_counter">%1$d / %2$d  %3$s</string>
 
-    <!-- camera for the server: the capture node -->
-    <string name="node_title">Camera for the server</string>
-    <string name="node_intro">The Orbiter server drives the rig and uses this phone as its camera. While this is on, the app\'s own scan stands still. The phone listens on its Wi-Fi address only; there is no password — who is on this network can use the camera.</string>
+    <!-- hosted mode: a PC controls this phone (the capture node) -->
+    <string name="node_title">Hosted mode</string>
+    <string name="node_intro">A program on a PC controls this phone over Wi-Fi: it locks the camera, takes stills, films and reads the motion sensors. While this is on, the app\'s own scan stands still. The phone listens on its Wi-Fi address only; there is no password — who is on this network can use the camera.</string>
     <string name="node_off">Off</string>
     <string name="node_start">Start serving the camera</string>
     <string name="node_stop">Stop</string>
     <string name="node_starting">Starting…</string>
     <string name="node_serving">Serving the camera at %1$s</string>
     <string name="node_no_wifi">Not on Wi-Fi: the camera is served on the Wi-Fi network only.</string>
-    <string name="node_port_busy">Port %1$d cannot be used (%2$s). Change it in Settings → Orbiter → Server camera → Camera port.</string>
+    <string name="node_port_busy">Port %1$d cannot be used (%2$s). Change it in Settings → Hosted mode → Connection → Port.</string>
     <string name="node_scan_open">A scan is still open on this phone. Finish or discard it first.</string>
     <string name="node_camera_state">Camera %1$s · %2$s · %3$s</string>
     <string name="node_settled">settled</string>
     <string name="node_unsettled">not settled</string>
     <string name="node_profile">%1$.1f ms · ISO %2$d · focus %3$.2f dpt · torch %4$s</string>
-    <string name="node_hint">In the Orbiter UI: Machine config → Connections → camera URL = the address above. Lock the camera (here or in the server\'s camera panel) before a scan.</string>
+    <string name="node_hint">On the PC, enter the address above as this phone\'s address. Lock the camera (here or from the PC) before a scan.</string>
     <string name="node_profile_fixed">%1$.1f ms · ISO %2$d · focus fixed · torch %3$s</string>
     <string name="node_camera">Camera: %1$s</string>
-    <string name="node_choose_camera">Camera for the server</string>
+    <string name="node_choose_camera">Camera for the PC</string>
     <string name="node_lens_main">Main camera</string>
     <string name="node_lens_ultra_wide">Ultra-wide camera</string>
     <string name="node_lens_tele">Tele camera</string>
@@ -230,11 +230,11 @@
     <string name="node_unlock">Unlock</string>
     <string name="node_locking">Metering and locking…</string>
     <string name="node_unlocking">Unlocking…</string>
-    <string name="node_preview">The camera preview, as the server sees it</string>
+    <string name="node_preview">The camera preview, as the PC sees it</string>
     <string name="node_camera_failed">The camera cannot be used: %1$s</string>
-    <string name="node_active">This phone is serving as the Orbiter server\'s camera. Stop that first.</string>
+    <string name="node_active">A PC is controlling this phone (hosted mode). Stop that first.</string>
 
-    <!-- the camera for the server: the torch's state -->
+    <!-- hosted mode: the torch's state -->
     <string name="torch_on">on</string>
     <string name="torch_off">off</string>
 </resources>

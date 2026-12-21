@@ -12,7 +12,7 @@
         android:textColor="#B0FAFAFA"
         android:textSize="13sp" />
 
-    <!-- which of the phone's cameras the server gets; chosen while the mode is off -->
+    <!-- which of the phone's cameras the PC gets; chosen while the mode is off -->
     <Button
         android:id="@+id/nodeCamera"
         android:layout_width="match_parent"
@@ -21,7 +21,7 @@
         android:textAllCaps="false"
         android:textSize="14sp" />
 
-    <!-- what to type into the server: large, it is read from across the bench -->
+    <!-- what to type into the PC: large, it is read from across the bench -->
     <TextView
         android:id="@+id/nodeAddress"
         android:layout_width="match_parent"

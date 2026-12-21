@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Settings → Orbiter → Server camera: what the camera for the Orbiter server
-  (CaptureNodeService) reads. OrbiterScreen checks the port.
+  Settings → Hosted mode → Connection: what the hosted mode, where a PC
+  controls the phone (CaptureNodeService), reads. HostedScreen checks the port.
 -->
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <PreferenceCategory android:title="@string/pref_sec_server_camera">
+    <PreferenceCategory android:title="@string/pref_sec_hosted_port">
         <EditTextPreference
             android:key="node_port"
             android:title="@string/pref_node_port"

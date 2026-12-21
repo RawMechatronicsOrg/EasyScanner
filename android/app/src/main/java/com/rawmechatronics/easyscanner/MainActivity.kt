@@ -196,7 +196,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     override fun onResume() {
         super.onResume()
         hideSystemBars()
-        // the phone is the Orbiter server's camera right now: the camera is not this screen's to open
+        // a PC controls the phone right now (hosted mode): the camera is not this screen's to open
         if (CaptureNodeService.active) {
             Toast.makeText(this, R.string.node_active, Toast.LENGTH_LONG).show()
             startActivity(Intent(this, CaptureNodeActivity::class.java))

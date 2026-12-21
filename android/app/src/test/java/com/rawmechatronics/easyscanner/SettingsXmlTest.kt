@@ -20,7 +20,7 @@ class SettingsXmlTest {
 
     /**
      * tag key default dependency [extra...] — preferences.xml as of 086ae28, and
-     * the server camera's port as feat/normal-node had it (530fb03).
+     * the hosted mode's port (prefs_hosted.xml) as feat/normal-node had it (530fb03).
      */
     private val expected = """
         SwitchPreferenceCompat expert_mode false -

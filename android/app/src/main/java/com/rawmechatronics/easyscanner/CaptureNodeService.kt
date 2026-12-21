@@ -28,14 +28,14 @@ import java.net.Inet4Address
 import java.net.InetAddress
 
 /**
- * "Camera for the server": while this service runs, the phone answers the
- * Orbiter server as a capture node ([CaptureNode]) — the server drives the
- * rig and asks the phone for stills. A foreground service with a visible
+ * The hosted mode: while this service runs, a PC controls the phone as a
+ * capture node ([CaptureNode]) — it locks the camera and asks for stills,
+ * film and the motion sensors. A foreground service with a visible
  * notification, because it holds the camera and listens on the network for
  * as long as it is on, also with the screen elsewhere.
  *
  * It listens on the Wi-Fi interface's own address and nowhere else, and only
- * while the mode is on. The server's client sends no credentials, so there is
+ * while the mode is on. The PC's client sends no credentials, so there is
  * no token: who can reach the phone on that network can use its camera. It
  * needs no rig connection, and the app's own scan stands still while it runs
  * ([active]).
@@ -149,7 +149,7 @@ class CaptureNodeService : Service() {
                 }
                 node = CaptureNode(
                     cam, File(cacheDir, "node-shots"), version,
-                    // the recordings are large, and kept until the server has fetched them: not in the cache
+                    // the recordings are large, and kept until the PC has fetched them: not in the cache
                     recordings = File(getExternalFilesDir(null) ?: filesDir, "node-recordings"),
                     // the rig is on the Wi-Fi, which may have no internet: its requests go there, not to mobile data
                     rigClient = { url -> RigClient(url, open = { u -> bound?.openConnection(u) ?: u.openConnection() }) },
@@ -249,7 +249,7 @@ class CaptureNodeService : Service() {
         @Volatile var instance: CaptureNodeService? = null
             private set
 
-        /** The phone is the server's camera right now: the app's own camera use stands still. */
+        /** A PC controls the phone right now: the app's own camera use stands still. */
         val active get() = instance != null
 
         fun start(context: Context) = ContextCompat.startForegroundService(context, Intent(context, CaptureNodeService::class.java))

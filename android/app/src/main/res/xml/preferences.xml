@@ -64,7 +64,7 @@
             android:defaultValue="false" />
     </PreferenceCategory>
 
-    <PreferenceCategory android:title="@string/pref_sec_orbiter">
+    <PreferenceCategory android:title="@string/pref_sec_hosted">
         <Preference
             android:key="node_open"
             android:persistent="false"
@@ -76,12 +76,12 @@
                 android:targetClass="com.rawmechatronics.easyscanner.CaptureNodeActivity" />
         </Preference>
         <Preference
-            android:key="screen_orbiter"
+            android:key="screen_hosted"
             android:persistent="false"
-            android:title="@string/pref_screen_orbiter"
-            android:summary="@string/pref_screen_orbiter_note"
+            android:title="@string/pref_screen_hosted"
+            android:summary="@string/pref_screen_hosted_note"
             android:widgetLayout="@layout/pref_widget_chevron"
-            app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$OrbiterScreen" />
+            app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$HostedScreen" />
     </PreferenceCategory>
 
     <PreferenceCategory android:title="@string/pref_sec_advanced">

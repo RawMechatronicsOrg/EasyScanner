@@ -4,8 +4,8 @@
     <uses-permission android:name="android.permission.CAMERA" />
 
     <!--
-      Only the camera for the server (CaptureNodeService) uses the network; the scan itself uses
-      none.
+      Only the hosted mode (CaptureNodeService), where a PC controls the phone, uses the network;
+      the scan itself uses none.
       INTERNET                     any socket at all: the camera's listener and its HTTP to the rig
                                    on the local network. Targeting API 36 it also covers
                                    local-network access; targeting 37 will need
@@ -15,7 +15,7 @@
                                    otherwise route them to mobile data.
       Both are granted at install; neither shows a prompt.
 
-      "Camera for the server" (CaptureNodeService) holds the camera and listens on the Wi-Fi
+      The hosted mode (CaptureNodeService) holds the camera and listens on the Wi-Fi
       interface while it is switched on, also with the screen elsewhere:
       FOREGROUND_SERVICE, FOREGROUND_SERVICE_CAMERA   a foreground service that uses the camera
       POST_NOTIFICATIONS           its notification (Android 13+ asks the user; refused, the
@@ -71,7 +71,7 @@
             android:screenOrientation="portrait"
             android:theme="@style/Theme.EasyScanner.Settings" />
 
-        <!-- "camera for the server": the capture node; started and stopped from its screen only -->
+        <!-- the hosted mode: the capture node; started and stopped from its screen only -->
         <service
             android:name=".CaptureNodeService"
             android:exported="false"

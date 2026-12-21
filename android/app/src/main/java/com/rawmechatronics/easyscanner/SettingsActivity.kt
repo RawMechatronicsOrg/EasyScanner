@@ -27,8 +27,8 @@ import java.util.Locale
 
 /**
  * Settings: a short main screen of what a scan needs (the printed board,
- * the laser, photos, the gyroscope, expert mode), the way into the
- * server's camera and its settings ([OrbiterScreen]) and, under
+ * the laser, photos, the gyroscope, expert mode), the way into the hosted
+ * mode, where a PC controls the phone, and its settings ([HostedScreen]) and, under
  * Advanced, one sub-screen per group of engineering knobs, each a [Screen] over its own
  * XML (`res/xml/preferences.xml` is the main one, `prefs_*.xml` the rest)
  * opened through `app:fragment`. [AppSettings] reads every value by key, so
@@ -263,8 +263,8 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
 
     class PerformanceScreen : Screen(R.xml.prefs_performance)
 
-    /** Orbiter → Server camera: the camera port is checked before it is stored. */
-    class OrbiterScreen : Screen(R.xml.prefs_orbiter) {
+    /** Hosted mode → Connection: the port is checked before it is stored. */
+    class HostedScreen : Screen(R.xml.prefs_hosted) {
         override fun onScreenCreated() {
             findPreference<EditTextPreference>("node_port")?.setOnPreferenceChangeListener { _, value ->
                 value.toString().trim().toIntOrNull()?.let { it in 1024..65535 } == true

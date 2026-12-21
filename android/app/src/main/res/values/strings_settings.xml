@@ -246,13 +246,13 @@
     <string name="pref_font_geist_mono" translatable="false">Geist Mono</string>
     <string name="pref_font_geist_mono_note">Data · SIL Open Font License 1.1</string>
     <string name="pref_licences_note">The fonts ship inside the app under the SIL Open Font License; tap one for its full text.</string>
-    <!-- Orbiter: the camera for the Orbiter server -->
-    <string name="pref_sec_orbiter">Orbiter</string>
-    <string name="pref_node_open">Camera for the Orbiter server</string>
-    <string name="pref_node_open_note">The server drives the rig; this phone, on the arm, is its camera: stills on request, the preview and the tilt, over Wi-Fi</string>
-    <string name="pref_screen_orbiter">Server camera</string>
-    <string name="pref_screen_orbiter_note">The camera\'s port</string>
-    <string name="pref_sec_server_camera">Camera for the server</string>
-    <string name="pref_node_port">Camera port</string>
-    <string name="pref_node_port_message">The port the phone listens on as the server\'s camera, 1024 to 65535. The camera URL to enter in the server is http://, the phone\'s address, a colon and this port.</string>
+    <!-- Hosted mode: a PC controls this phone -->
+    <string name="pref_sec_hosted">Hosted mode</string>
+    <string name="pref_node_open">Let a PC control this phone</string>
+    <string name="pref_node_open_note">A program on a PC on this Wi-Fi takes over the camera and the motion sensors: it locks the camera, takes stills, films and sees the preview</string>
+    <string name="pref_screen_hosted">Connection</string>
+    <string name="pref_screen_hosted_note">The port the phone listens on</string>
+    <string name="pref_sec_hosted_port">Listening</string>
+    <string name="pref_node_port">Port</string>
+    <string name="pref_node_port_message">The port the phone listens on while a PC controls it, 1024 to 65535. The PC reaches the phone at http://, the phone\'s address, a colon and this port.</string>
 </resources>

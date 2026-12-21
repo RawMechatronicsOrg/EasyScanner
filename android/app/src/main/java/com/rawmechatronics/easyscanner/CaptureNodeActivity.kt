@@ -20,12 +20,12 @@ import com.rawmechatronics.easyscanner.databinding.ActivityCaptureNodeBinding
 import org.json.JSONObject
 
 /**
- * The switch and the status of "camera for the server" ([CaptureNodeService]):
- * the address to enter in the Orbiter server, what the camera is doing, the
- * preview as the server sees it, Lock and Unlock (the server refuses to scan
- * on a phone that is not locked), which of the phone's cameras the server
- * gets, and Stop. The mode is switched here and
- * nowhere else; while it is on, the scan screen sends the user back here.
+ * The switch and the status of the hosted mode ([CaptureNodeService]), where
+ * a PC controls the phone: the address to enter on the PC, what the camera is
+ * doing, the preview as the PC sees it, Lock and Unlock (a scan needs a locked
+ * camera), which of the phone's cameras the PC gets, and Stop. The mode is
+ * switched here and nowhere else; while it is on, the scan screen sends the
+ * user back here.
  */
 class CaptureNodeActivity : AppCompatActivity() {
     private lateinit var b: ActivityCaptureNodeBinding
@@ -81,7 +81,7 @@ class CaptureNodeActivity : AppCompatActivity() {
         CaptureNodeService.start(this)
     }
 
-    /** Which lens, in words; the id the server shows; the still's size; whether there is a focus to lock. */
+    /** Which lens, in words; the id the PC shows; the still's size; whether there is a focus to lock. */
     private fun label(l: NodeLens): String {
         val name = when (l.kind) {
             "main" -> getString(R.string.node_lens_main)
@@ -100,7 +100,7 @@ class CaptureNodeActivity : AppCompatActivity() {
     private fun chosen(): NodeLens? =
         NodeLens.choose(PreferenceManager.getDefaultSharedPreferences(this).getString(NodeCameras.PREF, null), lenses)
 
-    /** The camera is chosen while the mode is off: the server is told of one camera for as long as it is on. */
+    /** The camera is chosen while the mode is off: the PC is told of one camera for as long as it is on. */
     private fun chooseCamera() {
         if (CaptureNodeService.active || lenses.isEmpty()) return
         val at = lenses.indexOf(chosen())
@@ -169,7 +169,7 @@ class CaptureNodeActivity : AppCompatActivity() {
         // the screen stays on while the phone is the camera: it sits on the arm, out of reach
         if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val camera = service?.camera
-        // the camera the server gets: chosen while the mode is off, said while it is on
+        // the camera the PC gets: chosen while the mode is off, said while it is on
         val lens = camera?.state()?.cameraId?.let { id -> lenses.firstOrNull { it.id == id } } ?: chosen()
         b.nodeCamera.text = getString(R.string.node_camera, lens?.let { label(it) } ?: getString(R.string.no_camera))
         b.nodeCamera.isEnabled = !on && lenses.size > 1
@@ -202,7 +202,7 @@ class CaptureNodeActivity : AppCompatActivity() {
             if (address != null) getString(R.string.node_hint) else null,
         ).joinToString("\n")
 
-        // the preview the server sees, turned upright for the phone held in the hand
+        // the preview the PC sees, turned upright for the phone held in the hand
         val frame = camera.preview()
         if (frame != null && frame.first != lastPreview) {
             lastPreview = frame.first
