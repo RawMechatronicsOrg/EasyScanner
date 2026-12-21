@@ -26,8 +26,9 @@ use crate::queue::HostQueue;
 /// What the reading thread hands on.
 #[derive(Debug)]
 pub enum Event {
-    /// A message from the phone (never a `CLOCK_PING`: those are answered
-    /// here), with the reference time at which it had been read whole, µs.
+    /// A message from the phone, with the reference time at which it had
+    /// been read whole, µs. A `CLOCK_PING` comes once its pong is queued:
+    /// it is answered here, and says only that the connection is alive.
     Message(Message, i64),
     /// The connection is over: `None` when it ended on purpose (an `END`
     /// came, or this side sent its own), else why it was lost. The last event.
@@ -152,13 +153,16 @@ impl HostLink {
                 match reader.read() {
                     Ok(Some(Message::ClockPing(p))) => {
                         let t2 = sh.clock.now_us();
-                        let mut s = sh.lock();
-                        s.pings += 1;
-                        // nothing goes after the host's END; a pong always finds room
-                        if !s.over && !s.sealed {
-                            let _ = s.queue.push(Message::ClockPong(pong(&p, t2, sh.clock.boot)));
-                            sh.cv.notify_all();
+                        {
+                            let mut s = sh.lock();
+                            s.pings += 1;
+                            // nothing goes after the host's END; a pong always finds room
+                            if !s.over && !s.sealed {
+                                let _ = s.queue.push(Message::ClockPong(pong(&p, t2, sh.clock.boot)));
+                                sh.cv.notify_all();
+                            }
                         }
+                        on(Event::Message(Message::ClockPing(p), t2), &tx);
                     }
                     Ok(Some(m)) => {
                         let t = sh.clock.now_us();

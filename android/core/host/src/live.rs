@@ -51,7 +51,7 @@ use easyscanner_stream::framing::{Reader, Writer};
 use easyscanner_stream::hello::{self, Expect, HandshakeError, Hello};
 use easyscanner_stream::life::{self, KeyFrameGate, Liveness};
 use easyscanner_stream::link::{self, Event, HostLink};
-use easyscanner_stream::message::{CALIBRATION_FILES, Cloud, Dot, Frame, FrameOut, ImuSample, Json, Message, Side, ty};
+use easyscanner_stream::message::{CALIBRATION_FILES, Cloud, Dot, Frame, FrameOut, ImuSample, Json, Message, Side, ty, valid_stream_id};
 use serde_json::{Map, Value, json};
 
 use crate::annexb::{self, Codec, ParamSets, Picture};
@@ -533,7 +533,8 @@ pub struct Opening {
 /// A capture's name: `yyyyMMdd-HHmmss-<6 hex of the stream>`, UTC; `-2`, `-3`, … where taken.
 pub fn new_capture_id(out: &Path, stream_id: &str) -> String {
     let t: String = utc(SystemTime::now()).chars().filter(char::is_ascii_digit).collect();
-    let base = format!("{}-{}-{}", &t[..8], &t[8..14], &stream_id[..stream_id.len().min(6)]);
+    let short: String = stream_id.chars().filter(char::is_ascii_alphanumeric).take(6).collect();
+    let base = format!("{}-{}-{short}", &t[..8], &t[8..14]);
     let mut id = base.clone();
     let mut i = 2;
     while out.join(&id).exists() || out.join(format!("{id}.engine")).exists() {
@@ -875,6 +876,8 @@ impl Stream {
         let link = HostLink::start(reader, stream, peer.accepts, self.sh.clock.clone(), move |ev, _tx| {
             lock(&sh.liveness).heard(Instant::now());
             let i = match ev {
+                // answered by the link already: it says the connection is alive, and no more
+                Event::Message(Message::ClockPing(_), _) => return,
                 Event::Message(m, t) => {
                     if let Message::Frame(f) = &m {
                         if sh.queued_frames.load(Ordering::SeqCst) >= max_frames || (dropping && !f.is_key()) {
@@ -1402,6 +1405,22 @@ impl Ingest {
         *lock(&self.sh.fit) = fit;
         if self.link.is_some() && !self.key_seen && self.hello_at.is_some_and(|t| now.duration_since(t) >= life::FIRST_KEY_FRAME_WAIT) {
             self.sh.ask_key_frame("no key frame within 2 s of the HELLOs");
+        }
+        // the decoder's watchdog: a unit fed over 1 s ago without its frame, though one was fed after it 0.5 s ago
+        if self.decoder.is_some() {
+            let now_us = self.sh.clock.now_us();
+            let stuck = {
+                let fed = lock(&self.sh.fed);
+                let mut units = fed.1.values();
+                matches!((units.next(), units.next()), (Some(a), Some(b)) if now_us - a.arrival_us > 1_000_000 && now_us - b.arrival_us > 500_000)
+            };
+            if stuck {
+                self.note("the decoder gave no frame for 1 s: started again at the next key frame".into());
+                // killed, not waited for
+                drop(self.decoder.take());
+                self.need_key = true;
+                self.sh.ask_key_frame("the decoder gave no frame for 1 s");
+            }
         }
         let lat = |v: &[(i64, i64)]| -> Option<Spread> {
             let f = fit?;
@@ -2060,6 +2079,10 @@ pub fn live(url: &str, o: &LiveOptions, ho: &HostedOptions) -> Result<StreamSumm
     let calibration = if caps.serves_calibration() { Some(phone.calibration_files(&mut notes)?) } else { None };
     let opened = phone.stream_open(&ho.open)?;
     let stream_id = opened.get("stream_id").and_then(Value::as_str).unwrap_or("").to_string();
+    if !valid_stream_id(&stream_id) {
+        let _ = phone.stream_close(None);
+        return Err(format!("/stream/open answered stream_id {:?}, not 12 lower-case hex digits: the stream is closed", opened.get("stream_id")));
+    }
     let port = opened.get("port").and_then(Value::as_u64).map(|p| p as u16).or(port).unwrap_or(life::STREAM_PORT);
     eprintln!("stream {stream_id} open on {}, port {port}", phone.address());
     let addr = SocketAddr::new(phone.socket_addr().ip(), port);
@@ -2074,6 +2097,9 @@ pub fn live(url: &str, o: &LiveOptions, ho: &HostedOptions) -> Result<StreamSumm
     s.notes.extend(notes);
     Ok(s)
 }
+
+/// Hosted, the first connection is tried for this long.
+const FIRST_CONNECT: Duration = Duration::from_secs(10);
 
 /// One attempt at a hosted connection: the host's `HELLO` first.
 fn connect(addr: SocketAddr, stream_id: &str, clock: &RefClock, capture_id: &str) -> Result<(TcpStream, Reader<BufReader<TcpStream>>, Hello), String> {
@@ -2135,7 +2161,18 @@ fn run_hosted(
 ) -> Result<StreamSummary, String> {
     let clock = RefClock::new();
     let capture_id = new_capture_id(&o.out, stream_id);
-    let (s, r, hello) = connect(addr, stream_id, &clock, &capture_id)?;
+    // the phone has just begun to listen: its port is tried for a while
+    let t = Instant::now();
+    let (s, r, hello) = loop {
+        match connect(addr, stream_id, &clock, &capture_id) {
+            Ok(c) => break c,
+            Err(e) if t.elapsed() < FIRST_CONNECT => {
+                log::info!("stream {stream_id}: connecting: {e}");
+                std::thread::sleep(life::RECONNECT);
+            }
+            Err(e) => return Err(e),
+        }
+    };
     let opening = Opening {
         hello: hello.clone(),
         address: phone.address().to_string(),
@@ -2144,7 +2181,11 @@ fn run_hosted(
         status_device: Some(status_device.clone()),
     };
     let stream = Stream::create(o, Role::Hosted, &capture_id, &clock, opening)?;
-    stream.attach(r, &s, &hello, format!("{addr}"))?;
+    if let Err(e) = stream.attach(r, &s, &hello, format!("{addr}")) {
+        stream.give_up(&format!("its first connection: {e}"));
+        stream.wait(Duration::from_secs(60));
+        return Err(e);
+    }
     eprintln!("capture {}", stream.capture_dir().display());
     let input = ho.stdin.then(stdin_lines);
     if ho.stdin {
@@ -2173,10 +2214,10 @@ fn run_hosted(
         if !ended && !stream.is_connected() && last_try.elapsed() >= life::RECONNECT {
             last_try = Instant::now();
             match connect(addr, stream_id, &clock, stream.capture_id()) {
-                Ok((s, r, hello)) => {
-                    eprintln!("stream {stream_id}: connected again");
-                    stream.attach(r, &s, &hello, format!("{addr}"))?;
-                }
+                Ok((s, r, hello)) => match stream.attach(r, &s, &hello, format!("{addr}")) {
+                    Ok(()) => eprintln!("stream {stream_id}: connected again"),
+                    Err(e) => eprintln!("stream {stream_id}: connected again, but {e}"),
+                },
                 Err(e) => log::info!("stream {stream_id}: connecting again: {e}"),
             }
         }
@@ -2427,6 +2468,14 @@ mod tests {
         assert_eq!(parse_command("export_ply  out.ply "), Some((cmd::EXPORT_PLY, "out.ply".into())));
         assert_eq!(parse_command("8"), Some((8, String::new())));
         assert_eq!(parse_command("SCAN"), None);
+    }
+
+    #[test]
+    fn a_capture_is_named_by_its_streams_first_letters_and_digits() {
+        let out = std::env::temp_dir().join("easyscanner-capture-id");
+        assert!(new_capture_id(&out, "5f1c2a9e0b7d").ends_with("-5f1c2a"));
+        // no panic on letters of more than a byte, nothing but letters and digits
+        assert!(new_capture_id(&out, "ü/../ab").ends_with("-ab"));
     }
 
     #[test]

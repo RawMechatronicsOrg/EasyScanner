@@ -411,6 +411,9 @@ fn serve_options(args: &[String]) -> Result<(std::net::SocketAddr, LiveOptions, 
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
         out |= a == "--out";
+        if a == "--config" {
+            return Err("serve: each engine's configuration is its phone's CONFIG; --config is live's".into());
+        }
         if common(a, &mut value, &mut o)? {
             continue;
         }

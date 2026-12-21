@@ -162,6 +162,11 @@ struct FakePhone {
 
 impl FakePhone {
     fn start() -> FakePhone {
+        FakePhone::with_id(STREAM_ID)
+    }
+
+    /// One whose `/stream/open` answers `stream_id`.
+    fn with_id(stream_id: &'static str) -> FakePhone {
         let connections = Arc::new(AtomicU32::new(0));
         let stream_port: Arc<Mutex<Option<u16>>> = Arc::new(Mutex::new(None));
         let (c, sp) = (connections.clone(), stream_port.clone());
@@ -190,7 +195,7 @@ impl FakePhone {
                         }
                     });
                     let port = sp.lock().unwrap().unwrap();
-                    Answer::json(200, &json!({"stream_id": STREAM_ID, "port": port, "state": "listening", "camera": camera(json!(1))}))
+                    Answer::json(200, &json!({"stream_id": stream_id, "port": port, "state": "listening", "camera": camera(json!(1))}))
                 }
                 ("POST", "/stream/close") => Answer::json(200, &json!({"stream_id": STREAM_ID, "state": "closed", "reason": "close"})),
                 _ => Answer::error(404, "no route"),
@@ -696,4 +701,47 @@ fn serve_takes_phones_of_the_networks_it_is_told_only() {
     assert!(h.is_err(), "a phone of 127.0.0.1 taken");
     let o = child.wait_with_output().unwrap();
     assert!(String::from_utf8_lossy(&o.stderr).contains("phones from 10.0.0.0/8"), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+// ── smaller things ──────────────────────────────────────────────────────────
+
+/// A connection that only pings (the camera paused) is not silent: no
+/// other connection takes its stream.
+#[test]
+fn a_connection_that_only_pings_is_not_silent() {
+    let o = options(root("pings"));
+    let hello = phone_hello(STREAM_ID);
+    let st = new_stream(&o, &hello);
+    let phone = connect(&st, &hello);
+    let mut w = Writer::new(phone.try_clone().unwrap());
+    for seq in 0..30 {
+        w.send(&Message::ClockPing(easyscanner_stream::message::ClockPing { seq, t1_ns: 0 })).unwrap();
+        w.flush().unwrap();
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!st.may_take_over(), "pinged 3 s long, and taken as silent");
+    st.end("done");
+    st.wait(Duration::from_secs(10)).unwrap();
+}
+
+/// A hosted phone whose `/stream/open` gives a stream_id that is none is
+/// refused, its stream closed, without a panic.
+#[test]
+fn hosted_a_stream_id_that_is_none_is_refused() {
+    let fake = FakePhone::with_id("ünïcödé-strèam");
+    let o = options(root("bad-id"));
+    let ho = HostedOptions { lock: None, open: json!({}), seconds: Some(1.0), stdin: false };
+    let e = live::live(&fake.url, &o, &ho).unwrap_err();
+    assert!(e.contains("12 lower-case hex digits"), "{e}");
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn serve_refuses_a_configuration_of_its_own() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_easyscanner-host"))
+        .args(["serve", "--out", root("serve-config").to_str().unwrap(), "--config", "x.json", "--no-stdin"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--config is live's"));
 }

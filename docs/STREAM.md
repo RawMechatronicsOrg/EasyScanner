@@ -890,7 +890,8 @@ complete.
   - `KEY_FRAME` is asked (at most once a second) when no key frame came
     within 2 s of the `HELLO`s, when a frame came before the connection's
     first key frame, when a unit fed gave no frame or the decoder logged an
-    error, and when the decoder died (it starts again at the next key
+    error, when the decoder gave no frame for 1 s though units came after
+    (it is killed and starts again), and when the decoder died (it starts again at the next key
     frame).
   - `HOST_STATUS` adds `decode_ms` (median and p95 from a `FRAME`'s
     arrival to its frame decoded), `frames_skipped` (decoded frames a newer
@@ -904,6 +905,12 @@ complete.
     `result_latency_ms`, `decode_ms`, `engine_ms`.
   - Frames the phone sent after the host's `END` and before its side
     closed are written into the capture and given to the engine.
+  - A connection is alive while anything comes on it, its pings
+    included: one that only pings (the camera paused) is not taken over.
+    Hosted, the first connection to the phone's stream port is tried for
+    10 s, and a `stream_id` of `/stream/open` that is not 12 lower-case
+    hex digits closes the stream at once. `serve` takes no `--config`: a
+    phone-led engine's configuration is its phone's `CONFIG`.
   - What waits is bounded. For the phone: at most 64 pongs (the oldest
     gives way to a newer one) and 4096 other messages or 64 MiB; past
     them, or when nothing could be written to the phone for 5 s, it is
