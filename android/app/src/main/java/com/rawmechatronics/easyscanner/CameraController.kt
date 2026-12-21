@@ -534,8 +534,7 @@ class CameraController(
             }
             b.addTarget(sr.surface)
             // raw sensor orientation: the intrinsics are in it
-            b.set(CaptureRequest.JPEG_ORIENTATION, 0)
-            b.set(CaptureRequest.JPEG_QUALITY, 95.toByte())
+            RequestPolicy.jpeg(CaptureRequestSink(b))
             s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
                     val film = request.tag as? CaptureFilm
@@ -729,18 +728,8 @@ class CameraController(
                 b.addTarget(it.surface)
                 b.setTag(it)
             }
-            b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
-            pickFpsRange(inf.fpsRanges, st.targetFps)?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
-            // geometry must stay fixed for the calibration to hold
-            if (inf.hasStabilizationOff) {
-                b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
-            }
-            if (inf.hasOisOff) {
-                b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
-            }
-            if (inf.hasDistortionOff) {
-                b.set(CaptureRequest.DISTORTION_CORRECTION_MODE, CameraMetadata.DISTORTION_CORRECTION_MODE_OFF)
-            }
+            // the frame rate pinned at the settings' rate; the geometry fixed for the calibration to hold
+            RequestPolicy.of(inf).frame(CaptureRequestSink(b), st.targetFps)
             if (st.manualFocus && inf.manualFocus) {
                 b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
                 b.set(CaptureRequest.LENS_FOCUS_DISTANCE, st.focusDiopters.coerceIn(0f, inf.maxDiopters))
@@ -885,11 +874,5 @@ class CameraController(
         /** How long a still's JPEG waits for its capture result. */
         private const val STILL_RESULT_WAIT_NS = 300_000_000L
         private const val MAX_STILL_RESULTS = 8
-
-        /** A steady `[fps, fps]` when offered, else the closest range reaching fps. */
-        fun pickFpsRange(ranges: Array<Range<Int>>, fps: Int): Range<Int>? =
-            ranges.filter { it.upper == fps }.maxByOrNull { it.lower }
-                ?: ranges.filter { it.upper >= fps }.minWithOrNull(compareBy({ it.upper }, { -it.lower }))
-                ?: ranges.maxByOrNull { it.upper }
     }
 }

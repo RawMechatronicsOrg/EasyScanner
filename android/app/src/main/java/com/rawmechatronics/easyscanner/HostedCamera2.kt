@@ -128,6 +128,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         cameraId, info.manualSensor, info.maxDiopters,
         info.isoRange?.let { it.lower..it.upper }, info.exposureRangeNs?.let { it.lower..it.upper }, lens.focusFixed,
     )
+    /** What every request carries, as the scan screen's camera has it. */
+    private val policy = RequestPolicy.of(info)
 
     /** The preview stream: the smallest size of the sensor's aspect that is at least [PREVIEW_WIDTH] wide. */
     private val previewSize: Size = info.analysisSizes.filter { it.width >= PREVIEW_WIDTH }.minByOrNull { it.width }
@@ -474,16 +476,14 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
      * with: one autofocus run, in the light the profile will be shot in.
      */
     private fun configure(b: CaptureRequest.Builder, forLock: Boolean = false, forFilm: Boolean = false) {
-        b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
-        if (info.hasOisOff) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
-        if (info.hasStabilizationOff) b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
-        // as the app's own camera has it: the stills keep the lens's geometry, which the intrinsics describe
-        if (info.hasDistortionOff) b.set(CaptureRequest.DISTORTION_CORRECTION_MODE, CameraMetadata.DISTORTION_CORRECTION_MODE_OFF)
+        val f = film.takeIf { forFilm }
+        // the stills keep the lens's geometry, which the intrinsics describe; metering, auto exposure
+        // keeps the frames at the pinned rate, so an autofocus run gets as many as in good light
+        policy.frame(CaptureRequestSink(b), f?.fps ?: PINNED_FPS)
         val p = profile
         if (mode == "locked" && p != null) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
             // the film's own exposure and sensitivity where the recording has them, at its frame rate
-            val f = film.takeIf { forFilm }
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, f?.exposureNs?.let { controls.clampExposure(it) } ?: p.exposureNs)
             b.set(CaptureRequest.SENSOR_SENSITIVITY, f?.iso?.let { controls.clampIso(it) } ?: p.iso)
             if (f != null) b.set(CaptureRequest.SENSOR_FRAME_DURATION, 1_000_000_000L / f.fps)
@@ -825,8 +825,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
                 b.addTarget(jpeg!!.surface)
                 configure(b, forFilm = enc != null)
                 // sensor-native pixels, no rotation tag: the host turns them by sensor_orientation
-                b.set(CaptureRequest.JPEG_ORIENTATION, 0)
-                b.set(CaptureRequest.JPEG_QUALITY, JPEG_QUALITY.toByte())
+                RequestPolicy.jpeg(CaptureRequestSink(b))
                 s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
                     override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
                         // the frame's result, for the stream's pairing, whatever became of the still
@@ -1419,7 +1418,12 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         const val PREVIEW_QUALITY = 75
         /** At most ten preview frames a second. */
         const val PREVIEW_PERIOD_NS = 100_000_000L
-        const val JPEG_QUALITY = 95
+        /**
+         * The frame rate auto exposure is held to where no film sets one: a
+         * recording's and a stream's default, so a lock meters an exposure a
+         * film at that rate can take.
+         */
+        const val PINNED_FPS = 30
         const val AF_WAIT_MS = 4000L
         const val AE_WAIT_MS = 3000L
         /** The least a lock meters for before it takes the exposure for settled. */
