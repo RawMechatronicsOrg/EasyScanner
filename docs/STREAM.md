@@ -548,6 +548,11 @@ host's engine saved, after a frame whose `EVENTS` has the flag
 `content` is the file as the engine wrote it. The phone writes it into its
 files directory, through a temporary name, as its own engine would have
 saved it: the phone's next scan, on the phone or streamed, starts from it.
+An `imu_calib.json` the host's engine solved on frames whose exposure was
+known carries `mid_exposure_offset_ms` beside `offset_ms` (on sensor
+timestamps): a phone whose frames come without their exposure uses
+`offset_ms`, and neither engine solves or saves a calibration again for the
+kind of its frames' times (android/README.md → Gyroscope).
 `content` `null`: the host's engine deleted the file (`FORGET_INTRINSICS`,
 `FORGET_PLANE`), and the phone deletes its own. A `CALIBRATION` without
 `content` is neither, and one longer than 1 MiB is not kept: a calibration

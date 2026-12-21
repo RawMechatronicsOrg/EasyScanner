@@ -302,6 +302,7 @@ pub fn run_with(o: &RecordOptions, mut phone: Phone, clock: &ClockServer) -> Res
             config: None,
             script: vec![replay::Step::Calib, replay::Step::Plane, replay::Step::Scan],
             force: false,
+            sidecar_meta: false,
         };
         s.replay = Some(replay::run(&r)?);
     }

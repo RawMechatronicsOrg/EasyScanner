@@ -527,6 +527,7 @@ fn gyro_checks_the_rendered_board_rotation() {
         spread_deg: [6.0, 4.0, 2.0],
         timestamp_source: SOURCE_REALTIME.into(),
         saved_unix_s: None,
+        mid_exposure_offset_ms: None,
     };
     save_imu_calib(&dir, "test", &calib).unwrap();
     let cfg = format!(

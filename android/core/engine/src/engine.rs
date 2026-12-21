@@ -20,8 +20,8 @@ use scan_algo::config::{self, Config, IntrinsicsFile, SavedPlane};
 use scan_algo::focus::laplacian_variance;
 use scan_algo::frame_pose::{Frame, FramePose, PoseSource};
 use scan_algo::gate::{self, FrameGate, FrameInput, FrameRow, PointCounts, PointFate, Verdict, Witness};
-use scan_algo::geom::{FaceOutFrame, Intrinsics, Pose, V3, euler_xyz_deg};
-use scan_algo::imu::{BoardObs, FrameTime, Inertial};
+use scan_algo::geom::{FaceOutFrame, Intrinsics, Pose, V3, euler_xyz_deg, norm, rotation_distance, sub};
+use scan_algo::imu::{BoardObs, Inertial};
 use scan_algo::keyframe::{Due, Hold, Miss, PoseTrack, TrackedPose, Trigger};
 use scan_algo::laser::{LaserDetector, LaserParams, Roi, YuvFrame};
 use scan_algo::photo_session::{Cylinder, FRAMES_JSONL, PhotoSession, SessionInfo};
@@ -129,6 +129,26 @@ const MOTION_GAP_NS: i64 = 100_000_000;
 const OMEGA_HALF_NS: i64 = 5_000_000;
 /// A step of the pose track faster than this is a pose gone wrong, not a hand.
 const MAX_TRACK_SPEED_MM_S: f64 = 1500.0;
+/// The board's pose solved through the rolling shutter replaces the planar
+/// PnP's only when its corners fit below this share of the PnP's rms. A
+/// shutter and a motion that explain the board's image take out most of the
+/// shear the PnP fits as a tilt: on the rendered sweeps the share was 0.38
+/// at 8°/s and 0.21 at 30°/s (medians; 0.45 → 0.17 px, 1.4 → 0.3 px). A
+/// skew claimed for a global shutter fitted worse than the PnP on every
+/// frame (median 2.6 at 8°/s, 8.8 at 30°/s), a readout the other way worse
+/// on all but one of 59 (median 1.7), a camera that did not move exactly as
+/// well (1.00); at 2°/s, where the shear is the corners' noise, the median
+/// was 0.89 and a few frames passed, which made the scan no worse.
+const REFINE_MAX_RMS_RATIO: f64 = 0.8;
+/// … and only when it moves the camera no more than this many times what
+/// the camera moved over the readout (its centre's path plus the turn's
+/// sweep at the board's middle, and that as an angle from there), plus the
+/// floors below: the planar PnP's tilt-for-shift error is a few times the
+/// shear that caused it (2.4× in the median, up to 5.2× on the rendered
+/// sweeps and turns).
+const REFINE_MAX_MOVE_RATIO: f64 = 8.0;
+const REFINE_MIN_TURN_DEG: f64 = 0.1;
+const REFINE_MIN_SHIFT_MM: f64 = 1.0;
 /// Laser points this close to the board are its surface, not the object
 /// (`session.json`'s `volume.floor_mm`).
 const FLOOR_MM: f64 = 5.0;
@@ -265,15 +285,23 @@ pub struct Engine {
     last_solve: Option<&'static str>,
     /// The last posed frame, for the camera's velocity over the next step.
     moved_from: Option<Moved>,
+    /// The last capture metadata given, for a frame given none after it
+    /// (its capture result came late): the same camera mode, the same
+    /// readout, and an exposure that changes slowly. Forgotten when the
+    /// frame size or the camera changes.
+    last_meta: FrameMeta,
 }
 
 /// A posed frame's moment (`rolling`) and its pose as solved, and as solved
 /// again through the rolling shutter: the camera's velocity is taken between
-/// two poses of one kind, whose errors are alike.
+/// two poses of one kind, whose errors are alike — both of the board or both
+/// of the markers, in one camera model.
 #[derive(Clone, Copy)]
 struct Moved {
     t_ns: i64,
     solved: Pose,
+    from_markers: bool,
+    k: Intrinsics,
     refined: Option<Pose>,
 }
 
@@ -362,6 +390,7 @@ impl Engine {
             solve_taken: None,
             last_solve: None,
             moved_from: None,
+            last_meta: FrameMeta::default(),
             cfg,
         };
         Ok(e)
@@ -399,6 +428,7 @@ impl Engine {
         }
         if cfg.camera.id != self.cfg.camera.id {
             self.close_photos("camera changed");
+            self.last_meta = FrameMeta::default();
         }
         self.calib.target = cfg.calib_views.max(4);
         self.plane_cal.min_lines = cfg.plane_views.max(3);
@@ -481,10 +511,13 @@ impl Engine {
     /// (its `CaptureResult`: exposure, rolling-shutter skew, duration). With
     /// the exposure known the frame's moment is the middle of the board's
     /// exposure (the gyroscope is joined there) and its motion blur is
-    /// judged (`gate.max_blur_px`); with the skew known each stripe point is
-    /// mapped from its own row's pose (`rolling_shutter.correct`). An empty
-    /// `meta` is [`Engine::process_from`] exactly. The control log keeps
-    /// `meta` with the frame, so a replay gives it again.
+    /// judged (`gate.max_blur_px`); with the skew known the board's pose is
+    /// solved through the rolling shutter and each stripe point mapped from
+    /// its own row's pose, on frames whose board the shutter explains
+    /// (`rolling_shutter.correct`). A frame given an empty `meta` after
+    /// frames given some takes the last one's; before any, an empty `meta`
+    /// is [`Engine::process_from`] exactly. The control log keeps `meta`
+    /// with the frame as given, so a replay gives it again.
     pub fn process_with(&mut self, f: &YuvFrame, ts_ns: i64, meta: &FrameMeta, src: &str) -> Result<&[f32], String> {
         check_frame(f)?;
         self.ran = true;
@@ -507,14 +540,20 @@ impl Engine {
         }
     }
 
-    fn analyse(&mut self, f: &YuvFrame, ts_ns: i64, meta: &FrameMeta) -> opencv::Result<&[f32]> {
+    fn analyse(&mut self, f: &YuvFrame, ts_ns: i64, given: &FrameMeta) -> opencv::Result<&[f32]> {
         let t0 = Instant::now();
         let (w, hgt) = (f.width as u32, f.height as u32);
         if self.last_wh != (w, hgt) {
-            // sharpness is not comparable across resolutions
+            // sharpness is not comparable across resolutions, nor a readout across camera modes
             self.focus_max = 1e-6;
             self.last_wh = (w, hgt);
+            self.last_meta = FrameMeta::default();
         }
+        // a frame given no metadata after frames that had it takes the last one's
+        if !given.is_empty() {
+            self.last_meta = *given;
+        }
+        let meta = self.last_meta;
         self.frame_no += 1;
         self.poll_calibration();
 
@@ -529,14 +568,16 @@ impl Engine {
         let board_corners = ((board.squares_x - 1).max(0) * (board.squares_y - 1).max(0)) as usize;
         let pivot = [0.5 * board.width_mm(), 0.5 * board.height_mm(), 0.0];
         // the frame's moment: the middle of the exposure of the rows its board's corners lie on, when
-        // the exposure is known (`rolling`), else the sensor timestamp; the gyro is joined there
+        // the exposure is known (`rolling`), else the sensor timestamp; the gyro is joined there, or at
+        // the sensor timestamp where its calibration has no offset for the middle of the exposure
+        // (`Inertial::frame_time`: one kind of time for the session)
         let corners_row = (self.tracker.corners.len() >= 4)
             .then(|| self.tracker.corners.iter().map(|c| c.y as f64).sum::<f64>() / self.tracker.corners.len() as f64);
         let mid_row = 0.5 * (f.height as f64 - 1.0);
         let at_row = |y: f64| meta.row_time_ns(ts_ns, y, f.height).unwrap_or(ts_ns);
-        self.imu.set_frame_time(if meta.exposure().is_some() { FrameTime::MidExposure } else { FrameTime::Sensor });
+        let t_hints = self.imu.frame_time(ts_ns, meta.row_time_ns(ts_ns, corners_row.unwrap_or(mid_row), f.height));
         // gravity and the gyro decide between tied IPPE branches, then judge the pose
-        let hints = self.imu.hints(at_row(corners_row.unwrap_or(mid_row)));
+        let hints = self.imu.hints(t_hints);
         let board_pose = self.tracker.solve_pose(&k, &hints, &vol)?;
         // no markers while the camera is being calibrated: their map would be
         // in a camera model about to go
@@ -565,9 +606,10 @@ impl Engine {
             .or_else(|| pose_res.as_ref().and_then(|p| k.project(p.pose.to_cam(pivot))).map(|q| q[1].clamp(0.0, f.height as f64 - 1.0)))
             .unwrap_or(mid_row);
         let t_pose = at_row(y_ref);
+        let t_imu = self.imu.frame_time(ts_ns, meta.row_time_ns(ts_ns, y_ref, f.height));
         // the camera's motion at that moment: the gyro's turn, else the pose track's, and the pose track's
-        // velocity from the frame before
-        let gyro_omega = self.imu.angular_velocity(t_pose, meta.skew().map_or(0, |s| s / 2).max(OMEGA_HALF_NS));
+        // velocity from the frame before — a pose of the same kind (board or markers) in the same camera model
+        let gyro_omega = self.imu.angular_velocity(t_imu, meta.skew().map_or(0, |s| s / 2).max(OMEGA_HALF_NS));
         let motion_from = |from: Option<(i64, Pose)>, pose: &Pose| {
             let track = from
                 .and_then(|from| rolling::track_motion(from, (t_pose, *pose), MOTION_GAP_NS))
@@ -577,31 +619,47 @@ impl Engine {
                 None => track,
             }
         };
-        let solved = pose_res.as_ref().map(|p| p.pose);
-        let mut motion = solved.and_then(|p| motion_from(self.moved_from.map(|m| (m.t_ns, m.solved)), &p));
+        let solved = pose_res.as_ref().map(|p| (p.pose, p.from_markers));
+        let before = self.moved_from.filter(|m| solved.is_some_and(|s| s.1 == m.from_markers) && m.k.same_model(&self.k_base));
+        let mut motion = solved.and_then(|(p, _)| motion_from(before.map(|m| (m.t_ns, m.solved)), &p));
         // a rolling shutter bends the board's image while the camera moves: its pose again with each corner
         // seen from its own row's pose; then, when the frame before was solved so too, again with the
-        // velocity between the two, kept when it fits better
+        // velocity between the two, kept when it fits better. Taken only when it fits the corners clearly
+        // better than the planar pose and moves the camera by what the motion over the readout can
+        // explain: a skew, a readout direction or a motion that is wrong fits no better
         let mut refined = None;
         if self.cfg.rolling_shutter.correct
-            && meta.skew().is_some_and(|s| s > 0)
+            && let Some(skew) = meta.skew().filter(|&s| s > 0)
             && let Some(p) = pose_res.as_mut().filter(|p| !p.from_markers)
         {
             let corners = self.tracker.matched();
-            if let Some((mut pose, mut rms)) = motion.and_then(|m| rolling::refine_pose(&k, &corners, &p.pose, &m, meta, f.height, y_ref)) {
-                let before = self.moved_from.and_then(|m| m.refined.map(|r| (m.t_ns, r)));
-                if let Some(m2) = before.and_then(|from| motion_from(Some(from), &pose))
-                    && let Some((pose2, rms2)) = rolling::refine_pose(&k, &corners, &pose, &m2, meta, f.height, y_ref)
+            let refine = |m: &Motion, start: &Pose| rolling::refine_pose(&k, &corners, start, m, &meta, f.height, y_ref);
+            if let Some(m) = motion
+                && let Some((mut pose, mut rms)) = refine(&m, &p.pose)
+            {
+                let mut used = m;
+                if let Some(b) = before
+                    && let Some(r) = b.refined
+                    && let Some(m2) = motion_from(Some((b.t_ns, r)), &pose)
+                    && let Some((pose2, rms2)) = refine(&m2, &pose)
                     && rms2 <= rms
                 {
-                    (pose, rms, motion) = (pose2, rms2, Some(m2));
+                    (pose, rms, used) = (pose2, rms2, m2);
                 }
-                // its expected error anew, from the corners' fit through the shutter
-                *p = FramePose::of_board(&k, pose, rms, p.margin, &corners, &vol);
-                refined = Some(pose);
+                let (turn_deg, shift_mm) = rolling::readout_motion(&used, skew, &p.pose, pivot);
+                let (moved_deg, moved_mm) = (rotation_distance(&pose.r, &p.pose.r).to_degrees(), norm(sub(pose.camera_position(), p.pose.camera_position())));
+                if rms < REFINE_MAX_RMS_RATIO * p.reproj_rms
+                    && moved_deg <= REFINE_MAX_MOVE_RATIO * turn_deg + REFINE_MIN_TURN_DEG
+                    && moved_mm <= REFINE_MAX_MOVE_RATIO * shift_mm + REFINE_MIN_SHIFT_MM
+                {
+                    // its expected error anew, from the corners' fit through the shutter
+                    *p = FramePose::of_board(&k, pose, rms, p.margin, &corners, &vol);
+                    refined = Some(pose);
+                    motion = Some(used);
+                }
             }
         }
-        self.moved_from = solved.map(|s| Moved { t_ns: t_pose, solved: s, refined });
+        self.moved_from = solved.map(|(s, from_markers)| Moved { t_ns: t_pose, solved: s, from_markers, k: self.k_base, refined });
         if self.calib_active || self.plane_active {
             // both ask for the board to be moved about, or may be done that way
             self.imu.board_moves();
@@ -619,7 +677,7 @@ impl Engine {
             board_corners,
             margin: p.margin,
         });
-        self.imu.observe(t_pose, obs.as_ref());
+        self.imu.observe(t_imu, obs.as_ref());
         let imu_ev = self.imu.take_events();
         if imu_ev.calib_saved {
             self.events |= ev::IMU_CALIB_SAVED;
@@ -660,18 +718,20 @@ impl Engine {
         let t_laser0 = Instant::now();
         let params = self.laser_params();
         // the rotation steadied by the gyro, when `imu.smooth` is on
-        let pose = pose_res.as_ref().map(|p| self.imu.smoothed(t_pose, p.pose, pivot));
-        // the pose of each row, and the blur over the exposure
-        let shutter = match (self.cfg.rolling_shutter.correct, pose, motion) {
-            (true, Some(p), Some(m)) => Shutter::new(p, m, meta, y_ref, f.height),
+        let pose = pose_res.as_ref().map(|p| self.imu.smoothed(t_imu, p.pose, pivot));
+        // the pose of each row, on frames whose pose the shutter was found to explain
+        let shutter = match (refined, pose, motion) {
+            (Some(_), Some(p), Some(m)) => Shutter::new(p, m, &meta, y_ref, f.height),
             _ => None,
         };
+        // the blur over the exposure where the image shows the board and the volume, in pixels of a frame
+        // `gate::BLUR_REF_WIDTH` wide
         let blur = match (meta.exposure(), pose, motion) {
             (Some(e), Some(p), Some(m)) => {
                 let (bw, bh) = (board.width_mm(), board.height_mm());
                 let mut refs = vec![[0.0, 0.0, 0.0], [bw, 0.0, 0.0], [0.0, bh, 0.0], [bw, bh, 0.0]];
                 refs.extend(vol.probes());
-                rolling::blur_px(&k, &p, &m, e as f64 * 1e-9, &refs)
+                rolling::blur_px(&k, &p, &m, e as f64 * 1e-9, &refs).map(|b| b * gate::BLUR_REF_WIDTH / f.width as f64)
             }
             _ => None,
         };

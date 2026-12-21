@@ -20,11 +20,12 @@
 //! <out>/exports/<name>  clouds the log's EXPORT_PLY wrote, by the name it gave
 //! ```
 //!
-//! Every frame goes to the engine with what the camera reported of it
-//! (`Engine::process_with`): with a log, what the log says the phone's
-//! engine was given (nothing, in a log from before it was given anything),
-//! so the replay runs as the phone did; without one, its sidecar record's
-//! exposure, rolling-shutter skew and duration, where the record has them.
+//! A frame goes to the engine with what the log says the phone's engine was
+//! given of its capture result (`Engine::process_with`; nothing, in a log
+//! from before it was given anything), so the replay runs as the phone did.
+//! Without a log a frame goes with nothing, as every capture's frames went
+//! before the engine took any, unless `sidecar_meta` asks for its film
+//! sidecar record's exposure, rolling-shutter skew and duration.
 //!
 //! A path in a logged command never reaches the engine as it is: a command
 //! whose argument cannot be moved into the output folder (not an object of
@@ -101,6 +102,10 @@ pub struct Options {
     pub script: Vec<Step>,
     /// Replay a log opened on an engine that had already run (`fresh: false`).
     pub force: bool,
+    /// Without a log: give each frame its film sidecar record's exposure,
+    /// rolling-shutter skew and duration (`--sidecar-meta`). Off, a capture
+    /// replays as it did before the engine took them.
+    pub sidecar_meta: bool,
 }
 
 /// How a replay of a log compares with it.
@@ -351,6 +356,7 @@ struct Replay<'a> {
     source: Source,
     clips: Clips,
     film: Option<Film>,
+    sidecar_meta: bool,
     gyro: Vec<Record>,
     accel: Vec<Record>,
     results: BufWriter<File>,
@@ -441,6 +447,7 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         source: o.source,
         clips,
         film,
+        sidecar_meta: o.sidecar_meta,
         gyro: cap.imu.kind(KIND_GYRO as u32),
         accel: cap.imu.kind(KIND_ACCEL as u32),
         results,
@@ -852,8 +859,9 @@ impl Replay<'_> {
                 self.s.skipped.push(ts);
                 continue;
             };
-            // the capture result's numbers from the film's record of the frame, raw or not
-            let meta = self.film.as_ref().and_then(|fm| fm.record(ts)).map(|r| r.meta()).unwrap_or_default();
+            // asked for: the capture result's numbers from the film's record of the frame, raw or not
+            let record = self.film.as_ref().filter(|_| self.sidecar_meta).and_then(|fm| fm.record(ts));
+            let meta = record.map(|r| r.meta()).unwrap_or_default();
             let o = self.step(ts, &f, src, &meta)?;
             let e = o[h::EVENTS] as u32;
             let done = match steps.get(at) {

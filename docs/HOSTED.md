@@ -896,7 +896,7 @@ capture result's; `null` where it reported nothing.
 | `ts_ns` | `SENSOR_TIMESTAMP`: the start of the first row's exposure, camera clock |
 | `frame_number` | Camera2's frame number |
 | `exposure_ns`, `iso` | As shot |
-| `skew_ns` | `SENSOR_ROLLING_SHUTTER_SKEW`: from the start of the first row's exposure to the start of one past the last row's, so sensor row `r` of `R` starts `skew_ns·r/R` after the first, and image row `y` of `H` (its sensor rows binned) `skew_ns·(y + ½)/H` after it. 0 for a global shutter |
+| `skew_ns` | `SENSOR_ROLLING_SHUTTER_SKEW`: from the start of the first row's exposure to the start of one past the last row's, so sensor row `r` of `R` starts `skew_ns·r/R` after the first, and image row `y` of `H` (its sensor rows binned) `skew_ns·(y + ½)/H` after it, for an image that spans the sensor's height (no crop, zoom or stabilisation) and whose row 0 is read first (android/README.md → Frame metadata). 0 for a global shutter |
 | `duration_ns` | `SENSOR_FRAME_DURATION` |
 | `focus_diopters` | `LENS_FOCUS_DISTANCE`; 0 on a fixed lens |
 | `physical_id` | The lens of a logical camera; `null` on a camera of one lens |

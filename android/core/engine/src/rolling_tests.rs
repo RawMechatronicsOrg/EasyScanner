@@ -5,13 +5,16 @@
 //! laser plane measured against the truth.
 //!
 //! The numbers they print are the ones `android/README.md` quotes.
+//!
+//! Each test renders its own frames: a run takes seconds in a release build,
+//! minutes in a debug one.
 
 use std::f64::consts::TAU;
 use std::path::PathBuf;
 
 use scan_algo::config::{self, SavedPlane};
 use scan_algo::geom::{M3, Pose, V3, add, dot, mat_mul, mat_vec, norm, normalize, quat_from_mat, rodrigues, scale, sub, transpose};
-use scan_algo::imu::{FrameTime, ImuCalib, KIND_GYRO, SOURCE_REALTIME, q_log, save_imu_calib_timed};
+use scan_algo::imu::{IMU_CALIB_FILE, ImuCalib, ImuState, KIND_GYRO, SOURCE_REALTIME, q_log, save_imu_calib};
 use scan_algo::rolling::{FrameMeta, Motion, pose_after};
 
 use crate::engine::{Engine, cmd};
@@ -33,46 +36,83 @@ fn test_dir(name: &str) -> PathBuf {
     d
 }
 
+/// Which frames come with their exposure, skew and duration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Given {
+    Never,
+    Always,
+    /// Every other frame, the first included.
+    EveryOther,
+    /// All but the first few: the phone's first frames can reach the engine
+    /// before their capture result.
+    After(usize),
+}
+
+impl Given {
+    fn to(self, frame: usize) -> bool {
+        match self {
+            Given::Never => false,
+            Given::Always => true,
+            Given::EveryOther => frame.is_multiple_of(2),
+            Given::After(n) => frame >= n,
+        }
+    }
+}
+
+/// The gyroscope's calibration in the engine's folder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gyro {
+    /// No gyroscope: the pose track alone.
+    Off,
+    /// Solved with the frames' exposure known: both offsets.
+    Both,
+    /// Solved on sensor timestamps without the frames' exposure (a phone
+    /// before the metadata): the offset on those alone.
+    SensorOnly,
+}
+
 /// How a run feeds the engine.
 #[derive(Clone, Copy, Debug)]
 struct Variant {
     name: &'static str,
-    /// Frames come with their exposure, skew and duration.
-    meta: bool,
+    meta: Given,
     /// `rolling_shutter.correct`.
     correct: bool,
-    /// The gyroscope, with a calibration solved on mid-exposure times.
-    gyro: bool,
+    gyro: Gyro,
 }
 
 const VARIANTS: [Variant; 4] = [
-    Variant { name: "no metadata", meta: false, correct: true, gyro: true },
-    Variant { name: "metadata, uncorrected, gyro", meta: true, correct: false, gyro: true },
-    Variant { name: "metadata, corrected, gyro", meta: true, correct: true, gyro: true },
-    Variant { name: "metadata, corrected, pose track", meta: true, correct: true, gyro: false },
+    Variant { name: "no metadata", meta: Given::Never, correct: true, gyro: Gyro::Both },
+    Variant { name: "metadata, uncorrected, gyro", meta: Given::Always, correct: false, gyro: Gyro::Both },
+    Variant { name: "metadata, corrected, gyro", meta: Given::Always, correct: true, gyro: Gyro::Both },
+    Variant { name: "metadata, corrected, pose track", meta: Given::Always, correct: true, gyro: Gyro::Off },
 ];
 
 /// An engine with the true camera, the true laser plane saved when `plane`,
-/// and the gyro's calibration when `gyro`; and its folder.
-fn engine(name: &str, gate: serde_json::Value, correct: bool, gyro: bool, plane: bool) -> (Engine, PathBuf) {
+/// and the gyro's calibration as `gyro` says — with the offsets the
+/// synthetic gyro, on the camera's clock, has: none on mid-exposure times
+/// and `sensor_ms` on sensor timestamps (the time from a frame's timestamp
+/// to its board's mid-exposure); and its folder.
+fn engine(name: &str, gate: serde_json::Value, correct: bool, gyro: Gyro, plane: bool, sensor_ms: f64) -> (Engine, PathBuf) {
     let k = truth_k();
     let dir = test_dir(name);
     let (n, d) = truth_plane();
     if plane {
         config::save_plane(&dir, "test", &SavedPlane { n, d, k: Some(k) }, 0.1, 100).unwrap();
     }
-    if gyro {
+    if gyro != Gyro::Off {
         let calib = ImuCalib {
             q_ci_wxyz: quat_from_mat(&R_CI),
-            offset_ms: 0.0,
+            offset_ms: sensor_ms,
             gyro_bias_rad_s: [0.0; 3],
             rms_deg: 0.2,
             pairs: 60,
             spread_deg: [6.0, 4.0, 2.0],
             timestamp_source: SOURCE_REALTIME.into(),
             saved_unix_s: None,
+            mid_exposure_offset_ms: (gyro == Gyro::Both).then_some(0.0),
         };
-        save_imu_calib_timed(&dir, "test", &calib, FrameTime::MidExposure).unwrap();
+        save_imu_calib(&dir, "test", &calib).unwrap();
     }
     let cfg = serde_json::json!({
         "camera": {"id": "test", "timestamp_source": SOURCE_REALTIME,
@@ -160,6 +200,11 @@ struct Measured {
     posed: usize,
     accepted: usize,
     blurred: usize,
+    /// Frames the gyroscope was calibrated on; `imu_calib.json` saved anew
+    /// (`IMU_CALIB_SAVED`), or changed on disk by the end.
+    gyro_calibrated: usize,
+    gyro_saved: usize,
+    gyro_file_changed: bool,
     /// The camera's centre against the truth at the board's own moment and
     /// at the sensor timestamp (rms, mm).
     cam_rms: f64,
@@ -176,22 +221,40 @@ fn rms(v: &[f64]) -> f64 {
     (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
 }
 
-/// The sweep's frames through an engine fed as `v` says; `gate` is the
+/// What a phone would report of frames taken through `sh`.
+fn reported(sh: Shutter) -> FrameMeta {
+    FrameMeta { exposure_ns: Some(sh.exposure_ns), skew_ns: Some(sh.skew_ns), duration_ns: Some(FRAME_NS) }
+}
+
+/// The middle of image row `y`'s exposure through the shutter `sh` (the
+/// truth, whatever the frame's metadata claims).
+fn true_row_time(sh: Shutter, ts: i64, y: f64) -> i64 {
+    let row = if sh.reversed { H as f64 - 1.0 - y } else { y };
+    ts + sh.exposure_ns / 2 + (sh.skew_ns as f64 * (row + 0.5) / H as f64).round() as i64
+}
+
+/// The sweep's frames, taken through the shutter `sh`, through an engine fed
+/// as `v` says with `meta` as the frames' metadata; `gate` is the
 /// configuration's `gate` section.
-fn scan(frames: &[(i64, Yuv)], sw: &Sweep, exposure_ns: i64, v: Variant, gate: serde_json::Value) -> Measured {
-    let (mut e, _) = engine(&format!("scan-{exposure_ns}-{}", v.name.replace([' ', ','], "")), gate, v.correct, v.gyro, true);
+fn scan(frames: &[(i64, Yuv)], sw: &Sweep, sh: Shutter, meta: FrameMeta, v: Variant, gate: serde_json::Value) -> Measured {
+    let name = format!("scan-{}-{}-{}-{:?}-{}-{}", sh.exposure_ns, sh.skew_ns, sh.reversed, meta.skew_ns, frames[0].1.w, v.name.replace([' ', ','], ""));
+    // the board in the middle of the frame, on average
+    let sensor_ms = (true_row_time(sh, 0, 0.5 * H as f64 - 0.5)) as f64 * 1e-6;
+    let (mut e, dir) = engine(&name, gate, v.correct, v.gyro, true, sensor_ms);
+    let file = std::fs::read(dir.join(IMU_CALIB_FILE)).ok();
     assert_eq!(e.command(cmd::SCAN_START, ""), "scanning…");
-    let meta = FrameMeta { exposure_ns: Some(exposure_ns), skew_ns: Some(SKEW_NS), duration_ns: Some(FRAME_NS) };
     let mut next = frames[0].0 - 500_000_000;
     let mut m = Measured::default();
     let (mut cam, mut cam_ts) = (Vec::new(), Vec::new());
-    for (ts, yuv) in frames {
-        if v.gyro {
+    for (i, (ts, yuv)) in frames.iter().enumerate() {
+        if v.gyro != Gyro::Off {
             gyro(&mut e, &|t| sw.omega(t), &mut next, ts + 60_000_000);
         }
-        let given = if v.meta { meta } else { FrameMeta::default() };
+        let given = if v.meta.to(i) { meta } else { FrameMeta::default() };
         let out = e.process_with(&yuv.frame(), *ts, &given, "analysis").unwrap().to_vec();
         e.clear_events();
+        m.gyro_calibrated += (out[h::IMU_STATE] == ImuState::Calibrated as i32 as f32) as usize;
+        m.gyro_saved += (out[h::EVENTS] as u32 & ev::IMU_CALIB_SAVED != 0) as usize;
         if out[h::DETECTED] != 1.0 {
             continue;
         }
@@ -199,11 +262,12 @@ fn scan(frames: &[(i64, Yuv)], sw: &Sweep, exposure_ns: i64, v: Variant, gate: s
         m.accepted += (out[h::GATE_REASON] == 0.0) as usize;
         m.blurred += (out[h::GATE_REASON] == 14.0) as usize;
         let got = [out[h::CAM_X] as f64, out[h::CAM_Y] as f64, out[h::CAM_Z] as f64];
-        let mid = ts + exposure_ns / 2 + SKEW_NS / 2;
-        let t_board = meta.row_time_ns(*ts, board_row(&sw.pose(mid)), H).unwrap();
+        let mid = true_row_time(sh, *ts, 0.5 * H as f64);
+        let t_board = true_row_time(sh, *ts, board_row(&sw.pose(mid)));
         cam.push(norm(sub(got, sw.pose(t_board).camera_position())));
         cam_ts.push(norm(sub(got, sw.pose(*ts).camera_position())));
     }
+    m.gyro_file_changed = std::fs::read(dir.join(IMU_CALIB_FILE)).ok() != file;
     m.cam_rms = rms(&cam);
     m.cam_rms_at_ts = rms(&cam_ts);
     let mut dz = Vec::new();
@@ -223,11 +287,20 @@ fn scan(frames: &[(i64, Yuv)], sw: &Sweep, exposure_ns: i64, v: Variant, gate: s
     m
 }
 
-/// Frames of `sw` at 30 fps with a rolling shutter of `exposure_ns`.
-fn render(sw: &Sweep, exposure_ns: i64, n: usize) -> Vec<(i64, Yuv)> {
+/// A phone's rolling shutter: `exposure_ns`, read out over 30 ms from the image's first row.
+fn rolling(exposure_ns: i64) -> Shutter {
+    Shutter { exposure_ns, skew_ns: SKEW_NS, reversed: false }
+}
+
+/// Frames of `sw` at 30 fps through the shutter `sh`.
+fn render(sw: &Sweep, sh: Shutter, n: usize) -> Vec<(i64, Yuv)> {
+    render_at(sw, sh, n, W as u32)
+}
+
+/// [`render`] `width` pixels wide (4:3).
+fn render_at(sw: &Sweep, sh: Shutter, n: usize, width: u32) -> Vec<(i64, Yuv)> {
     let r = Renderer::with_block(BLOCK);
-    let k = truth_k();
-    let sh = Shutter { exposure_ns, skew_ns: SKEW_NS };
+    let k = truth_k().for_frame(width, width * 3 / 4);
     (0..n)
         .map(|i| {
             let ts = T0 + i as i64 * FRAME_NS;
@@ -246,10 +319,11 @@ fn the_rolling_shutter_correction_flattens_a_fast_sweep() {
     let loose = serde_json::json!({"max_speed_mm_s": 1e4, "max_turn_deg_s": 1e4, "max_rot_disagree_deg": 10.0, "max_blur_px": 1e3, "max_reproj_px": 10.0, "max_jump_mm": 50.0});
     let mut table = Vec::new();
     for exposure_ns in [5_000_000, 10_000_000, 20_000_000] {
-        let frames = render(&sw, exposure_ns, 80);
-        let runs: Vec<(Variant, Measured)> = VARIANTS.iter().map(|&v| (v, scan(&frames, &sw, exposure_ns, v, loose.clone()))).collect();
+        let frames = render(&sw, rolling(exposure_ns), 80);
+        let (sh, meta) = (rolling(exposure_ns), reported(rolling(exposure_ns)));
+        let runs: Vec<(Variant, Measured)> = VARIANTS.iter().map(|&v| (v, scan(&frames, &sw, sh, meta, v, loose.clone()))).collect();
         // the blur gate at its default: the same frames through the default limit
-        let gated = scan(&frames, &sw, exposure_ns, VARIANTS[2], serde_json::json!({"max_speed_mm_s": 1e4, "max_turn_deg_s": 1e4, "max_rot_disagree_deg": 10.0, "max_reproj_px": 10.0, "max_jump_mm": 50.0}));
+        let gated = scan(&frames, &sw, sh, meta, VARIANTS[2], serde_json::json!({"max_speed_mm_s": 1e4, "max_turn_deg_s": 1e4, "max_rot_disagree_deg": 10.0, "max_reproj_px": 10.0, "max_jump_mm": 50.0}));
         for (v, m) in &runs {
             let line = format!(
                 "exposure {:>2} ms, {:<32}: posed {:>2}, accepted {:>2}, camera {:.2} mm (at ts {:.2}), top {:>5} pts rms {:.2} mm worst {:.2} mm, off the top {:.1} %",
@@ -267,14 +341,17 @@ fn the_rolling_shutter_correction_flattens_a_fast_sweep() {
             eprintln!("{line}");
             table.push(line);
         }
-        eprintln!("exposure {:>2} ms, blur limit 3 px: {} of {} posed frames refused as blurred", exposure_ns / 1_000_000, gated.blurred, gated.posed);
+        eprintln!("exposure {:>2} ms, blur limit 8 px: {} of {} posed frames refused as blurred", exposure_ns / 1_000_000, gated.blurred, gated.posed);
         let (none, off, on, track) = (&runs[0].1, &runs[1].1, &runs[2].1, &runs[3].1);
-        // without the metadata, and with it but uncorrected, the engine runs as before it had any
+        // without the metadata, and with it but uncorrected, the engine runs as before it had any — the
+        // gyroscope calibrated in both, on the offset each kind of frame time has
         assert_eq!((none.points, none.accepted), (off.points, off.accepted));
+        assert_eq!((none.gyro_calibrated, off.gyro_calibrated), (frames.len(), frames.len()));
+        assert!(runs.iter().all(|(_, m)| m.gyro_saved == 0 && !m.gyro_file_changed));
         if exposure_ns > 10_000_000 {
-            // ~10 px of blur at 30°/s: the board's corners themselves give out, and the blur gate
-            // refuses most of what is left
-            assert!(gated.blurred * 2 > gated.posed, "{} of {} refused as blurred", gated.blurred, gated.posed);
+            // ~15 px of blur at 30°/s: the board's corners themselves give out, and the blur gate
+            // refuses a good part of what is left
+            assert!(gated.blurred * 3 >= gated.posed, "{} of {} refused as blurred", gated.blurred, gated.posed);
             continue;
         }
         assert!(on.points > 500 && off.points > 500, "{} and {} points on the top", on.points, off.points);
@@ -287,23 +364,40 @@ fn the_rolling_shutter_correction_flattens_a_fast_sweep() {
     }
 }
 
-/// The blur gate at its default limit, 3 px, on a sweep the speed gate lets
-/// through (8°/s, 30 mm/s): a short exposure passes, a dim scene's long one
-/// does not.
+/// The blur gate at its default limit, 8 px of a 1280-px frame, on a sweep
+/// the speed gate lets through (8°/s, 30 mm/s): a short exposure is never
+/// refused; a dim scene's 30 ms (up to ~10 px) only around the sweep's
+/// fastest, where a run of blurred frames closes the gate for a few more,
+/// and the scan of what it lets through is as good. The same frames
+/// rendered half as wide are judged alike.
 #[test]
-fn a_long_exposure_on_the_move_is_refused_as_blurred() {
+fn the_blur_gate_refuses_only_what_blurs_beyond_its_limit() {
     let sw = Sweep::new(8.0, 30.0);
     let mut seen = Vec::new();
     for exposure_ns in [4_000_000, 30_000_000] {
-        let frames = render(&sw, exposure_ns, 40);
-        let m = scan(&frames, &sw, exposure_ns, VARIANTS[2], serde_json::json!({}));
-        eprintln!("8°/s, 30 mm/s, exposure {} ms: {} of {} posed frames refused as blurred, {} accepted", exposure_ns / 1_000_000, m.blurred, m.posed, m.accepted);
-        seen.push(m);
+        let (sh, meta) = (rolling(exposure_ns), reported(rolling(exposure_ns)));
+        let frames = render(&sw, sh, 40);
+        let m = scan(&frames, &sw, sh, meta, VARIANTS[2], serde_json::json!({}));
+        let all = scan(&frames, &sw, sh, meta, VARIANTS[2], serde_json::json!({"max_blur_px": 1e3}));
+        eprintln!(
+            "8°/s, 30 mm/s, exposure {:>2} ms: {} of {} posed frames refused as blurred, {} accepted (without the blur gate {}); top {} pts rms {:.3} mm worst {:.2} mm (without {:.3}, {:.2})",
+            exposure_ns / 1_000_000, m.blurred, m.posed, m.accepted, all.accepted, m.points, m.top_rms, m.top_worst, all.top_rms, all.top_worst
+        );
+        seen.push((m, all));
     }
-    assert!(seen[0].posed >= 38 && seen[1].posed >= 30);
-    assert_eq!(seen[0].blurred, 0, "a 4 ms exposure is refused");
-    assert!(seen[0].accepted >= 20, "{} accepted", seen[0].accepted);
-    assert!(seen[1].blurred >= 15 && seen[1].accepted < seen[0].accepted / 2, "{} refused, {} accepted", seen[1].blurred, seen[1].accepted);
+    let ((short, _), (long, long_all)) = (&seen[0], &seen[1]);
+    assert!(short.posed >= 38 && long.posed >= 38, "{} and {} posed", short.posed, long.posed);
+    assert_eq!(short.blurred, 0, "a 4 ms exposure is refused");
+    assert!(short.accepted >= 15, "{} accepted", short.accepted);
+    // the long exposure: refused around the sweep's fastest only, the gate open for the rest
+    assert!(long.blurred > 0 && long.blurred * 2 < long.posed, "{} of {} refused", long.blurred, long.posed);
+    assert!(long.accepted * 3 >= long_all.accepted, "{} of {} accepted", long.accepted, long_all.accepted);
+    assert!(long.top_rms < 0.15 && long.top_worst < 0.6, "{:.3} mm, worst {:.2} mm", long.top_rms, long.top_worst);
+    // half as wide: half the pixels of blur, the same share of the image, the same verdicts
+    let sh = rolling(30_000_000);
+    let half = scan(&render_at(&sw, sh, 40, W as u32 / 2), &sw, sh, reported(sh), VARIANTS[2], serde_json::json!({}));
+    eprintln!("8°/s, 30 mm/s, exposure 30 ms, 640 px wide: {} of {} posed frames refused as blurred, {} accepted", half.blurred, half.posed, half.accepted);
+    assert!(half.posed >= 30 && half.blurred.abs_diff(long.blurred) <= 3, "{} refused at 640 px, {} at 1280", half.blurred, long.blurred);
 }
 
 /// The laser plane calibrated on frames taken while the phone turns at
@@ -344,7 +438,7 @@ fn plane_on_turning_frames(turn_deg_s: f64) -> Vec<(&'static str, Option<(f64, f
         }
     };
     let r = Renderer::new();
-    let sh = Shutter { exposure_ns, skew_ns: SKEW_NS };
+    let sh = rolling(exposure_ns);
     let frames: Vec<(i64, Yuv)> = (0..views.len())
         .map(|i| {
             let ts = T0 + i as i64 * gap;
@@ -354,7 +448,7 @@ fn plane_on_turning_frames(turn_deg_s: f64) -> Vec<(&'static str, Option<(f64, f
     let meta = FrameMeta { exposure_ns: Some(exposure_ns), skew_ns: Some(SKEW_NS), duration_ns: Some(FRAME_NS) };
     let mut found = Vec::new();
     for (name, correct) in [("uncorrected", false), ("corrected", true)] {
-        let (mut e, dir) = engine(&format!("plane-{turn_deg_s}-{name}"), serde_json::json!({}), correct, true, false);
+        let (mut e, dir) = engine(&format!("plane-{turn_deg_s}-{name}"), serde_json::json!({}), correct, Gyro::Both, false, 20.0);
         e.command(cmd::PLANE_START, "");
         let mut next = T0 - 500_000_000;
         for (ts, yuv) in &frames {
@@ -387,4 +481,84 @@ fn the_laser_plane_is_calibrated_on_turning_frames() {
             assert!(ang + dd / 10.0 < a + d / 10.0, "{turn}°/s: the correction made the plane worse");
         }
     }
+}
+
+/// The correction where the frames' metadata does not fit their images —
+/// a global shutter with a 30 ms skew claimed, a readout running the other
+/// way, a skew of 0 claimed for a rolling shutter, a camera that does not
+/// move — and on a slow sweep, where the pose track's velocity is mostly
+/// the poses' noise: corrected, with the gyroscope or the pose track alone,
+/// the block's top and the camera are no worse than uncorrected. A pose
+/// solved through a shutter that does not fit the board's image fits its
+/// corners no better than the planar one, and is not taken.
+#[test]
+fn the_correction_is_not_taken_where_the_shutter_does_not_fit() {
+    let loose = serde_json::json!({"max_speed_mm_s": 1e4, "max_turn_deg_s": 1e4, "max_rot_disagree_deg": 10.0, "max_blur_px": 1e3, "max_reproj_px": 10.0, "max_jump_mm": 50.0});
+    let exposure_ns = 5_000_000;
+    let global = Shutter { skew_ns: 0, ..rolling(exposure_ns) };
+    let reversed = Shutter { reversed: true, ..rolling(exposure_ns) };
+    let claimed = reported(rolling(exposure_ns));
+    let cases = [
+        ("global shutter, 30 ms claimed, 8°/s", Sweep::new(8.0, 30.0), global, claimed),
+        ("global shutter, 30 ms claimed, 30°/s", Sweep::new(30.0, 100.0), global, claimed),
+        ("readout reversed, 30°/s", Sweep::new(30.0, 100.0), reversed, claimed),
+        ("rolling shutter, 0 claimed, 30°/s", Sweep::new(30.0, 100.0), rolling(exposure_ns), FrameMeta { skew_ns: Some(0), ..claimed }),
+        ("still camera, 30 ms claimed", Sweep::new(0.0, 0.0), rolling(exposure_ns), claimed),
+        ("slow sweep, 2°/s", Sweep::new(2.0, 10.0), rolling(exposure_ns), claimed),
+    ];
+    for (name, sw, sh, meta) in cases {
+        let frames = render(&sw, sh, 60);
+        let runs: Vec<Measured> = [VARIANTS[1], VARIANTS[2], VARIANTS[3]].iter().map(|&v| scan(&frames, &sw, sh, meta, v, loose.clone())).collect();
+        for (v, m) in [VARIANTS[1], VARIANTS[2], VARIANTS[3]].iter().zip(&runs) {
+            eprintln!(
+                "{name:<38} {:<32}: posed {:>2}, camera {:.2} mm, top {:>5} pts rms {:.3} mm worst {:.2} mm, off the top {:.1} %",
+                v.name, m.posed, m.cam_rms, m.points, m.top_rms, m.top_worst, 100.0 * m.off_top
+            );
+        }
+        let off = &runs[0];
+        assert!(off.posed >= 55 && off.points > 500, "{name}: {} posed, {} points", off.posed, off.points);
+        for (c, how) in [(&runs[1], "gyro"), (&runs[2], "pose track")] {
+            assert_eq!(c.posed, off.posed, "{name}, {how}");
+            assert!(c.top_rms <= 1.05 * off.top_rms + 0.005, "{name}, {how}: top {:.3} mm corrected, {:.3} mm not", c.top_rms, off.top_rms);
+            assert!(c.top_worst <= 1.1 * off.top_worst + 0.02, "{name}, {how}: worst {:.2} mm corrected, {:.2} mm not", c.top_worst, off.top_worst);
+            assert!(c.cam_rms <= 1.05 * off.cam_rms + 0.05, "{name}, {how}: camera {:.2} mm corrected, {:.2} mm not", c.cam_rms, off.cam_rms);
+            assert!(c.off_top <= off.off_top + 0.01, "{name}, {how}: {:.3} off the top corrected, {:.3} not", c.off_top, off.off_top);
+        }
+    }
+}
+
+/// A sweep at 8°/s with the frames' metadata given as a phone may give it:
+/// every frame, every other one, all but the first few (whose capture
+/// results came late), and with a gyroscope calibration of either kind
+/// loaded. The calibration is kept on every frame and never saved anew,
+/// and the scan is the one every frame's metadata gives.
+#[test]
+fn the_gyroscope_calibration_is_kept_however_the_metadata_comes() {
+    let sw = Sweep::new(8.0, 30.0);
+    let sh = rolling(5_000_000);
+    let frames = render(&sw, sh, 40);
+    let gate = serde_json::json!({"max_rot_disagree_deg": 10.0});
+    let run = |name: &'static str, meta: Given, gyro: Gyro| {
+        let m = scan(&frames, &sw, sh, reported(sh), Variant { name, meta, correct: true, gyro }, gate.clone());
+        eprintln!(
+            "{name:<40}: gyro calibrated on {} of {} frames, saved {}, file changed {}; accepted {}, top {} pts rms {:.3} mm, camera {:.2} mm",
+            m.gyro_calibrated, frames.len(), m.gyro_saved, m.gyro_file_changed, m.accepted, m.points, m.top_rms, m.cam_rms
+        );
+        m
+    };
+    let every = run("every frame, both offsets", Given::Always, Gyro::Both);
+    let others = [
+        run("every other frame, both offsets", Given::EveryOther, Gyro::Both),
+        run("all but the first 4, both offsets", Given::After(4), Gyro::Both),
+        run("every frame, sensor offset alone", Given::Always, Gyro::SensorOnly),
+        run("every other frame, sensor offset alone", Given::EveryOther, Gyro::SensorOnly),
+    ];
+    for m in std::iter::once(&every).chain(&others) {
+        assert_eq!((m.gyro_calibrated, m.gyro_saved, m.gyro_file_changed), (frames.len(), 0, false), "{m:?}");
+    }
+    // a frame without metadata takes the last frame's: the same scan as with every frame's
+    assert_eq!((others[0].points, others[0].accepted), (every.points, every.accepted));
+    assert!((others[0].top_rms - every.top_rms).abs() < 1e-9);
+    // the first few without: those frames are uncorrected, the rest as with every frame's
+    assert!(others[1].top_rms < 1.2 * every.top_rms + 0.01, "{:.3} mm against {:.3}", others[1].top_rms, every.top_rms);
 }

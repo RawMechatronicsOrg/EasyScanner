@@ -118,16 +118,32 @@ pub struct GateCfg {
     /// the desktop prototype's laser plane (165 mm off the camera) it is also
     /// where the incidence angle falls to ~16°.
     pub max_range_mm: f64,
-    /// Most motion blur (px of the frame processed): the longest path a
-    /// point of the working volume draws on the image while the shutter is
-    /// open, from the camera's motion (the gyroscope's turn, the pose track's
-    /// speed) and the frame's exposure ([`FrameInput::blur_px`],
-    /// [`crate::rolling::blur_px`]). Blur drags the board's corners and
-    /// widens the stripe; within the speed limits above a 5–10 ms exposure
-    /// blurs 1–2 px, a dim scene's 30 ms three times that. Judged only where
-    /// the exposure is known.
+    /// Most motion blur, in pixels of a frame [`BLUR_REF_WIDTH`] wide (a
+    /// frame of another width is judged by its blur × that / its width, so
+    /// the limit is the same share of the image at any resolution): the
+    /// longest path a point of the board or the working volume that the
+    /// image shows draws on it while the shutter is open, from the camera's
+    /// motion (the gyroscope's turn, the pose track's speed) and the frame's
+    /// exposure ([`FrameInput::blur_px`], [`crate::rolling::blur_px`]).
+    /// Blur drags the board's corners and widens the stripe. On frames
+    /// rendered through a rolling shutter the scan's error did not grow
+    /// with blur up to ~10 px (8°/s with a 30 ms exposure: the block's top
+    /// within 0.09 mm, as with 4 ms) and the board's corners gave out from
+    /// ~15 px (30°/s, 20 ms); 8 px keeps a margin for a real image's noise.
+    /// Judged only where the exposure, a pose and the motion are known. A
+    /// blurred frame is refused on its own; only [`BLUR_CLOSES_AFTER`] of
+    /// them in a row close the gate for `recover_frames`.
     pub max_blur_px: f64,
 }
+
+/// The frame width [`GateCfg::max_blur_px`] is counted in: the phone's
+/// analysis stream, 1280 × 960.
+pub const BLUR_REF_WIDTH: f64 = 1280.0;
+
+/// Blurred frames in a row that close the gate as any other reject does
+/// (~0.1 s at 30 fps): one alone, a jolt of the hand, is refused without
+/// holding back the frames after it.
+pub const BLUR_CLOSES_AFTER: u32 = 3;
 
 impl Default for GateCfg {
     fn default() -> Self {
@@ -147,7 +163,7 @@ impl Default for GateCfg {
             min_mass: 100.0,
             min_range_mm: 120.0,
             max_range_mm: 600.0,
-            max_blur_px: 3.0,
+            max_blur_px: 8.0,
         }
     }
 }
@@ -270,8 +286,9 @@ pub struct FrameInput {
     pub rotation_disagreement_deg: Option<f64>,
     /// The pose's tilt against gravity (deg), `None` when not known.
     pub tilt_error_deg: Option<f64>,
-    /// Motion blur over the exposure (px, [`GateCfg::max_blur_px`]), `None`
-    /// when the exposure or the motion is not known.
+    /// Motion blur over the exposure (px of a [`BLUR_REF_WIDTH`]-wide frame,
+    /// [`GateCfg::max_blur_px`]), `None` when the exposure or the motion is
+    /// not known.
     pub blur_px: Option<f64>,
 }
 
@@ -372,8 +389,12 @@ pub const RATE_FRAMES: u32 = 30;
 /// The frame gate with its hysteresis: one per engine, fed every frame.
 #[derive(Default)]
 pub struct FrameGate {
-    /// Frames in a row that passed every check.
+    /// Frames in a row that passed every check (fewer than
+    /// [`BLUR_CLOSES_AFTER`] blurred ones between them neither count nor
+    /// break the run).
     good_run: u32,
+    /// Frames in a row refused for blur.
+    blurred_run: u32,
     /// Accepting: the run reached `recover_frames` since the last reject.
     open: bool,
     /// One bit per recent frame, newest in bit 0: accepted.
@@ -389,12 +410,24 @@ impl FrameGate {
             Verdict::Accept
         } else {
             match raw_verdict(cfg, input) {
+                Err(Reject::Blurred) => {
+                    // a blurred frame is refused, but the pose is not in doubt: one alone neither counts
+                    // towards the run nor breaks it, only a run of them closes the gate
+                    self.blurred_run = self.blurred_run.saturating_add(1);
+                    if self.blurred_run >= BLUR_CLOSES_AFTER {
+                        self.good_run = 0;
+                        self.open = false;
+                    }
+                    Verdict::Reject(Reject::Blurred)
+                }
                 Err(r) => {
                     self.good_run = 0;
+                    self.blurred_run = 0;
                     self.open = false;
                     Verdict::Reject(r)
                 }
                 Ok(()) => {
+                    self.blurred_run = 0;
                     self.good_run = self.good_run.saturating_add(1);
                     self.open |= self.good_run >= cfg.recover_frames;
                     if self.open { Verdict::Accept } else { Verdict::Reject(Reject::Recovering) }
@@ -600,7 +633,8 @@ pub struct FrameRow {
     pub jump_deg: Option<f64>,
     pub imu_disagree_deg: Option<f64>,
     pub tilt_error_deg: Option<f64>,
-    /// Motion blur over the exposure (px); absent where the exposure was not known.
+    /// Motion blur over the exposure (px of a [`BLUR_REF_WIDTH`]-wide frame);
+    /// absent where the exposure or the camera's motion was not known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blur_px: Option<f64>,
     /// `accept` or the [`Reject`] name.
@@ -824,12 +858,12 @@ mod tests {
         assert_eq!(v(FrameInput { rotation_disagreement_deg: Some(2.0), ..good() }), Err(Reject::ImuDisagree));
         assert_eq!(v(FrameInput { tilt_error_deg: Some(2.0), ..good() }), Ok(()));
         assert_eq!(v(FrameInput { tilt_error_deg: Some(12.0), ..good() }), Err(Reject::Tilted));
-        assert_eq!(v(FrameInput { blur_px: Some(2.5), ..good() }), Ok(()));
-        assert_eq!(v(FrameInput { blur_px: Some(4.0), ..good() }), Err(Reject::Blurred));
+        assert_eq!(v(FrameInput { blur_px: Some(7.5), ..good() }), Ok(()));
+        assert_eq!(v(FrameInput { blur_px: Some(8.5), ..good() }), Err(Reject::Blurred));
         assert_eq!(v(FrameInput { blur_px: Some(f64::NAN), ..good() }), Err(Reject::Blurred));
         // a fast frame is told by its blur before its speed, a flip by its jump before its blur
-        assert_eq!(v(FrameInput { blur_px: Some(9.0), motion: Some((80.0, 20.0)), ..good() }), Err(Reject::Blurred));
-        assert_eq!(v(FrameInput { blur_px: Some(9.0), jump: Some(Jump { mm: 80.0, deg: 25.0 }), ..good() }), Err(Reject::Jump));
+        assert_eq!(v(FrameInput { blur_px: Some(12.0), motion: Some((80.0, 20.0)), ..good() }), Err(Reject::Blurred));
+        assert_eq!(v(FrameInput { blur_px: Some(12.0), jump: Some(Jump { mm: 80.0, deg: 25.0 }), ..good() }), Err(Reject::Jump));
         assert_eq!(v(FrameInput { motion: None, ..good() }), Err(Reject::Settling));
         assert_eq!(v(FrameInput { motion: Some((60.0, 2.0)), ..good() }), Err(Reject::Moving));
         assert_eq!(v(FrameInput { motion: Some((20.0, 12.0)), ..good() }), Err(Reject::Turning));
@@ -872,6 +906,47 @@ mod tests {
         assert_eq!(g0.check(&GateCfg { recover_frames: 0, ..cfg }, Some(&good())), Verdict::Accept);
         let mut off = FrameGate::default();
         assert_eq!(off.check(&GateCfg { enabled: false, ..cfg }, None), Verdict::Accept);
+    }
+
+    /// A blurred frame is refused on its own: one or two in a row neither
+    /// close an open gate nor break the run of a closed one; a third does.
+    #[test]
+    fn a_blurred_frame_alone_does_not_close_the_gate() {
+        let cfg = GateCfg::default();
+        let blurred = FrameInput { blur_px: Some(12.0), ..good() };
+        let mut g = FrameGate::default();
+        for _ in 0..cfg.recover_frames {
+            g.check(&cfg, Some(&good()));
+        }
+        assert_eq!(g.check(&cfg, Some(&good())), Verdict::Accept);
+        for _ in 1..BLUR_CLOSES_AFTER {
+            assert_eq!(g.check(&cfg, Some(&blurred)), Verdict::Reject(Reject::Blurred));
+        }
+        assert_eq!(g.check(&cfg, Some(&good())), Verdict::Accept, "two blurred frames closed the gate");
+        // every other frame blurred: the gate stays open for the sharp ones
+        for _ in 0..10 {
+            assert_eq!(g.check(&cfg, Some(&blurred)), Verdict::Reject(Reject::Blurred));
+            assert_eq!(g.check(&cfg, Some(&good())), Verdict::Accept);
+        }
+        // a run of them closes it, and recovery starts over
+        for _ in 0..BLUR_CLOSES_AFTER {
+            assert_eq!(g.check(&cfg, Some(&blurred)), Verdict::Reject(Reject::Blurred));
+        }
+        assert_eq!((g.good_run(), g.check(&cfg, Some(&good()))), (0, Verdict::Reject(Reject::Recovering)));
+        // recovering, a blurred frame alone does not start the count again
+        for _ in 2..cfg.recover_frames {
+            g.check(&cfg, Some(&good()));
+        }
+        assert_eq!(g.check(&cfg, Some(&blurred)), Verdict::Reject(Reject::Blurred));
+        assert_eq!(g.good_run(), cfg.recover_frames - 1);
+        assert_eq!(g.check(&cfg, Some(&good())), Verdict::Accept);
+        // any other reject in between ends the blurred run
+        let mut g = FrameGate::default();
+        let fast = FrameInput { motion: Some((80.0, 2.0)), ..good() };
+        for input in [&blurred, &blurred, &fast, &blurred, &blurred] {
+            g.check(&cfg, Some(input));
+        }
+        assert_eq!(g.blurred_run, 2);
     }
 
     #[test]
