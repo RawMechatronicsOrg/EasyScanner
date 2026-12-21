@@ -34,8 +34,9 @@ jobs:
       - name: Android SDK packages
         working-directory: .
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-36" "build-tools;36.1.0" "platform-tools"
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" "platforms;android-36" "build-tools;36.1.0" "platform-tools"
 
       - name: Cache NDK
         id: ndk-cache
@@ -47,7 +48,7 @@ jobs:
       - name: Install NDK
         if: steps.ndk-cache.outputs.cache-hit != 'true'
         working-directory: .
-        run: sdkmanager "ndk;${NDK_VERSION}"
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}" || test -d "$ANDROID_HOME/ndk/${NDK_VERSION}"
 
       - name: libclang (for the opencv crate's binding generator)
         working-directory: .
