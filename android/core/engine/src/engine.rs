@@ -713,6 +713,14 @@ impl Engine {
         }
     }
 
+    /// A camera calibration is being solved on its own thread, and the
+    /// thread has not finished: the first frame after it does takes the
+    /// outcome up. A replay that wants a solve taken up at a given frame
+    /// waits for this to turn false before it processes that frame.
+    pub fn calibration_solving(&self) -> bool {
+        self.calib.running()
+    }
+
     /// The last result reached the app: its one-shot events are delivered.
     pub fn clear_events(&mut self) {
         self.events = 0;
