@@ -5,7 +5,6 @@ import com.rawmechatronics.easyscanner.FrameResult.Ev
 import com.rawmechatronics.easyscanner.FrameResult.H
 import org.json.JSONObject
 import java.nio.ByteBuffer
-import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -95,6 +94,8 @@ class RemoteEngine(
         val failure: () -> String?,
         /** The exposure the stills are taken with now, ns; 0 when the camera's auto exposure picks it. */
         val exposureNs: () -> Long = { 0L },
+        /** The app's calibration of the camera now (`HostedCalibration.block`); null when there is none. A `STILL` has it where it holds. */
+        val calibration: () -> JSONObject? = { null },
     )
 
     /** The connection to the PC, for the screen. */
@@ -272,19 +273,13 @@ class RemoteEngine(
      */
     fun still(s: Still) {
         val id = s.tag?.let { t -> synchronized(asked) { asked.remove(t) } }?.id ?: return
-        val r = s.result
-        val o = JSONObject().put("id", id).put("ts_ns", s.timestampNs).put("w", s.width).put("h", s.height)
-            .put("bytes", s.jpeg.size)
-            .put("sha256", MessageDigest.getInstance("SHA-256").digest(s.jpeg).joinToString("") { "%02x".format(it) })
-            .put("exposure_ns", r?.exposureNs ?: JSONObject.NULL)
-            .put("iso", r?.iso ?: JSONObject.NULL)
-            .put("focus_diopters", r?.focusDiopters?.takeIf { it.isFinite() }?.toDouble() ?: JSONObject.NULL)
-            .put("physical_id", r?.physicalId ?: JSONObject.NULL)
-            // the JPEG carries its exposure's timestamp, as its result does; no result in time: not paired
-            .put("paired", if (r != null) "timestamp" else JSONObject.NULL)
-            .put("same_request", true)
-            .put("error", JSONObject.NULL)
-        queueStill(s.timestampNs, StreamMessage.Still(o.toString(), s.jpeg))
+        val k = try {
+            video?.calibration?.invoke()
+        } catch (_: Exception) {
+            null
+        }
+        // a device capture's stills.jsonl line, as the host writes it from this (StillRecord)
+        queueStill(s.timestampNs, StreamMessage.Still(StillRecord.of(id, s, k).json(), s.jpeg))
     }
 
     /** The still for the `STILL_REQUEST` [tag] names failed: answered with why, and the host's engine is told (`PHOTO_FAILED`). */
@@ -294,11 +289,8 @@ class RemoteEngine(
     }
 
     private fun failStill(id: String, why: String) {
-        val o = JSONObject().put("id", id)
-        for (k in listOf("ts_ns", "w", "h", "bytes", "sha256", "exposure_ns", "iso", "focus_diopters", "physical_id", "paired")) o.put(k, JSONObject.NULL)
-        o.put("same_request", true).put("error", why)
         // with no host connected it goes nowhere, and the request no longer waits on the stream
-        session?.send(StreamMessage.Still(o.toString(), ByteArray(0)))
+        session?.send(StreamMessage.Still(StillRecord.failed(id, why).json(), ByteArray(0)))
     }
 
     // ── the stream's listener ───────────────────────────────────────────────

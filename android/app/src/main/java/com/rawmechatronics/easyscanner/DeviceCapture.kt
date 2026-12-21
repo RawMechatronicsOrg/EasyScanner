@@ -10,7 +10,6 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.security.MessageDigest
 import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -249,15 +248,8 @@ class DeviceCapture private constructor(
         if (closing) return
         onIo {
             val n = stills + 1
-            val r = s.result
-            val still = CaptureStill(
-                n = n, tsNs = s.timestampNs, w = s.width, h = s.height, bytes = s.jpeg.size.toLong(),
-                sha256 = MessageDigest.getInstance("SHA-256").digest(s.jpeg).joinToString("") { "%02x".format(it) },
-                exposureNs = r?.exposureNs, iso = r?.iso, focusDiopters = r?.focusDiopters, physicalId = r?.physicalId,
-                // the JPEG carries its exposure's timestamp, as its result does; no result in time: not paired
-                paired = if (r != null) "timestamp" else null, sameRequest = true, id = null,
-                intrinsics = HostedCalibration.at(intrinsics, r?.focusDiopters?.toDouble()),
-            )
+            // the same record as a phone-led STILL's (StillRecord): the camera paired the JPEG with its result
+            val still = StillRecord.of(null, s, intrinsics).capture(n)
             try {
                 val part = File(dir, FilmFiles.partName(still.file))
                 part.writeBytes(s.jpeg)

@@ -5,7 +5,6 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.ServerSocket
 import java.nio.ByteBuffer
-import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -578,31 +577,16 @@ class HostedStreamer(
             }
         }
 
-        /** A `STILL`'s object (`docs/STREAM.md`, "STILL"): a `stills.jsonl` line without `n` and `file`, plus `error`. */
+        /** A `STILL`'s object ([StillRecord]): a `stills.jsonl` line without `n` and `file`, plus `error`. */
         private fun stillJson(id: String, f: HostedFrame?, jpeg: Triple<ByteArray, Pair<Int, Int>, String>?, error: String?): String {
-            val o = JSONObject().put("id", id)
-                .put("ts_ns", f?.sensorTimestampNs ?: JSONObject.NULL)
-                .put("w", jpeg?.second?.first ?: JSONObject.NULL)
-                .put("h", jpeg?.second?.second ?: JSONObject.NULL)
-                .put("bytes", jpeg?.first?.size ?: JSONObject.NULL)
-                .put("sha256", jpeg?.first?.let { b -> MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) } } ?: JSONObject.NULL)
-                .put("exposure_ns", f?.exposureNs ?: JSONObject.NULL)
-                .put("iso", f?.iso ?: JSONObject.NULL)
-                .put("focus_diopters", f?.focusDiopters?.takeIf { it.isFinite() }?.toDouble() ?: JSONObject.NULL)
-                .put("physical_id", f?.physicalCameraId ?: JSONObject.NULL)
-                .put("paired", jpeg?.third ?: JSONObject.NULL)
-                .put("same_request", true)
-                .put("error", error ?: JSONObject.NULL)
-            if (jpeg != null) {
-                // the app's calibration, only where it holds at the still's focus
-                val k = try {
-                    HostedCalibration.at(camera.calibration(), f?.focusDiopters?.toDouble())
-                } catch (_: RuntimeException) {
-                    null
-                }
-                if (k != null) o.put("intrinsics", k)
+            if (jpeg == null) return StillRecord.failed(id, error ?: "no photograph", f).json()
+            // the app's calibration, kept only where it holds at the still's focus
+            val k = try {
+                camera.calibration()
+            } catch (_: RuntimeException) {
+                null
             }
-            return o.toString()
+            return StillRecord.of(id, f, jpeg.first, jpeg.second.first, jpeg.second.second, jpeg.third, k).json()
         }
 
         /** A `STILL` goes after the `FRAME` of its exposure ([tsNs]; null: none happened), and is never dropped. */

@@ -206,9 +206,12 @@ class RemoteEngineTest {
         device = { JSONObject().put("battery_pct", 64) }, tickMs = 10, stillWaitMs = stillWaitMs,
     )
 
+    /** The app's calibration of the camera, solved at the focus the stills are taken at (2.5 dpt). */
+    private val calibration = JSONObject().put("fx", 3125.0).put("focus_diopters", 2.5).put("camera_id", "0")
+
     private fun video(failure: () -> String? = { null }) = RemoteEngine.Video(
         camera, 30, "video/hevc", monotonicOffsetNs = null, keyFrame = { keyFrames.incrementAndGet() },
-        bootMinusMono = { 1_234_567L }, failure = failure,
+        bootMinusMono = { 1_234_567L }, failure = failure, calibration = { calibration },
     )
 
     /** The engine's stream open and connecting to [port]; its HELLO tells of the sensors. */
@@ -364,7 +367,7 @@ class RemoteEngineTest {
         val tag1 = screen.tag()
         val jpeg = byteArrayOf(-1, -40, 7, 7, -1, -39)
         val t1 = t0 + 33_000_000
-        e.still(Still(jpeg, t1, 4080, 3060, film(t1, 1001), tag1))
+        e.still(Still(jpeg, t1, 4080, 3060, film(t1, 1001), tag1, "timestamp"))
         Thread.sleep(50)
         e.result(film(t1, 1001))
         e.output(t1 / 1000, false, ByteBuffer.wrap(byteArrayOf(0, 0, 0, 1, 0x02, 1, 1)))
@@ -384,6 +387,8 @@ class RemoteEngineTest {
         assertTrue(s.getBoolean("same_request"))
         assertTrue(s.isNull("error"))
         assertFalse("the meta is the host's", s.has("meta"))
+        // the app's calibration where it holds at the still's focus, as a device capture's line has it
+        assertEquals(3125.0, s.getJSONObject("intrinsics").getDouble("fx"), 0.0)
         assertArrayEquals(jpeg, still.jpeg)
 
         // one the camera cannot take is answered with why; a still nobody asked for goes nowhere

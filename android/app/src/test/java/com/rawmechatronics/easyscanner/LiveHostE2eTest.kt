@@ -175,7 +175,7 @@ class LiveHostE2eTest {
             camera.captureStill({ f ->
                 Thread {
                     Thread.sleep(E2eCamera.JPEG_MS)
-                    engine.still(Still(E2eCamera.jpeg(f.tsNs), f.tsNs, E2eCamera.STILL_W, E2eCamera.STILL_H, f, tag))
+                    engine.still(Still(E2eCamera.jpeg(f.tsNs), f.tsNs, E2eCamera.STILL_W, E2eCamera.STILL_H, f, tag, "timestamp"))
                 }.apply { isDaemon = true }.start()
             }, { why -> engine.stillFailed(tag, why) })
         }
