@@ -163,6 +163,14 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     // started last of what can fail: a camera that cannot be set up leaves no thread behind
     private val thread = HandlerThread("node-camera").apply { start() }
     private val handler = Handler(thread.looper)
+    /**
+     * The preview's images are taken and copied here, not on the camera's
+     * thread: a copy there held up every capture result behind it, and a
+     * stream's frames waited for their results (`docs/LATENCY.md`).
+     */
+    private val previewImages = HandlerThread("node-preview-yuv").apply { start() }
+    /** When the preview was last asked for: with nobody asking, its images are not copied. */
+    @Volatile private var previewAskedNs = System.nanoTime()
 
     @Volatile private var state = "opening"
     @Volatile private var lastError: String? = null
@@ -258,7 +266,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             fail("this camera offers no photo size with the preview's aspect")
             return
         }
-        yuv.setOnImageAvailableListener({ onPreviewImage(it) }, handler)
+        yuv.setOnImageAvailableListener({ onPreviewImage(it) }, Handler(previewImages.looper))
         stills.setOnImageAvailableListener({ onStillImage(it) }, handler)
         // another app that takes the camera gives it back sooner or later: it is opened again then
         mgr.registerAvailabilityCallback(available, handler)
@@ -378,7 +386,10 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
 
     /** The readers and the thread go; nothing runs on it after this. On the camera thread. */
     private fun shutdown() {
-        yuv.close()
+        yuv.setOnImageAvailableListener(null, null)
+        // an image may be being copied on the preview's thread: the reader closes there, after it
+        if (!Handler(previewImages.looper).post { yuv.close() }) yuv.close()
+        previewImages.quitSafely()
         jpeg?.close()
         previewThread.shutdown()
         thread.quitSafely()
@@ -950,6 +961,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
 
     // ── preview ─────────────────────────────────────────────────────────────
 
+    /** On the preview's own thread ([previewImages]). */
     private fun onPreviewImage(reader: ImageReader) {
         val image = try {
             reader.acquireLatestImage()
@@ -957,8 +969,11 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             null
         } ?: return
         try {
-            // copied here when a JPEG is wanted, compressed on the preview's thread
-            previewJpegs.offer(System.nanoTime()) { HostedPreview.Frame(nv21(image), image.width, image.height) }
+            val now = System.nanoTime()
+            // nobody looks (no /preview, the hosted screen not shown): the image goes back uncopied
+            if (now - previewAskedNs > PREVIEW_IDLE_NS) return
+            // copied here when a JPEG is wanted, compressed on the JPEG's thread
+            previewJpegs.offer(now) { HostedPreview.Frame(nv21(image), image.width, image.height) }
         } finally {
             image.close()
         }
@@ -990,7 +1005,14 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         return out
     }
 
-    override fun preview(): Pair<Long, ByteArray>? = previewJpegs.latest
+    override fun preview(): Pair<Long, ByteArray>? {
+        val now = System.nanoTime()
+        val idle = now - previewAskedNs > PREVIEW_IDLE_NS
+        previewAskedNs = now
+        // nobody looked for a while: the JPEG kept is old, and a new one is on its way
+        if (idle) previewJpegs.forget()
+        return previewJpegs.latest
+    }
 
     // ── a recording ─────────────────────────────────────────────────────────
 
@@ -1418,6 +1440,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         const val PREVIEW_QUALITY = 75
         /** At most ten preview frames a second. */
         const val PREVIEW_PERIOD_NS = 100_000_000L
+        /** No preview asked for in this long: its images are not copied until it is again. */
+        const val PREVIEW_IDLE_NS = 2_000_000_000L
         /**
          * The frame rate auto exposure is held to where no film sets one: a
          * recording's and a stream's default, so a lock meters an exposure a
