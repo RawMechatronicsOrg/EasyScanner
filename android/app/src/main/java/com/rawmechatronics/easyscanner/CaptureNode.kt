@@ -1,0 +1,839 @@
+package com.rawmechatronics.easyscanner
+
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.io.OutputStream
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+/*
+ * The phone as the Orbiter server's camera: the "capture node" contract of
+ * the owner's CameraStreamer app (its `docs/CAPTURE_API.md` and
+ * `net/ControlHttpServer.kt`), as far as the Orbiter server uses it
+ * (`server/orbiter_server/camera_io.py`, `camera_stream.py`,
+ * `phone_sensor.py`; where the two differ, what the server expects decides).
+ * The server is the master here: it drives the rig and asks the phone for one
+ * still at a time.
+ *
+ *   GET  /status                 who answers and whether it can shoot
+ *   GET  /capabilities           the open camera (the server reads sensor_orientation)
+ *   POST /lock /profile /unlock  freeze, patch, release focus and exposure
+ *   POST /shots                  {id, meta, wait:"exposed"}: take one still
+ *   GET  /shots/{id}.jpg?wait_ms the JPEG, with its SHA-256 in X-Shot-Sha256
+ *   GET  /shots/{id}             the shot's record
+ *   DELETE /shots/{id}           free the phone's copy
+ *   GET  /shots[?state=]         what the phone still holds
+ *   GET  /video                  the preview, MJPEG
+ *   GET  /sensors.json           tilt, in IP Webcam's layout
+ *   GET  /healthz                "ok"
+ *   POST /record/open /start /stop /close, GET /record/{id}[/files/{name}],
+ *   DELETE /record/{id}/files/{name}
+ *                                a recording of the sweeps between a scan's
+ *                                stops ([NodeRecorder]; `capabilities.record`)
+ *
+ * Errors are `{"error": "..."}`. No Android classes: the camera is behind
+ * [NodeCamera], and the whole of this runs in JVM tests.
+ */
+
+/** A profile the camera is locked on: what every still is shot with. */
+data class NodeProfile(
+    val exposureNs: Long,
+    val iso: Int,
+    val focusDiopters: Float,
+    /** `manual`: the gains in [wbGains] are set by hand; `auto_locked`: frozen where the metering left it. */
+    val wbMode: String,
+    val torch: Boolean,
+    /** The white balance gains (R, G even, G odd, B) of a `manual` profile. */
+    val wbGains: List<Float> = emptyList(),
+    /** The lens does not move: [focusDiopters] is 0 and says nothing, and no still is held against it. */
+    val focusFixed: Boolean = false,
+) {
+    /** The same for the same settings: the server keeps it with each capture to tell profiles apart. */
+    val fingerprint: String
+        get() {
+            val gains = wbGains.joinToString(",") { String.format(Locale.ROOT, "%.4f", it) }
+            val text = String.format(Locale.ROOT, "%d/%d/%.3f/%s/%s/%s", exposureNs, iso, focusDiopters, wbMode, torch, gains)
+            return MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).take(6).joinToString("") { "%02x".format(it) }
+        }
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("exposure_ns", exposureNs).put("iso", iso).put("focus_diopters", focusDiopters.toDouble())
+        .put("focus_fixed", focusFixed)
+        .put("wb_mode", wbMode).put("wb_gains", if (wbGains.isEmpty()) JSONObject.NULL else JSONArray(wbGains.map { it.toDouble() }))
+        .put("torch", torch)
+
+    companion object {
+        /**
+         * How far the sensor may be off the profile and still be on it: a
+         * camera rounds an exposure and a sensitivity to its own steps and
+         * reports where its lens really stands.
+         */
+        const val EXPOSURE_TOLERANCE = 0.03
+        const val ISO_TOLERANCE = 0.03
+        const val FOCUS_TOLERANCE = 0.05
+        const val FOCUS_SLACK_DIOPTERS = 0.1
+
+        /** [actual] is [want] within [relative] of it, or within [slack]; an [actual] the camera did not report passes. */
+        fun near(want: Double, actual: Double?, relative: Double, slack: Double): Boolean =
+            actual == null || Math.abs(actual - want) <= Math.max(Math.abs(want) * relative, slack)
+    }
+}
+
+/**
+ * What of a camera a lock sets by hand, as its capabilities say. Only the
+ * exposure has to be settable. A lens whose closest focus is 0 diopters does
+ * not move: it is locked by construction — nothing to focus, nothing to hold —
+ * and its profile says so (`focus_fixed`, with `focus_diopters` 0).
+ */
+class NodeControls(
+    val cameraId: String,
+    /** The exposure time and the sensitivity can be set (`manual_sensor`). */
+    val manualSensor: Boolean,
+    /** The closest focus, diopters (`focus_min_diopters`): 0 for a lens that does not move. */
+    val focusMinDiopters: Float,
+    val isoRange: IntRange? = null,
+    val exposureRangeNs: LongRange? = null,
+    /** The lens does not move. A camera that gives no closest focus may focus by itself all the same: then this is false. */
+    val focusFixed: Boolean = focusMinDiopters <= 0f,
+) {
+    /** Why this camera cannot be locked on a profile; null when it can. */
+    fun refusal(): String? = when {
+        !manualSensor -> "camera $cameraId has no manual exposure control"
+        // it focuses by itself and takes no distance by hand: nothing would hold its lens between stills
+        !focusFixed && focusMinDiopters <= 0f -> "camera $cameraId has autofocus but no manual focus control"
+        else -> null
+    }
+
+    /** Where the lens stands: as the camera reports it; a lens that does not move stands at 0, whatever is reported. */
+    fun focus(reported: Float?): Float? = if (focusFixed) 0f else reported
+
+    fun clampIso(v: Int): Int = isoRange?.let { v.coerceIn(it.first, it.last) } ?: v
+    fun clampExposure(v: Long): Long = exposureRangeNs?.let { v.coerceIn(it.first, it.last) } ?: v
+
+    /**
+     * The profile a lock freezes: what the metering came to. The [hint] may
+     * fix the sensitivity or the exposure time beforehand; the other follows
+     * so that the picture is as bright.
+     */
+    fun metered(
+        exposureNs: Long, iso: Int, focusReported: Float?, hint: JSONObject,
+        wbMode: String, torch: Boolean, wbGains: List<Float> = emptyList(),
+    ): NodeProfile {
+        val at = focus(focusReported) ?: throw NodeCameraException("the camera reports no focus distance")
+        if (hint.has("iso") && hint.has("exposure_ns")) throw NodeCameraException("give iso or exposure_ns, not both")
+        for (key in listOf("iso", "exposure_ns")) {
+            if (hint.has(key) && hint.optLong(key, 0) <= 0) throw NodeCameraException("$key must be a positive number")
+        }
+        var e = exposureNs
+        var i = iso
+        if (hint.has("iso")) {
+            val want = clampIso(hint.optInt("iso", i))
+            e = clampExposure(e * i / want)
+            i = want
+        } else if (hint.has("exposure_ns")) {
+            val want = clampExposure(hint.optLong("exposure_ns", e))
+            i = clampIso((e * i / want).toInt())
+            e = want
+        }
+        return NodeProfile(e, i, at, wbMode, torch, wbGains, focusFixed)
+    }
+
+    /**
+     * The profile [patch] makes of [base] (`exposure_ns`, `iso`,
+     * `focus_diopters`, `torch`), within what the camera can do. Without a
+     * profile to start from the patch has to carry all of it — for a lens that
+     * does not move that is the exposure and the sensitivity, and a focus sent
+     * all the same is taken for what it is: nothing to set.
+     */
+    fun patched(base: NodeProfile?, patch: JSONObject): NodeProfile {
+        val unknown = patch.keys().asSequence().filter { it !in PROFILE_KEYS }.toList()
+        if (unknown.isNotEmpty()) throw NodeCameraException("unknown profile keys: $unknown")
+        val whole = patch.has("exposure_ns") && patch.has("iso") && (focusFixed || patch.has("focus_diopters"))
+        val from = base
+            ?: if (whole) NodeProfile(0, 0, 0f, "auto_locked", false)
+            else throw NodeCameraException("no profile yet: send exposure_ns" + (if (focusFixed) " and iso" else ", iso and focus_diopters") + ", or POST /lock")
+        return from.copy(
+            exposureNs = clampExposure(patch.optLong("exposure_ns", from.exposureNs)),
+            iso = clampIso(patch.optInt("iso", from.iso)),
+            focusDiopters = if (focusFixed) 0f else patch.optDouble("focus_diopters", from.focusDiopters.toDouble()).toFloat().coerceIn(0f, focusMinDiopters),
+            torch = patch.optBoolean("torch", from.torch),
+            focusFixed = focusFixed,
+        )
+    }
+
+    companion object {
+        val PROFILE_KEYS = setOf("exposure_ns", "iso", "focus_diopters", "torch")
+    }
+}
+
+/**
+ * One back camera of the phone, as the mode's screen and `/capabilities`
+ * name it: which lens it is, in words, by its angle of view.
+ */
+data class NodeLens(
+    val id: String,
+    /** The focal length as it would be on a 35 mm frame; null when the camera does not say enough to tell. */
+    val equivalentFocalMm: Double?,
+    val stillSize: Pair<Int, Int>?,
+    val focusFixed: Boolean,
+    val manualSensor: Boolean,
+    /** Several lenses behind one camera, which the phone switches between: it opens on its main one. */
+    val logical: Boolean = false,
+) {
+    /** `main`, `ultra_wide` or `tele`; `unknown` for a camera that does not say. */
+    val kind: String
+        get() = when {
+            logical -> "main"
+            equivalentFocalMm == null -> "unknown"
+            equivalentFocalMm < ULTRA_WIDE_BELOW_MM -> "ultra_wide"
+            equivalentFocalMm > TELE_ABOVE_MM -> "tele"
+            else -> "main"
+        }
+
+    companion object {
+        /** A phone's main camera is 22–28 mm; its ultra-wide 12–18 mm; its tele 48 mm and up. */
+        const val ULTRA_WIDE_BELOW_MM = 20.0
+        const val TELE_ABOVE_MM = 40.0
+        /** The diagonal of the 35 mm frame, mm. */
+        private const val FULL_FRAME_DIAGONAL_MM = 43.2666
+
+        fun equivalentFocalMm(focalMm: Float?, sensorWidthMm: Float?, sensorHeightMm: Float?): Double? {
+            if (focalMm == null || sensorWidthMm == null || sensorHeightMm == null) return null
+            val diagonal = Math.hypot(sensorWidthMm.toDouble(), sensorHeightMm.toDouble())
+            if (focalMm <= 0f || diagonal <= 0.0) return null
+            return focalMm * FULL_FRAME_DIAGONAL_MM / diagonal
+        }
+
+        /**
+         * The camera the mode uses when none was chosen: the main rear camera.
+         * One that cannot be locked is of no use to the server, so a main
+         * camera without manual exposure gives way to one that has it.
+         */
+        fun default(lenses: List<NodeLens>): NodeLens? =
+            lenses.firstOrNull { it.kind == "main" && it.manualSensor }
+                ?: lenses.firstOrNull { it.manualSensor }
+                ?: lenses.firstOrNull { it.kind == "main" }
+                ?: lenses.firstOrNull()
+
+        /** The chosen camera while the phone still has it, else the default. */
+        fun choose(saved: String?, lenses: List<NodeLens>): NodeLens? = lenses.firstOrNull { it.id == saved } ?: default(lenses)
+    }
+}
+
+/** What the camera says of itself, for `/status`. */
+data class NodeCameraState(
+    /** `ready` when stills can be taken; else `opening`, `closed` or `error`. */
+    val state: String,
+    /** `locked` on a profile, or `metering` (auto exposure and focus). */
+    val mode: String,
+    /** Locked, and the lens and the exposure are where the profile says. */
+    val settled: Boolean,
+    val settleIssues: List<String> = emptyList(),
+    val lastError: String? = null,
+    val cameraId: String = "",
+    val stillSize: Pair<Int, Int>? = null,
+    val profile: NodeProfile? = null,
+    /** A lock, a profile change or an unlock in progress. */
+    val controlOp: String? = null,
+)
+
+/** What the sensor reported for one frame. */
+data class NodeFrame(
+    val sensorTimestampNs: Long,
+    val exposureNs: Long?,
+    val iso: Int?,
+    val focusDiopters: Float?,
+    val physicalCameraId: String? = null,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("sensor_timestamp_ns", sensorTimestampNs)
+        .put("exposure_ns", exposureNs ?: JSONObject.NULL)
+        .put("iso", iso ?: JSONObject.NULL)
+        .put("focus_diopters", focusDiopters?.toDouble() ?: JSONObject.NULL)
+        .put("physical_camera_id", physicalCameraId ?: JSONObject.NULL)
+}
+
+/** A camera operation that did not work; [message] goes to the server as it is. */
+class NodeCameraException(message: String) : Exception(message)
+
+/** The camera behind the node: Camera2 in the app, a fake in the tests. */
+interface NodeCamera {
+    fun state(): NodeCameraState
+
+    /** `GET /capabilities`: at least `camera_id` and `sensor_orientation`. */
+    fun capabilities(): JSONObject
+
+    /**
+     * Meters focus, exposure and white balance once and freezes them as the
+     * profile; [hint] may fix `iso` or `exposure_ns` beforehand. Blocks until
+     * settled; throws when it does not.
+     */
+    fun lock(hint: JSONObject): NodeProfile
+
+    /** Patches the profile (`exposure_ns`, `iso`, `focus_diopters`, `torch`); `{}` locks on the saved one again. Blocks until applied. */
+    fun profile(patch: JSONObject): NodeProfile
+
+    /** Back to auto; the saved profile stays. */
+    fun unlock()
+
+    /**
+     * Takes one still on the locked profile. [onExposed] hears the frame as
+     * the sensor reported it, as soon as the exposure is over; then exactly
+     * one of [onJpeg] and [onFailed]. Stills asked for while one is in
+     * progress are taken one after the other, in order.
+     */
+    fun shoot(onExposed: (NodeFrame) -> Unit, onJpeg: (jpeg: ByteArray, width: Int, height: Int) -> Unit, onFailed: (String) -> Unit)
+
+    /** The newest preview frame as a JPEG, with a number that grows with every frame; null before the first. */
+    fun preview(): Pair<Long, ByteArray>?
+
+    /** `GET /sensors.json`. */
+    fun sensors(): JSONObject
+
+    /** What an EasyScanner shot record carries beyond the contract (the intrinsics the app holds); null for nothing. */
+    fun extras(frame: NodeFrame): JSONObject? = null
+
+    /** Battery, charging, temperature and free storage for `/status`; null fields are left out. */
+    fun device(): JSONObject = JSONObject()
+
+    /** The video side, for a recording ([NodeRecorder]); null on a camera that cannot record. */
+    fun video(): NodeVideo? = null
+
+    /** Why a camera with a video side cannot record on this phone; null when it can, or has none. */
+    fun videoRefusal(): String? = null
+
+    /** The phone's inertial sensors, for a recording's `imu_NNNN.bin` files; null where there are none. */
+    fun imu(): NodeImu? = null
+}
+
+/**
+ * The capture node's side of the contract over a [NodeCamera]. [handle] takes
+ * a request and answers it; plug it into [NodeHttpServer]. Stills are kept as
+ * files in [store] until the server deletes them, and all of them when the
+ * node is [close]d.
+ */
+class CaptureNode(
+    private val camera: NodeCamera,
+    private val store: File,
+    private val version: String,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    /** How long a shot waits for a camera that is still moving to its profile before it is refused. */
+    private val settleWaitMs: Long = 3000L,
+    /** A preview stream with no new frame for this long ends: its viewer asks again if it is still there. */
+    private val previewStallMs: Long = 5000L,
+    /** Where recordings are kept; null: the node does not record. */
+    recordings: File? = null,
+    /** The rig a recording logs, at its base URL, over the network it is on. */
+    rigClient: (String) -> RigClient = { RigClient(it) },
+    /** No request for this long closes an open recording. */
+    recordIdleMs: Long = NodeRecorder.IDLE_MS,
+    posePollMs: Long = PoseLogger.PERIOD_MS,
+) {
+    private class Shot(val id: String, val meta: Any?, val createdMs: Long, val profile: NodeProfile) {
+        @Volatile var state = QUEUED
+        var error: String? = null
+        var frame: NodeFrame? = null
+        var exposedMs: Long? = null
+        var storedMs: Long? = null
+        var file: File? = null
+        var sha256: String? = null
+        var size = 0L
+        var width = 0
+        var height = 0
+        var extras: JSONObject? = null
+    }
+
+    private val lock = ReentrantLock()
+    private val changed = lock.newCondition()
+    /** Writes and hashes the stills: not on the camera's thread, and not under [lock]. */
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "node-store").apply { isDaemon = true } }
+    private val shots = LinkedHashMap<String, Shot>()
+    private var generated = 0
+    @Volatile private var closed = false
+
+    /** The recordings, where the camera can record and the node keeps them. */
+    private val recorder = recordings?.takeIf { camera.video() != null }?.let { NodeRecorder(it, camera, rigClient, nowMs, recordIdleMs, posePollMs) }
+    /** Looks now and then for a recording whose server has gone quiet. */
+    private val watchdog = recorder?.let { r ->
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor { t -> Thread(t, "node-record-watchdog").apply { isDaemon = true } }.also {
+            val every = (recordIdleMs / 4).coerceIn(10L, 1000L)
+            it.scheduleWithFixedDelay({
+                try {
+                    r.tick()
+                } catch (_: Exception) {
+                    // the next look tries again
+                }
+            }, every, every, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
+    }
+
+    init {
+        store.mkdirs()
+        // what a run before this one left behind is nobody's any more
+        store.listFiles()?.forEach { it.delete() }
+    }
+
+    /** Frees every still and ends every wait; a recording that is open is closed, and its files stay. */
+    fun close() {
+        closed = true
+        watchdog?.shutdownNow()
+        try {
+            recorder?.shutdown()
+        } catch (_: Exception) {
+        }
+        writer.shutdown()
+        lock.withLock {
+            for (s in shots.values) s.file?.delete()
+            shots.clear()
+            changed.signalAll()
+        }
+        store.listFiles()?.forEach { it.delete() }
+    }
+
+    fun handle(request: NodeRequest): NodeResponse {
+        val path = request.path.trimEnd('/').ifEmpty { "/" }
+        // a scan asks about its recording and its stills; the server's monitor polls /status whether a scan runs or not
+        if (path.startsWith("/record") || path.startsWith("/shots")) recorder?.touch()
+        val get = request.method == "GET"
+        val post = request.method == "POST"
+        val camOps = path == "/lock" || path == "/profile" || path == "/unlock"
+        return try {
+            when {
+                path == "/status" && get -> json(200, status())
+                path == "/capabilities" && get -> json(200, capabilities())
+                path == "/healthz" && get -> NodeResponse.Bytes(200, "text/plain", "ok".toByteArray())
+                // the film is on the profile: it is not changed under it
+                camOps && post && recorder?.filming == true -> error(409, "filming: the profile cannot change until POST /record/stop")
+                path == "/lock" && post -> control { camera.lock(body(request)) }
+                path == "/profile" && post -> control { camera.profile(body(request)) }
+                path == "/unlock" && post -> {
+                    camera.unlock()
+                    val c = camera.state()
+                    json(200, JSONObject().put("mode", c.mode).put("settled", c.settled)
+                        .put("profile", c.profile?.toJson() ?: JSONObject.NULL)
+                        .put("profile_fingerprint", c.profile?.fingerprint ?: JSONObject.NULL))
+                }
+                path == "/shots" && post -> shoot(body(request))
+                path == "/shots" && get -> json(200, list(request.query["state"]))
+                path.startsWith("/shots/") -> shot(request.method, path.substring("/shots/".length), request.query)
+                path == "/video" && get -> NodeResponse.Stream("multipart/x-mixed-replace; boundary=$BOUNDARY", ::video)
+                path == "/sensors.json" && get -> json(200, camera.sensors())
+                path.startsWith("/record") -> record(request.method, path, request)
+                path in ROUTES -> error(405, "${request.method} is not for $path")
+                else -> error(404, "no route $path")
+            }
+        } catch (e: BadBody) {
+            error(400, e.message ?: "bad body")
+        } catch (e: RecordException) {
+            error(e.status, e.message ?: "recording failure")
+        } catch (e: NodeCameraException) {
+            // the camera could not do it: not this request's fault, and the same request later may work
+            error(503, e.message ?: "camera failure")
+        }
+    }
+
+    private class BadBody(message: String) : Exception(message)
+
+    private fun body(request: NodeRequest): JSONObject {
+        if (request.body.isEmpty()) return JSONObject()
+        return try {
+            JSONObject(request.text())
+        } catch (e: JSONException) {
+            throw BadBody("the body is not a JSON object")
+        }
+    }
+
+    private fun json(status: Int, o: JSONObject) = NodeResponse.json(status, o.toString())
+    private fun json(status: Int, a: JSONArray) = NodeResponse.json(status, a.toString())
+    private fun error(status: Int, message: String) = NodeResponse.json(status, NodeHttpServer.errorJson(message))
+
+    // ── recording ───────────────────────────────────────────────────────────
+
+    private fun record(method: String, path: String, request: NodeRequest): NodeResponse {
+        val r = recorder ?: return camera.videoRefusal()?.let { error(503, it) } ?: error(404, "this node does not record")
+        val post = method == "POST"
+        return when (path) {
+            "/record/open" -> if (post) json(200, r.open(body(request))) else error(405, "$method is not for $path")
+            "/record/start" -> if (post) json(200, r.start(body(request))) else error(405, "$method is not for $path")
+            "/record/stop" -> if (post) json(200, r.stop(body(request))) else error(405, "$method is not for $path")
+            "/record/close" -> if (post) json(200, r.close(body(request))) else error(405, "$method is not for $path")
+            else -> {
+                val parts = path.removePrefix("/record/").split('/')
+                when {
+                    parts.size == 1 && method == "GET" -> json(200, r.status(parts[0]))
+                    parts.size == 3 && parts[1] == "files" && method == "GET" -> {
+                        val (file, sha) = r.file(parts[0], parts[2])
+                        NodeResponse.FileBody(200, if (file.name.endsWith(".mp4")) "video/mp4" else "application/octet-stream", file, mapOf("X-File-Sha256" to sha, "Cache-Control" to "no-store"))
+                    }
+                    parts.size == 3 && parts[1] == "files" && method == "DELETE" -> json(200, r.delete(parts[0], parts[2]))
+                    parts.size == 1 || (parts.size == 3 && parts[1] == "files") -> error(405, "$method is not for $path")
+                    else -> error(404, "no route $path")
+                }
+            }
+        }
+    }
+
+    /** The camera's, and what the node can do with it beyond stills. */
+    private fun capabilities(): JSONObject {
+        val o = camera.capabilities()
+        if (recorder != null) {
+            // what a recording's imu_hz can have: the kinds of sensor the phone has, and how fast they go
+            val imu = camera.imu()?.takeIf { it.sensors.isNotEmpty() }?.let { i ->
+                JSONObject().put("kinds", JSONArray(i.sensors.map { it.kind })).put("max_hz", i.maxHz)
+            }
+            o.put("record", JSONObject()
+                .put("version", NodeRecorder.VERSION)
+                .put("routes", JSONArray(NodeRecorder.ROUTES))
+                .put("idle_close_s", recorder.idleS)
+                .put("files", JSONArray(listOf("video_NNNN.mp4", "video_NNNN.json", "imu_NNNN.bin", "rig_NNNN.jsonl", "run.json")))
+                .put("imu", imu ?: JSONObject.NULL))
+        }
+        return o
+    }
+
+    // ── status ──────────────────────────────────────────────────────────────
+
+    private fun status(): JSONObject {
+        val c = camera.state()
+        val counts = lock.withLock { shots.values.groupingBy { it.state }.eachCount() }
+        val o = JSONObject()
+            // what the server recognises a capture node by; the rest says who really answers
+            .put("app", APP).put("vendor", VENDOR).put("version", version)
+            .put("state", c.state).put("mode", c.mode).put("settled", c.settled)
+            .put("settle_issues", JSONArray(c.settleIssues))
+            .put("control_op", c.controlOp ?: JSONObject.NULL)
+            .put("last_error", c.lastError ?: JSONObject.NULL)
+            .put("camera_id", c.cameraId)
+            .put("still_size", c.stillSize?.let { JSONArray(listOf(it.first, it.second)) } ?: JSONObject.NULL)
+            .put("profile", c.profile?.toJson() ?: JSONObject.NULL)
+            .put("profile_fingerprint", c.profile?.fingerprint ?: JSONObject.NULL)
+            .put("shots", JSONObject().apply {
+                for (s in STATES) put(s, counts[s] ?: 0)
+                put("stored_bytes", lock.withLock { shots.values.sumOf { it.size } })
+            })
+            .put("running", !closed)
+            .put("recording", recorder?.summary() ?: JSONObject.NULL)
+        val device = camera.device()
+        if (device.has("storage_free_bytes")) o.put("storage_free_bytes", device.remove("storage_free_bytes"))
+        return o.put("device", device)
+    }
+
+    /** A lock or a profile change: `200` with the profile it settled on. */
+    private fun control(op: () -> NodeProfile): NodeResponse {
+        val started = nowMs()
+        val profile = op()
+        return json(200, JSONObject()
+            .put("profile", profile.toJson()).put("profile_fingerprint", profile.fingerprint)
+            .put("notes", JSONArray()).put("settled", true).put("settle_ms", nowMs() - started).put("issues", JSONArray())
+            .put("mode", "locked"))
+    }
+
+    // ── shots ───────────────────────────────────────────────────────────────
+
+    private fun shoot(body: JSONObject): NodeResponse {
+        // an id is the caller's; without one the node names the shot itself
+        val id = if (body.has("id") && !body.isNull("id")) body.optString("id") else "s${nowMs()}-${lock.withLock { ++generated }}"
+        if (!ID.matches(id)) throw BadBody("bad shot id: a letter or digit, then up to 79 of A-Z a-z 0-9 _ -")
+        val wait = if (body.has("wait") && !body.isNull("wait")) body.optString("wait") else "exposed"
+        if (wait != "none" && wait != "exposed" && wait != "stored") throw BadBody("wait must be none, exposed or stored")
+        val timeoutMs = body.optLong("timeout_ms", SHOT_WAIT_MS)
+        if (timeoutMs !in 0..MAX_FETCH_WAIT_MS) throw BadBody("timeout_ms must be 0..$MAX_FETCH_WAIT_MS")
+
+        val known = lock.withLock { shots[id] }
+        // a known id is never shot twice: asking again is asking how it went
+        val shot = known ?: run {
+            // the stills are taken between the sweeps, not while one is filmed
+            if (recorder?.filming == true) return error(409, "filming: a still is taken between the sweeps, after POST /record/stop")
+            var c = camera.state()
+            // nothing is recorded for a refusal: the same id may be sent again
+            if (c.state != "ready") return error(503, "camera is ${c.state}" + (c.lastError?.let { ": $it" } ?: ""))
+            if (c.mode != "locked" || c.profile == null) return error(409, "no locked profile")
+            // a camera still moving to its profile (the torch just switched, the lens arriving) is
+            // waited for a moment; the server would otherwise spend its retries on it
+            val giveUp = System.nanoTime() + settleWaitMs * 1_000_000L
+            while (!c.settled && c.state == "ready" && c.mode == "locked" && System.nanoTime() < giveUp && !closed) {
+                try {
+                    Thread.sleep(SETTLE_POLL_MS)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                c = camera.state()
+            }
+            val profile = c.profile
+            if (c.state != "ready") return error(503, "camera is ${c.state}" + (c.lastError?.let { ": $it" } ?: ""))
+            if (c.mode != "locked" || profile == null) return error(409, "no locked profile")
+            if (!c.settled) return error(503, "not settled: " + c.settleIssues.joinToString(", ").ifEmpty { "the camera is still moving to the profile" })
+            val free = store.usableSpace
+            if (free in 1 until MIN_FREE_BYTES) return error(507, "storage almost full: $free bytes free")
+            val fresh = lock.withLock {
+                shots[id]?.let { return@withLock it to false }
+                if (shots.values.count { it.state == QUEUED } >= MAX_QUEUED) return error(503, "too many shots waiting")
+                val s = Shot(id, body.opt("meta")?.takeIf { it != JSONObject.NULL }, nowMs(), profile)
+                shots[id] = s
+                s to true
+            }
+            if (fresh.second) start(fresh.first)
+            fresh.first
+        }
+
+        val reached = { shot.state != QUEUED && (wait == "exposed" || shot.state != EXPOSED) }
+        if (wait != "none") await(timeoutMs, reached)
+        val (state, record) = lock.withLock { shot.state to record(shot) }
+        val status = when {
+            // a shot that failed is said with an error status, and stays failed for this id
+            state == FAILED -> 500
+            wait == "none" -> if (known == null) 202 else 200
+            // not that far in time: the record so far; asking again with the same id waits on
+            !reached() -> 504
+            known == null -> 201
+            else -> 200
+        }
+        return json(status, record)
+    }
+
+    private fun start(shot: Shot) {
+        try {
+            camera.shoot(
+                onExposed = { frame ->
+                    val extras = try {
+                        camera.extras(frame)
+                    } catch (e: RuntimeException) {
+                        null
+                    }
+                    lock.withLock {
+                        if (shot.state == QUEUED) {
+                            shot.frame = frame
+                            shot.extras = extras
+                            shot.exposedMs = nowMs()
+                            shot.state = EXPOSED
+                            changed.signalAll()
+                        }
+                    }
+                },
+                onJpeg = { jpeg, width, height ->
+                    val task = Runnable {
+                        // written before it is announced: a shot that says "stored" has its file
+                        val file = File(store, "${shot.id}.jpg")
+                        var sha: String? = null
+                        var written = false
+                        val failure = try {
+                            if (closed) throw IOException("the node was stopped")
+                            written = true
+                            file.writeBytes(jpeg)
+                            sha = MessageDigest.getInstance("SHA-256").digest(jpeg).joinToString("") { "%02x".format(it) }
+                            null
+                        } catch (e: IOException) {
+                            "the photograph could not be written: ${e.message}"
+                        }
+                        lock.withLock {
+                            if (failure != null || closed || shots[shot.id] !== shot) {
+                                // only what this task wrote: the file of that name may by now be another node's
+                                if (written) file.delete()
+                                shot.error = failure ?: "deleted before it was stored"
+                                shot.state = FAILED
+                            } else {
+                                shot.file = file
+                                shot.size = jpeg.size.toLong()
+                                shot.sha256 = sha
+                                shot.width = width
+                                shot.height = height
+                                shot.storedMs = nowMs()
+                                shot.state = STORED
+                            }
+                            changed.signalAll()
+                        }
+                    }
+                    try {
+                        writer.execute(task)
+                    } catch (e: java.util.concurrent.RejectedExecutionException) {
+                        // the node was stopped while the still was on its way
+                        lock.withLock {
+                            shot.error = "the node was stopped"
+                            shot.state = FAILED
+                            changed.signalAll()
+                        }
+                    }
+                },
+                onFailed = { why ->
+                    lock.withLock {
+                        shot.error = why
+                        shot.state = FAILED
+                        changed.signalAll()
+                    }
+                },
+            )
+        } catch (e: NodeCameraException) {
+            lock.withLock {
+                shot.error = e.message
+                shot.state = FAILED
+                changed.signalAll()
+            }
+        }
+    }
+
+    /** Waits until [done] holds, the node closes or [maxMs] have passed. */
+    private fun await(maxMs: Long, done: () -> Boolean) {
+        val deadline = System.nanoTime() + maxMs * 1_000_000L
+        lock.withLock {
+            while (!done() && !closed) {
+                val left = deadline - System.nanoTime()
+                if (left <= 0) break
+                changed.awaitNanos(left)
+            }
+        }
+    }
+
+    private fun shot(method: String, name: String, query: Map<String, String>): NodeResponse {
+        val wantsJpeg = name.endsWith(".jpg")
+        val id = name.removeSuffix(".jpg")
+        val shot = lock.withLock { shots[id] } ?: return error(404, "no shot $id")
+        return when {
+            method == "DELETE" && !wantsJpeg -> {
+                val unfinished = lock.withLock {
+                    if (shot.state == QUEUED || shot.state == EXPOSED) return@withLock shot.state
+                    shots.remove(id)
+                    shot.file?.delete()
+                    changed.signalAll()
+                    null
+                }
+                // a still on its way is not there to free yet
+                if (unfinished != null) error(409, "shot $id is still $unfinished") else json(200, JSONObject().put("deleted", id))
+            }
+            method == "GET" && wantsJpeg -> {
+                val waitMs = (query["wait_ms"]?.toLongOrNull() ?: 0L).coerceIn(0L, MAX_FETCH_WAIT_MS)
+                await(waitMs) { shot.state == STORED || shot.state == FAILED }
+                val (state, file, sha, why) = lock.withLock { Quad(shot.state, shot.file, shot.sha256, shot.error) }
+                when {
+                    // the shot itself failed: asking again will not change it
+                    state == FAILED -> error(409, "shot $id failed: $why")
+                    // not there yet: the same request later will find it
+                    state != STORED || file == null || sha == null -> error(504, "shot $id is not stored yet (state $state)")
+                    else -> try {
+                        NodeResponse.Bytes(
+                            200, "image/jpeg", file.readBytes(),
+                            mapOf("X-Shot-Sha256" to sha, "X-Shot-Width" to "${shot.width}", "X-Shot-Height" to "${shot.height}", "Cache-Control" to "no-store"),
+                        )
+                    } catch (e: IOException) {
+                        error(404, "shot $id is gone")
+                    }
+                }
+            }
+            method == "GET" -> json(200, lock.withLock { record(shot) })
+            else -> error(405, "$method is not for a shot")
+        }
+    }
+
+    private data class Quad(val state: String, val file: File?, val sha: String?, val error: String?)
+
+    private fun list(state: String?): JSONArray {
+        val out = JSONArray()
+        lock.withLock { for (s in shots.values) if (state == null || s.state == state) out.put(record(s)) }
+        return out
+    }
+
+    /** The record of a shot as the server reads it; under [lock]. */
+    private fun record(s: Shot): JSONObject {
+        val frame = s.frame
+        val deviations = if (frame == null) emptyList() else deviations(s.profile, frame)
+        val o = JSONObject()
+            .put("id", s.id).put("state", s.state).put("meta", s.meta ?: JSONObject.NULL)
+            .put("error", s.error ?: JSONObject.NULL)
+            .put("created_at_ms", s.createdMs)
+            .put("profile", s.profile.toJson())
+            .put("profile_fingerprint", s.profile.fingerprint)
+            // whether the sensor reports having shot exactly the profile; null until it has reported
+            .put("verified", if (frame == null) JSONObject.NULL else deviations.isEmpty())
+            .put("deviations", JSONArray(deviations))
+            .put("frame", frame?.toJson() ?: JSONObject.NULL)
+            .put("latency_ms", JSONObject()
+                .put("to_exposed", s.exposedMs?.let { it - s.createdMs } ?: JSONObject.NULL)
+                .put("to_stored", s.storedMs?.let { it - s.createdMs } ?: JSONObject.NULL))
+            .put("width", s.width).put("height", s.height).put("bytes", s.size)
+            .put("sha256", s.sha256 ?: JSONObject.NULL)
+        // beyond the contract: what EasyScanner knows of the camera that took it
+        s.extras?.let { o.put("easyscanner", it) }
+        return o
+    }
+
+    // ── preview ─────────────────────────────────────────────────────────────
+
+    /** The preview as MJPEG: each new frame as a part, until the client goes away or the node stops. */
+    private fun video(out: OutputStream, open: () -> Boolean) {
+        var last = -1L
+        var lastAt = System.nanoTime()
+        while (open() && !closed) {
+            val frame = camera.preview()
+            if (frame == null || frame.first == last) {
+                // A viewer that left is only noticed by writing to it. With no frames to write —
+                // the camera lost — the stream ends instead of waiting on nobody; a viewer that is
+                // still there asks again.
+                if (System.nanoTime() - lastAt > previewStallMs * 1_000_000L) return
+                try {
+                    Thread.sleep(PREVIEW_POLL_MS)
+                } catch (_: InterruptedException) {
+                    return
+                }
+                continue
+            }
+            last = frame.first
+            lastAt = System.nanoTime()
+            out.write(("--$BOUNDARY\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.second.size}\r\n\r\n").toByteArray(Charsets.US_ASCII))
+            out.write(frame.second)
+            out.write("\r\n".toByteArray(Charsets.US_ASCII))
+            out.flush()
+        }
+    }
+
+    companion object {
+        /** What the Orbiter server recognises a capture node by (`camera_io._NODE_APP`). */
+        const val APP = "camerastreamer"
+        const val VENDOR = "easyscanner"
+        /** The port the server's examples and CameraStreamer use. */
+        const val DEFAULT_PORT = 8080
+
+        const val QUEUED = "queued"
+        const val EXPOSED = "exposed"
+        const val STORED = "stored"
+        const val FAILED = "failed"
+        /** CameraStreamer's states; `exposing` is counted (always 0 here: a still goes from queued to exposed). */
+        private val STATES = listOf(QUEUED, "exposing", EXPOSED, STORED, FAILED)
+        private val ROUTES = setOf("/status", "/capabilities", "/lock", "/profile", "/unlock", "/shots", "/video", "/sensors.json", "/healthz")
+        private val ID = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
+        /** Below this much free storage no new still is taken. */
+        const val MIN_FREE_BYTES = 200L * 1024 * 1024
+        private const val BOUNDARY = "frame"
+
+        /** How long `POST /shots` waits for what `wait` names unless `timeout_ms` says otherwise: under the server's 20 s for the request. */
+        const val SHOT_WAIT_MS = 10_000L
+        /** The longest wait honoured, for a shot and for a fetch. */
+        const val MAX_FETCH_WAIT_MS = 60_000L
+        /** Stills that may wait for the camera at once. */
+        const val MAX_QUEUED = 8
+        private const val PREVIEW_POLL_MS = 20L
+        private const val SETTLE_POLL_MS = 50L
+
+        /** Where the sensor says it did not shoot the profile; empty when it did. */
+        fun deviations(profile: NodeProfile, frame: NodeFrame): List<String> {
+            val out = ArrayList<String>()
+            if (!NodeProfile.near(profile.exposureNs.toDouble(), frame.exposureNs?.toDouble(), NodeProfile.EXPOSURE_TOLERANCE, 0.0)) {
+                out += "exposure_ns ${profile.exposureNs} -> ${frame.exposureNs}"
+            }
+            if (!NodeProfile.near(profile.iso.toDouble(), frame.iso?.toDouble(), NodeProfile.ISO_TOLERANCE, 1.0)) {
+                out += "iso ${profile.iso} -> ${frame.iso}"
+            }
+            // a lens that does not move cannot be anywhere else, whatever number its camera gives for it
+            if (!profile.focusFixed && !NodeProfile.near(
+                    profile.focusDiopters.toDouble(), frame.focusDiopters?.toDouble(), NodeProfile.FOCUS_TOLERANCE, NodeProfile.FOCUS_SLACK_DIOPTERS,
+                )
+            ) {
+                out += String.format(Locale.ROOT, "focus_diopters %.3f -> %.3f", profile.focusDiopters, frame.focusDiopters)
+            }
+            return out
+        }
+    }
+}

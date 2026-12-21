@@ -3,6 +3,40 @@
 
     <uses-permission android:name="android.permission.CAMERA" />
 
+    <!--
+      Two things in the app use the network: the Orbiter rig (RigActivity) and the upload of scan
+      sessions to a host (Uploads); the scan itself uses none.
+      INTERNET                     any socket at all: HTTP to the rig on the local network and
+                                   NsdManager's mDNS search for it; HTTP(S) to the host. Targeting
+                                   API 36 it also covers local-network access; targeting 37 will
+                                   need ACCESS_LOCAL_NETWORK.
+      ACCESS_NETWORK_STATE         to find the Wi-Fi network and send the rig's requests over it: on
+                                   the rig's own access point, which has no internet, Android would
+                                   otherwise route them to mobile data. Also for the upload job to
+                                   wait for a network (JobScheduler asks for it).
+      CHANGE_WIFI_MULTICAST_STATE  the multicast lock without which Android 12 and older do not
+                                   deliver mDNS answers to NsdManager.
+      All three are granted at install; none shows a prompt.
+
+      "Camera for the server" (CaptureNodeService) holds the camera and listens on the Wi-Fi
+      interface while it is switched on, also with the screen elsewhere:
+      FOREGROUND_SERVICE, FOREGROUND_SERVICE_CAMERA   a foreground service that uses the camera
+      POST_NOTIFICATIONS           its notification (Android 13+ asks the user; refused, the
+                                   service still runs and is listed among the active apps)
+      WAKE_LOCK                    the processor and the Wi-Fi radio stay awake while it serves
+      HIGH_SAMPLING_RATE_SENSORS   a recording's gyroscope and accelerometer above 200 Hz, as the
+                                   host asks (imu_hz); without it Android 12+ caps them at 200 Hz.
+                                   Granted at install, no prompt.
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
+
     <uses-feature android:name="android.hardware.camera.any" android:required="true" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
@@ -11,6 +45,7 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.EasyScanner">
 
@@ -31,6 +66,54 @@
             android:label="@string/settings"
             android:screenOrientation="fullUser"
             android:theme="@style/Theme.EasyScanner.Settings" />
+
+        <activity
+            android:name=".RigActivity"
+            android:exported="false"
+            android:label="@string/rig"
+            android:parentActivityName=".SettingsActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.EasyScanner.Settings" />
+
+        <!-- the laser sweep: opened from the rig screen with the rig it has connected -->
+        <activity
+            android:name=".SweepActivity"
+            android:exported="false"
+            android:label="@string/sweep_title"
+            android:parentActivityName=".RigActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.EasyScanner.Settings" />
+
+        <activity
+            android:name=".CaptureNodeActivity"
+            android:exported="false"
+            android:label="@string/node_title"
+            android:parentActivityName=".SettingsActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.EasyScanner.Settings" />
+
+        <!-- "camera for the server": the capture node; started and stopped from its screen only -->
+        <service
+            android:name=".CaptureNodeService"
+            android:exported="false"
+            android:foregroundServiceType="camera" />
+
+        <!-- the background upload of scan sessions; only the system's JobScheduler may bind it -->
+        <service
+            android:name=".UploadJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- hands the camera app a file for the picture of a host's QR code (Settings → Orbiter → Rig, server camera &amp; host) -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <activity
             android:name=".LibraryActivity"

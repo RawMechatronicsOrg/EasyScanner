@@ -94,4 +94,45 @@
         <item name="buttonBarNegativeButtonStyle">@style/Widget.RWM.Button.Text</item>
         <item name="buttonBarNeutralButtonStyle">@style/Widget.RWM.Button.Text</item>
     </style>
+
+    <!-- the rig control screen: buttons sharing a row, and its section titles -->
+    <style name="RigButton" parent="Widget.Material3.Button.TonalButton">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:textAllCaps">false</item>
+    </style>
+
+    <style name="RigSection">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">16dp</item>
+        <item name="android:textColor">?attr/colorPrimary</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <!-- the sweep screen's settings: a label and its field on one line -->
+    <style name="SweepRow">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:gravity">center_vertical</item>
+    </style>
+
+    <style name="SweepLabel">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:textColor">#FAFAFA</item>
+        <item name="android:textSize">14sp</item>
+    </style>
+
+    <style name="SweepInput">
+        <item name="android:layout_width">110dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:inputType">numberDecimal</item>
+        <item name="android:imeOptions">actionDone</item>
+        <item name="android:textSize">15sp</item>
+    </style>
 </resources>

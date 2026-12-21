@@ -18,7 +18,10 @@ class SettingsXmlTest {
     private val app = "http://schemas.android.com/apk/res-auto"
     private val xmlDir = File("src/main/res/xml")
 
-    /** tag key default dependency [extra...] — preferences.xml as of 086ae28. */
+    /**
+     * tag key default dependency [extra...] — preferences.xml as of 086ae28, and
+     * the rig, server camera and host keys as feat/normal-node had them (530fb03).
+     */
     private val expected = """
         SwitchPreferenceCompat expert_mode false -
         ListPreference target_fps 30 - @array/fps_labels @array/fps_values
@@ -75,6 +78,12 @@ class SettingsXmlTest {
         SwitchPreferenceCompat draw_corners true -
         SwitchPreferenceCompat draw_volume true -
         SwitchPreferenceCompat draw_cloud true -
+        EditTextPreference node_port 8080 -
+        EditTextPreference rig_address - -
+        EditTextPreference rig_mount_pitch_deg 0 -
+        EditTextPreference host_address - -
+        EditTextPreference host_token - -
+        SwitchPreferenceCompat host_wifi_only true -
     """.trimIndent().lines().associate { line -> line.split(' ').let { it[1] to line } }
 
     private fun Element.attr(ns: String, name: String) = getAttributeNS(ns, name).ifEmpty { "-" }

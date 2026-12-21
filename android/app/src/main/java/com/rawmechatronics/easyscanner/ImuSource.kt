@@ -7,31 +7,44 @@ import android.hardware.SensorManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
+import android.os.SystemClock
 import org.json.JSONObject
 
 /**
  * The gyroscope and the accelerometer for the core (`core/algo/src/imu.rs`;
- * plain SensorManager, not ARCore). Events arrive on their own thread and are
- * appended to a batch per sensor; the processing thread takes the batches
- * with [drain] right before each frame and hands them to the engine, so the
+ * plain SensorManager, not ARCore), and for a capture node's recording
+ * ([NodeImu]). Events arrive on their own thread and are appended to a batch
+ * per sensor; the consumer takes the batches with [drain] (the processing
+ * thread right before each frame, or the recording's IMU writer), so the
  * engine is only ever touched on its own thread and neither thread waits for
- * the other beyond swapping two references under a lock.
+ * the other beyond swapping references under a lock.
  *
- * Rate: 200 Hz ([PERIOD_US]), no batching in the sensor hub. Android 12+
- * caps listeners at 200 Hz without the HIGH_SAMPLING_RATE_SENSORS
- * permission, and a debuggable build that asks for more without it gets a
- * SecurityException; 200 Hz is what visual-inertial pipelines use, and hand
- * motion carries nothing above a few tens of Hz, so the permission would buy
- * data volume, not accuracy.
+ * Rate: the app's own scan asks for 200 Hz ([PERIOD_US]), no batching in the
+ * sensor hub: visual-inertial pipelines use 200 Hz, and hand motion carries
+ * nothing above a few tens of Hz. A capture node's recording asks for the
+ * rate the host wants ([listen]); above 200 Hz Android 12+ needs the
+ * HIGH_SAMPLING_RATE_SENSORS permission, which the app declares.
+ *
+ * With [uncalibrated] the uncalibrated gyroscope and accelerometer are
+ * listened to as well, where the phone has them (kinds 3 and 4: the raw
+ * values, without the system's bias correction); the app's own scan leaves
+ * them out and gets kinds 1 and 2 as before.
  */
-class ImuSource(private val mgr: SensorManager) : SensorEventListener {
+class ImuSource(private val mgr: SensorManager, uncalibrated: Boolean = false) : SensorEventListener, NodeImu {
 
     private val thread = HandlerThread("es-imu", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
     private val handler = Handler(thread.looper)
     private val gyro: Sensor? = mgr.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
     private val accel: Sensor? = mgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    /** The sensors listened to, by kind. */
+    private val byKind: Map<Int, Sensor> = listOfNotNull(
+        gyro?.let { KIND_GYRO to it },
+        accel?.let { KIND_ACCEL to it },
+        mgr.getDefaultSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED)?.takeIf { uncalibrated }?.let { KIND_GYRO_UNCAL to it },
+        mgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER_UNCALIBRATED)?.takeIf { uncalibrated }?.let { KIND_ACCEL_UNCAL to it },
+    ).toMap()
 
-    /** Samples of one sensor: written on the sensor thread, read on the processing thread. */
+    /** Samples of one sensor: written on the sensor thread, read by the consumer. */
     private class Batch {
         var ts = LongArray(256)
         var xyz = FloatArray(256 * 3)
@@ -54,28 +67,61 @@ class ImuSource(private val mgr: SensorManager) : SensorEventListener {
     }
 
     private val lock = Any()
-    private var gyroIn = Batch()
-    private var gyroOut = Batch()
-    private var accelIn = Batch()
-    private var accelOut = Batch()
+    /** Indexed by kind (1..4); index 0 is not used. */
+    private val ins = Array(KINDS + 1) { Batch() }
+    private val outs = Array(KINDS + 1) { Batch() }
     private var running = false
 
-    /** Samples lost because the batches were not drained (the processing thread stalled). */
-    @Volatile var dropped = 0L
+    /** Samples lost because the batches were not drained (the consumer stalled). */
+    @Volatile override var dropped = 0L
         private set
 
-    /** Start delivering (with the camera). */
-    fun start() = handler.post {
-        if (running) return@post
-        running = true
-        for (s in listOfNotNull(gyro, accel)) mgr.registerListener(this, s, PERIOD_US, 0, handler)
+    /** Start delivering at 200 Hz (with the camera). */
+    fun start() {
+        handler.post {
+            if (running) return@post
+            running = true
+            for (s in byKind.values) mgr.registerListener(this, s, PERIOD_US, 0, handler)
+        }
     }
 
     /** Stop delivering (the camera closed). What was collected stays for the next [drain]. */
-    fun stop() = handler.post {
-        if (!running) return@post
-        running = false
-        mgr.unregisterListener(this)
+    fun stop() {
+        handler.post {
+            if (!running) return@post
+            running = false
+            mgr.unregisterListener(this)
+        }
+    }
+
+    /**
+     * Stop delivering, for a recording's close: returns once the listener is
+     * off — events are delivered on this source's own thread, so none comes
+     * after the unregister has run there — or after [NodeImu.STOP_WAIT_MS].
+     */
+    override fun stopListening() {
+        val off = java.util.concurrent.CountDownLatch(1)
+        stop()
+        if (!handler.post { off.countDown() }) return
+        off.await(NodeImu.STOP_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
+    /**
+     * Start delivering at about [hz] (1..1000; the phone may give less), for a
+     * recording: what a recording before it left undrained is dropped, and
+     * [dropped] counts from zero again.
+     */
+    override fun listen(hz: Int) {
+        val period = 1_000_000 / hz.coerceIn(1, 1000)
+        handler.post {
+            if (running) mgr.unregisterListener(this)
+            synchronized(lock) {
+                for (b in ins) b.n = 0
+            }
+            dropped = 0
+            running = true
+            for (s in byKind.values) mgr.registerListener(this, s, period, 0, handler)
+        }
     }
 
     fun quit() {
@@ -84,37 +130,41 @@ class ImuSource(private val mgr: SensorManager) : SensorEventListener {
     }
 
     override fun onSensorChanged(e: SensorEvent) {
-        val ok = synchronized(lock) {
-            when (e.sensor.type) {
-                Sensor.TYPE_GYROSCOPE -> gyroIn.add(e.timestamp, e.values)
-                Sensor.TYPE_ACCELEROMETER -> accelIn.add(e.timestamp, e.values)
-                else -> true
-            }
+        val kind = when (e.sensor.type) {
+            Sensor.TYPE_GYROSCOPE -> KIND_GYRO
+            Sensor.TYPE_ACCELEROMETER -> KIND_ACCEL
+            Sensor.TYPE_GYROSCOPE_UNCALIBRATED -> KIND_GYRO_UNCAL
+            Sensor.TYPE_ACCELEROMETER_UNCALIBRATED -> KIND_ACCEL_UNCAL
+            else -> return
         }
+        // an uncalibrated sensor's values 3..5 are its bias estimate: only the raw x, y, z are kept
+        val ok = synchronized(lock) { ins[kind].add(e.timestamp, e.values) }
         if (!ok) dropped++
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
     /**
-     * Everything collected since the last call, gyroscope first, to [sink]
-     * (kind, count, timestamps, x/y/z interleaved). Called on the processing
-     * thread only: the batch read here is not touched by the sensor thread
-     * until the next swap, which is this thread's too.
+     * Everything collected since the last call, kind by kind (gyroscope
+     * first), to [sink] (kind, count, timestamps, x/y/z interleaved). Called
+     * by one consumer thread at a time: the batch read here is not touched by
+     * the sensor thread until the next swap, which is the consumer's too.
      */
-    fun drain(sink: (kind: Int, n: Int, ts: LongArray, xyz: FloatArray) -> Unit) {
-        val g: Batch
-        val a: Batch
+    override fun drain(sink: (kind: Int, n: Int, ts: LongArray, xyz: FloatArray) -> Unit) {
         synchronized(lock) {
-            g = gyroIn; gyroIn = gyroOut; gyroOut = g
-            a = accelIn; accelIn = accelOut; accelOut = a
+            for (k in 1..KINDS) {
+                val b = ins[k]
+                ins[k] = outs[k]
+                outs[k] = b
+            }
         }
         try {
-            if (g.n > 0) sink(KIND_GYRO, g.n, g.ts, g.xyz)
-            if (a.n > 0) sink(KIND_ACCEL, a.n, a.ts, a.xyz)
+            for (k in 1..KINDS) {
+                val b = outs[k]
+                if (b.n > 0) sink(k, b.n, b.ts, b.xyz)
+            }
         } finally {
-            g.n = 0
-            a.n = 0
+            for (k in 1..KINDS) outs[k].n = 0
         }
     }
 
@@ -134,13 +184,25 @@ class ImuSource(private val mgr: SensorManager) : SensorEventListener {
         }
     }
 
+    override val sensors: List<ImuSensor> = byKind.entries.sortedBy { it.key }.map { (kind, s) ->
+        ImuSensor(kind, s.name ?: "", s.vendor ?: "", s.resolution, s.maximumRange, s.minDelay)
+    }
+
+    /** The fastest rate every sensor can stream at (from its minimum delay), at most 1000 Hz; 0 when none says. */
+    override val maxHz: Int = sensors.filter { it.minDelayUs > 0 }.minOfOrNull { 1_000_000 / it.minDelayUs }?.coerceAtMost(1000) ?: 0
+
+    override fun bootMinusMonoNs(): Long = SystemClock.elapsedRealtimeNanos() - System.nanoTime()
+
     companion object {
-        /** `nativeImu` kinds, mirroring `imu::KIND_GYRO` / `KIND_ACCEL`. */
+        /** Record kinds, mirroring `imu::KIND_GYRO` / `KIND_ACCEL` and the `easyscanner.imu.v1` file. */
         const val KIND_GYRO = 1
         const val KIND_ACCEL = 2
-        /** 200 Hz: the rate Android allows without HIGH_SAMPLING_RATE_SENSORS. */
+        const val KIND_GYRO_UNCAL = 3
+        const val KIND_ACCEL_UNCAL = 4
+        private const val KINDS = 4
+        /** 200 Hz: the app's own scan. */
         const val PERIOD_US = 5000
-        /** ~40 s at 200 Hz: past that, a stalled processing thread drops samples instead of growing. */
+        /** ~8 s at 1000 Hz, ~40 s at 200 Hz: past that, a stalled consumer drops samples instead of growing. */
         const val MAX_SAMPLES = 8192
     }
 }

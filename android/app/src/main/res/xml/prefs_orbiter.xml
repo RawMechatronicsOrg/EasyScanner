@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Settings → Orbiter → Rig, server camera and host: what the rig control
+  (RigActivity), the camera for the Orbiter server (CaptureNodeService) and
+  the background upload of scan sessions (Uploads) read. OrbiterScreen checks
+  the values and reads the host's QR code.
+-->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <PreferenceCategory android:title="@string/pref_sec_rig">
+        <EditTextPreference
+            android:key="rig_address"
+            android:title="@string/pref_rig_address"
+            android:dialogMessage="@string/pref_rig_address_message"
+            android:defaultValue="" />
+        <EditTextPreference
+            android:key="rig_mount_pitch_deg"
+            android:title="@string/pref_rig_mount_pitch"
+            android:dialogMessage="@string/pref_rig_mount_pitch_message"
+            android:defaultValue="0" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_sec_server_camera">
+        <EditTextPreference
+            android:key="node_port"
+            android:title="@string/pref_node_port"
+            android:dialogMessage="@string/pref_node_port_message"
+            android:defaultValue="8080" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_sec_host">
+        <EditTextPreference
+            android:key="host_address"
+            android:title="@string/pref_host_address"
+            android:dialogMessage="@string/pref_host_address_message"
+            android:defaultValue="" />
+        <Preference
+            android:key="host_scan_qr"
+            android:persistent="false"
+            android:title="@string/pref_host_scan_qr"
+            android:summary="@string/pref_host_scan_qr_note" />
+        <EditTextPreference
+            android:key="host_token"
+            android:title="@string/pref_host_token"
+            android:defaultValue="" />
+        <SwitchPreferenceCompat
+            android:key="host_wifi_only"
+            android:title="@string/pref_host_wifi_only"
+            android:summary="@string/pref_host_wifi_only_note"
+            android:defaultValue="true" />
+    </PreferenceCategory>
+</PreferenceScreen>

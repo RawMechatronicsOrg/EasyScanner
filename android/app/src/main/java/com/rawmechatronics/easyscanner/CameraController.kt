@@ -100,7 +100,13 @@ data class CameraInfo(
             // exactly the analysis aspect: Camera2 crops every stream to its own
             // aspect, so only an equal one is the same crop and K scales exactly
             val ref = analysis.first()
-            val stills = map.getOutputSizes(ImageFormat.JPEG)
+            // A size slower than 20 fps is listed only among the high-resolution
+            // ones (Galaxy A23: its full 4080x3060 takes 66 ms a frame); a still
+            // needs no frame rate. A camera that refuses one in its session gets
+            // the next size down.
+            val jpegSizes = map.getOutputSizes(ImageFormat.JPEG).toList() +
+                map.getHighResolutionOutputSizes(ImageFormat.JPEG).orEmpty()
+            val stills = jpegSizes.distinct()
                 .filter { it.width.toLong() * ref.height == it.height.toLong() * ref.width }
                 .sortedByDescending { it.width * it.height }
 

@@ -1,0 +1,244 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <!-- shown while the laser is on; outside the scroll, so it cannot be scrolled away -->
+    <TextView
+        android:id="@+id/laserBanner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#DC2626"
+        android:gravity="center"
+        android:padding="10dp"
+        android:text="@string/rig_laser_banner"
+        android:textColor="#FFFFFF"
+        android:textSize="18sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <TextView
+                android:id="@+id/rigInfo"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="#FAFAFA"
+                android:textSize="15sp" />
+
+            <!-- the camera on the sweep's profile: the laser line and the exposure as the film will have them -->
+            <TextureView
+                android:id="@+id/preview"
+                android:layout_width="240dp"
+                android:layout_height="320dp"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="8dp" />
+
+            <TextView
+                android:id="@+id/cameraInfo"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:fontFamily="monospace"
+                android:textColor="#B0FAFAFA"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/cameraButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textAllCaps="false"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/laserTest"
+                style="@style/RigButton"
+                android:layout_width="match_parent"
+                android:layout_weight="0" />
+
+            <TextView
+                style="@style/RigSection"
+                android:text="@string/sweep_section_light" />
+
+            <RadioGroup
+                android:id="@+id/light"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <RadioButton
+                    android:id="@+id/lightOff"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="8dp"
+                    android:text="@string/rig_light_off" />
+
+                <RadioButton
+                    android:id="@+id/lightCross"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="8dp"
+                    android:text="@string/rig_light_cross" />
+
+                <RadioButton
+                    android:id="@+id/lightParallel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="8dp"
+                    android:text="@string/rig_light_parallel" />
+
+                <RadioButton
+                    android:id="@+id/lightNeutral"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/rig_light_neutral" />
+            </RadioGroup>
+
+            <TextView
+                style="@style/RigSection"
+                android:text="@string/sweep_section_plan" />
+
+            <LinearLayout style="@style/SweepRow">
+                <TextView style="@style/SweepLabel" android:text="@string/sweep_rings" />
+                <EditText android:id="@+id/ringsInput" style="@style/SweepInput" android:inputType="text" android:layout_width="180dp" />
+            </LinearLayout>
+
+            <LinearLayout style="@style/SweepRow">
+                <TextView style="@style/SweepLabel" android:text="@string/sweep_speed" />
+                <EditText android:id="@+id/speedInput" style="@style/SweepInput" />
+            </LinearLayout>
+
+            <LinearLayout style="@style/SweepRow">
+                <TextView style="@style/SweepLabel" android:text="@string/sweep_turn" />
+                <EditText android:id="@+id/turnInput" style="@style/SweepInput" />
+            </LinearLayout>
+
+            <TextView
+                style="@style/RigSection"
+                android:text="@string/sweep_section_camera" />
+
+            <LinearLayout style="@style/SweepRow">
+                <TextView style="@style/SweepLabel" android:text="@string/sweep_exposure" />
+                <EditText android:id="@+id/exposureInput" style="@style/SweepInput" />
+            </LinearLayout>
+
+            <LinearLayout style="@style/SweepRow">
+                <TextView style="@style/SweepLabel" android:text="@string/sweep_iso" />
+                <EditText android:id="@+id/isoInput" style="@style/SweepInput" android:inputType="number" />
+            </LinearLayout>
+
+            <LinearLayout style="@style/SweepRow">
+                <TextView style="@style/SweepLabel" android:text="@string/sweep_focus" />
+                <EditText android:id="@+id/focusInput" style="@style/SweepInput" />
+            </LinearLayout>
+
+            <LinearLayout style="@style/SweepRow">
+                <TextView style="@style/SweepLabel" android:text="@string/sweep_fps" />
+                <EditText android:id="@+id/fpsInput" style="@style/SweepInput" android:inputType="number" />
+            </LinearLayout>
+
+            <TextView
+                style="@style/RigSection"
+                android:text="@string/sweep_section_film" />
+
+            <LinearLayout style="@style/SweepRow">
+                <TextView style="@style/SweepLabel" android:text="@string/sweep_bitrate" />
+                <EditText android:id="@+id/bitrateInput" style="@style/SweepInput" android:inputType="number" />
+            </LinearLayout>
+
+            <RadioGroup
+                android:id="@+id/bitrateMode"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <RadioButton
+                    android:id="@+id/modeVbr"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="8dp"
+                    android:text="@string/sweep_mode_vbr" />
+
+                <RadioButton
+                    android:id="@+id/modeCq"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/sweep_mode_cq" />
+            </RadioGroup>
+
+            <LinearLayout style="@style/SweepRow">
+                <TextView style="@style/SweepLabel" android:text="@string/sweep_chunk" />
+                <EditText android:id="@+id/chunkInput" style="@style/SweepInput" />
+            </LinearLayout>
+
+            <TextView
+                style="@style/RigSection"
+                android:text="@string/sweep_section_run" />
+
+            <TextView
+                android:id="@+id/progress"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:textColor="#FAFAFA"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/message"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:textColor="#FDE68A"
+                android:textSize="14sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="@string/sweep_note"
+                android:textColor="#B0FAFAFA"
+                android:textSize="12sp" />
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- outside the scroll: always on screen -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="14dp"
+        android:layout_marginEnd="14dp"
+        android:layout_marginBottom="8dp"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/startButton"
+            android:layout_width="0dp"
+            android:layout_height="72dp"
+            android:layout_weight="1"
+            android:text="@string/sweep_start"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/stopButton"
+            android:layout_width="0dp"
+            android:layout_height="72dp"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:backgroundTint="#DC2626"
+            android:text="@string/rig_stop"
+            android:textColor="#FFFFFF"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+</LinearLayout>

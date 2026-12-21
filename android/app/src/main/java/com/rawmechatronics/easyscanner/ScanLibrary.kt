@@ -8,7 +8,7 @@ import java.util.TimeZone
 
 /**
  * What the app has captured, for the on-phone viewer: the scan sessions
- * (`files/sessions/<id>/`: photos, scan.ply / laser.ply) and the loose
+ * (`files/sessions/<id>/`: photos, scan.ply / laser.ply, a laser sweep) and the loose
  * expert-mode exports (the PLY files in `files/scans/`), newest first.
  */
 object ScanLibrary {
@@ -17,7 +17,8 @@ object ScanLibrary {
      * without `.ply`; [captured]: when it was taken, read from that name (the
      * newest file's time when the name says nothing); [dir]: the session, null
      * for an export; [copied]: a session's `exported.json` marker, or for an
-     * export, its copy found in Download/EasyScanner.
+     * export, its copy found in Download/EasyScanner; [sweep]: the session
+     * holds a laser sweep's film and rig log (`sweep/`).
      */
     data class Item(
         val name: String,
@@ -27,6 +28,7 @@ object ScanLibrary {
         val points: Int?,
         val photos: List<File>,
         val copied: Boolean,
+        val sweep: Boolean = false,
     ) {
         val isSession get() = dir != null
         /** What the item is on disk: deleting it removes exactly this. */
@@ -41,12 +43,13 @@ object ScanLibrary {
         return (sessions + scans).sortedByDescending { it.captured }
     }
 
-    /** A session folder as an item; null when it holds neither a cloud nor a photo (nothing to show). */
+    /** A session folder as an item; null when it holds neither a cloud, a photo nor a sweep (nothing to show). */
     fun session(dir: File, zone: TimeZone = TimeZone.getDefault()): Item? {
         val cloud = cloudOf(dir)
         val photos = photos(dir)
-        if (cloud == null && photos.isEmpty()) return null
-        return Item(dir.name, capturedAt(dir.name, zone) ?: newest(dir), dir, cloud, cloud?.let(PlyCloud::vertexCount), photos, SessionExport.isCopied(dir))
+        val sweep = File(dir, SessionUpload.SWEEP_DIR).isDirectory
+        if (cloud == null && photos.isEmpty() && !sweep) return null
+        return Item(dir.name, capturedAt(dir.name, zone) ?: newest(dir), dir, cloud, cloud?.let(PlyCloud::vertexCount), photos, SessionExport.isCopied(dir), sweep)
     }
 
     /** An expert-mode export (a loose PLY); [inDownload]: its copy is in Download/EasyScanner. */
@@ -81,7 +84,9 @@ object ScanLibrary {
         (File(dir, "photos").listFiles { f -> f.name.endsWith(".jpg") && !f.name.startsWith(".") } ?: emptyArray())
             .sortedBy { it.name }
 
-    private fun newest(dir: File): Long = dir.walkTopDown().filter { it.isFile }.maxOfOrNull { it.lastModified() } ?: dir.lastModified()
+    /** When the scan last changed; the dot-files the app keeps next to it (export marker, upload state) are not the scan. */
+    private fun newest(dir: File): Long =
+        dir.walkTopDown().filter { it.isFile && !it.name.startsWith(".") }.maxOfOrNull { it.lastModified() } ?: dir.lastModified()
 
     private val STAMP = Regex("(?:^|_)(\\d{8})[-_](\\d{6})$")
 }

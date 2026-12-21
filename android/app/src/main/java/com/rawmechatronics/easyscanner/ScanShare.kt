@@ -13,8 +13,9 @@ import java.util.concurrent.Executor
 
 /**
  * Getting a scan out of the app from the viewer. The app's own files are
- * readable only by the app and adb, and the manifest has no FileProvider, so
- * every hand-over goes through our entries in Download/EasyScanner
+ * readable only by the app and adb, and the manifest's FileProvider offers
+ * only the QR picture's cache folder (Settings → Orbiter), so every hand-over
+ * goes through our entries in Download/EasyScanner
  * (MediaStore, no storage permission needed): sharing a PLY shares its copy
  * there, making the copy first when there is none.
  */

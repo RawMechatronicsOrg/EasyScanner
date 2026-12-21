@@ -64,6 +64,36 @@
             android:defaultValue="false" />
     </PreferenceCategory>
 
+    <PreferenceCategory android:title="@string/pref_sec_orbiter">
+        <Preference
+            android:key="rig_open"
+            android:persistent="false"
+            android:title="@string/pref_rig_open"
+            android:summary="@string/pref_rig_open_note"
+            android:widgetLayout="@layout/pref_widget_chevron">
+            <intent
+                android:targetPackage="com.rawmechatronics.easyscanner"
+                android:targetClass="com.rawmechatronics.easyscanner.RigActivity" />
+        </Preference>
+        <Preference
+            android:key="node_open"
+            android:persistent="false"
+            android:title="@string/pref_node_open"
+            android:summary="@string/pref_node_open_note"
+            android:widgetLayout="@layout/pref_widget_chevron">
+            <intent
+                android:targetPackage="com.rawmechatronics.easyscanner"
+                android:targetClass="com.rawmechatronics.easyscanner.CaptureNodeActivity" />
+        </Preference>
+        <Preference
+            android:key="screen_orbiter"
+            android:persistent="false"
+            android:title="@string/pref_screen_orbiter"
+            android:summary="@string/pref_screen_orbiter_note"
+            android:widgetLayout="@layout/pref_widget_chevron"
+            app:fragment="com.rawmechatronics.easyscanner.SettingsActivity$OrbiterScreen" />
+    </PreferenceCategory>
+
     <PreferenceCategory android:title="@string/pref_sec_advanced">
         <Preference
             android:key="screen_camera"

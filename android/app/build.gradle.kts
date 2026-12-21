@@ -33,8 +33,8 @@ android {
         applicationId = "com.rawmechatronics.easyscanner"
         minSdk = rustApi
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.3.1"
+        versionCode = 8
+        versionName = "0.5.0"
         ndk { abiFilters += rustAbis }
     }
 
@@ -78,6 +78,8 @@ dependencies {
     implementation("androidx.preference:preference-ktx:1.2.1")
 
     testImplementation("junit:junit:4.13.2")
+    // android.jar's org.json is stubs on the host; the rig protocol tests parse real replies
+    testImplementation("org.json:json:20240303")
 }
 
 // ── Rust core (../core) ─────────────────────────────────────────────────────

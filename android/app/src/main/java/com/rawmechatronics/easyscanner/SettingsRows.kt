@@ -36,13 +36,19 @@ import kotlin.math.roundToInt
  * takes the number's plural) and whether the setting is a floor
  * ("≥ 12 corners") or a ceiling ("≤ 1.2 px RMS"). [integer] settings are
  * parsed with toInt by [AppSettings], which falls back to the default on
- * "12.0", so their keyboard offers no decimal point.
+ * "12.0", so their keyboard offers no decimal point; [signed] ones may be
+ * negative. A setting that is no number but an address or a token has its
+ * keyboard in [text] (an InputType), and a [secret] one shows whether it is
+ * set, never what it is.
  */
 internal class Measure(
     @StringRes val unit: Int = 0,
     val bound: String = "",
     val integer: Boolean = false,
     @PluralsRes val counted: Int = 0,
+    val signed: Boolean = false,
+    val text: Int = 0,
+    val secret: Boolean = false,
 ) {
     /** The unit after [value] ("" for none); a counted word is plural unless the value is 1. */
     fun unitFor(ctx: Context, value: String): String = when {
@@ -80,6 +86,11 @@ internal val MEASURES: Map<String, Measure> = mapOf(
     "gate_max_range_mm" to Measure(R.string.unit_mm, MAX),
     "gate_min_incidence_deg" to Measure(R.string.unit_deg, MIN),
     "gate_min_mass" to Measure(bound = MIN),
+    "rig_address" to Measure(text = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI),
+    "rig_mount_pitch_deg" to Measure(R.string.unit_deg, signed = true),
+    "node_port" to Measure(integer = true),
+    "host_address" to Measure(text = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI),
+    "host_token" to Measure(text = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD, secret = true),
 )
 
 /**
@@ -140,7 +151,7 @@ class Rows(private val ctx: Context) {
     private fun notSet(note: CharSequence?): CharSequence =
         if (note.isNullOrEmpty()) ctx.getString(R.string.pref_not_set) else "${ctx.getString(R.string.pref_not_set)}\n$note"
 
-    /** The typed number with its unit; the keyboard is a number pad. */
+    /** The typed number with its unit, the keyboard a number pad; an address or a token as text. */
     fun bind(p: EditTextPreference) {
         val note = p.summary
         val m = MEASURES[p.key]
@@ -148,13 +159,18 @@ class Rows(private val ctx: Context) {
             val text = e.text?.trim().orEmpty()
             when {
                 text.isEmpty() -> notSet(note)
+                m?.secret == true -> value(ctx.getString(R.string.host_token_set), note)
                 e.key == "board_dict" -> value(dictLabel(text), note)
                 else -> value(withUnit(text, m?.unitFor(ctx, text).orEmpty(), m?.bound.orEmpty()), note)
             }
         }
         p.setOnBindEditTextListener { edit ->
-            edit.inputType = InputType.TYPE_CLASS_NUMBER or
-                if (m?.integer == true) 0 else InputType.TYPE_NUMBER_FLAG_DECIMAL
+            edit.inputType = when {
+                m != null && m.text != 0 -> m.text
+                else -> InputType.TYPE_CLASS_NUMBER or
+                    (if (m?.integer == true) 0 else InputType.TYPE_NUMBER_FLAG_DECIMAL) or
+                    (if (m?.signed == true) InputType.TYPE_NUMBER_FLAG_SIGNED else 0)
+            }
             edit.setSelection(edit.length())
         }
     }
