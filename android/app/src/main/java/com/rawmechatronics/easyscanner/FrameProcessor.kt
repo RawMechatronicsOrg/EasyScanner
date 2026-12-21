@@ -13,7 +13,8 @@ import org.json.JSONObject
  * configuration and commands all run here, in order, so the engine needs no
  * locks. Results go to the UI through a [TripleBuffer]: the camera never
  * waits for drawing and drawing never waits for the camera. The [imu]'s
- * samples are handed over here too, right before each frame; while a device
+ * samples are handed over here too, right before each frame, and each frame
+ * goes with what its capture result reported ([frameMeta]); while a device
  * capture is open its IMU files get a copy of each batch ([ImuFanOut]), and
  * the engine logs its inputs into it ([openLog], [closeLog]). The scan
  * screen's engine when it runs on this phone ([ScanEngine]).
@@ -52,6 +53,12 @@ class FrameProcessor(
     val handler = Handler(thread.looper)
     private val main = Handler(Looper.getMainLooper())
     override val results = TripleBuffer { FrameResult() }
+    /**
+     * The analysis frames' capture results, which the camera adds
+     * ([CameraController]): each frame goes to the engine with its own, or
+     * the newest when its own has not come yet.
+     */
+    val frameMeta = FrameMetaStore()
     private var handle = 0L
     private var loggedW = 0
     private var loggedH = 0
@@ -111,6 +118,8 @@ class FrameProcessor(
             }
             // the gyro up to now: the frame's rotation is checked against it
             imu?.let(imuOut::drain)
+            // the image's timestamp is its request's SENSOR_TIMESTAMP: its exposure, skew and duration
+            val meta = frameMeta.forFrame(img.timestamp)
             val out = results.writeBuffer()
             val t0 = System.nanoTime()
             var n = NativeLib.nativeProcess(
@@ -118,7 +127,7 @@ class FrameProcessor(
                 p[0].buffer, p[0].rowStride,
                 p[1].buffer, p[2].buffer, p[1].rowStride, p[1].pixelStride,
                 img.width, img.height, img.timestamp,
-                -1L, -1L, -1L,
+                meta.exposureNs, meta.skewNs, meta.durationNs,
                 out.data,
             )
             out.procMs = (System.nanoTime() - t0) / 1e6
