@@ -29,9 +29,12 @@ reference), and IMU kinds 3 and 4. `easyscanner-host` reads every file of a
 capture and replays it (`easyscanner-host replay`, android/README.md, "The
 host on a PC"), checked on synthetic device captures and on captures written
 by the phone's own writers on the JVM; `easyscanner-host record` writes the
-capture of a hosted recording (`capture.json`, the stills,
-`calibration/live_intrinsics.json`), checked against a fake phone. Not yet
-implemented: the captures a host writes of a stream.
+capture of a hosted recording (`capture.json`, the stills, `calibration/`
+from `GET /calibration`, or `live_intrinsics.json` alone from a phone
+without it), checked against a fake phone with and without the additions
+within version 1; `easyscanner-host live` and `serve` write the captures of
+a stream, checked against a phone made in Rust, their replays equal to the
+live runs.
 
 Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
 `core/` is `android/core/`. Code is cited by file and function, not by line.
@@ -672,10 +675,11 @@ For later versions, not specified here. A v1 reader ignores them.
 
 ### Host (Rust, `easyscanner-host`)
 
-`core/host`, implemented apart from a stream's capture (the last point):
-`capture` (the reader), `writer`, `yuv` (frames, colours, raw frames), `film`
-(FFmpeg), `replay`, `hosted` (the client of HOSTED.md), `clock` (the
-reference), `record`, and the binary.
+`core/host`, implemented: `capture` (the reader), `writer`, `yuv` (frames,
+colours, raw frames), `film` (FFmpeg), `replay`, `hosted` (the client of
+HOSTED.md), `clock` (the reference), `record`, `stream_capture`, `mp4`,
+`annexb`, `decode` and `live` (a stream's capture, STREAM.md), and the
+binary.
 
 - A crate in the `android/core` workspace, beside `scan-algo`,
   `easyscanner-engine` and `easyscanner-jni`: it links the engine's `rlib`
@@ -758,9 +762,17 @@ reference), `record`, and the binary.
   there were (`device` has `platform`, `app_version` and, from `/status`,
   `manufacturer`, `model`, and `sdk` from `sdk_int`; `clocks.boot_minus_mono_ns` is the camera
   block's, `null` on a recording from before it; `source` the answers at the
-  open). The host side above is what the additions are for; the host that
-  still writes the old way is not wrong, only less complete.
-  Not yet: a stream capture ([STREAM.md](STREAM.md#the-capture-the-host-writes)).
+  open). On a phone from before the additions within version 1 the host
+  writes the old way, and says so in `record.notes`: `live_intrinsics.json`
+  alone (`complete` `false`), `paired` `null`, no device identity, no
+  `boot_minus_mono_ns`.
+- A stream capture ([STREAM.md](STREAM.md#the-capture-the-host-writes)):
+  `stream_capture.rs` and `mp4.rs`, written by `live.rs`. Its film is
+  written by the host's own MP4 muxer, each sample presented at its
+  record's `ts_ns / 1000` µs on the movie's timeline (an empty edit of the
+  first sample's time), so `ffprobe` reads the phone's times back; the
+  replay's decoder keeps the container's times (`-copyts`). `clocks.reference`
+  is `{"kind": "stream", "boot"}`, `video_timebase` `sensor`.
 
 ### Engine (Rust, `core/engine/src/engine.rs`)
 

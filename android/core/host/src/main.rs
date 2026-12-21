@@ -5,12 +5,16 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use easyscanner_host::live::{self, HostedOptions, LiveOptions, ServeOptions};
 use easyscanner_host::record::{self, RecordOptions, Until};
 use easyscanner_host::replay::{self, Options, Source, Step};
+use serde_json::{Value, json};
 
 const USAGE: &str = "\
 easyscanner-host record <phone> --out <dir> (--seconds <s> | --until-enter) [options]
 easyscanner-host replay <capture> [options]
+easyscanner-host live <phone> --out <dir> [options]
+easyscanner-host serve --out <dir> [--port 8090] [options]
 
 record: drives a phone in hosted mode (protocol easyscanner.hosted 1, the
 app's hosted mode switched on; <phone> is http://<ip>[:<port>], port 8080 by
@@ -56,6 +60,46 @@ every frame.
   --force            replay a log opened on an engine that had already run
                      (fresh: false) of a capture without a calibration/
                      snapshot to start from (with one it needs no --force)
+
+live: a phone in hosted mode streams to this PC (easyscanner.stream.v1, the
+app 0.7 or later): POST /stream/open, the connection to its stream port, the
+engine run here on every frame it can take and each result sent back, POST
+/stream/close. The stream is written as a capture, <dir>/<capture_id>/
+(record.mode stream), its engine's folder beside it (<capture_id>.engine);
+`easyscanner-host replay` replays it. A line a second says how it goes. It
+ends after --seconds, on Enter or `end`, or when the phone ends it; another
+line is an engine command (SCAN_START, PLANE_START, CALIB_START, PHOTOS_STOP,
+EXPORT_PLY <file>, … or its code), run by the host.
+
+  --seconds <s>      end after this long
+  --lock             POST /lock first (else the camera must be locked)
+  --lock-iso <n>     the same, the ISO fixed beforehand
+  --fps <n>, --bitrate <bit/s>, --bitrate-mode <m>, --max-long-side <px>,
+  --key-frame-s <s>, --imu-hz <n>, --exposure-ns <n>, --iso <n>
+                     the /stream/open body (the phone's defaults otherwise)
+  --calibration      the phone keeps the calibrations this engine saves
+  --no-results       the phone draws no results
+  --script <steps>   calib, plane, scan, comma-separated (default all three,
+                     as replay's); none: only commands typed
+  --photos           the scan takes photo keyframes (STILL_REQUEST)
+  --config <file>    the engine's configuration (the app's settings, JSON);
+                     the camera is the phone's where it says none
+
+serve: listens for phones that stream on their own (phone-led: the app's
+scan screen with its engine on this PC); each phone's stream is a capture,
+its screen drives the engine with CONFIG and COMMAND. `q` on the standard
+input ends every stream and stops.
+
+  --port <n>         default 8090
+  --bind <ip>        default 0.0.0.0
+  --once             stop once the first stream is over
+  --seconds <s>      end every stream after this long and stop
+
+live and serve:
+  --out <dir>        where the captures go
+  --chunk-s <s>      the film's chunks (default 5)
+  --max-side <px>    the engine gets the film scaled to this long side
+  --quiet            no line a second
 
 The film is decoded with ffmpeg and ffprobe, which must be on the PATH.
 Log level: EASYSCANNER_LOG=error|warn|info|debug (default warn).";
@@ -116,6 +160,50 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             },
+            Err(e) => {
+                eprintln!("easyscanner-host: {e}\n\n{USAGE}");
+                ExitCode::from(2)
+            }
+        },
+        Some("live") => match live_options(&args[1..]) {
+            Ok((url, o, h)) => match live::live(&url, &o, &h) {
+                Ok(s) => {
+                    println!("{s}");
+                    if s.outcome == "done" { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+                }
+                Err(e) => {
+                    eprintln!("easyscanner-host live: {e}");
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => {
+                eprintln!("easyscanner-host: {e}\n\n{USAGE}");
+                ExitCode::from(2)
+            }
+        },
+        Some("serve") => match serve_options(&args[1..]) {
+            Ok((bind, o, so)) => {
+                let listener = match std::net::TcpListener::bind(&bind) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        eprintln!("easyscanner-host serve: cannot listen on {bind}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                // the port first, on its own line: a program that starts the host waits for it
+                println!("listening {}", listener.local_addr().map(|a| a.port()).unwrap_or(0));
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+                match live::serve(listener, &o, &so) {
+                    Ok(all) => {
+                        if all.iter().all(|s| s.outcome == "done") { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+                    }
+                    Err(e) => {
+                        eprintln!("easyscanner-host serve: {e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
             Err(e) => {
                 eprintln!("easyscanner-host: {e}\n\n{USAGE}");
                 ExitCode::from(2)
@@ -223,4 +311,104 @@ fn record_options(args: &[String]) -> Result<RecordOptions, String> {
     o.out = out.ok_or("--out: where the capture goes")?;
     o.until = until.ok_or("how long: --seconds <s> or --until-enter")?;
     Ok(o)
+}
+
+/// The options `live` and `serve` share; false when `a` is not one of them.
+fn common(a: &str, value: &mut dyn FnMut(&str) -> Result<String, String>, o: &mut LiveOptions) -> Result<bool, String> {
+    match a {
+        "--out" => o.out = PathBuf::from(value("--out")?),
+        "--chunk-s" => o.chunk_s = number("--chunk-s", value("--chunk-s")?)?,
+        "--max-side" => o.max_side = Some(number("--max-side", value("--max-side")?)?),
+        "--quiet" => o.print = false,
+        "--config" => {
+            let p = value("--config")?;
+            let text = std::fs::read_to_string(&p).map_err(|e| format!("{p}: {e}"))?;
+            o.config = Some(serde_json::from_str(&text).map_err(|e| format!("{p}: {e}"))?);
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn number<T: std::str::FromStr>(name: &str, v: String) -> Result<T, String> {
+    v.parse().map_err(|_| format!("{name} {v:?}: not a number"))
+}
+
+fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions), String> {
+    let mut phone: Option<String> = None;
+    let mut o = LiveOptions::new(PathBuf::new());
+    let mut h = HostedOptions { lock: None, open: json!({}), seconds: None, stdin: true };
+    let mut out = false;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
+        out |= a == "--out";
+        if common(a, &mut value, &mut o)? {
+            continue;
+        }
+        let mut open_num = |key: &str, flag: &str, h: &mut HostedOptions| -> Result<(), String> {
+            let v: f64 = number(flag, value(flag)?)?;
+            h.open[key] = if v.fract() == 0.0 { json!(v as i64) } else { json!(v) };
+            Ok(())
+        };
+        match a.as_str() {
+            "--seconds" => h.seconds = Some(number("--seconds", value("--seconds")?)?),
+            "--lock" => h.lock = Some(json!({})),
+            "--lock-iso" => h.lock = Some(json!({ "iso": number::<i64>("--lock-iso", value("--lock-iso")?)? })),
+            "--fps" => open_num("fps", "--fps", &mut h)?,
+            "--bitrate" => open_num("bitrate", "--bitrate", &mut h)?,
+            "--max-long-side" => open_num("max_long_side", "--max-long-side", &mut h)?,
+            "--key-frame-s" => open_num("key_frame_s", "--key-frame-s", &mut h)?,
+            "--imu-hz" => open_num("imu_hz", "--imu-hz", &mut h)?,
+            "--exposure-ns" => open_num("exposure_ns", "--exposure-ns", &mut h)?,
+            "--iso" => open_num("iso", "--iso", &mut h)?,
+            "--bitrate-mode" => h.open["bitrate_mode"] = Value::from(value("--bitrate-mode")?),
+            "--calibration" => h.open["calibration"] = json!(true),
+            "--no-results" => h.open["results"] = json!(false),
+            "--photos" => o.photos = true,
+            "--no-stdin" => h.stdin = false,
+            "--script" => {
+                let v = value("--script")?;
+                o.script = if v == "none" {
+                    Vec::new()
+                } else {
+                    v.split(',').map(|s| Step::named(s.trim()).ok_or_else(|| format!("--script: no step {s:?}"))).collect::<Result<_, _>>()?
+                };
+            }
+            s if s.starts_with("--") => return Err(format!("no option {s}")),
+            s if phone.is_none() => phone = Some(s.to_string()),
+            s => return Err(format!("one phone at a time ({s:?})")),
+        }
+    }
+    if !out {
+        return Err("--out: where the capture goes".into());
+    }
+    Ok((phone.ok_or("which phone? http://<ip>[:<port>]")?, o, h))
+}
+
+fn serve_options(args: &[String]) -> Result<(String, LiveOptions, ServeOptions), String> {
+    let mut o = LiveOptions::new(PathBuf::new());
+    let mut so = ServeOptions { once: false, seconds: None, stdin: true };
+    let (mut bind, mut port) = ("0.0.0.0".to_string(), easyscanner_stream::life::HOST_PORT);
+    let mut out = false;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
+        out |= a == "--out";
+        if common(a, &mut value, &mut o)? {
+            continue;
+        }
+        match a.as_str() {
+            "--port" => port = number("--port", value("--port")?)?,
+            "--bind" => bind = value("--bind")?,
+            "--once" => so.once = true,
+            "--seconds" => so.seconds = Some(number("--seconds", value("--seconds")?)?),
+            "--no-stdin" => so.stdin = false,
+            s => return Err(format!("no option {s}")),
+        }
+    }
+    if !out {
+        return Err("--out: where the captures go".into());
+    }
+    Ok((format!("{bind}:{port}"), o, so))
 }

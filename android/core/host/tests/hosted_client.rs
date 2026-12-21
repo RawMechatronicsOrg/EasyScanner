@@ -211,8 +211,17 @@ fn a_recording_through_the_library_against_the_fake_phones_true_clock() {
         let shot = st.shot.as_ref().unwrap();
         assert_eq!(st.ts_ns, shot["frame"]["sensor_timestamp_ns"].as_i64().unwrap());
         assert_eq!(st.sha256.as_deref(), Some(sha256::hex(&fs::read(cap.dir.join(&st.file)).unwrap()).as_str()));
-        assert_eq!((st.same_request, st.paired.as_deref()), (Some(false), None));
+        assert_eq!((st.same_request, st.paired.as_deref()), (Some(false), Some("timestamp")), "the shot record's paired");
     }
+    // what was added within version 1: the calibration files as the phone holds them, the device, the clocks
+    assert!(cap.meta.calibration.complete);
+    assert_eq!(cap.meta.calibration.files, ["live_intrinsics.json"]);
+    let served = Phone::new(&fake.url).unwrap().calibration_file("live_intrinsics.json").unwrap();
+    assert_eq!(fs::read(cap.dir.join("calibration/live_intrinsics.json")).unwrap(), served, "byte for byte");
+    let d = &cap.meta.device;
+    assert_eq!((d.manufacturer.as_deref(), d.model.as_deref(), d.sdk), (Some("synth"), Some("renderer"), Some(34)));
+    assert_eq!(cap.meta.clocks.boot_minus_mono_ns, Some(fake_phone::BOOT_MINUS_MONO_NS));
+    assert!(!s.notes.iter().any(|n| n.contains("paired") || n.contains("GET /calibration")), "{:?}", s.notes);
     // the clock exchanges as the phone made them
     assert_eq!(cap.clock.len(), fake.exchanges("lib-rec").len());
     assert!(cap.clock.len() >= 25, "{} exchanges", cap.clock.len());
@@ -232,4 +241,60 @@ fn a_recording_through_the_library_against_the_fake_phones_true_clock() {
     let last = f.reference_us(filmed.last().unwrap().0) as i64;
     assert!(s.host.start_sent_us - 1000 <= first && first <= s.host.start_answered_us + 1000, "{first} {:?}", s.host);
     assert!(last <= s.host.stop_answered_us + 1000, "{last} {:?}", s.host);
+}
+
+#[test]
+fn the_calibration_files_are_served_by_name_and_checked() {
+    let fake = FakePhone::start("calibration", Options::default());
+    let mut p = Phone::new(&fake.url).unwrap();
+    assert!(p.capabilities().unwrap().serves_calibration());
+    let list = p.calibration_list().unwrap();
+    assert_eq!(list.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["live_intrinsics.json"]);
+    let bytes = p.calibration_file("live_intrinsics.json").unwrap();
+    assert_eq!((bytes.len() as u64, sha256::hex(&bytes)), (list[0].size, list[0].sha256.clone()));
+    let mut notes = Vec::new();
+    assert_eq!(p.calibration_files(&mut notes).unwrap(), [("live_intrinsics.json".to_string(), bytes)]);
+    assert!(notes.is_empty(), "{notes:?}");
+    // a file the phone does not hold, and a name that is no calibration file's
+    assert_eq!(status_of(p.calibration_file("laser_plane.json")), Some(404));
+    assert!(p.calibration_file("../status").unwrap_err().message.contains("not a calibration file"));
+    let (manufacturer, model, sdk) = p.identify().unwrap().identity();
+    assert_eq!((manufacturer.as_deref(), model.as_deref(), sdk), (Some("synth"), Some("renderer"), Some(34)));
+
+    // a file whose bytes are not those of its X-Sha256 is refused
+    let bad = FakePhone::start("calibration-bad", Options { corrupt: Some("live_intrinsics.json".into()), ..Options::default() });
+    let e = Phone::new(&bad.url).unwrap().calibration_file("live_intrinsics.json").unwrap_err();
+    assert!(e.message.contains("X-Sha256"), "{e}");
+}
+
+#[test]
+fn a_phone_from_before_the_additions_is_recorded_as_before() {
+    let fake = FakePhone::start(
+        "before",
+        Options { script: viewpoints(4).into_iter().map(|p| (false, p)).collect(), film: FilmKind::Raw, additions: false, ..Options::default() },
+    );
+    let mut p = Phone::new(&fake.url).unwrap();
+    let caps = p.capabilities().unwrap();
+    assert!(!caps.serves_calibration() && caps.calibration.is_none());
+    assert_eq!(p.identify().unwrap().identity(), (None, None, None));
+    let clock = ClockServer::start(IpAddr::V4(Ipv4Addr::LOCALHOST), 0).unwrap();
+    let dir = out("before");
+    let mut o = RecordOptions::new(&fake.url, dir.clone(), Until::Seconds(0.5));
+    o.rec_id = Some("old-rec".into());
+    o.lock = Some(json!({}));
+    o.stills = 1;
+    let s = record::run_with(&o, Phone::new(&fake.url).unwrap(), &clock).unwrap();
+    let cap = Capture::open(&dir.join("old-rec")).unwrap();
+    // live_intrinsics.json rebuilt from /capabilities, and the snapshot not complete
+    assert!(!cap.meta.calibration.complete);
+    assert_eq!(cap.meta.calibration.files, ["live_intrinsics.json"]);
+    let k: serde_json::Value = serde_json::from_slice(&fs::read(cap.dir.join("calibration/live_intrinsics.json")).unwrap()).unwrap();
+    assert_eq!(k, caps.intrinsics.unwrap());
+    assert_eq!(cap.stills[0].paired, None);
+    assert_eq!((cap.meta.device.model.as_deref(), cap.meta.device.sdk), (None, None));
+    assert_eq!(cap.meta.clocks.boot_minus_mono_ns, None);
+    for said in ["GET /calibration", "paired"] {
+        assert!(s.notes.iter().any(|n| n.contains(said)), "a note on {said}: {:?}", s.notes);
+        assert!(cap.meta.record.notes.iter().any(|n| n.contains(said)), "capture.json says {said}: {:?}", cap.meta.record.notes);
+    }
 }

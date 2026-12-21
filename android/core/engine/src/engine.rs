@@ -203,6 +203,8 @@ pub struct Engine {
     cloud_unsaved: bool,
     /// Preview dots (board frame) by confirmation level, see `voxel`.
     preview: [Vec<[f32; 3]>; LEVELS],
+    /// How many times `preview` was made anew (sampled or emptied).
+    preview_serial: u64,
     frame_no: u64,
     laser: LaserDetector,
     laser_px: Vec<[f32; 2]>,
@@ -302,6 +304,7 @@ impl Engine {
             scan_on: false,
             cloud_unsaved: false,
             preview: Default::default(),
+            preview_serial: 0,
             frame_no: 0,
             laser: LaserDetector::default(),
             laser_px: Vec::new(),
@@ -695,9 +698,10 @@ impl Engine {
         }
         self.log_frame(ts_ns, gate_in.as_ref(), verdict, found, &counts);
         if self.cloud.is_empty() {
-            self.preview.iter_mut().for_each(Vec::clear);
+            self.clear_preview();
         } else if self.preview.iter().all(Vec::is_empty) || self.frame_no.is_multiple_of(10) {
             self.cloud.sample(PREVIEW_POINTS, &mut self.preview);
+            self.preview_serial += 1;
         }
         let t_laser = t_laser0.elapsed();
 
@@ -792,6 +796,22 @@ impl Engine {
     /// without calibrating one.
     pub fn has_usable_plane(&self) -> bool {
         self.usable_plane().is_some()
+    }
+
+    /// The cloud's live preview, one dot per voxel in the board frame (mm),
+    /// by confirmation level (`scan_algo::voxel`; drawn as the layers
+    /// `layer::CLOUD_L0`..`CLOUD_L3`), at most 4000 dots in all, and how
+    /// many times it has been made anew: a host sends it on when the count
+    /// moves (docs/STREAM.md, `CLOUD`).
+    pub fn cloud_preview(&self) -> (u64, &[Vec<[f32; 3]>]) {
+        (self.preview_serial, &self.preview)
+    }
+
+    fn clear_preview(&mut self) {
+        if self.preview.iter().any(|p| !p.is_empty()) {
+            self.preview.iter_mut().for_each(Vec::clear);
+            self.preview_serial += 1;
+        }
     }
 
     /// The last result reached the app: its one-shot events are delivered.
@@ -1190,7 +1210,7 @@ impl Engine {
             cmd::CLOUD_CLEAR => {
                 self.imu.board_moves();
                 self.cloud.clear();
-                self.preview.iter_mut().for_each(Vec::clear);
+                self.clear_preview();
                 self.cloud_unsaved = false;
                 self.scan_on = false;
                 "cloud cleared".to_string()
@@ -1372,7 +1392,7 @@ impl Engine {
                     self.imu.board_moves();
                     self.source.forget();
                     self.cloud.clear();
-                    self.preview.iter_mut().for_each(Vec::clear);
+                    self.clear_preview();
                 }
                 // whatever the cloud holds now is not in this session yet
                 self.cloud_unsaved = !self.cloud.is_empty();

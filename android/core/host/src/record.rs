@@ -224,15 +224,12 @@ pub fn run_with(o: &RecordOptions, mut phone: Phone, clock: &ClockServer) -> Res
     if status.mode != "locked" {
         return Err(format!("the camera is {} (not locked on a profile): lock it first, or pass --lock", status.mode));
     }
-    // the app's calibration of the camera, as it is at the open
+    // the app's calibration files, as they are at the open
+    let (files, cal_complete) = calibration_snapshot(&mut phone, &caps, &mut notes)?;
     let mut cal_files = Vec::new();
-    match caps.live_intrinsics() {
-        Ok(Some(bytes)) => {
-            w.calibration(scan_algo::config::INTRINSICS_FILE, &bytes)?;
-            cal_files.push(scan_algo::config::INTRINSICS_FILE.to_string());
-        }
-        Ok(None) => notes.push("the app holds no calibration of this camera: calibration/ is empty".into()),
-        Err(e) => notes.push(e),
+    for (name, bytes) in &files {
+        w.calibration(name, bytes)?;
+        cal_files.push(name.clone());
     }
     let imu_hz = o.imu_hz.unwrap_or_else(|| rec_caps.imu.as_ref().map_or(0, |i| i.max_hz.unwrap_or(200).min(200)));
     let req = RecordOpen {
@@ -253,7 +250,8 @@ pub fn run_with(o: &RecordOptions, mut phone: Phone, clock: &ClockServer) -> Res
     // from here on the recording is closed whatever goes wrong
     let poll = Duration::from_secs_f64((rec_caps.idle_close_s.unwrap_or(60.0) / 4.0).clamp(0.2, 5.0));
     let mut host = HostTimes::default();
-    let filmed = film(o, &mut phone, &mut w, clock, &rec_id, poll, &mut host);
+    let mut unpaired = 0;
+    let filmed = film(o, &mut phone, &mut w, clock, &rec_id, poll, &mut host, &mut unpaired);
     let closed = phone.record_close(&rec_id);
     filmed?;
     let closed = closed?;
@@ -269,10 +267,10 @@ pub fn run_with(o: &RecordOptions, mut phone: Phone, clock: &ClockServer) -> Res
         .map(|f| scan_algo::imu_record::read(&w.dir().join(&f.name)).map(|(h, _)| h))
         .transpose()
         .map_err(|e| format!("the IMU file: {e}"))?;
-    if w.stills() > 0 {
-        notes.push("the phone does not say how a still's JPEG was paired with its capture result: paired is null".into());
+    if unpaired > 0 {
+        notes.push(format!("the phone does not say how {unpaired} of the stills' JPEGs were paired with their capture results: paired is null"));
     }
-    let meta = hosted_meta(&phone, &status, &caps, &opened, &req, started, imu_header, w.stills(), &fetched, cal_files, &notes);
+    let meta = hosted_meta(&phone, &status, &caps, &opened, &req, started, imu_header, w.stills(), &fetched, (cal_files, cal_complete), &notes);
     w.write_meta(&meta)?;
 
     let cap = Capture::open(w.dir())?;
@@ -294,7 +292,7 @@ pub fn run_with(o: &RecordOptions, mut phone: Phone, clock: &ClockServer) -> Res
         notes: cap.notes.clone(),
         replay: None,
     };
-    s.notes.extend(notes.into_iter().filter(|n| !n.starts_with("the phone does not say")));
+    s.notes.extend(notes);
     if o.replay {
         let out = o.out.join(format!("{rec_id}.replay"));
         let r = replay::Options {
@@ -319,10 +317,12 @@ fn film(
     rec_id: &str,
     poll: Duration,
     host: &mut HostTimes,
+    unpaired: &mut u32,
 ) -> Result<(), String> {
     for i in 1..=o.stills {
         let id = format!("{}-{i:04}", &rec_id[..rec_id.len().min(70)]);
         let (rec, jpeg) = phone.take_still(&id, Some(json!({ "rec_id": rec_id, "n": i })))?;
+        *unpaired += u32::from(rec.paired.is_none());
         w.add_still(&jpeg, still_line(&rec))?;
         if !o.keep_on_phone {
             phone.delete_shot(&id)?;
@@ -381,6 +381,32 @@ fn film(
     Ok(())
 }
 
+/// A hosted capture's `calibration/`: the files the phone serves at `GET
+/// /calibration`, byte for byte (complete), or, on a phone from before that
+/// route, `live_intrinsics.json` rebuilt from `/capabilities` (not
+/// complete). `(name, bytes)` and whether the snapshot is complete.
+pub fn calibration_snapshot(phone: &mut Phone, caps: &Capabilities, notes: &mut Vec<String>) -> Result<(Vec<(String, Vec<u8>)>, bool), String> {
+    if caps.serves_calibration() {
+        let files = phone.calibration_files(notes)?;
+        if files.is_empty() {
+            notes.push("the app holds no calibration files: calibration/ is empty".into());
+        }
+        return Ok((files, true));
+    }
+    notes.push("the phone does not serve its calibration files (GET /calibration): calibration/ holds only live_intrinsics.json, from /capabilities".into());
+    match caps.live_intrinsics() {
+        Ok(Some(bytes)) => Ok((vec![(scan_algo::config::INTRINSICS_FILE.to_string(), bytes)], false)),
+        Ok(None) => {
+            notes.push("the app holds no calibration of this camera: calibration/ is empty".into());
+            Ok((Vec::new(), false))
+        }
+        Err(e) => {
+            notes.push(e);
+            Ok((Vec::new(), false))
+        }
+    }
+}
+
 /// A still's line as a hosted capture has it, from its shot record.
 fn still_line(rec: &ShotRecord) -> Still {
     let f = rec.frame.clone().unwrap_or_default();
@@ -392,8 +418,8 @@ fn still_line(rec: &ShotRecord) -> Still {
         iso: f.iso,
         focus_diopters: f.focus_diopters,
         physical_id: f.physical_camera_id,
-        // the shot record does not say: HOSTED.md pairs by timestamp where it can, by order where nothing can be confused
-        paired: None,
+        // the record's, added within version 1; a phone from before it does not say
+        paired: rec.paired.clone(),
         same_request: Some(false),
         id: Some(rec.id.clone()),
         intrinsics: rec.intrinsics.clone(),
@@ -415,9 +441,10 @@ fn hosted_meta(
     imu_header: Option<Value>,
     stills: u32,
     fetched: &Fetched,
-    cal_files: Vec<String>,
+    (cal_files, cal_complete): (Vec<String>, bool),
     notes: &[String],
 ) -> NewCapture {
+    let (manufacturer, model, sdk) = status.identity();
     let camera = opened.camera.clone().filter(|c| !c.is_null());
     let cam = camera.clone().unwrap_or(Value::Null);
     let video_timebase = (cam["video_pts"] == "sensor_timestamp_us").then(|| "sensor".to_string());
@@ -441,11 +468,12 @@ fn hosted_meta(
             session_id: None,
             notes: notes.to_vec(),
         },
-        device: Device { platform: Some("android".into()), app_version: Some(status.app_version.clone()), ..Device::default() },
+        device: Device { platform: Some("android".into()), manufacturer, model, sdk, app_version: Some(status.app_version.clone()) },
         clocks: Clocks {
             timestamp_source: cam["timestamp_source"].as_str().map(str::to_string),
             video_timebase: if has("video_") { video_timebase } else { None },
-            boot_minus_mono_ns: None,
+            // the camera block's, read at the open (added within version 1); null on a phone from before it
+            boot_minus_mono_ns: cam["boot_minus_mono_ns"].as_i64(),
             reference: req.clock.as_ref().map(|u| json!({"kind": "http", "url": u})),
         },
         camera,
@@ -453,7 +481,7 @@ fn hosted_meta(
             requested_hz: h["requested_hz"].as_u64().map(|v| v as u32),
             sensors: h["sensors"].as_array().cloned().unwrap_or_default(),
         }),
-        calibration: CalibrationInfo { files: cal_files, complete: false },
+        calibration: CalibrationInfo { files: cal_files, complete: cal_complete },
         source: Some(json!({"address": phone.address(), "status": status.raw, "capabilities": caps.raw, "record": opened.raw})),
     }
 }

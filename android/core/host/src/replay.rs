@@ -75,7 +75,7 @@ impl Step {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Step::Calib => "calib",
             Step::Plane => "plane",
@@ -294,7 +294,7 @@ fn triple(o: &[f32], i: usize) -> Option<[f64; 3]> {
 
 /// A path's last part, whichever separator it was written with, as a name
 /// that stays inside the folder it is joined to.
-fn base_name(s: &str) -> &str {
+pub(crate) fn base_name(s: &str) -> &str {
     match s.rsplit(['/', '\\']).find(|p| !p.is_empty()) {
         None | Some(".") | Some("..") => "x",
         Some(p) if p.contains(':') => "x",
@@ -304,7 +304,7 @@ fn base_name(s: &str) -> &str {
 
 /// A command's JSON argument as the engine's own struct: only an object (a
 /// struct would also be read from an array).
-fn object<T: serde::de::DeserializeOwned>(arg: &str) -> Result<T, String> {
+pub(crate) fn object<T: serde::de::DeserializeOwned>(arg: &str) -> Result<T, String> {
     let v: Value = serde_json::from_str(arg).map_err(|e| format!("not JSON: {e}"))?;
     if !v.is_object() {
         return Err("not a JSON object".into());
@@ -313,7 +313,7 @@ fn object<T: serde::de::DeserializeOwned>(arg: &str) -> Result<T, String> {
 }
 
 /// `p`, or `p-2`, `p-3`, … when it is taken.
-fn unused(p: PathBuf) -> PathBuf {
+pub(crate) fn unused(p: PathBuf) -> PathBuf {
     let mut q = p.clone();
     let mut i = 2;
     while q.exists() {

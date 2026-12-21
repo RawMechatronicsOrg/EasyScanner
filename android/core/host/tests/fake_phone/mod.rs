@@ -38,6 +38,8 @@ use serde_json::{Value, json};
 
 /// The camera clock at the start: a phone's boot time, ns.
 pub const CAM0: i64 = 218_388_400_000_000;
+/// `elapsedRealtimeNanos − System.nanoTime()`: the time the phone has slept.
+pub const BOOT_MINUS_MONO_NS: i64 = 1_234_567_890_123;
 /// The focus the profile locks at; the app's calibration was solved there.
 pub const FOCUS: f64 = 2.22;
 pub const BLOCK: Block = Block { x: [117.0, 171.0], y: [117.0, 171.0], height_mm: 40.0 };
@@ -72,6 +74,10 @@ pub struct Options {
     pub drift_ppm: f64,
     /// The app holds a calibration of the camera.
     pub intrinsics: bool,
+    /// The phone has what was added within version 1 (HOSTED.md, "Added
+    /// within version 1"): `GET /calibration`, the shot record's `paired`,
+    /// `/status` `device`'s identity, the camera block's `boot_minus_mono_ns`.
+    pub additions: bool,
 }
 
 impl Default for Options {
@@ -84,6 +90,7 @@ impl Default for Options {
             corrupt: None,
             drift_ppm: -25.0,
             intrinsics: true,
+            additions: true,
         }
     }
 }
@@ -343,6 +350,29 @@ fn handle(s: &Shared, r: &Request) -> Answer {
                 _ => err(405, &format!("{} is not for a shot", r.method)),
             }
         }
+        "/calibration" if get && s.opts.additions => Answer::json(
+            200,
+            &Value::Array(
+                calibration_files(s).iter().map(|(n, b)| json!({"name": n, "size": b.len(), "sha256": sha256::hex(b)})).collect(),
+            ),
+        ),
+        p if p.starts_with("/calibration/") && s.opts.additions => {
+            let name = &p["/calibration/".len()..];
+            if !get {
+                return err(405, &format!("{} is not for {p}", r.method));
+            }
+            match calibration_files(s).into_iter().find(|(n, _)| n == name) {
+                Some((_, mut bytes)) => {
+                    let sha = sha256::hex(&bytes);
+                    if s.opts.corrupt.as_deref() == Some(name) {
+                        let mid = bytes.len() / 2;
+                        bytes[mid] ^= 0x40;
+                    }
+                    Answer::bytes(200, "application/json", bytes).with_header("X-Sha256", &sha)
+                }
+                None => err(404, &format!("no calibration file {name}")),
+            }
+        }
         "/preview" | "/tilt" if get => err(503, "not in this fake"),
         p if p.starts_with("/record") => record(s, &mut st, &r.method, p, &body),
         "/status" | "/capabilities" | "/lock" | "/profile" | "/unlock" | "/shots" | "/healthz" => err(405, &format!("{} is not for {path}", r.method)),
@@ -377,6 +407,12 @@ fn status(s: &Shared, st: &State) -> Value {
         "storage_free_bytes": 52_000_000_000u64,
         "device": {"battery_pct": 81, "charging": true, "battery_temp_c": 31.5, "thermal": "none"},
     });
+    if s.opts.additions {
+        let d = o["device"].as_object_mut().unwrap();
+        d.insert("manufacturer".into(), json!("synth"));
+        d.insert("model".into(), json!("renderer"));
+        d.insert("sdk_int".into(), json!(34));
+    }
     match s.opts.wire {
         Wire::V1 => {}
         Wire::Version(v) => o["protocol_version"] = json!(v),
@@ -397,7 +433,27 @@ fn intrinsics() -> Value {
            "rms_px": 0.1, "focus_diopters": FOCUS, "calibrated": true, "camera_id": "0"})
 }
 
+/// The calibration files the app holds: its camera calibration when it has one.
+fn calibration_files(s: &Shared) -> Vec<(String, Vec<u8>)> {
+    let mut v = Vec::new();
+    if s.opts.intrinsics {
+        let mut text = serde_json::to_string_pretty(&intrinsics()).unwrap();
+        text.push('\n');
+        v.push(("live_intrinsics.json".to_string(), text.into_bytes()));
+    }
+    v
+}
+
 fn capabilities(s: &Shared) -> Value {
+    let mut c = capabilities_v1(s);
+    if s.opts.additions {
+        c["calibration"] = json!({"routes": ["GET /calibration", "GET /calibration/{name}"],
+                                  "names": ["live_intrinsics.json", "laser_plane.json", "imu_calib.json"]});
+    }
+    c
+}
+
+fn capabilities_v1(s: &Shared) -> Value {
     json!({
         "camera_id": "0", "lens_facing": "back", "lens": "main", "equivalent_focal_mm": 24.3,
         "sensor_orientation": 90, "manual_sensor": true, "focus_fixed": false, "focus_min_diopters": 10.0,
@@ -454,6 +510,9 @@ fn shoot(s: &Shared, st: &mut State, body: &Value, filming: bool) -> Answer {
         "latency_ms": {"to_exposed": 180, "to_stored": 640},
         "width": 4080, "height": 3060, "bytes": jpeg.len(), "sha256": sha256::hex(&jpeg),
     });
+    if s.opts.additions {
+        rec["paired"] = json!("timestamp");
+    }
     if s.opts.intrinsics && profile["focus_diopters"].as_f64().is_some_and(|f| (f - FOCUS).abs() <= 0.1) {
         rec["intrinsics"] = intrinsics();
     }
@@ -657,6 +716,9 @@ fn open(s: &Shared, st: &mut State, b: &Value) -> Answer {
     let mut cam = camera.clone();
     if mode == "cq" {
         cam["quality"] = json!(95);
+    }
+    if s.opts.additions {
+        cam["boot_minus_mono_ns"] = json!(BOOT_MINUS_MONO_NS);
     }
     let stop = Arc::new(AtomicBool::new(false));
     let thread = clock_url.clone().map(|u| {
