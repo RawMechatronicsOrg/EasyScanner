@@ -634,24 +634,23 @@ impl Engine {
         {
             let corners = self.tracker.matched();
             let refine = |m: &Motion, start: &Pose| rolling::refine_pose(&k, &corners, start, m, &meta, f.height, y_ref);
-            if let Some(m) = motion
-                && let Some((mut pose, mut rms)) = refine(&m, &p.pose)
-            {
-                let mut used = m;
-                if let Some(b) = before
-                    && let Some(r) = b.refined
-                    && let Some(m2) = motion_from(Some((b.t_ns, r)), &pose)
-                    && let Some((pose2, rms2)) = refine(&m2, &pose)
-                    && rms2 <= rms
-                {
-                    (pose, rms, used) = (pose2, rms2, m2);
-                }
-                let (turn_deg, shift_mm) = rolling::readout_motion(&used, skew, &p.pose, pivot);
+            let takes = |pose: &Pose, rms: f64, used: &Motion| {
+                let (turn_deg, shift_mm) = rolling::readout_motion(used, skew, &p.pose, pivot);
                 let (moved_deg, moved_mm) = (rotation_distance(&pose.r, &p.pose.r).to_degrees(), norm(sub(pose.camera_position(), p.pose.camera_position())));
-                if rms < REFINE_MAX_RMS_RATIO * p.reproj_rms
+                rms < REFINE_MAX_RMS_RATIO * p.reproj_rms
                     && moved_deg <= REFINE_MAX_MOVE_RATIO * turn_deg + REFINE_MIN_TURN_DEG
                     && moved_mm <= REFINE_MAX_MOVE_RATIO * shift_mm + REFINE_MIN_SHIFT_MM
-                {
+            };
+            if let Some(m) = motion
+                && let Some((pose, rms)) = refine(&m, &p.pose)
+            {
+                // the second pass where it fits better and passes; else the first, where it passes
+                let second = before
+                    .and_then(|b| b.refined.map(|r| (b.t_ns, r)))
+                    .and_then(|from| motion_from(Some(from), &pose))
+                    .and_then(|m2| refine(&m2, &pose).map(|(pose2, rms2)| (pose2, rms2, m2)))
+                    .filter(|&(pose2, rms2, m2)| rms2 <= rms && takes(&pose2, rms2, &m2));
+                if let Some((pose, rms, used)) = second.or_else(|| takes(&pose, rms, &m).then_some((pose, rms, m))) {
                     // its expected error anew, from the corners' fit through the shutter
                     *p = FramePose::of_board(&k, pose, rms, p.margin, &corners, &vol);
                     refined = Some(pose);
