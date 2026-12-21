@@ -1051,6 +1051,16 @@ leading with `CONFIG` and `COMMAND`s and dropping its connection once; and
 with a dropped connection and the host ending the stream. It checks what
 came back, the capture, the plane and the cloud against the truth, and that
 the replay of the capture is the live run.
+`host/tests/live_faults.rs` is the live host when things go wrong: a
+stream that reconnects or is taken over stays connected past the give-up
+time, a hosted host connects again only while it has no connection, a
+key frame interval or a chunk length that is no time, two `HELLO`s of one
+new stream at once, `accept` failing, connections past the caps, a
+`HELLO` that trickles in, a phone outside the networks allowed, 36
+connections at once, what may wait for the ingest, a still nobody asked
+for, the exports and sessions a phone makes, a full disk, an SPS of
+pictures too large, a `CODEC_CONFIG` of one kind of set, a note of every
+frame.
 
 ## Continuous integration
 
