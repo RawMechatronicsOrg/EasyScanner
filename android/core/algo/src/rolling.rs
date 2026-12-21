@@ -13,6 +13,13 @@
 //! coordinates do not change: only the pose that maps them into the board
 //! does.
 //!
+//! The board's own image is bent the same way: its corners on different rows
+//! were seen from different places, and a pose solved as if they were not
+//! (planar PnP) takes the shear for a tilt. At 30°/s and a 30 ms readout
+//! that puts the camera's centre tens of millimetres off and the corners'
+//! fit at 2 px. [`refine_pose`] solves the pose again with each corner
+//! projected from its own row's pose.
+//!
 //! Times, by Android's definitions (`CaptureResult`):
 //!
 //! - `SENSOR_TIMESTAMP` (`ts_ns`) is the start of the exposure of the first
@@ -193,6 +200,122 @@ impl Shutter {
     }
 }
 
+/// The pose at row `y_ref`'s moment that best explains `corners` (board
+/// points, mm, and their pixels) seen through the rolling shutter of `meta`
+/// in a frame `height` rows high while the camera moved at `m`: each corner
+/// is projected from the pose of its own row's moment. Levenberg–Marquardt
+/// from `start` (the planar PnP's pose) over the camera's turn and its
+/// centre. Returns the pose and its per-corner reprojection rms (px), as
+/// the board's pose reports it; `None` without a skew (a global shutter has
+/// nothing to correct), with fewer than four corners, or when a corner falls
+/// behind the camera.
+pub fn refine_pose(
+    k: &Intrinsics,
+    corners: &[(V3, [f64; 2])],
+    start: &Pose,
+    m: &Motion,
+    meta: &FrameMeta,
+    height: usize,
+    y_ref: f64,
+) -> Option<(Pose, f64)> {
+    let skew_s = meta.skew().filter(|&s| s > 0)? as f64 * 1e-9;
+    if corners.len() < 4 {
+        return None;
+    }
+    let h = height.max(1) as f64;
+    let residuals = |pose: &Pose, out: &mut Vec<f64>| -> Option<f64> {
+        out.clear();
+        for (x, px) in corners {
+            let at_row = pose_after(pose, m, skew_s * (px[1] - y_ref) / h);
+            let q = k.project(at_row.to_cam(*x))?;
+            out.extend([q[0] - px[0], q[1] - px[1]]);
+        }
+        Some(out.iter().map(|r| r * r).sum())
+    };
+    // a turn of the camera (board→camera rotation turned in the camera's frame) and a move of its centre
+    let step = |pose: &Pose, d: &[f64; 6]| -> Pose {
+        let r = mat_mul(&rodrigues([d[0], d[1], d[2]]), &pose.r);
+        let c = add(pose.camera_position(), [d[3], d[4], d[5]]);
+        Pose { r, t: scale(mat_vec(&r, c), -1.0) }
+    };
+    let (mut pose, mut res) = (*start, Vec::with_capacity(2 * corners.len()));
+    let mut cost = residuals(&pose, &mut res)?;
+    let (mut plus, mut minus) = (Vec::new(), Vec::new());
+    let mut lambda = 1e-3;
+    for _ in 0..20 {
+        // the Jacobian by central differences: 1 µrad, 1 µm
+        let mut jac = vec![[0.0; 6]; res.len()];
+        for j in 0..6 {
+            let eps = if j < 3 { 1e-6 } else { 1e-3 };
+            let mut d = [0.0; 6];
+            d[j] = eps;
+            residuals(&step(&pose, &d), &mut plus)?;
+            d[j] = -eps;
+            residuals(&step(&pose, &d), &mut minus)?;
+            for (row, (a, b)) in jac.iter_mut().zip(plus.iter().zip(&minus)) {
+                row[j] = (a - b) / (2.0 * eps);
+            }
+        }
+        let (mut a, mut g) = ([[0.0; 6]; 6], [0.0; 6]);
+        for (row, r) in jac.iter().zip(&res) {
+            for i in 0..6 {
+                g[i] -= row[i] * r;
+                for j in 0..6 {
+                    a[i][j] += row[i] * row[j];
+                }
+            }
+        }
+        let mut improved = false;
+        while lambda < 1e8 {
+            let mut damped = a;
+            for (i, row) in damped.iter_mut().enumerate() {
+                row[i] += lambda * a[i][i].max(1e-12);
+            }
+            let Some(d) = solve6(damped, g) else { break };
+            let cand = step(&pose, &d);
+            match residuals(&cand, &mut plus) {
+                Some(c) if c < cost => {
+                    let small = d.iter().map(|v| v.abs()).fold(0.0, f64::max) < 1e-9;
+                    (pose, cost, lambda) = (cand, c, (lambda * 0.3).max(1e-9));
+                    std::mem::swap(&mut res, &mut plus);
+                    improved = !small;
+                    break;
+                }
+                _ => lambda *= 10.0,
+            }
+        }
+        if !improved {
+            break;
+        }
+    }
+    Some((pose, (cost / corners.len() as f64).sqrt()))
+}
+
+/// `a·x = b` for a 6×6 system, by Gaussian elimination with partial
+/// pivoting; `None` when it is singular.
+fn solve6(mut a: [[f64; 6]; 6], mut b: [f64; 6]) -> Option<[f64; 6]> {
+    for c in 0..6 {
+        let p = (c..6).max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))?;
+        if !(a[p][c].abs() > 1e-300) {
+            return None;
+        }
+        a.swap(c, p);
+        b.swap(c, p);
+        for r in c + 1..6 {
+            let f = a[r][c] / a[c][c];
+            for k in c..6 {
+                a[r][k] -= f * a[c][k];
+            }
+            b[r] -= f * b[c];
+        }
+    }
+    let mut x = [0.0; 6];
+    for r in (0..6).rev() {
+        x[r] = (b[r] - (r + 1..6).map(|k| a[r][k] * x[k]).sum::<f64>()) / a[r][r];
+    }
+    Some(x)
+}
+
 /// The longest path (px) any of `refs` (board frame, mm) draws on the image
 /// while the shutter is open for `exposure_s`, the camera moving at `m` from
 /// `pose`: the motion blur where those points are. `None` when none of them
@@ -313,6 +436,47 @@ mod tests {
         assert!(after < 1e-6, "the row's pose is off by {after} mm");
         assert!(Shutter::new(base(), m, &FrameMeta { skew_ns: None, ..meta }, y_ref, 960).is_none());
         assert!(Shutter::new(base(), m, &FrameMeta { skew_ns: Some(0), ..meta }, y_ref, 960).is_none());
+    }
+
+    /// The board's corners seen through a rolling shutter while the camera
+    /// turns and slides: the frame's one pose fits them at pixels, the pose
+    /// solved row by row recovers the truth.
+    #[test]
+    fn the_board_pose_is_solved_through_the_shutter() {
+        let k = k();
+        let meta = FrameMeta { exposure_ns: Some(8_000_000), skew_ns: Some(30_000_000), duration_ns: Some(33_333_333) };
+        let m = Motion { omega: [0.1, 0.5, 0.05], velocity: [100.0, 20.0, -10.0] };
+        let truth = base();
+        let y_ref = 400.0;
+        let row_dt = |y: f64| meta.row_start_s(y, 960) - meta.row_start_s(y_ref, 960);
+        let mut corners = Vec::new();
+        for i in 1..8 {
+            for j in 1..8 {
+                let x = [36.0 * i as f64, 36.0 * j as f64, 0.0];
+                let mut v = 480.0;
+                for _ in 0..20 {
+                    v = k.project(pose_after(&truth, &m, row_dt(v)).to_cam(x)).unwrap()[1];
+                }
+                corners.push((x, k.project(pose_after(&truth, &m, row_dt(v)).to_cam(x)).unwrap()));
+            }
+        }
+        let rms_of = |p: &Pose| {
+            (corners.iter().map(|(x, q)| {
+                let r = k.project(p.to_cam(*x)).unwrap();
+                (r[0] - q[0]).powi(2) + (r[1] - q[1]).powi(2)
+            }).sum::<f64>() / corners.len() as f64).sqrt()
+        };
+        // a start a planar PnP might give: a degree and some millimetres off
+        let start = pose_after(&truth, &Motion { omega: [0.3, -0.4, 0.2], velocity: [-150.0, 80.0, 40.0] }, 0.05);
+        let (got, rms) = refine_pose(&k, &corners, &start, &m, &meta, 960, y_ref).unwrap();
+        let dc = close3(got.camera_position(), truth.camera_position());
+        let da = rotation_distance(&got.r, &truth.r).to_degrees();
+        eprintln!("from {:.1} px: camera {dc:.4} mm, {da:.5}° off, rms {rms:.5} px (the truth as one pose: {:.2} px)", rms_of(&start), rms_of(&truth));
+        assert!(dc < 0.01 && da < 1e-3 && rms < 1e-3, "{dc} mm, {da}°, {rms} px");
+        assert!(rms_of(&truth) > 1.0, "the shutter bends the board's image by pixels");
+        assert!(refine_pose(&k, &corners, &start, &m, &FrameMeta { skew_ns: None, ..meta }, 960, y_ref).is_none());
+        assert!(refine_pose(&k, &corners, &start, &m, &FrameMeta { skew_ns: Some(0), ..meta }, 960, y_ref).is_none());
+        assert!(refine_pose(&k, &corners[..3], &start, &m, &meta, 960, y_ref).is_none());
     }
 
     #[test]
