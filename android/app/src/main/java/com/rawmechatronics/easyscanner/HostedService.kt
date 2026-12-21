@@ -28,9 +28,9 @@ import java.net.Inet4Address
 import java.net.InetAddress
 
 /**
- * The hosted mode: while this service runs, a PC controls the phone as a
- * capture node ([HostedApi]) — it locks the camera and asks for stills,
- * film and the motion sensors. A foreground service with a visible
+ * The hosted mode: while this service runs, a PC controls the phone over
+ * `easyscanner.hosted` ([HostedApi]) — it locks the camera and asks for
+ * stills, film and the motion sensors. A foreground service with a visible
  * notification, because it holds the camera and listens on the network for
  * as long as it is on, also with the screen elsewhere.
  *

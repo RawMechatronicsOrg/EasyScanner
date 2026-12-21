@@ -15,7 +15,7 @@ package com.rawmechatronics.easyscanner
  * only where there is nothing to confuse: one still on its way, one JPEG
  * that arrived after it was asked for, and no JPEG of a shot that gave up
  * still owed. Where that does not hold the still gets no photograph and
- * fails, which the server sees; a wrong photograph it would not.
+ * fails, which the host sees; a wrong photograph it would not.
  *
  * Not thread-safe: the camera's thread owns it. No Android classes.
  *

@@ -13,7 +13,7 @@ import org.json.JSONObject
 
 /**
  * The gyroscope and the accelerometer for the core (`core/algo/src/imu.rs`;
- * plain SensorManager, not ARCore), and for a capture node's recording
+ * plain SensorManager, not ARCore), and for a hosted recording
  * ([HostedImu]). Events arrive on their own thread and are appended to a batch
  * per sensor; the consumer takes the batches with [drain] (the processing
  * thread right before each frame, or the recording's IMU writer), so the
@@ -22,7 +22,7 @@ import org.json.JSONObject
  *
  * Rate: the app's own scan asks for 200 Hz ([PERIOD_US]), no batching in the
  * sensor hub: visual-inertial pipelines use 200 Hz, and hand motion carries
- * nothing above a few tens of Hz. A capture node's recording asks for the
+ * nothing above a few tens of Hz. A hosted recording asks for the
  * rate the host wants ([listen]); above 200 Hz Android 12+ needs the
  * HIGH_SAMPLING_RATE_SENSORS permission, which the app declares.
  *

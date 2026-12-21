@@ -26,7 +26,7 @@
     <string name="hint_view">Point the phone at the ChArUco board: the overlay shows the pose and its error.</string>
     <string name="hint_camera">Start, then move and tilt the board slowly through the frame until it says SAVED.</string>
     <string name="hint_laser">Start, then sweep the stripe across the board at varied tilts.</string>
-    <string name="hint_scan">Start, sweep the laser over the object. Export writes a Z-up PLY over the board (mm) to Download/EasyScanner and offers to share it. Photos takes posed full-resolution keyframes into an orbiter-native session (long press: one now); stopping it adds laser.ply.</string>
+    <string name="hint_scan">Start, sweep the laser over the object. Export writes a Z-up PLY over the board (mm) to Download/EasyScanner and offers to share it. Photos takes posed full-resolution keyframes into the scan session (long press: one now); stopping it adds laser.ply.</string>
     <string name="share_scan">Share scan</string>
     <string name="scan_saved">Saved to Download/%1$s</string>
     <string name="scan_copy_failed">Could not copy the scan to Downloads; it stays in the app\'s files.</string>
@@ -91,7 +91,7 @@
 
     <string name="title_done">Saved</string>
     <string name="done_saving">Saving to Download/EasyScanner…</string>
-    <string name="done_body">Saved to %1$s/: %2$s (%3$d files). scan.ply is the cloud in mm, Z up; the folder as a whole is a session for orbiter-recon.\nOn a computer: connect the phone over USB and open Download/EasyScanner.</string>
+    <string name="done_body">Saved to %1$s/: %2$s (%3$d files). scan.ply is the cloud in mm, Z up; the folder as a whole is a scan session that photogrammetry tools can import.\nOn a computer: connect the phone over USB and open Download/EasyScanner.</string>
     <plurals name="photos">
         <item quantity="one">%d photo</item>
         <item quantity="other">%d photos</item>
@@ -199,7 +199,7 @@
     <string name="setup_locked_session">Finish or discard the scan first.</string>
     <string name="photo_counter">%1$d / %2$d  %3$s</string>
 
-    <!-- hosted mode: a PC controls this phone (the capture node) -->
+    <!-- hosted mode: a PC controls this phone (easyscanner.hosted, docs/HOSTED.md) -->
     <string name="node_title">Hosted mode</string>
     <string name="node_intro">A program on a PC controls this phone over Wi-Fi: it locks the camera, takes stills, films and reads the motion sensors. While this is on, the app\'s own scan stands still. The phone listens on its Wi-Fi address only; there is no password — who is on this network can use the camera.</string>
     <string name="node_off">Off</string>

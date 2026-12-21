@@ -77,7 +77,7 @@ object ScanLibrary {
         }
     }
 
-    /** The Z-up scan.ply when the session has one, else orbiter-recon's laser.ply (board-centred, also Z up). */
+    /** The Z-up scan.ply when the session has one, else its laser.ply (board-centred, also Z up). */
     fun cloudOf(dir: File): File? =
         listOf(SessionExport.SCAN_PLY, "laser.ply").map { File(dir, it) }.firstOrNull { it.isFile && it.length() > 0 }
 

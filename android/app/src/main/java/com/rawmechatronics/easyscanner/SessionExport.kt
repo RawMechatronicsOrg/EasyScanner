@@ -16,7 +16,7 @@ import java.util.TimeZone
 /**
  * Copies scan sessions out of the app's own storage (which only the app and
  * adb can read) into `Download/EasyScanner/<session>/`, where a computer sees
- * them over USB and orbiter-recon can take the folder as it is. The original
+ * them over USB and a photogrammetry tool can import the folder as it is. The original
  * stays; a marker file records the copy so a session is offered only once.
  */
 object SessionExport {

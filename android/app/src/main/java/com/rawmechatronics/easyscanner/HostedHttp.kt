@@ -16,13 +16,13 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /*
- * A small HTTP/1.1 server for the capture node: the phone answering the
- * Orbiter server's requests for stills, status and a preview. The platform
- * has an HTTP client and no HTTP server, and what is needed here is little:
- * a request line, headers, a body with a length, JSON and JPEG answers, one
- * endless multipart stream. Connections are kept alive — the server's client
- * holds one open, and a new one costs a Wi-Fi round trip on the scan's
- * critical path. No Android classes: it runs in JVM tests.
+ * A small HTTP/1.1 server for the hosted mode: the phone answering a host's
+ * requests for stills, status, a preview and recordings (`docs/HOSTED.md`,
+ * "Transport"). The platform has an HTTP client and no HTTP server, and what
+ * is needed here is little: a request line, headers, a body with a length,
+ * JSON and JPEG answers, files, one endless multipart stream. Connections are
+ * kept alive — a host holds one open, and a new one costs a Wi-Fi round trip
+ * on the scan's critical path. No Android classes: it runs in JVM tests.
  */
 
 /** One request as the handler sees it. */
@@ -384,7 +384,7 @@ class HostedHttpServer(
         const val IDLE_TIMEOUT_MS = 30_000
         /** A request that has begun is whole within this, or the connection is closed. */
         const val REQUEST_TIMEOUT_MS = 10_000
-        /** The server holds a handful: its client's pool, a preview, the waits for stills. */
+        /** A host holds a handful: its client's pool, a preview, the waits for stills. */
         const val MAX_CONNECTIONS = 32
         /** How long a refused client's request is read away before its connection is closed. */
         const val REFUSE_DRAIN_MS = 200

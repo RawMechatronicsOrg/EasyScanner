@@ -20,11 +20,11 @@ import java.util.concurrent.TimeUnit
 class FilmException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
- * The film of a sweep, from the camera's frames to MP4 chunks and their
- * sidecars (Orbiter `docs/SWEEP.md`): a `MediaCodec` encoder whose input
- * surface the camera feeds, its output cut into self-contained chunks by
- * `MediaMuxer` ([ChunkCutter]), each chunk with the capture results of its
- * frames ([FilmSidecars]). Used by the capture node's recording
+ * A recording's film, from the camera's frames to MP4 chunks and their
+ * sidecars (`docs/HOSTED.md`, "Film format"): a `MediaCodec` encoder whose
+ * input surface the camera feeds, its output cut into self-contained chunks
+ * by `MediaMuxer` ([ChunkCutter]), each chunk with the capture results of its
+ * frames ([FilmSidecars]). Used by the hosted mode's recording
  * ([HostedCamera2]).
  *
  * One encoder per film. The film may [pause] and [resume]: the chunk under

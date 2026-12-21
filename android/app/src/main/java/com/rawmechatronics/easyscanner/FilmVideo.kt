@@ -4,12 +4,12 @@ import java.util.TreeMap
 import kotlin.math.abs
 
 /*
- * The parts of filming a sweep that are arithmetic, not Camera2 or
+ * The parts of filming that are arithmetic, not Camera2 or
  * MediaCodec: which video size, where a chunk ends, and which capture result
  * belongs to which frame of the MP4. [FilmEncoder] does the rest.
  */
 object FilmVideo {
-    /** The longest side a sweep is filmed at. */
+    /** The longest side a film is made at. */
     const val MAX_LONG_SIDE = 4096
 
     /**

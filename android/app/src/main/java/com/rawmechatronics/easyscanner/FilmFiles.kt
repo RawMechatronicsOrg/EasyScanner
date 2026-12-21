@@ -10,9 +10,9 @@ import java.util.Locale
 import java.util.TimeZone
 
 /*
- * A recording's film as the phone writes it (Orbiter `docs/SWEEP.md`): the
- * film is cut into chunks of a few seconds, each with a sidecar of its
- * frames, and every file gets its final name only once it is complete.
+ * A recording's film as the phone writes it (`docs/HOSTED.md`, "Film
+ * format"): the film is cut into chunks of a few seconds, each with a sidecar
+ * of its frames, and every file gets its final name only once it is complete.
  * Nothing here touches Android, so it runs in JVM tests.
  */
 

@@ -32,8 +32,8 @@ pub struct GateCfg {
     /// Off: every in-volume point goes into the cloud, as before the gates.
     pub enabled: bool,
     /// Fewest ChArUco corners a pose may rest on: the planar pose's tilt is
-    /// weak from a handful of corners, and orbiter-native poses its photos on
-    /// no fewer than 12 (`MIN_POSE_CORNERS`, also [`KeyframeCfg::min_corners`]).
+    /// weak from a handful of corners, and a photo is posed on no fewer than
+    /// 12 ([`KeyframeCfg::min_corners`]).
     /// Clamped to 2/3 of the board's own corners (see [`FrameInput::board_corners`]),
     /// so an object on the small A4 board (15 corners) may still hide 5.
     ///

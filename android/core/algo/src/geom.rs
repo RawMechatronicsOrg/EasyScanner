@@ -384,8 +384,8 @@ impl Pose {
 /// The board frame turned 180° about its X axis and moved to `origin`:
 /// +Z out of the printed face (toward the camera, where objects stand), +Y
 /// up. OpenCV's board `p` is `FACE_OUT·p' + origin` with
-/// `FACE_OUT = diag(1, −1, −1)`. Centred on the board it is orbiter-native's
-/// world (`cvcore.estimate_pose`).
+/// `FACE_OUT = diag(1, −1, −1)`. Centred on the board it is the scan
+/// session's world (`docs/SCAN_SESSION.md`, "Units and frames").
 #[derive(Clone, Copy, Debug)]
 pub struct FaceOutFrame {
     /// Where this frame's origin sits, in OpenCV board coordinates.

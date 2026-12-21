@@ -31,7 +31,7 @@ pub struct KeyframeCfg {
     /// … or while the board pose fits worse than this (reprojection RMS, px) …
     pub max_reproj_px: f64,
     /// … or rests on fewer ChArUco corners than this: a one-camera planar pose
-    /// from a handful of corners is weak (orbiter-native's `MIN_POSE_CORNERS`).
+    /// from a handful of corners is weak.
     pub min_corners: usize,
     /// … or, posed by the marker map, is expected to be off by more than this
     /// in the working volume (mm, 1 sigma). Looser than the scan gate's: the

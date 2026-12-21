@@ -65,7 +65,7 @@ interface HostedVideo {
 class RecordException(val status: Int, message: String) : Exception(message)
 
 /**
- * The recordings of one capture node, kept in [root] (one directory each).
+ * The recordings of the hosted mode, kept in [root] (one directory each).
  * The state machine: `open` (the encoder set up, the clock exchanges under
  * way), `filming` (frames go into chunks), back to `open` at a stop, `closed`
  * for good. The clock exchanges run from open to close whatever is filmed, so

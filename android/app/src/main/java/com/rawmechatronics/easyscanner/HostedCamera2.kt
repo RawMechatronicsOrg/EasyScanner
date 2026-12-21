@@ -43,15 +43,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * The phone's camera behind the capture node ([HostedCamera]): one Camera2
+ * The phone's camera behind the hosted mode ([HostedCamera]): one Camera2
  * session with a small YUV stream for the preview and a full-resolution JPEG
- * stream for the stills, both in sensor-native orientation — the server turns
+ * stream for the stills, both in sensor-native orientation — the host turns
  * them by `sensor_orientation` from `/capabilities`.
  *
  * Two modes, as the contract has them. *Metering*: auto focus, exposure and
  * white balance. *Locked*: exposure time, sensitivity and focus distance held
  * at the profile's values and the white balance frozen, so every still of a
- * scan is shot the same; the server refuses to scan otherwise.
+ * scan is shot the same; a host locks before it shoots anything it measures.
  *
  * Camera callbacks run on this class's own thread; [lock], [profile] and
  * [shoot] are called from the node's request threads and wait for it.
@@ -64,7 +64,7 @@ import java.util.concurrent.TimeUnit
  * encoder next to full-size stills does not record: the stills are not made
  * smaller for it.
  */
-/** The phone's back cameras, for the choice of the one the server gets. */
+/** The phone's back cameras, for the choice of the one the host gets. */
 object HostedCameras {
     /** The setting the choice is kept in; the app's own scans have theirs (`camera_id`). */
     const val PREF = "node_camera_id"
@@ -314,7 +314,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         }
         // A white balance that was only frozen where the metering left it cannot be put back
         // without metering again: the profile would look the same and the colour would not be.
-        // So that lock is gone, and the server is told to lock again (409).
+        // So that lock is gone, and the host is told to lock again (409).
         if (mode == "locked" && wb == null) mode = "metering"
         failInFlight(why)
         if (state != "closed") fail(why)
@@ -778,7 +778,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
                 val b = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
                 b.addTarget(jpeg!!.surface)
                 configure(b)
-                // sensor-native pixels, no rotation tag: the server turns them by sensor_orientation
+                // sensor-native pixels, no rotation tag: the host turns them by sensor_orientation
                 b.set(CaptureRequest.JPEG_ORIENTATION, 0)
                 b.set(CaptureRequest.JPEG_QUALITY, JPEG_QUALITY.toByte())
                 s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
@@ -911,7 +911,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
      * The encoder's frames carry the sensor's own time only where the camera
      * can be told so (Android 13); before it, a camera that stamps its frames
      * with the boot-time clock hands an encoder surface the monotonic one, and
-     * the film could not be joined to the capture results, nor to the rig's
+     * the film could not be joined to the capture results, nor to the host's
      * clock. Such a phone does not record.
      */
     private val filmable = Build.VERSION.SDK_INT >= 33 || !realtime

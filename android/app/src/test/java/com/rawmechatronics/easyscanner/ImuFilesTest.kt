@@ -13,7 +13,7 @@ import java.nio.ByteOrder
 import java.nio.file.Files
 
 /**
- * The capture node's `imu_NNNN.bin` (Normal Scanner `docs/CAPTURE.md`, the
+ * A hosted recording's `imu_NNNN.bin` (`docs/HOSTED.md`, "IMU files", the
  * `easyscanner.imu.v1` layout of `core/algo/src/imu_record.rs`): bytes worked
  * out by hand from the contract, a golden file written by an independent
  * implementation, and the cutting into chunks.

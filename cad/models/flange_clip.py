@@ -1,4 +1,4 @@
-"""Ball mount clip that grips one flange of the 16 x 13 U profile (the Orbiter phone clamp).
+"""Ball mount clip that grips one flange of the 16 x 13 U profile of a phone clamp.
 
 Instead of wrapping the whole profile like ball_mount.clip, it holds only the flange on +X: an
 inner jaw runs up inside the U along the flange, the outer wall lies on its outside, a bridge
@@ -8,7 +8,7 @@ cut out of the inner jaw presses a bump onto the flange and holds the clip where
 outer wall carries the collet (ball_mount.collet), its axis across the profile, parallel to the
 top, pointing away from the flange. Same ball, nut and laser clamps. The collet axis runs through the
 middle of the flange's height and the clip is symmetric along Y, so on a profile turned the other way
-up (as in Orbiter, open side toward the phone clamp) the same clip fits turned half a turn about the
+up (open side toward the phone clamp) the same clip fits turned half a turn about the
 collet: the lip then lies on the web's outside and the bridge over the flange's free edge.
 
 Coordinates: built in the collet's frame like ball_mount (collet axis Z, its plate top at

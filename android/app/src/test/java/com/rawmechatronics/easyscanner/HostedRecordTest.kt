@@ -298,7 +298,7 @@ class HostedRecordTest {
             // a still at the stop, as always, while the recording is open and not filming
             val shot = call("POST", "/shots", """{"id":"stop-$stop","meta":{},"wait":"exposed"}""")
             assertEquals(shot.error, 201, shot.code)
-            // the sweep to the next stop
+            // the stretch to the next stop
             assertEquals(200, call("POST", "/record/start", """{"rec_id":"scan-1"}""").code)
             assertEquals("filming", call("GET", "/record/scan-1").json.getString("state"))
             // no still while filming, and the profile stays as it is
@@ -642,7 +642,7 @@ class HostedRecordTest {
     fun aFileBeingWrittenIsNotListedAndUnknownNamesAreNotServed() {
         assertEquals(200, open().code)
         File(recordings, "scan-1/.video_0002.mp4.part").writeText("half")
-        File(recordings, "scan-1/notes.txt").writeText("not a sweep file")
+        File(recordings, "scan-1/notes.txt").writeText("not a recording's file")
         val names = files().map { it.getString("name") }
         assertFalse(names.toString(), names.any { it.endsWith(".part") || it == "notes.txt" })
         assertEquals(404, call("GET", "/record/scan-1/files/.video_0002.mp4.part").code)

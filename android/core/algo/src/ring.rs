@@ -1,4 +1,4 @@
-//! Ring markers (docs/MARKERS.md in the Normal Scanner, where this file is from): a black dot with a coded ring around it,
+//! Ring markers (`markers/README.md`, `docs/MARKER_POSE.md`): a black dot with a coded ring around it,
 //! found in the luma plane.
 //!
 //! The marker, in mm from its centre: the dot (0 – 3), white (3 – 6), the code

@@ -26,7 +26,7 @@ pub struct BoardSpec {
 }
 
 impl Default for BoardSpec {
-    /// The Orbiter board: 8x8, 36 mm squares, 26.64 mm markers, 5x5_100.
+    /// The default board: 8x8, 36 mm squares, 26.64 mm markers, 5x5_100.
     fn default() -> Self {
         BoardSpec { squares_x: 8, squares_y: 8, square_mm: 36.0, marker_mm: 26.64, dict: 5 }
     }

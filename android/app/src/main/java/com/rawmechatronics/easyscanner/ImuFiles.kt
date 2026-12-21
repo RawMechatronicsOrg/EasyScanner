@@ -9,11 +9,11 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /*
- * A capture node's inertial samples (Normal Scanner `docs/CAPTURE.md`, "What
- * the node adds (record version 2)"): `imu_NNNN.bin` files in the Easy
- * Scanner `easyscanner.imu.v1` layout of `core/algo/src/imu_record.rs`, byte
- * for byte, cut about every `chunk_s` like the film. No Android classes: the
- * sensors are behind [HostedImu], and all of this runs in JVM tests.
+ * A hosted recording's inertial samples (`docs/HOSTED.md`, "IMU files"):
+ * `imu_NNNN.bin` files in the `easyscanner.imu.v1` layout of
+ * `core/algo/src/imu_record.rs`, byte for byte, cut about every `chunk_s`
+ * like the film. No Android classes: the sensors are behind [HostedImu], and
+ * all of this runs in JVM tests.
  */
 
 /** One inertial sensor of the phone, as the IMU files' header lists it. */

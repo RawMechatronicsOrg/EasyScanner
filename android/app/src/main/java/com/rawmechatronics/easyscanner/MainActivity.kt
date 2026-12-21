@@ -1205,7 +1205,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }.start()
 
     /**
-     * Open a photo session (orbiter-native's layout) under the app's files and,
+     * Open a scan session (`docs/SCAN_SESSION.md`) under the app's files and,
      * with [photos], add the still stream to the camera; without, the session
      * only keeps the scan. [fresh]: a new scan (see `engine.rs` PhotosStartArg);
      * [onOpen] runs once the core has opened it.

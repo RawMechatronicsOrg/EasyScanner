@@ -6,12 +6,12 @@
     <!--
       Only the hosted mode (HostedService), where a PC controls the phone, uses the network;
       the scan itself uses none.
-      INTERNET                     any socket at all: the camera's listener and its HTTP to the rig
-                                   on the local network. Targeting API 36 it also covers
+      INTERNET                     any socket at all: the camera's listener and a recording's clock
+                                   exchanges with the host on the local network. Targeting API 36 it also covers
                                    local-network access; targeting 37 will need
                                    ACCESS_LOCAL_NETWORK.
-      ACCESS_NETWORK_STATE         to find the Wi-Fi network, listen on it and send the rig's
-                                   requests over it: on a Wi-Fi without internet, Android would
+      ACCESS_NETWORK_STATE         to find the Wi-Fi network, listen on it and send the clock
+                                   exchanges over it: on a Wi-Fi without internet, Android would
                                    otherwise route them to mobile data.
       Both are granted at install; neither shows a prompt.
 
@@ -71,7 +71,7 @@
             android:screenOrientation="portrait"
             android:theme="@style/Theme.EasyScanner.Settings" />
 
-        <!-- the hosted mode: the capture node; started and stopped from its screen only -->
+        <!-- the hosted mode: a PC controls the phone; started and stopped from its screen only -->
         <service
             android:name=".HostedService"
             android:exported="false"

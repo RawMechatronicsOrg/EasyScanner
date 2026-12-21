@@ -396,7 +396,7 @@ interface HostedCamera {
 }
 
 /**
- * The capture node's side of the contract over a [HostedCamera]. [handle] takes
+ * The phone's side of the protocol over a [HostedCamera]. [handle] takes
  * a request and answers it; plug it into [HostedHttpServer]. Stills are kept as
  * files in [store] until the host deletes them, and all of them when the
  * node is [close]d. [appVersion] is `/status`'s `app_version`.
