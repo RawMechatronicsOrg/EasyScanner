@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["algo", "engine", "android", "stream", "host"]
+members = ["algo", "engine", "android", "stream", "host", "probe"]
 
 [profile.release]
 opt-level = 3

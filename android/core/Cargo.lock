@@ -161,6 +161,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "easyscanner-probe"
+version = "0.1.0"
+dependencies = [
+ "easyscanner-stream",
+ "serde_json",
+]
+
+[[package]]
 name = "easyscanner-stream"
 version = "0.1.0"
 dependencies = [
