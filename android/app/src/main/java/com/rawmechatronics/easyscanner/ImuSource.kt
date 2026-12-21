@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
 import android.os.SystemClock
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -168,12 +169,15 @@ class ImuSource(private val mgr: SensorManager, uncalibrated: Boolean = false) :
         }
     }
 
-    /** The sensors, for the recording's header (`imu.sensors` in the core's config). */
-    fun describe(): JSONObject = JSONObject().apply {
-        put("period_us", PERIOD_US)
-        for ((key, s) in listOf("gyroscope" to gyro, "accelerometer" to accel)) {
-            if (s == null) continue
-            put(key, JSONObject().apply {
+    /**
+     * The sensors, for the header of a scan's `imu.bin` (`imu.sensors` in the
+     * core's config): one object per kind, as a recording's IMU files list
+     * them (`docs/HOSTED.md`, "IMU files"), with the sensor's version.
+     */
+    fun describe(): JSONArray = JSONArray().apply {
+        for ((kind, s) in byKind.entries.sortedBy { it.key }) {
+            put(JSONObject().apply {
+                put("kind", kind)
                 put("name", s.name)
                 put("vendor", s.vendor)
                 put("version", s.version)
@@ -202,6 +206,8 @@ class ImuSource(private val mgr: SensorManager, uncalibrated: Boolean = false) :
         private const val KINDS = 4
         /** 200 Hz: the app's own scan. */
         const val PERIOD_US = 5000
+        /** The same as a rate, for the header of a scan's `imu.bin`. */
+        const val REQUESTED_HZ = 1_000_000 / PERIOD_US
         /** ~8 s at 1000 Hz, ~40 s at 200 Hz: past that, a stalled consumer drops samples instead of growing. */
         const val MAX_SAMPLES = 8192
     }

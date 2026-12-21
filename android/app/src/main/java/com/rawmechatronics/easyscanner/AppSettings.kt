@@ -145,6 +145,7 @@ data class AppSettings(
             put("record", imu.record)
             // the second clock guess for a camera that does not stamp REALTIME
             put("boot_minus_mono_ns", SystemClock.elapsedRealtimeNanos() - System.nanoTime())
+            put("requested_hz", ImuSource.REQUESTED_HZ)
             sensors?.let { put("sensors", it.describe()) }
         })
         put("keyframes", JSONObject().apply {

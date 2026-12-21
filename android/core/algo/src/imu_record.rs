@@ -1,7 +1,9 @@
-//! The raw inertial samples of a photo session, `<session>/imu.bin`, for the
-//! cloud reconstruction to use later (visual-inertial refinement, rolling
+//! The raw inertial samples of a photo session, `<session>/imu.bin`, for a
+//! reconstruction to use later (visual-inertial refinement, rolling
 //! shutter): everything the phone's gyroscope and accelerometer delivered
-//! while the session was open, unfiltered, in the sensors' own clock.
+//! while the session was open, unfiltered, in the sensors' own clock. The
+//! format is `easyscanner.imu.v1` (`docs/HOSTED.md`, "IMU files"), the same
+//! as a hosted recording's `imu_NNNN.bin` files, with one header dialect.
 //!
 //! ```text
 //! offset 0   8 bytes   magic "ESIMU01\n"
@@ -20,7 +22,9 @@
 //! header says how the camera's timestamps relate to this clock
 //! (`camera_timestamp_source`, `camera_to_imu_base_ns`) and carries the
 //! camera↔IMU calibration known when the session opened; the one in use at
-//! the close is written next to it as `imu_calib.json`.
+//! the close is written next to it as `imu_calib.json`. `clock` is
+//! `boottime`, `requested_hz` the rate asked of the sensors and `sensors` one
+//! object per kind, as in a recording's files.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Write};
@@ -43,8 +47,9 @@ pub struct Record {
     pub v: [f32; 3],
 }
 
-/// The fixed, descriptive part of the header, with `meta` (camera, clocks,
-/// calibration, sensor names) merged in.
+/// The fixed part of the header, with `meta` (camera, clocks, rate,
+/// calibration, sensors) merged in. `clock` is the one key of it a reader
+/// parses; the others are sentences for a person.
 pub fn header(meta: Value) -> Value {
     let mut h = json!({
         "schema": SCHEMA,
@@ -54,7 +59,7 @@ pub fn header(meta: Value) -> Value {
             "2": "accelerometer, m/s^2 (TYPE_ACCELEROMETER, gravity included)",
         },
         "frame": "Android sensor frame: x right, y up, z out of the screen, in the device's natural orientation",
-        "clock": "SensorEvent.timestamp: CLOCK_BOOTTIME (SystemClock.elapsedRealtimeNanos), ns",
+        "clock": "boottime",
         "order": "each kind in time order; kinds interleaved in batches — sort by t_ns to merge",
         "camera_clock": "t_imu = t_cam + camera_to_imu_base_ns + calibration.offset_ms·1e6",
     });
@@ -157,7 +162,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(IMU_FILE);
-        let head = header(json!({ "camera_id": "0", "camera_timestamp_source": "realtime" }));
+        let head = header(json!({
+            "camera_id": "0",
+            "camera_timestamp_source": "realtime",
+            "requested_hz": 200,
+            "sensors": [{ "kind": 1, "name": "Gyro" }, { "kind": 2, "name": "Accel" }],
+        }));
         let mut r = ImuRecorder::create(&path, &head).unwrap();
         let t0 = 1_234_567_890_123_456_789i64;
         r.write(1, t0, [0.1, -0.2, 0.3]).unwrap();
@@ -172,6 +182,10 @@ mod tests {
         let (h, recs) = read(&path).unwrap();
         assert_eq!(h["schema"], SCHEMA);
         assert_eq!(h["camera_id"], "0");
+        // the keys a reader parses, in the dialect of a recording's files
+        assert_eq!(h["clock"], "boottime");
+        assert_eq!(h["requested_hz"], 200);
+        assert_eq!(h["sensors"][1]["kind"], 2);
         assert!(h["kinds"]["1"].as_str().unwrap().contains("rad/s"));
         assert_eq!(recs.len(), 3);
         assert_eq!(recs[0], Record { t_ns: t0, kind: 1, v: [0.1, -0.2, 0.3] });
@@ -182,11 +196,11 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The capture node writes its `imu_NNNN.bin` files in Kotlin (`ImuFiles.kt`);
+    /// A hosted recording writes its `imu_NNNN.bin` files in Kotlin (`ImuFiles.kt`);
     /// the app's JVM tests check that writer against this golden file, and this
     /// reader must read it: one format on both sides.
     #[test]
-    fn reads_the_capture_nodes_golden_file() {
+    fn reads_a_hosted_recordings_golden_file() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/src/test/resources/imu_golden.bin");
         let (h, recs) = read(&path).unwrap();
         assert_eq!(h["schema"], SCHEMA);

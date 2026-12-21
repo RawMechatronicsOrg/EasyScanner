@@ -1,26 +1,26 @@
-//! The photo keyframes on disk, as an orbiter-native photo session
-//! (`orbiter.native.photo_session.v1`, `native/orbiter_native/photos.py`), so
-//! `orbiter-recon --session <dir> --mode dense|texture-only` builds the dense
-//! cloud, the mesh and its texture from the phone's session unchanged:
+//! The photo keyframes on disk: the scan session, `easyscanner.scan.v1`
+//! (`docs/SCAN_SESSION.md`), a folder a photogrammetry tool imports to build
+//! the dense cloud, the mesh and its texture:
 //!
 //! ```text
 //! <session>/
-//!   session.json          board, frame, volume, the one eye and its K at the photo size
+//!   session.json          board, frame, volume, the camera and its K at the photo size
 //!   photos.jsonl          one row per photograph, appended as each one lands
 //!   photos/left_0001.jpg  the camera's own JPEG, raw sensor orientation
 //!   laser.ply             the laser cloud in the same frame, mm (written on finish)
-//!   frames.jsonl          EasyScanner's own: one row per posed analysis frame, what the
-//!                         scan gates saw and kept (`gate::FrameRow`); recon ignores it
+//!   frames.jsonl          one row per posed analysis frame: what the scan gates saw
+//!                         and kept (`gate::FrameRow`), for diagnosis
 //! ```
 //!
-//! Everything is in orbiter-native's board frame ([`FaceOutFrame::centred`]):
-//! origin at the board centre, +Z out of the printed face, +Y up.
+//! Everything is in the board frame ([`FaceOutFrame::centred`]): origin at
+//! the board centre, +Z out of the printed face, +Y up.
 //!
-//! The phone is one eye, so it is `left`, there are no extrinsics and the
-//! two-eye pose gaps are `null`, as native writes them for a one-eyed pose.
+//! The camera is the session's one eye, `left`: the format keeps a two-eye
+//! layout's names (`eyes`, `side`, `pose_frame`), there are no extrinsics and
+//! the two-eye pose gaps are `null` (SCAN_SESSION.md marks these *compat*).
 //! No `stripe/*.npz` sidecars are written: the stripe is found at the
-//! analysis size, not the photograph's, and orbiter-recon builds a missing
-//! sidecar's mask from the photograph's own pixels (its documented fallback).
+//! analysis size, not the photograph's; a reader that wants it masked finds
+//! it in the photograph's own pixels.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
@@ -34,7 +34,7 @@ use crate::config::BoardSpec;
 use crate::geom::{FaceOutFrame, Intrinsics, quat_from_mat};
 use crate::keyframe::PoseAt;
 
-pub const SCHEMA: &str = "orbiter.native.photo_session.v1";
+pub const SCHEMA: &str = "easyscanner.scan.v1";
 pub const POSE_CONVENTION: &str = "board->camera, world=board";
 const FRAME_NOTE: &str = "board — origin at the board centre, +z out of the printed face, y up; millimetres";
 const EYE_NOTE: &str = "raw sensor frame; quarter_turns_cw/flip are display-only and NOT applied here";
@@ -45,7 +45,7 @@ pub const FRAMES_JSONL: &str = "frames.jsonl";
 /// on the processing thread, and a killed process loses at most that much.
 const FRAME_FLUSH_ROWS: u32 = 30;
 
-/// orbiter-native's scan volume: a cylinder standing on the board centre.
+/// The working volume: a cylinder standing on the board centre.
 #[derive(Clone, Copy, Debug)]
 pub struct Cylinder {
     pub height_mm: f64,
@@ -139,12 +139,12 @@ impl PhotoSession {
                 self.wh = Some(wh);
             }
             Some(s) if s != wh => {
-                // orbiter-recon refuses an eye whose photographs differ in size
+                // all of a session's photographs have one size, `wh`
                 return Err(format!("photo {}x{} is not this session's {}x{}", wh.0, wh.1, s.0, s.1));
             }
             Some(_) => {}
         }
-        // native's passes are laser-on / laser-off runs of photographs
+        // a pass is a run of photographs with the laser on, or off
         let pass_id = self.pass_id + self.last_laser.is_some_and(|l| l != laser_on) as u32;
         let n = self.n + 1;
         let name = format!("{SIDE}_{n:04}.jpg");
@@ -227,8 +227,8 @@ impl PhotoSession {
         let k = i.k.for_frame(wh.0, wh.1);
         let mut intrinsics = json!({ "fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "dist": k.dist });
         if let Some(rms) = i.k_rms_px {
-            // absent rather than null: native reads it with float(), which
-            // takes its NaN default for a missing key and fails on None
+            // absent rather than null without a calibration (SCAN_SESSION.md):
+            // a reader may take the key for a number whenever it is there
             intrinsics["rms_px"] = json!(rms);
         }
         let doc = json!({
@@ -289,8 +289,8 @@ impl PhotoSession {
             "stripe_pixels": f.stripe_px,
             "stripe_shifted": false,
             "kept_points": f.kept,
-            // EasyScanner's own, ignored by native: the exposure's clock and,
-            // for a skipped frame, the span the pose was interpolated across
+            // the exposure's clock and, for a skipped frame, the span the pose
+            // was interpolated across
             "sensor_timestamp_ns": ts_ns,
             "pose_interpolated_ms": at.interpolated_gap_ns as f64 * 1e-6,
             "pose_margin": f.margin,
@@ -303,7 +303,7 @@ fn decimal(v: f32) -> f64 {
     (v as f64 * 1e4).round() / 1e4
 }
 
-/// `cv::aruco::PredefinedDictionaryType` by name, as native's manifest
+/// `cv::aruco::PredefinedDictionaryType` by OpenCV's name, as `session.json`
 /// carries it.
 pub fn dictionary_name(id: i32) -> String {
     const SIZES: [&str; 4] = ["4X4", "5X5", "6X6", "7X7"];
@@ -360,8 +360,8 @@ mod tests {
     }
 
     #[test]
-    fn writes_what_orbiter_native_reads() {
-        let dir = scratch("native");
+    fn writes_the_scan_session_format() {
+        let dir = scratch("session");
         let mut s = PhotoSession::open(dir.clone(), info()).unwrap();
         let pose = Pose { r: rodrigues([2.8, 0.1, 0.3]), t: [-160.0, 150.0, 430.0] };
 
@@ -375,7 +375,7 @@ mod tests {
         assert!(odd.exists() && s.count() == 2);
 
         let session: Value = serde_json::from_str(&fs::read_to_string(dir.join("session.json")).unwrap()).unwrap();
-        assert_eq!(session["schema"], SCHEMA);
+        assert_eq!(session["schema"], "easyscanner.scan.v1");
         assert_eq!(session["board"]["dictionary"], "DICT_5X5_100");
         let eye = &session["eyes"]["left"];
         assert_eq!(eye["wh"], json!([4000, 3000]));
@@ -391,21 +391,21 @@ mod tests {
         let r = &rows[1];
         assert_eq!((r["n"].as_u64(), r["side"].as_str(), r["file"].as_str()), (Some(2), Some("left"), Some("photos/left_0002.jpg")));
         assert_eq!(r["pose"]["convention"], POSE_CONVENTION);
-        assert!(r["pose_gap_mm"].is_null() && r["sharpness"].is_null(), "NaN is written as null, like native");
+        assert!(r["pose_gap_mm"].is_null() && r["sharpness"].is_null(), "NaN is written as null");
         // the laser came into view: a new pass
         assert_eq!((rows[0]["pass_id"].as_u64(), rows[1]["pass_id"].as_u64()), (Some(0), Some(1)));
         assert_eq!(r["laser_on"], true);
 
-        // the row's pose is the same camera, expressed in native's centred face-out board
+        // the row's pose is the same camera, expressed in the centred face-out board frame
         let q: Vec<f64> = r["pose"]["q_wxyz"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
         let t: Vec<f64> = r["pose"]["t_mm"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-        let native = Pose { r: mat_from_quat([q[0], q[1], q[2], q[3]]), t: [t[0], t[1], t[2]] };
+        let stored = Pose { r: mat_from_quat([q[0], q[1], q[2], q[3]]), t: [t[0], t[1], t[2]] };
         let frame = FaceOutFrame::centred(360.0, 360.0);
         let expect = frame.pose(&pose);
         // acos near 1 resolves ~1e-8 rad at best
-        assert!(rotation_distance(&native.r, &expect.r) < 1e-7 && norm(sub(native.t, expect.t)) < 1e-9);
+        assert!(rotation_distance(&stored.r, &expect.r) < 1e-7 && norm(sub(stored.t, expect.t)) < 1e-9);
         let corner = [360.0, 0.0, 0.0];
-        assert!(norm(sub(pose.to_cam(corner), native.to_cam(frame.point(corner)))) < 1e-6);
+        assert!(norm(sub(pose.to_cam(corner), stored.to_cam(frame.point(corner)))) < 1e-6);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -424,7 +424,7 @@ mod tests {
         s.add(&still(&dir, "a"), 1, (4000, 3000), &at(pose, 0), false).unwrap();
         let session: Value = serde_json::from_str(&fs::read_to_string(dir.join("session.json")).unwrap()).unwrap();
         let k = session["eyes"]["left"]["intrinsics"].as_object().unwrap();
-        assert!(!k.contains_key("rms_px"), "native reads rms_px with float(): null would crash it");
+        assert!(!k.contains_key("rms_px"), "without a calibration rms_px is absent, not null");
         // a second session can never open into the same directory
         assert!(PhotoSession::open(dir.clone(), info()).is_err());
         fs::remove_dir_all(&dir).unwrap();

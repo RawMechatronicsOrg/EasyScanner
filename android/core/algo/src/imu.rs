@@ -85,7 +85,10 @@ pub struct ImuCfg {
     /// CLOCK_BOOTTIME − CLOCK_MONOTONIC (ns) when the app configured the
     /// core: the second guess for a camera whose timestamp source is not REALTIME.
     pub boot_minus_mono_ns: Option<i64>,
-    /// The sensors' descriptions, copied into the recording's header.
+    /// The rate the app asks of the sensors (Hz), for the recording's header.
+    pub requested_hz: u32,
+    /// The sensors' descriptions, one object per kind, copied into the
+    /// recording's header.
     pub sensors: Value,
     /// Calibration readiness: this many consistent frame pairs …
     pub min_pairs: usize,
@@ -114,6 +117,7 @@ impl Default for ImuCfg {
             disagree_deg: 2.5,
             record: true,
             boot_minus_mono_ns: None,
+            requested_hz: 200,
             sensors: Value::Null,
             min_pairs: 60,
             min_spread_deg: 3.0,
@@ -1547,6 +1551,7 @@ impl Inertial {
             "camera_to_imu_base_ns": self.base,
             "boot_minus_mono_ns": self.cfg.boot_minus_mono_ns,
             "calibration": self.calib,
+            "requested_hz": self.cfg.requested_hz,
             "sensors": self.cfg.sensors,
         });
         match ImuRecorder::create(&session.join(imu_record::IMU_FILE), &imu_record::header(meta)) {
@@ -2211,6 +2216,9 @@ mod tests {
         run.imu.stop_recording(true);
         let (head, recs) = imu_record::read(&session.join(imu_record::IMU_FILE)).unwrap();
         assert_eq!(head["camera_timestamp_source"], SOURCE_REALTIME);
+        // the header's keys as a recording's IMU files have them
+        assert_eq!((head["schema"].as_str(), head["clock"].as_str()), (Some(imu_record::SCHEMA), Some("boottime")));
+        assert_eq!(head["requested_hz"], 200);
         for kind in [1, 2] {
             let t: Vec<i64> = recs.iter().filter(|r| r.kind == kind).map(|r| r.t_ns).collect();
             assert!(t.len() > 150 && t.windows(2).all(|w| w[0] < w[1]), "each kind in time order");

@@ -69,7 +69,7 @@ pub mod cmd {
     pub const CALIB_CHECK: i32 = 21;
 }
 
-/// The Z-up cloud a session keeps next to orbiter-native's `laser.ply`.
+/// The Z-up cloud a session keeps next to `laser.ply`, over the board's corner.
 const SESSION_SCAN_PLY: &str = "scan.ply";
 
 /// Voxels drawn from the accumulated cloud each frame, one dot each,
@@ -84,7 +84,7 @@ const MAX_INTERP_GAP_NS: i64 = 140_000_000;
 /// this many frames.
 const STILL_PATIENCE_FRAMES: u32 = 60;
 /// Laser points this close to the board are its surface, not the object
-/// (orbiter-native's `floor_mm`).
+/// (`session.json`'s `volume.floor_mm`).
 const FLOOR_MM: f64 = 5.0;
 /// A photo counts as laser-free only when no stripe was seen this close to
 /// its exposure, either side: a stripe the detector missed in one frame would
@@ -1047,7 +1047,7 @@ impl Engine {
         Ok(n)
     }
 
-    /// Write the cloud into the open session (`laser.ply` for orbiter-recon,
+    /// Write the cloud into the open session (`laser.ply` in the board frame,
     /// `scan.ply` Z up) when it has points the session lacks, so leaving the
     /// screen or a killed process loses nothing. Only confirmed points are
     /// written; the pending ones stay in memory, where later passes may
@@ -1172,9 +1172,9 @@ impl Engine {
         self.photo_state = photo_state::OFF;
         self.events |= ev::MESSAGES;
         let laser = if self.cloud.is_empty() {
-            "no laser cloud (orbiter-recon needs laser.ply)".to_string()
+            "no laser cloud: the session has no laser.ply".to_string()
         } else if self.cloud.confirmed_len() == 0 {
-            format!("no laser cloud: none of {} pts confirmed (orbiter-recon needs laser.ply)", self.cloud.len())
+            format!("no laser cloud: none of {} pts confirmed, the session has no laser.ply", self.cloud.len())
         } else if !self.cloud_unsaved {
             format!("laser.ply + {SESSION_SCAN_PLY} {} pts", self.cloud.confirmed_len())
         } else {
