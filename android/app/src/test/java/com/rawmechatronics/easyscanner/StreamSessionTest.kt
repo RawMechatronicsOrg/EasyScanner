@@ -503,7 +503,9 @@ class StreamSessionTest {
     @Test
     fun hostedAStreamWithNoHostIsGivenUpWithoutEnd() {
         val rec = Recorder()
-        val h = hosted(rec)
+        val listening = ServerSocket(0, 4, loopback)
+        val h = HostedStream(session(rec), listening).start()
+        toClose += AutoCloseable { h.close() }
         val host = connect(h.port)
         host.hello(id)
         host.read()
@@ -516,12 +518,9 @@ class StreamSessionTest {
         assertEquals("no host for 2.0 s", rec.closedWhy)
         assertTrue(host.ended.await(5, TimeUnit.SECONDS))
         assertNull("given up: no END", host.received.firstOrNull { it.type == StreamProtocol.END })
-        // and the port is closed
-        try {
-            Socket(loopback, h.port).close()
-            throw AssertionError("still listening")
-        } catch (_: IOException) {
-        }
+        // and the port is closed: asked of the socket itself, since a connection to the
+        // freed port may reach another test's listener or, on Linux, connect to itself
+        assertTrue("still listening", listening.isClosed)
     }
 
     @Test
