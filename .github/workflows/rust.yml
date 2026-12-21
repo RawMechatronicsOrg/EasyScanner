@@ -1,0 +1,50 @@
+name: rust
+
+on:
+  push:
+    branches: [main, "feat/**", "ci/**"]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android/core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/core
+
+      - name: Pure-Rust packages present
+        id: pkgs
+        run: |
+          pkgs=""
+          for p in scan-algo easyscanner-stream; do
+            if cargo metadata --no-deps --format-version 1 | grep -q "\"name\":\"$p\""; then pkgs="$pkgs -p $p"; fi
+          done
+          echo "args=$pkgs" >> "$GITHUB_OUTPUT"
+          echo "Testing:$pkgs"
+
+      - name: cargo test
+        run: cargo test ${{ steps.pkgs.outputs.args }}
+
+      - name: cargo clippy (warnings allowed)
+        run: |
+          cargo clippy ${{ steps.pkgs.outputs.args }} --all-targets 2>&1 | tee clippy.log
+          n=$(grep -c '^warning' clippy.log || true)
+          echo "clippy warnings: $n"
+          echo "### clippy warnings: $n" >> "$GITHUB_STEP_SUMMARY"
