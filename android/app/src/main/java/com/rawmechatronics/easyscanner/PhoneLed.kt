@@ -12,7 +12,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
-import android.os.SystemClock
 import android.util.Log
 import android.util.Size
 import org.json.JSONObject
@@ -116,18 +115,17 @@ class PhoneLed(
         try {
             val setup = enc.start(choice, wh, fps, BITRATE, FilmFiles.MODE_VBR, FilmEncoder.Live(KEY_FRAME_S, lowLatency = true))
             // before Android 13 a REALTIME camera hands an encoder the monotonic clock (docs/STREAM.md, "Android 12")
-            val monotonic = Build.VERSION.SDK_INT < 33 && info.timestampRealtime
-            val boot = { SystemClock.elapsedRealtimeNanos() }
-            val mono = { System.nanoTime() }
-            val cameraClock = if (info.timestampRealtime) boot else mono
-            val bootMinusMono = CaptureFiles.bootMinusMono(boot, mono)
+            val clock = SensorClock.phone
+            val monotonic = clock.monotonicFilm(info.timestampRealtime)
+            val cameraClock = clock.cameraClock(info.timestampRealtime)
+            val bootMinusMono = clock.bootMinusMono()
             val streamId = StreamProtocol.newStreamId()
             // made for each connection: a PC that started again gets the calibrations kept since
             val hello = { StreamProtocol.phoneHello(streamId, version, RemoteEngine.ACCEPTS, hello(info, chars, setup, st, version, monotonic, bootMinusMono)) }
             val video = RemoteEngine.Video(
                 cameraClock, fps, setup.codec, if (monotonic) bootMinusMono else null,
                 keyFrame = { enc.requestSyncFrame() },
-                bootMinusMono = { CaptureFiles.bootMinusMono(boot, mono) },
+                bootMinusMono = clock::bootMinusMono,
                 failure = { film?.refusal ?: enc.failure },
                 exposureNs = {
                     val now = AppSettings.load(ctx)
@@ -145,7 +143,7 @@ class PhoneLed(
             // the stream goes on across a sleep with the new offset (docs/STREAM.md, "Clocks"): no monotonic offset for the camera to refuse it by
             val f = CaptureFilm(
                 enc, setup.surface, info.id, size.width, size.height,
-                ptsClock = if (monotonic || !info.timestampRealtime) mono else boot, cameraClock = cameraClock,
+                ptsClock = clock.filmClock(info.timestampRealtime), cameraClock = cameraClock,
                 results = engine::result,
             )
             synchronized(lock) {
