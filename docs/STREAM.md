@@ -39,9 +39,18 @@ interface with a fake camera and encoder, also against the echo host
 (`HostedStreamTest`, `StreamPairingTest`, `StreamCrossTest`). The phone counts
 the host's `RESULT`s and measures how old they arrive, but draws neither
 `RESULT` nor `CLOUD` yet, and shows no `MESSAGES`. Not yet: the drawing,
-the phone-led way on the app's own scan screen, and `easyscanner-host`'s
-client, capture writer, decoder and engine thread. Nothing of it has run on
-a phone: the camera and encoder side (`HostedCamera2`, `FilmEncoder`) runs on
+and the phone-led way on the app's own scan screen.
+
+The host's side is done: `easyscanner-host live` (hosted) and `serve`
+(phone-led), `core/host/src/live.rs`, with the capture writer
+(`stream_capture.rs`, `mp4.rs`), the live decoder (`decode.rs`) and the
+engine thread. Tested on Linux against a phone made in Rust that streams the
+engine's synthetic camera as libx264 access units over TCP, both ways, a
+dropped connection each way (`host/tests/live_e2e.rs`): the poses sent back
+0.40 mm rms from the truth, and the replay of the capture the host wrote is
+the live run, frame for frame. Not yet run against the app's Kotlin side
+(its JVM tests run on Windows and the host builds in WSL), nor against a
+phone: the camera and encoder side (`HostedCamera2`, `FilmEncoder`) runs on
 a phone only.
 
 Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
@@ -767,21 +776,73 @@ complete.
   messages, the `HELLO`s, the clock exchange and its fit, the send queue
   (pongs first; one `RESULT` and one `CLOUD` at most waiting), and per
   connection a reading thread that answers pings at once and a writing
-  thread (`link.rs`). Still to come in the host program: the hosted client
-  (`/status`, `/capabilities`, `/lock`, `/stream/open`, `/stream/close` over
-  HTTP, then the connection, reconnecting with the same `stream_id`); the
-  phone-led listener on port 8090, one stream per phone, the takeover.
-- The capture writer of [above](#the-capture-the-host-writes): MP4 remuxed
-  without re-encoding (FFmpeg, or a Rust muxer), the sidecars, the IMU and
-  clock series, the stills, `stream.jsonl`, `run.json`.
-- The decoder (FFmpeg, hardware where it has it) and the colour conversion
-  to full-range BT.601 I420, shared with the replay of
-  [CAPTURE.md](CAPTURE.md#host-rust-easyscanner-host).
-- The engine thread: `easyscanner_core::engine::Engine` (the crate already
-  builds an `rlib`; `lib.rs` must make `engine` and `frame_out` public), a new
-  one per stream on a directory of its own, its log opened with `LOG_OPEN`,
-  driven as [above](#the-engine-on-the-host). Every path a phone's command
-  carries is rewritten into that directory.
+  thread (`link.rs`).
+- `core/host/src/live.rs`, done: the hosted client (`/status`,
+  `/capabilities`, `/lock`, `GET /calibration`, `/stream/open`,
+  `/stream/close` over HTTP, then the connection, again with the same
+  `stream_id` once a second while it is lost; `easyscanner-host live`); the
+  phone-led listener on port 8090, one stream per phone, the takeover
+  (`easyscanner-host serve`). One stream across its connections is a
+  `Stream`: an ingest thread takes every message in its order (the capture,
+  the decoder, the engine's IMU and commands, `HOST_STATUS` and
+  `stream.jsonl` once a second), the decoder's threads hand each frame on,
+  an engine thread takes the newest.
+- The capture writer of [above](#the-capture-the-host-writes), done
+  (`stream_capture.rs`): MP4 written by a Rust muxer without re-encoding
+  (`mp4.rs`, `annexb.rs`: `avcC` and `hvcC` from the parameter sets), the
+  sidecars, the IMU and clock series cut with the film, the stills,
+  `stream.jsonl`, `calibration/` and `close/`, `run.json`.
+- The decoder, done (`decode.rs`): an `ffmpeg` child fed the access units
+  through its standard input, in software; the colour conversion to
+  full-range BT.601 I420 and the filters of the replay
+  ([CAPTURE.md](CAPTURE.md#host-rust-easyscanner-host)), so a frame decoded
+  live is the one the replay decodes from the capture. No hardware decoding.
+- The engine thread, done: `easyscanner_engine::Engine`, a new one per
+  stream on a directory of its own, its log opened with `LOG_OPEN` before
+  anything else, driven as [above](#the-engine-on-the-host). Every path a
+  phone's command carries is rewritten into that directory, and back in
+  its `COMMAND_ANSWER`.
+- Where this text leaves room, the host does this:
+  - Phone-led, `record.address` is `tcp://<ip>:<port>`, the phone's end of
+    its first connection: a phone-led phone serves no HTTP.
+  - A hosted host takes the phone's calibration files from `GET
+    /calibration`, byte for byte, where the phone serves them, else from
+    the `HELLO`'s objects written as pretty JSON; the engine's folder
+    starts with the same bytes as `calibration/`, so the replay starts as
+    the live run did.
+  - Hosted, the host's engine is configured with `--config` (the app's
+    settings, JSON), the `HELLO`'s `engine_camera` filling the `camera`
+    keys it does not give, and `imu.boot_minus_mono_ns` from `clocks`.
+    The script runs the replay's steps; `PHOTOS_START`'s `dir` is
+    `sessions/<capture_id>` in the engine's folder.
+  - The engine gets a stream's commands, its configurations and the
+    stills' `PHOTO_ADD` between frames, before the IMU samples and the next
+    frame: what came while it worked on a frame goes before the next.
+  - A frame is matched to its access unit by the time FFmpeg's raw demuxer
+    gives the `k`-th unit; each unit fed is followed by an access unit
+    delimiter so that FFmpeg's parser hands it on at once. FFmpeg 6's own
+    loop still hands a decoded frame on only when it reads the next unit:
+    decoding takes about one frame interval more than the decoder needs
+    (38 ms median at 30 frames a second, 1280 x 960, on the dev box). A
+    unit fed before the decoder's first key frame is not fed: the host asks
+    for a `KEY_FRAME` instead.
+  - `KEY_FRAME` is asked (at most once a second) when no key frame came
+    within 2 s of the `HELLO`s, when a frame came before the connection's
+    first key frame, when a unit fed gave no frame or the decoder logged an
+    error, and when the decoder died (it starts again at the next key
+    frame).
+  - `HOST_STATUS` adds `decode_ms` (median and p95 from a `FRAME`'s
+    arrival to its frame decoded), `frames_skipped` (decoded frames a newer
+    one replaced before the engine took them), `frames_written`,
+    `key_frames_asked`. `stream.jsonl`'s lines are of `k` `connected`,
+    `reconnected`, `peer`, `lost`, `key_frame`, `second` (frames and bytes
+    received, the arrival latency, frames missing, the phone's `queue_ms`,
+    the decoder's and the engine's times, the frames processed) and `end`.
+    `run.json`'s `stream` adds `frames_decoded`, `frames_processed`,
+    `frames_skipped`, `frames_missing`, `key_frames_asked`,
+    `result_latency_ms`, `decode_ms`, `engine_ms`.
+  - Frames the phone sent after the host's `END` and before its side
+    closed are written into the capture and given to the engine.
 
 ### Engine (Rust)
 

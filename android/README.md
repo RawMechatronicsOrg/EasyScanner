@@ -815,7 +815,9 @@ slashes.
 
 `core/host` is `easyscanner-host`, EasyScanner's program for a PC. It
 drives a phone in [hosted mode](#hosted-mode) and keeps what it filmed as a
-capture ([`../docs/CAPTURE.md`](../docs/CAPTURE.md)), reads captures, and
+capture ([`../docs/CAPTURE.md`](../docs/CAPTURE.md)), takes a phone's live
+stream and runs the engine on it as it comes
+([`../docs/STREAM.md`](../docs/STREAM.md)), reads captures, and
 replays them through the same engine the phone runs, linked as a Rust
 library over the PC's OpenCV. It is a member of the `core` workspace, but Gradle builds only
 `easyscanner-jni`, so the Android build needs none of what follows.
@@ -839,6 +841,8 @@ cargo build --release -p easyscanner-host
 cargo test --release -p easyscanner-engine -p easyscanner-host -- --test-threads=1
 target/release/easyscanner-host record http://<phone>:8080 --out <dir> --seconds 10 --lock
 target/release/easyscanner-host replay <capture>      # --help for the options
+target/release/easyscanner-host live http://<phone>:8080 --out <dir> --lock
+target/release/easyscanner-host serve --out <dir>     # phones connect on port 8090
 ```
 
 From Windows, through WSL, with the `PATH` reset first: WSL appends the
@@ -895,11 +899,64 @@ film costs). It writes into a new folder (default `<capture>.replay`):
 corners, gate, laser and cloud counts, events), `sessions/<name>/` (the scan
 sessions, with `laser.ply` and `frames.jsonl`) and `exports/` (exported
 clouds); a logged command whose paths cannot be moved into that folder is
-not run. It prints a summary. The library's modules: `capture` (the reader), `writer`
+not run. It prints a summary.
+
+`easyscanner-host live <phone> --out <dir>` makes the PC the brain of a
+phone's live stream (`easyscanner.stream.v1`, the hosted way): it refuses a
+phone that does not answer `easyscanner.hosted` version 1 or cannot stream
+(`capabilities.stream`), locks the camera with `--lock` (else it must be
+locked), fetches the app's calibration files (`GET /calibration`, byte for
+byte), opens the stream (`POST /stream/open`, its body from `--fps`,
+`--bitrate`, `--bitrate-mode`, `--max-long-side`, `--key-frame-s`,
+`--imu-hz`, `--exposure-ns`, `--iso`, `--calibration`, `--no-results`),
+connects to the phone's stream port and speaks first, and connects again
+with the same `stream_id`, once a second, when the connection is lost. It
+leads the engine with a script, `--script calib,plane,scan` by default (the
+replay's: check the phone's camera calibration or solve one, calibrate the
+laser plane unless the engine has one, scan; `--photos` takes photo
+keyframes through `STILL_REQUEST`; `none` for none), and runs any engine
+command typed on its standard input (`SCAN_START`, `PLANE_START`,
+`EXPORT_PLY out.ply`, …); Enter or `end` ends the stream, as `--seconds`
+does and the phone's own `END`. Then `POST /stream/close`.
+
+`easyscanner-host serve --out <dir> [--port 8090]` listens for phones that
+stream on their own (the phone-led way: the app's scan screen with its
+engine on the PC): one stream per phone, a reconnection taking over a
+connection silent for 2 s; each phone's `CONFIG` and `COMMAND`s drive its
+engine (`LOG_OPEN`, `LOG_CLOSE`, `PHOTO_ADD` and `PHOTO_FAILED` refused,
+every path moved into the engine's folder). `q` on the standard input ends
+every stream and stops; `--once` stops after the first stream.
+
+Both write each stream as a capture (`record.mode` `stream`): the film
+remuxed into MP4 chunks without re-encoding (presentation times the
+records' `ts_ns / 1000`, absolute), the sidecars of the records as they
+came, the IMU and the clock exchanges (`CLOCK_DONE`), the stills, the
+phone's calibration files, `stream.jsonl` (the host's own view, a line a
+second), the engine's log and `run.json`; `easyscanner-host replay` replays
+it as the live run went. The engine runs on a folder of its own beside the
+capture (`<capture_id>.engine`): the phone's calibration files at the
+start, what it saved and the scan sessions by the end. Each frame is decoded
+as it comes by an `ffmpeg` child fed through its standard input, as the
+replay decodes the film (the same filters, the same pixels), and the engine
+takes the newest decoded frame whenever it is free: before it, every IMU
+sample not yet given. Back go each frame's `RESULT`, the cloud's preview
+(`CLOUD`) when the engine samples it anew, `MESSAGES`, `CALIBRATION` for a
+calibration it saved (where the phone takes them), `HOST_STATUS` once a
+second, `KEY_FRAME` when the decoder cannot go on. `--max-side <px>` scales
+the film down for the engine; `--chunk-s` cuts the film's chunks (5 s). A
+line a second says the frames in, decoded and processed, and the latency:
+from the exposure to the `FRAME`'s arrival (through the stream's clock fit),
+from arrival to the decoded frame, the engine's time, and from the
+exposure to the `RESULT` sent. Phone-led needs the phone to reach the PC:
+from WSL 2, mirrored networking, as for `record`.
+
+The library's modules: `capture` (the reader), `writer`
 (the writer), `yuv` (frames, the colour conversion, raw frames), `film`
 (FFmpeg), `replay`, `hosted` (the hosted protocol's client), `clock` (the
-clock reference), `record`, and `http` and `sha256` beneath them (no crate
-for either).
+clock reference), `record`, `annexb` (a stream's access units), `mp4` (the
+MP4 a stream's film goes into), `decode` (the live decoder),
+`stream_capture` (a stream's capture) and `live` (`live` and `serve`), and
+`http` and `sha256` beneath them (no crate for either).
 
 The tests: golden files for the reader (`host/tests/fixtures`), and an end
 to end test (`host/tests/replay_e2e.rs`) that makes a device capture the way
@@ -915,7 +972,18 @@ as `ClockClient` makes them, a camera clock 25 ppm off) and films the
 synthetic camera; `host/tests/hosted_client.rs` checks the client's routes
 and refusals and a recording's clock fit against the fake phone's true
 clock, `host/tests/record_e2e.rs` records it with the binary and replays
-the capture against the truth.
+the capture against the truth. `host/tests/live_decode.rs` encodes the
+synthetic camera with libx264 and libx265, writes the units with the host's
+MP4 writer and checks every frame decoded live equals the replay's decoding
+of the MP4, pixel for pixel. `host/tests/live_e2e.rs` is a phone made in
+Rust that streams the synthetic camera (libx264 access units at 30 frames a
+second on its camera clock, its records, the IMU, the pings, `STATUS`, its
+stills when asked) over TCP to the binary, both ways: `serve`, the phone
+leading with `CONFIG` and `COMMAND`s and dropping its connection once; and
+`live` against a fake hosted phone, the host's script leading, and again
+with a dropped connection and the host ending the stream. It checks what
+came back, the capture, the plane and the cloud against the truth, and that
+the replay of the capture is the live run.
 
 ## Status
 
@@ -988,3 +1056,16 @@ the capture against the truth.
   0.005° / 0.06 mm, the block's top within 0.21 mm; the clock fit within
   24 µs of the fake phone's true clock over a recording on one machine. Not
   yet run against a phone.
+- `easyscanner-host live` and `serve` (2026-12-21, WSL, FFmpeg 6.1), against
+  a phone made in Rust on the same machine streaming 416 frames of 1280x960
+  (H.264, libx264) at 30 a second: the engine processed all but one or two
+  (it takes the newest decoded frame), the camera 0.40 mm rms from the truth
+  in the poses sent back (98 % within 1.5 mm and 0.5 px), the plane 0.013° /
+  0.1 mm, the block's top within 1.3 mm in about 7000 points; the replay of
+  the capture is the live run: every frame's events and check, every answer,
+  the plane and `laser.ply` byte for byte. Latency on one machine: the
+  phone's 40 ms from exposure to send, then the decoder 38 ms median from a
+  `FRAME`'s arrival to its frame (FFmpeg 6 hands a frame on only when the
+  next unit comes: about one frame interval and 5 ms of decoding), the
+  engine 4 ms, 88 ms from exposure to the `RESULT` sent. Not yet run against
+  a phone, nor against the app's Kotlin side.
