@@ -483,6 +483,50 @@ fn the_laser_plane_is_calibrated_on_turning_frames() {
     }
 }
 
+/// The correction where the frames' metadata does not fit their images —
+/// a global shutter with a 30 ms skew claimed, a readout running the other
+/// way, a skew of 0 claimed for a rolling shutter, a camera that does not
+/// move — and on a slow sweep, where the pose track's velocity is mostly
+/// the poses' noise: corrected, with the gyroscope or the pose track alone,
+/// the block's top and the camera are no worse than uncorrected. A pose
+/// solved through a shutter that does not fit the board's image fits its
+/// corners no better than the planar one, and is not taken.
+#[test]
+fn the_correction_is_not_taken_where_the_shutter_does_not_fit() {
+    let loose = serde_json::json!({"max_speed_mm_s": 1e4, "max_turn_deg_s": 1e4, "max_rot_disagree_deg": 10.0, "max_blur_px": 1e3, "max_reproj_px": 10.0, "max_jump_mm": 50.0});
+    let exposure_ns = 5_000_000;
+    let global = Shutter { skew_ns: 0, ..rolling(exposure_ns) };
+    let reversed = Shutter { reversed: true, ..rolling(exposure_ns) };
+    let claimed = reported(rolling(exposure_ns));
+    let cases = [
+        ("global shutter, 30 ms claimed, 8°/s", Sweep::new(8.0, 30.0), global, claimed),
+        ("global shutter, 30 ms claimed, 30°/s", Sweep::new(30.0, 100.0), global, claimed),
+        ("readout reversed, 30°/s", Sweep::new(30.0, 100.0), reversed, claimed),
+        ("rolling shutter, 0 claimed, 30°/s", Sweep::new(30.0, 100.0), rolling(exposure_ns), FrameMeta { skew_ns: Some(0), ..claimed }),
+        ("still camera, 30 ms claimed", Sweep::new(0.0, 0.0), rolling(exposure_ns), claimed),
+        ("slow sweep, 2°/s", Sweep::new(2.0, 10.0), rolling(exposure_ns), claimed),
+    ];
+    for (name, sw, sh, meta) in cases {
+        let frames = render(&sw, sh, 60);
+        let runs: Vec<Measured> = [VARIANTS[1], VARIANTS[2], VARIANTS[3]].iter().map(|&v| scan(&frames, &sw, sh, meta, v, loose.clone())).collect();
+        for (v, m) in [VARIANTS[1], VARIANTS[2], VARIANTS[3]].iter().zip(&runs) {
+            eprintln!(
+                "{name:<38} {:<32}: posed {:>2}, camera {:.2} mm, top {:>5} pts rms {:.3} mm worst {:.2} mm, off the top {:.1} %",
+                v.name, m.posed, m.cam_rms, m.points, m.top_rms, m.top_worst, 100.0 * m.off_top
+            );
+        }
+        let off = &runs[0];
+        assert!(off.posed >= 55 && off.points > 500, "{name}: {} posed, {} points", off.posed, off.points);
+        for (c, how) in [(&runs[1], "gyro"), (&runs[2], "pose track")] {
+            assert_eq!(c.posed, off.posed, "{name}, {how}");
+            assert!(c.top_rms <= 1.05 * off.top_rms + 0.005, "{name}, {how}: top {:.3} mm corrected, {:.3} mm not", c.top_rms, off.top_rms);
+            assert!(c.top_worst <= 1.1 * off.top_worst + 0.02, "{name}, {how}: worst {:.2} mm corrected, {:.2} mm not", c.top_worst, off.top_worst);
+            assert!(c.cam_rms <= 1.05 * off.cam_rms + 0.05, "{name}, {how}: camera {:.2} mm corrected, {:.2} mm not", c.cam_rms, off.cam_rms);
+            assert!(c.off_top <= off.off_top + 0.01, "{name}, {how}: {:.3} off the top corrected, {:.3} not", c.off_top, off.off_top);
+        }
+    }
+}
+
 /// A sweep at 8°/s with the frames' metadata given as a phone may give it:
 /// every frame, every other one, all but the first few (whose capture
 /// results came late), and with a gyroscope calibration of either kind

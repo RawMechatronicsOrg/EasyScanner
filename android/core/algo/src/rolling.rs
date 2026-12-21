@@ -40,8 +40,21 @@
 //! t(y) = ts + exposure/2 + skew·(y + ½)/H
 //! ```
 //!
-//! A stream cropped from the middle of the sensor's height would shift every
-//! row by the crop: the analysis stream is 4:3, as the sensor, so it is not.
+//! Two assumptions, which the frame's metadata cannot show:
+//!
+//! - the image spans the sensor's height: a stream cropped from it
+//!   (`SCALER_CROP_REGION`, a digital zoom, electronic stabilisation) would
+//!   shift every row's time by the crop and shorten the skew over the image.
+//!   The analysis stream is 4:3, as the sensor, with no zoom and no
+//!   stabilisation asked for, so it is not cropped;
+//! - image row 0 is read out first: a sensor mounted the other way up reads
+//!   the image's last row first.
+//!
+//! Neither is trusted blindly: a pose solved through the shutter, and the
+//! row poses that follow from it, are used only where it fits the board's
+//! corners clearly better than the planar pose (the engine's guard). Row
+//! times that are wrong — a crop, a reversed readout, a skew claimed for a
+//! global shutter — fit them no better, and the frame is taken as one pose.
 
 use serde::{Deserialize, Serialize};
 
@@ -52,10 +65,13 @@ use crate::imu::q_log;
 #[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq)]
 #[serde(default)]
 pub struct RollingCfg {
-    /// Map each stripe point into the board from the camera's pose at its own
-    /// row's time ([`Shutter`]), for the scan and for the laser plane's
-    /// calibration. Needs the frame's skew and the camera's motion; without
-    /// either a frame is triangulated from its one pose, as before.
+    /// Solve the board's pose through the rolling shutter ([`refine_pose`])
+    /// and map each stripe point into the board from the camera's pose at its
+    /// own row's time ([`Shutter`]), for the scan and for the laser plane's
+    /// calibration. Needs the frame's skew and the camera's motion, and is
+    /// taken only on a frame whose board the shutter explains (the engine's
+    /// guard: the corners fit clearly better than a planar pose's); any
+    /// other frame is triangulated from its one pose, as before.
     pub correct: bool,
 }
 
@@ -334,6 +350,19 @@ pub fn blur_px(k: &Intrinsics, pose: &Pose, m: &Motion, exposure_s: f64, refs: &
         .reduce(f64::max)
 }
 
+/// How far the camera moves over a readout of `skew_ns` at the rates `m`,
+/// seen from `at` (board frame, mm) at its distance from the camera of
+/// `pose`: the camera centre's path plus the turn's sweep there (mm), and
+/// that as an angle from `at` (deg). What a pose solved through the shutter
+/// may differ from a planar one by, give or take the planar pose's
+/// amplification of the shear into a tilt and a shift.
+pub fn readout_motion(m: &Motion, skew_ns: i64, pose: &Pose, at: V3) -> (f64, f64) {
+    let s = skew_ns as f64 * 1e-9;
+    let reach = norm(pose.to_cam(at)).max(1.0);
+    let path = norm(m.velocity) * s + norm(m.omega) * s * reach;
+    ((path / reach).to_degrees(), path)
+}
+
 /// The rates of a pose track over its last step: from the pose at `prev`
 /// to the one at `cur` (`(time ns, pose)`, on one clock), when they are
 /// at most `max_gap_ns` apart.
@@ -510,4 +539,16 @@ mod tests {
         assert_eq!(blur_px(&k, &pose, &pan, 0.010, &[off_image]), None);
     }
 
+    #[test]
+    fn the_readout_moves_the_camera_by_its_rates_times_the_skew() {
+        let pose = base();
+        let at = [144.0, 144.0, 0.0];
+        let reach = norm(pose.to_cam(at));
+        let m = Motion { omega: [0.0, 30f64.to_radians(), 0.0], velocity: [100.0, 0.0, 0.0] };
+        let (deg, mm) = readout_motion(&m, 30_000_000, &pose, at);
+        let expect = 100.0 * 0.03 + 30f64.to_radians() * 0.03 * reach;
+        assert!((mm - expect).abs() < 1e-9 && (deg - (expect / reach).to_degrees()).abs() < 1e-9, "{deg}° {mm} mm");
+        assert_eq!(readout_motion(&Motion::default(), 30_000_000, &pose, at), (0.0, 0.0));
+        assert_eq!(readout_motion(&m, 0, &pose, at), (0.0, 0.0));
+    }
 }
