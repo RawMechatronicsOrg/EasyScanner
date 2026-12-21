@@ -11,12 +11,21 @@
 //! - [`framing`]: `u32` length and `u8` type, the size limits, a [`Reader`]
 //!   that skips the types it does not know and a [`Writer`], over `std::io`.
 //! - [`hello`]: the `HELLO`s, who speaks first, the refusals, `accepts`.
+//! - [`clock`]: the exchange (`CLOCK_PING`, `CLOCK_PONG`, `CLOCK_DONE`), its
+//!   `clock_NNNN.jsonl` line and the lower-envelope fit.
+//! - [`queue`]: the host's send queue: pongs first, one `RESULT` and one
+//!   `CLOUD` waiting at most.
+//! - [`life`]: the times (silence, takeover, giving up, the pings) and the
+//!   rules made with them.
 //!
 //! No camera, no decoder and no engine here: the host program joins them.
 
+pub mod clock;
 pub mod framing;
 pub mod hello;
+pub mod life;
 pub mod message;
+pub mod queue;
 
 pub use framing::{Error, Reader, Writer};
 pub use hello::{Accepts, Hello, SCHEMA};
