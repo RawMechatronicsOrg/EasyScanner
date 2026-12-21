@@ -45,6 +45,13 @@ fn whole<S: Serializer>(v: &Option<f64>, s: S) -> Result<S::Ok, S::Error> {
     }
 }
 
+/// A name a capture's folder, a recording or a scan session may have: a
+/// letter or digit, then up to 79 of `A-Z a-z 0-9 _ -`.
+pub fn valid_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    !b.is_empty() && b.len() <= 80 && b[0].is_ascii_alphanumeric() && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
+}
+
 // ── capture.json ────────────────────────────────────────────────────────────
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -521,11 +528,24 @@ impl Capture {
         if !own_file(&meta_path) {
             return Err(format!("{}: no {CAPTURE_JSON}, not a capture", dir.display()));
         }
-        let meta: CaptureJson = read_json(&meta_path)?;
+        let mut meta: CaptureJson = read_json(&meta_path)?;
         if meta.schema != SCHEMA {
             return Err(format!("{}: schema {:?}, this reader knows {SCHEMA}", meta_path.display(), meta.schema));
         }
         let mut notes = Vec::new();
+        // names that become paths: only of the format's form
+        if !valid_id(&meta.capture_id) {
+            let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| valid_id(n)).unwrap_or_else(|| "capture".into());
+            notes.push(format!("{CAPTURE_JSON}: capture_id {:?} is not a capture's name: {folder} taken", meta.capture_id));
+            meta.capture_id = folder;
+        }
+        if let Some(sid) = meta.record.session_id.take() {
+            if valid_id(&sid) {
+                meta.record.session_id = Some(sid);
+            } else {
+                notes.push(format!("{CAPTURE_JSON}: session_id {sid:?} is not a session's name: left out"));
+            }
+        }
 
         let mp4s = numbered(dir, "video", "mp4", &mut notes);
         let jsons = numbered(dir, "video", "json", &mut notes);

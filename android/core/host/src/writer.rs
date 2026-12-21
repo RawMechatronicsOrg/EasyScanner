@@ -69,12 +69,7 @@ pub struct CaptureWriter {
     stills_file: Option<File>,
 }
 
-/// A name a capture's folder may have: a letter or digit, then up to 79 of
-/// `A-Z a-z 0-9 _ -`.
-pub fn valid_id(id: &str) -> bool {
-    let b = id.as_bytes();
-    !b.is_empty() && b.len() <= 80 && b[0].is_ascii_alphanumeric() && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
-}
+pub use crate::capture::valid_id;
 
 /// `<prefix>_NNNN.<ext>`: a numbered file's name, at least four digits.
 pub fn numbered_name(prefix: &str, n: u32, ext: &str) -> String {

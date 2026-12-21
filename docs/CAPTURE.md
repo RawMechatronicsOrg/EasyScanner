@@ -98,10 +98,14 @@ Every file is optional except `capture.json`. A capture without a film (stills
 and IMU only) is a capture.
 
 - `capture_id` is the folder's name: a letter or digit, then up to 79 of
-  `A-Z a-z 0-9 _ -`. The app names a device capture by the local time it
-  opened, `yyyyMMdd-HHmmss`, with `-2`, `-3`, … when that name is taken. A
-  hosted capture takes the `rec_id`. A host names a stream's capture as it
-  likes.
+  `A-Z a-z 0-9 _ -`. The app names a device capture after the scan session
+  it is made beside: that session folder's name (the local time the session
+  opened, `yyyyMMdd-HHmmss`, with `-2`, `-3`, … where a name was taken, e.g.
+  `20261221-130500-2-2`), not the capture's own opening time. A hosted
+  capture takes the `rec_id`. A host names a stream's capture as it likes.
+  A reader takes `capture_id` and `record.session_id` only of this form (a
+  replay makes folders by them): another `capture_id` is noted and read as
+  the folder's name, another `session_id` noted and left out.
 - On the phone, device captures are in
   `/sdcard/Android/data/com.rawmechatronics.easyscanner/files/captures/<capture_id>/`.
   A folder that exists is never written into.
@@ -231,7 +235,7 @@ Written once, at the open.
 | `rec_id` | Hosted: the recording's id. Else `null` |
 | `stream_id` | Stream: the stream's id. Else `null` |
 | `address` | Hosted and stream: the phone's address, `http://<ip>:<port>`. Else `null` |
-| `session_id` | Device: the scan session made beside it ([SCAN_SESSION.md](SCAN_SESSION.md)), else `null` |
+| `session_id` | Device: the scan session made beside it ([SCAN_SESSION.md](SCAN_SESSION.md)), its folder's name, else `null`. A replay without a log names its scan's session so |
 | `notes` | Sentences for a person: what the writer had to give up, e.g. `no stills: the camera refused four outputs`. Not to be parsed; `[]` when nothing |
 
 `device`: `platform` (`android`; `ios` is reserved), `manufacturer` and

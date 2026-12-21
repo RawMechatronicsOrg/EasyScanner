@@ -505,7 +505,7 @@ fn without_a_log_a_script_checks_the_camera_calibrates_the_plane_and_scans() {
     assert!(summary.contains(&format!("IMU samples given: {given}")), "{summary}");
 
     let (ang, dd) = plane_error(&out.join("engine"));
-    let (pts, z_rms, z_worst, outside) = cloud_error(&out.join("sessions/20261221-130500/laser.ply"));
+    let (pts, z_rms, z_worst, outside) = cloud_error(&out.join("sessions/s1/laser.ply"));
     eprintln!("scripted run: plane {ang:.3}° / {dd:.2} mm; cloud {pts} points, height rms {z_rms:.2} mm, worst {z_worst:.2} mm");
     assert!(ang < 0.5 && dd < 1.5, "plane {ang}° {dd} mm");
     assert!(pts >= 1000, "{pts} points");

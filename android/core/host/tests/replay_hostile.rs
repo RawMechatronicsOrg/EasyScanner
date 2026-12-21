@@ -165,3 +165,28 @@ fn a_still_is_read_only_from_the_captures_own_files() {
         assert_ne!(fs::read(&f).unwrap_or_default(), b"keep me", "{} is the victim's copy", f.display());
     }
 }
+
+#[test]
+fn names_in_capture_json_that_would_be_paths_are_not_taken() {
+    use easyscanner_host::capture::Capture;
+    let base = root("names");
+    let c = base.join("20261221-130500");
+    fs::create_dir_all(&c).unwrap();
+    let meta = json!({"schema": "easyscanner.capture.v1", "capture_id": "../../evil",
+                      "record": {"mode": "device", "writer": {"app": "easyscanner"}, "session_id": "/tmp/evil-session"}});
+    fs::write(c.join("capture.json"), meta.to_string()).unwrap();
+    let cap = Capture::open(&c).unwrap();
+    assert_eq!((cap.meta.capture_id.as_str(), cap.meta.record.session_id.as_deref()), ("20261221-130500", None));
+    assert!(cap.notes.iter().any(|n| n.contains("capture_id \"../../evil\" is not a capture's name")), "{:?}", cap.notes);
+    assert!(cap.notes.iter().any(|n| n.contains("session_id \"/tmp/evil-session\" is not a session's name")), "{:?}", cap.notes);
+    // the scripted run's session is named after the folder, inside the replay's
+    let out = base.join("replay");
+    let o = Options { capture: c.clone(), out: out.clone(), source: Source::Auto, config: None, script: vec![Step::Scan], force: false };
+    replay::run(&o).unwrap();
+    let own: Vec<Value> = fs::read_to_string(out.join("engine.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let start = own.iter().find(|l| l["name"] == "PHOTOS_START").expect("the scan's session");
+    let arg: Value = serde_json::from_str(start["arg"].as_str().unwrap()).unwrap();
+    assert_eq!(arg["dir"], json!(out.join("sessions").join("20261221-130500")));
+    assert_eq!(arg["session_id"], "20261221-130500");
+    assert!(!base.join("evil").exists() && !Path::new("/tmp/evil-session").exists());
+}

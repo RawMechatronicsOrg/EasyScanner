@@ -743,9 +743,13 @@ impl Replay<'_> {
                     return;
                 }
                 Step::Scan => {
-                    let id = &self.cap.meta.capture_id;
+                    // the session the phone made beside the capture, where it says, else the capture's name
+                    let cap = self.cap;
+                    let m = &cap.meta;
+                    let id = m.record.session_id.as_deref().unwrap_or(&m.capture_id);
+                    let id = if id.is_empty() { "scan" } else { base_name(id) };
                     let arg = json!({
-                        "dir": unused(self.out.join("sessions").join(if id.is_empty() { "scan" } else { id })),
+                        "dir": unused(self.out.join("sessions").join(id)),
                         "session_id": id,
                         "started_utc": self.cap.meta.started_utc.clone().unwrap_or_default(),
                         "photos": false,
