@@ -54,7 +54,10 @@ Besides scanning by hand, the phone has a [hosted mode](#hosted-mode): a PC
 can control it over Wi-Fi (Settings → Hosted mode), over the
 `easyscanner.hosted` protocol of [`../docs/HOSTED.md`](../docs/HOSTED.md). A
 guided scan leaves a scan session, the format of
-[`../docs/SCAN_SESSION.md`](../docs/SCAN_SESSION.md).
+[`../docs/SCAN_SESSION.md`](../docs/SCAN_SESSION.md). The raw input a scan
+can be replayed from, and the live stream to a PC that runs the engine, are
+[`../docs/CAPTURE.md`](../docs/CAPTURE.md) and [`../docs/STREAM.md`](../docs/STREAM.md)
+(specified, not yet implemented).
 
 ## The scanner screen
 

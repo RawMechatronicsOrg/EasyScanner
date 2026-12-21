@@ -1,0 +1,750 @@
+# The live stream: `easyscanner.stream.v1`
+
+A phone streams what its camera and its motion sensors give, as they give it,
+to a PC on the same network that runs EasyScanner's engine, the program
+`easyscanner-host`. The host reconstructs live and sends each frame's result
+back, and the phone draws it over its picture. One TCP connection per phone
+carries both directions. The host writes everything it receives as a capture
+([CAPTURE.md](CAPTURE.md), mode `stream`), so a streamed run replays like a
+recorded one.
+
+The phone does only what only it can do: hold the camera on a profile, encode
+the frames in hardware, read its sensors, take stills, show the picture. The
+engine (`core/android/src/engine.rs`) is the same code on both machines: the
+floats of a frame's result are the ones the phone's own engine would have
+drawn.
+
+**Status.** Specified, not yet implemented. Nothing of this is in the app or
+in a host yet.
+
+Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
+`core/` is `android/core/`. Code is cited by file and function, not by line.
+
+## Who writes, who reads
+
+| Message | Phone (Kotlin) | Host (Rust, `easyscanner-host`) | Engine (Rust) |
+|---|---|---|---|
+| `HELLO` | Sends its own, reads the host's | Sends its own, reads the phone's | |
+| `FRAME`, `CODEC_CONFIG` | Sends: the encoder's output paired with each frame's capture result | Reads: the capture's film and sidecars; decodes for the engine | Processes the decoded frames |
+| `IMU` | Sends: the sensors' samples | Reads: the capture's IMU files; hands them to the engine | Takes them before each frame |
+| `CLOCK_PING`, `CLOCK_DONE` / `CLOCK_PONG` | Sends pings and finished exchanges; reads pongs | Answers each ping; writes each exchange to the capture | |
+| `STATUS` / `HOST_STATUS` | Sends / reads | Reads / sends | |
+| `STILL_REQUEST` / `STILL` | Reads, takes the still / sends it | Asks when the engine wants a photo / writes it, hands it to the engine | Asks for photos (`PHOTO_DUE`), takes them (`PHOTO_ADD`) |
+| `CONFIG`, `COMMAND` / `COMMAND_ANSWER` | Sends from its screen / reads | Applies them to its engine / answers | Configured, runs commands, logs both |
+| `RESULT` | Reads, draws | Sends | Makes the floats |
+| `CLOUD` | Reads, draws | Sends | Makes the dots |
+| `MESSAGES` | Reads, shows | Sends | Makes the text |
+| `CALIBRATION` | Reads, keeps the file | Sends | Saves the file |
+| `KEY_FRAME` | Reads, asks the encoder | Sends | |
+| `END` | Both | Both | |
+
+## Two ways to connect
+
+After the connection is up, both ways are the same protocol. They differ in
+who opens the connection, who sends `HELLO` first, and where the stream's
+settings come from.
+
+1. **Hosted: the host connects to the phone.** The PC is the brain. The phone
+   is in hosted mode ([HOSTED.md](HOSTED.md)); the host locks its camera over
+   HTTP, opens the stream with `POST /stream/open`, and connects to the port
+   the answer names. The host sends `HELLO` first. The host runs its engine
+   with its own configuration; the phone sends no `CONFIG` and no `COMMAND`.
+2. **Phone-led: the phone connects to the host.** The phone's own scan screen
+   runs, with its engine on a PC instead of on the phone. The user gives the
+   app the host's address (`<ip>:<port>`, port 8090 unless the host says
+   another); the phone connects only to a host on the local network (the rule
+   of a clock URL, [HOSTED.md](HOSTED.md#the-reference)). The phone sends
+   `HELLO` first. The phone's screen drives the engine with `CONFIG` and
+   `COMMAND`, as it drives its own (`FrameProcessor.configure`, `command`).
+
+### Hosted: `capabilities.stream`
+
+The hosted protocol stays version 1: these routes and keys are added to it,
+as [HOSTED.md](HOSTED.md#transport) allows, and nothing in it changes.
+`GET /capabilities` gains:
+
+```json
+"stream": {"version": 1, "schema": "easyscanner.stream.v1",
+           "routes": ["POST /stream/open", "POST /stream/close"], "port": 8081,
+           "video_timebase": "sensor", "imu": {"kinds": [1, 2, 3, 4], "max_hz": 500}},
+"stream_refusal": null
+```
+
+`stream` is `null` on a phone that cannot stream, and `stream_refusal` says
+why (no hardware encoder takes the sensor's aspect, no manual sensor). A phone
+whose camera has `record_refusal` (Android 12, `realtime`) can still stream:
+`video_timebase` is then `monotonic` ([below](#android-12-the-encoders-clock)).
+`port`: Settings → Hosted mode → Connection → *Stream port*
+(`node_stream_port`), default 8081; never the hosted port (the next one if it
+is). `GET /status` gains `"stream": {"stream_id", "connected"}`, or `null`.
+
+### Hosted: `POST /stream/open`
+
+Opens the stream on a locked camera, as `/record/open` opens a recording.
+Body, every key optional:
+
+```json
+{"fps": 30, "bitrate": 20000000, "bitrate_mode": "vbr", "max_long_side": 1920, "key_frame_s": 1,
+ "imu_hz": 200, "low_latency": true, "exposure_ns": null, "iso": null, "results": true,
+ "calibration": false}
+```
+
+| Key | Meaning |
+|---|---|
+| `fps`, `bitrate`, `bitrate_mode`, `exposure_ns`, `iso`, `imu_hz` | Ranges and refusals as for [`/record/open`](HOSTED.md#post-recordopen). Defaults: `fps` 30, `bitrate` 20 000 000, `bitrate_mode` `vbr`, `exposure_ns` and `iso` the locked profile's, `imu_hz` 200 where the phone has a gyroscope or an accelerometer, else 0 |
+| `max_long_side` | 160–4096, default 1920: the film is the largest size of the sensor's aspect the encoder takes at `fps`, no longer than this |
+| `key_frame_s` | Whole seconds, 1–60, default 1 |
+| `low_latency` | Default `true`: ask for `KEY_LOW_LATENCY` where the encoder has `FEATURE_LowLatency` |
+| `results` | Default `true`: the phone draws the host's results; with `false` its `HELLO` does not accept `RESULT` and `CLOUD` |
+| `calibration` | Default `false`: the phone keeps the calibrations the host's engine saves (its `HELLO` accepts [`CALIBRATION`](#calibration-72)) only when asked. A host that configures its engine with settings of its own may solve what the phone's own engine would not |
+
+The phone sets up the encoder next to the stills on the locked profile,
+starts the sensors, and listens on `port` for one host. The camera feeds the
+encoder only while a host is connected. Answer `200`:
+
+```json
+{"stream_id": "5f1c2a9e0b7d", "port": 8081, "state": "listening",
+ "video": {"encoder": "c2.exynos.hevc.encoder", "prepend_header_requested": true, "low_latency": false},
+ "clocks": {"timestamp_source": "realtime", "video_timebase": "sensor", "boot_minus_mono_ns": 1234567890123},
+ "camera": {"...": "the camera block, below"}, "imu": {"...": "the IMU header, below"}}
+```
+
+`stream_id`: 12 lower-case hex digits. `video`, `clocks`, `camera`, `imu`: as
+in the phone's [`HELLO`](#hello-1-and-64).
+
+| Status | Why |
+|---|---|
+| `400` | A bad body or value |
+| `404` | The phone cannot stream (`stream` is `null`) |
+| `409` | A stream is open already (its id in the text); a recording is open; no locked profile; the white balance is only frozen; the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 without a gyroscope or an accelerometer |
+| `503` | The camera is not ready; no encoder takes the sensor's aspect at `fps`; the camera refuses video next to full-size stills |
+
+While a stream is open, `POST /lock`, `/profile`, `/unlock`, `/shots` and
+`/record/open` are `409` (`a stream is open`); stills go through
+[`STILL_REQUEST`](#still_request-69-and-still-8). A stream with no host
+connected for 60 s is closed as `/stream/close` closes it.
+
+### Hosted: `POST /stream/close`
+
+Body `{"stream_id"}`, which may be left out. The phone stops taking frames,
+sends what is queued, then `END`, shuts its side of the connection down and,
+once the host has closed its side or 2 s have passed, closes it. The encoder
+and the sensors stop, and the camera is the stills' alone again. `200` with
+the last `STATUS`'s counters and `"state": "closed"`; with no stream open,
+`{"stream_id": null, "state": "closed"}`.
+
+## The connection
+
+- TCP, little-endian, `TCP_NODELAY` on both sides. The phone's socket send
+  buffer is 256 KiB, so its queue, not the kernel, holds what waits.
+- The side that opened the connection sends `HELLO` first, within 2 s; the
+  other answers with its own `HELLO` at once. Nothing else goes before both.
+  A `HELLO` that is missing, late, of another `stream_id` (hosted) or of an
+  unknown `schema` ends the connection; a side that refuses says why in its
+  own `HELLO` (`refused`) and closes.
+- **One connection per stream.** A second connection for a stream that has
+  one is refused, unless the first has been silent for 2 s: then the new one
+  takes its place (a connection left half-open by a Wi-Fi drop does not lock
+  the stream). A host takes several phones at once, one stream each.
+- **Silence.** A connection that brings nothing for 5 s is lost. Neither side
+  is ever silent that long while it works: the phone pings ten times a second
+  and the host answers every ping.
+- **Reconnecting.** The stream outlives a connection. Hosted: the host
+  connects again with the same `stream_id`. Phone-led: the phone connects
+  again with the same `stream_id`, once a second. The frames in between are
+  lost, and the video starts again at the next key frame. The IMU samples of
+  the gap are lost too: nothing is kept for a host that is not connected.
+- **Giving up.** Both sides give a lost connection 60 s. Then the phone closes
+  the stream (hosted: as `/stream/close` would, without `END`; phone-led: it
+  stops and says so on its screen), and the host ends the stream's capture
+  with `run.json` `stream.end` `lost`.
+- **Ending.** A side that ends the stream on purpose sends `END` last and
+  closes its side; the other reads to the end. A connection that ends without
+  `END` was lost.
+
+### Framing
+
+Every message, both ways:
+
+| Bytes | |
+|---|---|
+| 0–3 | `u32` `length`: the bytes after these four (the type and the payload) |
+| 4 | `u8` `type` |
+| 5 … | The payload, `length − 1` bytes |
+
+A `length` of 0 ends the connection, and so does one over 16 MiB, except for
+a `STILL`, which may be up to 256 MiB (the JPEG of a sensor of 50 to 200
+megapixels at quality 95 can pass 16 MiB). A message of a type the reader
+does not know is skipped by its length. JSON payloads are UTF-8, one
+object, no byte-order mark. Binary fields are packed with no padding.
+
+## Messages
+
+Phone to host:
+
+| Type | Name | Payload |
+|---|---|---|
+| 1 | `HELLO` | JSON |
+| 2 | `FRAME` | `i64 pts_us`, `u32 flags`, `u32 r`, the frame's record (JSON, `r` bytes), the access unit |
+| 3 | `CODEC_CONFIG` | The encoder's codec configuration |
+| 4 | `IMU` | Records of 24 bytes |
+| 5 | `CLOCK_PING` | `u32 seq`, `i64 t1_ns` |
+| 6 | `CLOCK_DONE` | `u32 seq`, `i64 t1_ns`, `i64 t2_us`, `i64 t3_us`, `i64 t4_ns`, `u32 boot` |
+| 7 | `STATUS` | JSON |
+| 8 | `STILL` | `u32 j`, JSON (`j` bytes), the JPEG |
+| 9 | `CONFIG` | JSON |
+| 10 | `COMMAND` | JSON |
+| 11 | `END` | JSON |
+
+Host to phone:
+
+| Type | Name | Payload |
+|---|---|---|
+| 64 | `HELLO` | JSON |
+| 65 | `CLOCK_PONG` | `u32 seq`, `i64 t1_ns`, `i64 t2_us`, `i64 t3_us`, `u32 boot` |
+| 66 | `KEY_FRAME` | Empty |
+| 67 | `RESULT` | `i64 ts_ns`, `u32 header_len`, `f32` × n |
+| 68 | `CLOUD` | `i64 ts_ns`, `u32 n`, records of 16 bytes |
+| 69 | `STILL_REQUEST` | JSON |
+| 70 | `COMMAND_ANSWER` | JSON |
+| 71 | `MESSAGES` | JSON |
+| 72 | `CALIBRATION` | JSON |
+| 73 | `HOST_STATUS` | JSON |
+| 74 | `END` | JSON |
+
+Types 1–63 go from phone to host, 64–127 from host to phone. Reserved, not
+specified: 12 (`DEPTH`, a depth frame) and 13 (`RAW_FRAME`, an unencoded
+frame). 128–255 are for experiments and never in a release.
+
+Types 1–7, 11, 64–66 and 74 are required of every phone and every host, each
+for its direction. The others are optional: a side sends an optional type
+only when the other's `HELLO` lists it in `accepts`.
+
+### `HELLO` (1 and 64)
+
+The phone's:
+
+```json
+{"schema": "easyscanner.stream.v1", "role": "phone", "stream_id": "5f1c2a9e0b7d",
+ "app": "easyscanner", "app_version": "0.7.0+installed.20261221T1200Z",
+ "accepts": [64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74],
+ "device": {"platform": "android", "manufacturer": "samsung", "model": "SM-A236B", "sdk": 34},
+ "video": {"encoder": "c2.exynos.hevc.encoder", "prepend_header_requested": true, "low_latency": false},
+ "clocks": {"timestamp_source": "realtime", "video_timebase": "sensor", "boot_minus_mono_ns": 1234567890123},
+ "camera": {"camera_id": "0", "timestamp_source": "realtime", "video_pts": "sensor_timestamp_us", "...": "..."},
+ "imu": {"schema": "easyscanner.imu.v1", "clock": "boottime", "requested_hz": 200,
+         "camera_timestamp_source": "realtime", "boot_minus_mono_ns": 1234567890123, "sensors": []},
+ "engine_camera": {"id": "0", "guess": {"fx": 3125.0, "fy": 3125.0, "cx": 2040.0, "cy": 1530.0,
+                   "dist": [0.0, 0.0, 0.0, 0.0, 0.0], "width": 4080, "height": 3060},
+                   "focus_diopters": 2.22, "timestamp_source": "realtime"},
+ "calibration": {"live_intrinsics.json": {"...": "..."}, "imu_calib.json": {"...": "..."}}}
+```
+
+| Key | Meaning |
+|---|---|
+| `schema` | `easyscanner.stream.v1` |
+| `role` | `phone` |
+| `stream_id` | Hosted: the id `/stream/open` gave. Phone-led: one the phone makes for the stream, 12 lower-case hex digits, kept across its reconnections |
+| `app`, `app_version` | `easyscanner`, and its version as `/status` has it |
+| `accepts` | The types the phone reads |
+| `device` | As a capture's ([CAPTURE.md](CAPTURE.md#capturejson)) |
+| `video` | What the camera block does not say: the encoder's name; `prepend_header_requested` (the encoder was given `KEY_PREPEND_HEADER_TO_SYNC_FRAMES`; whether it obeys is `STATUS`'s `prepend_header_seen`); `low_latency` (`KEY_LOW_LATENCY` was given) |
+| `clocks` | `timestamp_source`; `video_timebase` (`sensor` or `monotonic`: the clock of `FRAME`'s `pts_us`); `boot_minus_mono_ns`, read when the stream opened |
+| `camera` | The [camera block](HOSTED.md#camera-block) with the capture's additions ([CAPTURE.md](CAPTURE.md#capturejson)): codec, film size, frame rate, bitrate, key frame interval, exposure, focus, the app's calibration, the phone's geometry. `chunk_s` is `null`: the host cuts the chunks. `video_pts` agrees with `video_timebase` |
+| `imu` | The `easyscanner.imu.v1` header the IMU files would have, without `chunk` and `dropped`; `null` without `imu_hz` |
+| `engine_camera` | The `camera` section of the engine configuration the phone would give its own engine for this camera (`AppSettings.nativeConfig`): `id`, `guess` (the camera's own estimate of K as `CameraController.guess` makes it, at the active array; absent when it has none), `focus_diopters` (absent while autofocus runs), `timestamp_source`. A host gives its engine these as they are, so its K before calibration is the phone's |
+| `calibration` | The phone's calibration files, by name, as JSON objects: `live_intrinsics.json`, `laser_plane.json`, `imu_calib.json`; a file the phone does not have is left out |
+
+The host's:
+
+```json
+{"schema": "easyscanner.stream.v1", "role": "host", "stream_id": "5f1c2a9e0b7d",
+ "app": "easyscanner-host", "app_version": "0.1.0",
+ "accepts": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+ "engine": {"name": "easyscanner-core", "version": "0.1.0", "frame_out_header": 78},
+ "clock": {"boot": 3735928559}, "capture_id": "20261221-130500-5f1c2a"}
+```
+
+| Key | Meaning |
+|---|---|
+| `role` | `host` |
+| `stream_id` | Hosted: the id it connects for. Phone-led: the phone's, echoed |
+| `accepts` | The types the host reads. A host that runs no engine leaves out 9 and 10 |
+| `engine` | The engine it runs: `name`, `version`, `frame_out_header` (its result header's length); `null` when it runs none |
+| `clock` | `boot`: a `u32` naming the host's reference clock, new each time the host program starts |
+| `capture_id` | The capture it writes the stream into |
+| `refused` | Only in a refusal: why; the host closes after it |
+
+A phone that refuses (another `stream_id`, an unknown `schema`) answers a
+`HELLO` with `role`, `schema` and `refused`, and closes.
+
+### `FRAME` (2)
+
+One encoded frame and its capture result.
+
+| Offset | Field | |
+|---|---|---|
+| 0 | `i64 pts_us` | The encoder's presentation time, as it gave it, on `video_timebase` |
+| 8 | `u32 flags` | Bit 0: a key frame. Other bits are 0; a reader ignores bits it does not know |
+| 12 | `u32 r` | The record's length |
+| 16 | `r` bytes | The frame's record: one object with the keys of a [sidecar record](HOSTED.md#video_nnnnjson), `ts_ns` first |
+| 16 + r | the rest | The access unit, as the encoder gave it: Annex B, start codes included |
+
+The phone pairs each encoder output with its frame's capture result before it
+sends it: they reach the app on two threads, in either order. It pairs by
+time, within a quarter of a frame interval: `pts_us · 1000` against `ts_ns`
+on `sensor`, `pts_us · 1000 + boot_minus_mono_ns` against `ts_ns` on
+`monotonic`. An output whose result has not come within 100 ms goes with a
+record of `ts_ns` alone (from `pts_us`, corrected) and `null` for the rest,
+as a sidecar lists such a frame. `ts_ns` is the frame's time; `pts_us` is
+there to check the pairing.
+
+FRAMEs go in the encoder's order, which is the order of exposure (no
+B-frames). After a connection begins, and after the queue dropped frames, the
+first FRAME is a key frame. `frame_number` rises by one from frame to frame of
+the camera; a gap is a frame the phone did not send.
+
+### `CODEC_CONFIG` (3)
+
+The encoder's codec-specific data (`BUFFER_FLAG_CODEC_CONFIG`): the
+parameter sets, Annex B (VPS, SPS, PPS for HEVC; SPS, PPS for AVC). Sent at
+the start of every connection before the first `FRAME`, and again whenever
+the encoder gives a new one. A key frame that does not begin with the
+parameter sets is decoded with the latest `CODEC_CONFIG` in front of it.
+
+### `IMU` (4)
+
+`n` records of 24 bytes, `n` = payload / 24 (a payload that is not a
+multiple of 24 ends the connection): `i64 t_ns`, `u32 kind`, `f32 x`,
+`f32 y`, `f32 z`, the records of [`easyscanner.imu.v1`](HOSTED.md#imu-files-easyscannerimuv1),
+same kinds, units, axes and clock. The phone drains its sensors about every
+20 ms and sends what came. Across the stream each kind is in time order; the
+kinds come interleaved in batches.
+
+### Clock: `CLOCK_PING` (5), `CLOCK_PONG` (65), `CLOCK_DONE` (6)
+
+The exchange of [HOSTED.md](HOSTED.md#the-exchanges), run inside the
+stream: the host is the reference.
+
+- `CLOCK_PING`: `u32 seq` (from 0, one more each ping, wrapping),
+  `i64 t1_ns`. The phone's writer stamps `t1_ns`, on the camera clock, just
+  before it writes the ping to the socket. A ping goes ahead of everything
+  waiting in the queue.
+- `CLOCK_PONG`, 32 bytes: `u32 seq` and `i64 t1_ns` echoed; `i64 t2_us`, the
+  reference clock once the whole ping was read; `i64 t3_us`, the reference
+  clock just before the pong is written; `u32 boot`, as in the host's
+  `HELLO`. The host answers from its reading thread at once, ahead of
+  anything waiting to go to the phone.
+- `CLOCK_DONE`, 40 bytes: `u32 seq`, `i64 t1_ns`, `i64 t2_us`, `i64 t3_us`,
+  `i64 t4_ns` (the camera clock once the whole pong was read), `u32 boot`.
+  The phone sends one for every pong that matches a ping of its own; a ping
+  without a pong within 1 s is forgotten.
+
+After both `HELLO`s, 20 pings 25 ms apart, then one every 100 ms until the
+end. The host writes each `CLOCK_DONE` as an `x` line of `clock_NNNN.jsonl`
+([HOSTED.md](HOSTED.md#clock_nnnnjsonl)), and fits offset and drift by the
+lower envelope there: a ping that waited behind video in the phone's socket
+has a long round trip and does not count.
+
+### `STATUS` (7)
+
+JSON, about once a second. Times in ms are numbers and may have a fraction.
+Counters run from the stream's open, across connections.
+
+| Key | Meaning |
+|---|---|
+| `frames_encoded` | Frames the encoder gave while a host was connected |
+| `frames_sent` | `FRAME`s written to the socket |
+| `frames_dropped` | Frames dropped from the queue, or lost with a connection |
+| `key_frames_asked` | Key frames asked of the encoder: for drops, and for the host's `KEY_FRAME` |
+| `queue_ms` | Video waiting in the queue, by its frames' times |
+| `bytes_sent` | Bytes written to the socket |
+| `imu_dropped` | Samples lost to a full buffer since the open |
+| `prepend_header_seen` | A key frame's own buffer began with the parameter sets |
+| `boot_minus_mono_ns` | Read now, the tightest of three reads bracketed between two of the monotonic clock ([CAPTURE.md](CAPTURE.md#clocks)), so a preemption is not taken for a sleep. It does not move while the phone is awake |
+| `stills_sent` | `STILL`s written, failed ones included |
+| `results` | `RESULT`s received in the last second |
+| `result_latency_ms` | Median over the last second, from a drawn `RESULT`'s `ts_ns` to when it was drawn, on the camera clock; `null` without results |
+| `encoder_failure` | Why the video broke off; `null` |
+| `device` | As `/status` has it: `battery_pct`, `charging`, `battery_temp_c`, `thermal` |
+
+### `STILL_REQUEST` (69) and `STILL` (8)
+
+The host asks for a full-resolution still; the phone takes it in one request
+with the next frame that goes to the encoder, so the still and a `FRAME` have
+the same `ts_ns`, as the app's own photo keyframes do.
+
+`STILL_REQUEST`: `{"id": "p0007", "meta": {}}`. `id`: a letter or digit, then
+up to 79 of `A-Z a-z 0-9 _ -`, chosen by the host. `meta`: any JSON value,
+for the host; the phone does not send it back. At most 4 requests wait; one
+more is answered at once with a `STILL` whose `error` is `busy`.
+
+`STILL`: `u32 j`, then a JSON object of `j` bytes, then the JPEG (the rest;
+none with an `error`). The object is a [`stills.jsonl` line](CAPTURE.md#stills-stillsjsonl-still_nnnnjpg)
+without `n` and `file`, plus `error`: `id`, `ts_ns`, `w`, `h`, `bytes`,
+`sha256`, `exposure_ns`, `iso`, `focus_diopters`, `physical_id`, `paired`,
+`same_request` (`true`), `error` (`null`, or why the still failed; `ts_ns` is
+then `null` when the exposure never happened). The JPEG is the camera's own:
+sensor-native, no orientation tag, quality 95.
+
+The phone queues a `STILL` after the `FRAME` of its exposure, and never drops
+it. A 3–5 MB JPEG holds the link for a few hundred ms on a busy Wi-Fi; video
+queued behind it may be dropped down to the next key frame. A still the camera
+says nothing more about fails after 10 s plus twice its exposure. The phone
+takes stills only when asked.
+
+### `CONFIG` (9), `COMMAND` (10), `COMMAND_ANSWER` (70)
+
+Phone-led only: the phone's screen drives the host's engine as it drives its
+own.
+
+- `CONFIG`: the engine's configuration, the JSON object
+  `AppSettings.nativeConfig` makes. Sent after the `HELLO`s and whenever the
+  phone's settings change. The host's engine applies it as given, in order
+  with the frames.
+- `COMMAND`: `{"seq": 12, "code": 8, "arg": null}`. `seq` rises by one from
+  0; `code` an engine command (`engine::cmd`, `Cmd` in `app/NativeLib.kt`);
+  `arg` its argument string, or `null`. The host runs it on its engine in
+  order with the frames.
+- `COMMAND_ANSWER`: `{"seq": 12, "code": 8, "answer": "scanning"}`: the
+  engine's answer, or `refused: <why>`.
+
+The host refuses `LOG_OPEN` and `LOG_CLOSE` (its log is its own), and
+`PHOTO_ADD` and `PHOTO_FAILED` (it makes them itself from `STILL`). No path
+from the phone is used as it is: the host runs each stream's engine on a
+directory of its own, and every path in an argument becomes one inside it.
+`PHOTOS_START`'s `dir` is a new directory there (the scan session is written
+on the host); `EXPORT_PLY`'s file is a file there, of the same name;
+`FORGET_INTRINSICS` and `FORGET_PLANE` delete the files there, and the host
+then sends a `CALIBRATION` with `content` `null`.
+
+### `END` (11 and 74)
+
+`{"reason": ""}`: the sender ends the stream on purpose, and sends nothing
+after it. The phone's: `/stream/close`, or the user stopped. The host's: it is
+done; the phone then closes the stream as `/stream/close` would (hosted), or
+stops streaming (phone-led).
+
+### `KEY_FRAME` (66)
+
+Empty. The host cannot decode the video: its decoder failed, or no key frame
+came within 2 s of the `HELLO`s. The phone asks its encoder for a sync frame.
+The host asks at most once a second.
+
+### `RESULT` (67)
+
+One processed frame's result, as the engine made it.
+
+| Offset | Field | |
+|---|---|---|
+| 0 | `i64 ts_ns` | The frame's `ts_ns`, camera clock |
+| 8 | `u32 header_len` | How many header floats follow: the host engine's `frame_out::h::LEN` (78 in app 0.6.0) |
+| 12 | `f32` × n | The engine's per-frame `float[]`, unchanged: `header_len` header floats, then the layers. n = (payload − 12) / 4, at least `header_len` |
+
+This is what `nativeProcess` writes into the phone's `float[]`
+(`core/android/src/frame_out.rs`): a header read by slot index, then layers
+`[kind, stride, count, data × stride·count]`, in pixels of the frame the host
+processed (`FRAME_W` × `FRAME_H` in the header), sensor-native. The phone
+scales them to its picture by `FRAME_W` and turns them as it turns its own.
+Slots past `header_len` that the phone knows are not given (NaN); slots past
+its own header it ignores; a layer of an unknown kind it skips by its
+`stride · count`.
+
+The header's one-shot events (`EVENTS`) are the host's business: it sends
+`STILL_REQUEST`, `MESSAGES` and `CALIBRATION` for them. The phone may show
+them; it acts on none.
+
+A result reaches the phone 100–200 ms after its exposure: the phone draws the
+newest it has over its live picture, and knows how old it is by `ts_ns`.
+
+### `CLOUD` (68)
+
+The engine's live preview of the cloud: up to 4000 dots, one per voxel, in
+the board frame ([SCAN_SESSION.md](SCAN_SESSION.md#units-and-frames)).
+
+| Offset | Field | |
+|---|---|---|
+| 0 | `i64 ts_ns` | The frame at which the engine sampled it |
+| 8 | `u32 n` | Dots |
+| 12 | n × 16 bytes | `f32 x`, `f32 y`, `f32 z` (mm), `u8 level`, 3 zero bytes |
+
+`level`: 0 pending (one viewpoint, too little evidence, or a conflict), 1
+confirmed, 2 one viewpoint more, 3 two or more more (`scan_algo::voxel`,
+the colours of android/README.md, "Voxel consensus"). A `CLOUD` replaces the
+one before it whole; `n` 0 empties it. Sent when the engine samples its
+preview anew, about every 10 frames. `RESULT` already has these dots
+projected into the frame (layer kinds 13–16); `CLOUD` is for a view of its
+own, turned freely.
+
+### `MESSAGES` (71)
+
+The engine's status lines, the JSON object `Engine::messages` returns
+(`calib`, `plane`, `scan`, `photos`, `imu`, `intrinsics`, …), as the phone's
+`FrameProcessor.Listener.onMessages` gets them from its own engine. Sent after
+every `CONFIG` and `COMMAND`, and after a frame whose `EVENTS` has the flag
+`MESSAGES` (1). The flags are `frame_out::ev`'s values.
+
+### `CALIBRATION` (72)
+
+`{"name": "live_intrinsics.json", "content": {...}}`: a calibration the
+host's engine saved, after a frame whose `EVENTS` has the flag
+`INTRINSICS_SAVED` (2, `live_intrinsics.json`), `PLANE_SAVED` (4,
+`laser_plane.json`) or `IMU_CALIB_SAVED` (16, `imu_calib.json`).
+`content` is the file as the engine wrote it. The phone writes it into its
+files directory, through a temporary name, as its own engine would have
+saved it: the phone's next scan, on the phone or streamed, starts from it.
+`content` `null`: the host's engine deleted the file (`FORGET_INTRINSICS`,
+`FORGET_PLANE`), and the phone deletes its own.
+
+`name` is one of the three names above, or the phone ignores the message:
+it never writes a file of another name. The phone accepts `CALIBRATION`
+always when phone-led (the engine is its own, run elsewhere), and hosted only
+when `/stream/open` asked for it (`calibration`).
+
+### `HOST_STATUS` (73)
+
+JSON, about once a second, for the phone's screen and its log.
+
+| Key | Meaning |
+|---|---|
+| `frames_received`, `frames_decoded`, `frames_processed` | Counters since the stream began |
+| `latency_ms` | `{"arrival": {"median", "p95"}, "result": {"median", "p95"}}`: from exposure to the `FRAME`'s arrival, and to its `RESULT` being sent, over the last second, through the running clock fit; `null` before the fit holds |
+| `engine_ms` | Median engine time per frame over the last second. Times in ms here are numbers and may have a fraction |
+| `capture_id`, `writing` | The capture, and whether its files are being written |
+| `clock` | The fit so far: `rms_us`, `min_rtt_us` |
+
+## Clocks
+
+| Field | Clock |
+|---|---|
+| `FRAME` record `ts_ns`, `STILL` `ts_ns`, `RESULT` and `CLOUD` `ts_ns` | Camera clock |
+| `FRAME` `pts_us` | `video_timebase`: the camera clock on `sensor`, `CLOCK_MONOTONIC` on `monotonic` |
+| `IMU` `t_ns` | `CLOCK_BOOTTIME` |
+| `CLOCK_*` `t1_ns`, `t4_ns` | Camera clock |
+| `CLOCK_*` `t2_us`, `t3_us` | The host's reference clock: a monotonic counter in µs, named by `boot` |
+| `boot_minus_mono_ns` | `elapsedRealtimeNanos − System.nanoTime()` |
+
+The camera clock, the IMU clock and how one becomes the other are those of
+[CAPTURE.md](CAPTURE.md#clocks). `boot_minus_mono_ns` in `STATUS` is read
+again every second: if it moves by more than 1 ms, the phone slept, the host
+says so, and the phone pairs `monotonic` frames with the new value.
+
+## Android 12: the encoder's clock
+
+Before Android 13 a camera that stamps `realtime` (`CLOCK_BOOTTIME`) hands
+an encoder its frames on `CLOCK_MONOTONIC`, and nothing on the phone can
+change it. The capture results stay on `CLOCK_BOOTTIME`. The two differ by the
+time the phone has slept, which does not change while it is awake, and the
+phone holds a wake lock while it streams.
+
+The hosted recording refuses such a camera; the stream does not. The phone
+says `video_timebase: "monotonic"`, pairs each output with its result by
+`pts_us · 1000 + boot_minus_mono_ns` ([`FRAME`](#frame-2)), and sends the
+result's `ts_ns`. The host times everything by `ts_ns`, so the capture it
+writes is on the sensor's time and says `video_timebase: "sensor"`, like one
+recorded on Android 13.
+
+## Keeping the delay down
+
+The phone:
+
+- The encoder's thread never waits on the network: each output is copied
+  into the send queue and handed back to the encoder at once. One writer
+  thread writes the queue to the socket.
+- When the queue holds more than 150 ms of video (by its frames' times), the
+  frames waiting that are not key frames are dropped, and so are the oldest
+  key frames while there is still more than 150 ms; the encoder is asked for
+  a key frame, once per drop, and no video is queued until it comes (a frame
+  that depends on a dropped one cannot be decoded). Everything else, `IMU`,
+  clock messages, `STATUS`, `STILL`, is never dropped.
+- A ping goes ahead of everything waiting.
+- A connection that ends loses what was queued for it; its frames count as
+  dropped.
+
+The host:
+
+- It answers pings on its reading thread, before anything waiting to go to
+  the phone.
+- At most one `RESULT` and one `CLOUD` wait to be sent: a newer one replaces
+  the one waiting. Everything else is never dropped.
+
+From the start of an exposure to its result on the phone at 30 fps, an
+estimate to be measured: exposure, readout and the image processor 30–50 ms,
+the hardware encoder 15–30 ms, Wi-Fi 5–20 ms for a frame of 50–150 KB,
+decoding 3–8 ms, the engine 10–30 ms, the result back 5–15 ms: about
+70–150 ms.
+
+## The capture the host writes
+
+A host writes every stream it receives into a capture of
+[CAPTURE.md](CAPTURE.md), `record.mode` `stream`, so every reader and the
+replay work on a streamed run unchanged. One capture per stream: a
+reconnection goes on in the same capture.
+
+- **`capture.json`**, at the first `HELLO`: `device`, `camera` (with
+  `video_pts` `sensor_timestamp_us` and the host's `chunk_s`), `imu` and the
+  `calibration` names from the phone's `HELLO`; `clocks` with
+  `video_timebase` `sensor`, the phone's `boot_minus_mono_ns`, and
+  `reference` `{"kind": "stream", "boot"}`; `record` with `stream_id` and the
+  phone's address; `source` with the `HELLO` and, hosted, the `/stream/open`
+  answer.
+- **`video_NNNN.mp4`**: the received access units put into MP4 without
+  re-encoding, timed by their records' `ts_ns`: presentation time
+  `ts_ns / 1000` µs, absolute, as `video_pts` `sensor_timestamp_us` says. A
+  chunk begins with a key frame (with the
+  latest `CODEC_CONFIG` where the key frame lacks the parameter sets) and ends
+  at the first key frame at or after `chunk_s` of film (default 5 s), and at
+  a lost connection. Frames before the first key frame of a connection cannot
+  be decoded and are not written.
+- **`video_NNNN.json`**: the records of the chunk's frames as they came, in
+  the sidecar format, one per frame written.
+- **`imu_NNNN.bin`**: the `IMU` records as they came. The header is the
+  `HELLO`'s `imu` with `chunk`, and `dropped` from the latest `STATUS`.
+- **`clock_NNNN.jsonl`**: each `CLOCK_DONE` as
+  `{"k":"x","t1_ns","t2_us","t3_us","t4_ns","boot"}`.
+- The film, IMU and clock series are cut together at each video chunk, so
+  their numbers stay in step. When no chunk has been cut for `chunk_s` plus
+  `key_frame_interval_s` of host time (the video stalled), the IMU and clock
+  files are cut on their own.
+- **`stills.jsonl`**, **`still_NNNN.jpg`**: each `STILL` that has a JPEG.
+- **`calibration/`**: the `HELLO`'s files; **`calibration/close/`** the files
+  the host's engine saved since, at the end.
+- **`engine.jsonl`**: the host's engine's log (`src: "film"`), opened when
+  the stream begins.
+- **`stream.jsonl`**: a line a second, the host's own view: `t_host_us`,
+  frames and bytes received, latency from exposure to arrival (median, p95),
+  frames missing by `frame_number`, the phone's `queue_ms`, and each
+  connection, reconnection and `KEY_FRAME` asked.
+- **`run.json`**, at the end: the keys of [CAPTURE.md](CAPTURE.md#runjson)
+  (`film` holds each connection's stretch of frames written;
+  `boot_minus_mono_ns_end` is the last `STATUS`'s), and `stream`:
+  `connections`, `frames_received`, `frames_written`, `frames_undecodable`,
+  `last_status` (the phone's last `STATUS`), `boot_minus_mono_ns`
+  (`{"min", "max"}` over every `STATUS`), `latency_ms`
+  (`{"median", "p95"}` over the run), `clock` (`{"rms_us", "min_rtt_us"}`)
+  and `end`: `end` (the phone's `END`), `host` (the host ended it) or `lost`.
+  `outcome` is `done` when the stream ended with an `END` and every file was
+  written.
+
+Each numbered file and `run.json` is written as `.<name>.part` and renamed when
+complete.
+
+## The engine on the host
+
+- The host decodes every `FRAME` (a frame needs the ones before it). Its
+  engine takes the newest decoded frame whenever it is free, as the phone's
+  takes the newest image: frames it skips are in the capture, not in
+  `engine.jsonl`. The decoded frame is turned into full-range BT.601 4:2:0
+  ([CAPTURE.md](CAPTURE.md#lossy-video-and-the-laser-stripe)), and may be
+  scaled down; the engine scales its camera model with it.
+- Before each frame, the engine gets every `IMU` sample of kinds 1 and 2
+  received so far that it has not had, kind 1 first: as the phone hands its
+  engine the samples drained right before a frame. Kinds 3 and 4 go into the
+  capture only ([CAPTURE.md](CAPTURE.md#imu-imu_nnnnbin)).
+- After each frame the host reads the result's `EVENTS`, then clears them
+  (`clear_events`), as the phone's JNI call does; without it the flags stay
+  set and `PHOTO_DUE` fires on every frame.
+- After each frame: `RESULT`; `CLOUD` when the preview was sampled anew;
+  `MESSAGES` for the flag `MESSAGES` (1); `STILL_REQUEST` for `PHOTO_DUE`
+  (8); `CALIBRATION` for `INTRINSICS_SAVED` (2), `PLANE_SAVED` (4) and
+  `IMU_CALIB_SAVED` (16).
+- A `STILL` goes into the capture, then to the engine: its JPEG copied as
+  `photos/.pending_<ts_ns>.jpg` of the engine's open session, and
+  `PHOTO_ADD` `{"file", "ts", "w", "h"}`; a `STILL` with an `error` becomes
+  `PHOTO_FAILED` with it.
+- Each stream's engine runs on a directory of its own, outside the capture,
+  holding at the start the `HELLO`'s calibration files and nothing else. The
+  engine is new for the stream, and its log opens before any command or
+  frame (`fresh`).
+- Hosted, the host configures its engine itself: the board, the laser and the
+  rest from its own settings; `camera` as the `HELLO`'s `engine_camera` has
+  it; `imu.boot_minus_mono_ns` from its `clocks`. Phone-led, the phone's
+  `CONFIG` is the configuration.
+
+## Versioning
+
+- `HELLO`'s `schema` names the version. A side that does not know it refuses
+  the connection, saying so.
+- Within version 1, either side may add message types and JSON keys (in a
+  JSON payload, in `FRAME`'s record, in `STILL`'s object), and `FRAME` flag
+  bits. The fixed-size messages (`CLOCK_PING`, `CLOCK_PONG`, `CLOCK_DONE`) may
+  grow at their end; a reader reads the fields it knows and ignores the rest.
+  The messages that end in "the rest" (`FRAME`, `CODEC_CONFIG`, `IMU`,
+  `STILL`, `RESULT`, `CLOUD`) keep their binary layout for all of version 1.
+  A reader skips a type it does not know and ignores a key it does not know.
+  A payload shorter than its fields ends the connection. Nothing is removed
+  and nothing changes meaning: a change that would is version 2.
+- Optional types go only to a side that `accepts` them.
+- The engine's result changes inside the floats, not the message: a longer
+  header is `header_len`, a new layer is a new kind. A phone and a host with
+  engines of different versions still talk.
+- `capabilities.stream.version` is 1. The hosted protocol's own
+  `protocol_version` stays 1: the stream adds routes and keys to it, as it
+  allows.
+
+## Implementation notes
+
+### Phone (Kotlin)
+
+- **New, without Android classes, tested on the JVM** as `HostedRecording`
+  is: `app/StreamProtocol.kt` (framing, the phone's messages, a reader of the
+  host's), `app/StreamQueue.kt` (the send queue and its drop rule),
+  `app/HostedStream.kt` (the hosted side: listening, `HELLO`, the takeover,
+  reconnection, the ping and status beat, the idle close),
+  `app/StreamPairing.kt` (encoder outputs with capture results, on either
+  timebase).
+- **`HostedApi.handle`**: `POST /stream/open`, `/stream/close`;
+  `capabilities.stream`, `stream_refusal`, `status.stream`; the `409`s while
+  a stream is open.
+- **`HostedCamera2`**: a stream side beside `videoSide`: the encoder attached
+  to the session, fed only while a host is connected; each repeating result
+  to the pairing; a still taken with the next repeating request on
+  `STILL_REQUEST`, paired by `StillPairing`.
+- **`FilmEncoder`**: a mode that hands each output (Annex B, with its flags)
+  to a callback in place of `ChunkCutter`, keeps the codec configuration,
+  sets `KEY_PREPEND_HEADER_TO_SYNC_FRAMES`, `KEY_PRIORITY` 0 and, where the
+  codec has the feature, `KEY_LOW_LATENCY`, and asks for sync frames.
+- **`FilmFiles`**: one frame's record (`frameJson`) taken out of
+  `sidecarJson`, so a `FRAME` and a sidecar carry the same text.
+- **`ImuSource.drain`** every 20 ms into `IMU` messages; `ImuFiles.header`
+  for the `HELLO`'s `imu`.
+- **Drawing**: a `RESULT`'s floats go into a `FrameResult` of the
+  `TripleBuffer`, as `nativeProcess`'s do, and `OverlayView` draws them, on
+  the scan screen (phone-led) and over the hosted screen's picture (hosted).
+  `CLOUD` to `CloudView`; `MESSAGES` to `onMessages`; `CALIBRATION` into the
+  files directory, for the three names only.
+- **`HELLO`'s `engine_camera`**: what `AppSettings.nativeConfig` puts under
+  `camera`; the hosted camera needs `CameraController.guess` for its own
+  characteristics.
+- **Phone-led**: a `RemoteEngine` with `FrameProcessor`'s `configure`,
+  `command` and result API, so `MainActivity` drives either engine; the
+  host's address in Settings.
+
+### Host (Rust, `easyscanner-host`)
+
+- A `stream` module: framing and the messages; per connection a reading
+  thread that answers pings at once and a writing thread (pongs first; one
+  `RESULT` and one `CLOUD` at most waiting); the hosted client (`/status`,
+  `/capabilities`, `/lock`, `/stream/open`, `/stream/close` over HTTP, then
+  the connection, reconnecting with the same `stream_id`); the phone-led
+  listener on port 8090.
+- The capture writer of [above](#the-capture-the-host-writes): MP4 remuxed
+  without re-encoding (FFmpeg, or a Rust muxer), the sidecars, the IMU and
+  clock series, the stills, `stream.jsonl`, `run.json`.
+- The decoder (FFmpeg, hardware where it has it) and the colour conversion
+  to full-range BT.601 I420, shared with the replay of
+  [CAPTURE.md](CAPTURE.md#host-rust-easyscanner-host).
+- The engine thread: `easyscanner_core::engine::Engine` (the crate already
+  builds an `rlib`; `lib.rs` must make `engine` and `frame_out` public), a new
+  one per stream on a directory of its own, its log opened with `LOG_OPEN`,
+  driven as [above](#the-engine-on-the-host). Every path a phone's command
+  carries is rewritten into that directory.
+
+### Engine (Rust)
+
+- An accessor for the cloud's preview dots by level and a counter of when they
+  were sampled, for `CLOUD` (they are kept in the engine's `preview` field and drawn as
+  layers 13–16 today).
+- The control log and `from` of [CAPTURE.md](CAPTURE.md#engine-rust-coreandroidsrcenginers).
+- Nothing else: `process`, `imu_samples`, `configure`, `command`, `messages`
+  and the result floats are used as they are.

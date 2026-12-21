@@ -17,7 +17,9 @@ Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
 `core/` is `android/core/`. Code is cited by file and function, not by line.
 
 The scan output the app writes on its own, without a host, is a different
-format: [SCAN_SESSION.md](SCAN_SESSION.md).
+format: [SCAN_SESSION.md](SCAN_SESSION.md). A recording becomes a capture
+when a host adds files to it, [CAPTURE.md](CAPTURE.md); the live stream to a
+host is [STREAM.md](STREAM.md) (both specified, not yet implemented).
 
 ## Transport
 
