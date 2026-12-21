@@ -107,6 +107,8 @@ class StreamSession(
     private val writerDone = CountDownLatch(1)
     /** The newest codec configuration, as a message: sent again at the start of every connection. */
     @Volatile private var config: ByteArray? = null
+    /** The engine's newest configuration ([configure]); under [lock]. */
+    private var engineConfig: StreamMessage.Json? = null
     /** Pings written and not yet answered: `seq` to `t1_ns`. */
     private val pending = ConcurrentHashMap<Long, Long>()
     /** `STILL_REQUEST` ids the app has not answered yet. */
@@ -165,6 +167,22 @@ class StreamSession(
         val m = StreamProtocol.encode(StreamMessage.CodecConfig(data))
         config = m
         if (connected) queue.other(m)
+    }
+
+    /**
+     * The engine's configuration (`CONFIG`, phone-led): queued now for the
+     * host that is connected, and at the start of every connection before
+     * anything the app sends, so the commands after it run on it. The newest
+     * replaces the one before; a host that does not accept `CONFIG` gets none.
+     */
+    fun configure(json: String) {
+        val m = StreamMessage.Json(StreamProtocol.CONFIG, json)
+        synchronized(lock) {
+            engineConfig = m
+            // a connection that begins after this queues it itself, before it is active
+            val c = current?.takeIf { it.active } ?: return
+            if (c.host.mayReceive(StreamProtocol.CONFIG)) queue.other(StreamProtocol.encode(m))
+        }
     }
 
     /**
@@ -382,6 +400,8 @@ class StreamSession(
             current = c
             c.epoch = queue.reset()
             config?.let { queue.other(it) }
+            // the engine's configuration before the connection is active: nothing of the app's goes ahead of it
+            engineConfig?.takeIf { c.host.mayReceive(StreamProtocol.CONFIG) }?.let { queue.other(StreamProtocol.encode(it)) }
             pending.clear()
             val now = System.nanoTime()
             c.nextPingNs = now

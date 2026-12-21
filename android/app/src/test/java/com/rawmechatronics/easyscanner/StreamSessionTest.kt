@@ -244,13 +244,38 @@ class StreamSessionTest {
     }
 
     @Test
+    fun theEnginesConfigurationGoesFirstAtEveryConnection() {
+        val rec = Recorder()
+        val server = server()
+        val s = session(rec)
+        s.configure("""{"n":1}""")
+        val client = StreamClient(s, "127.0.0.1", server.localPort).start()
+        val host = accept(server)
+        host.read()
+        host.hello(id)
+        // queued as the connection begins, before the app can send anything on it
+        val first = host.read() as StreamMessage.Json
+        assertEquals(StreamProtocol.CONFIG, first.type)
+        assertEquals("""{"n":1}""", first.text)
+        host.startReading()
+        assertTrue(rec.connected.poll(5, TimeUnit.SECONDS) != null)
+        // while connected, the newest goes at once
+        s.configure("""{"n":2}""")
+        assertEquals("""{"n":2}""", host.next<StreamMessage.Json>(StreamProtocol.CONFIG).text)
+        client.stop()
+    }
+
+    @Test
     fun optionalTypesGoOnlyToAHostThatAcceptsThem() {
         val rec = Recorder()
-        val (s, client, _) = phoneLed(rec, accepts = listOf(1, 2, 3, 4, 5, 6, 7, 11))
+        val (s, client, host) = phoneLed(rec, accepts = listOf(1, 2, 3, 4, 5, 6, 7, 11))
         assertFalse(s.send(StreamMessage.Still("""{"id":"p1"}""", ByteArray(0))))
         assertFalse(s.send(StreamMessage.Json(StreamProtocol.CONFIG, "{}")))
         assertFalse(s.send(StreamMessage.Json(StreamProtocol.COMMAND, "{}")))
+        s.configure("{}")
         assertTrue(s.send(StreamMessage.Json(StreamProtocol.STATUS, "{}")))
+        host.next<StreamMessage.Json>(StreamProtocol.STATUS)
+        assertNull(host.received.firstOrNull { it.type == StreamProtocol.CONFIG })
         client.stop()
     }
 

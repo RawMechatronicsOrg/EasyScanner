@@ -138,8 +138,10 @@ class RemoteEngine(
     @Volatile private var video: Video? = null
     @Volatile private var pairing: StreamPairing? = null
     private var ticker: ScheduledExecutorService? = null
-    /** The newest configuration: sent at once, and again at the start of every connection. */
-    @Volatile private var config: String? = null
+    /** The newest configuration: sent at once, and again at the start of every connection ([StreamSession.configure]). */
+    private var config: String? = null
+    /** One configuration at a time reaches the stream, the newest last. */
+    private val configLock = Any()
     @Volatile private var codecConfig: ByteArray? = null
     @Volatile private var prependSeen = false
     @Volatile private var released = false
@@ -179,7 +181,10 @@ class RemoteEngine(
         this.video = video
         pairing = StreamPairing(video.fps, video.monotonicOffsetNs ?: 0L, ::sendFrame)
         val s = StreamSession(streamId, hello, video.clock, this, timing)
-        session = s
+        synchronized(configLock) {
+            session = s
+            config?.let { s.configure(it) }
+        }
         ticker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "remote-tick").apply { isDaemon = true } }.also {
             it.scheduleWithFixedDelay({ tick() }, tickMs, tickMs, TimeUnit.MILLISECONDS)
         }
@@ -200,8 +205,10 @@ class RemoteEngine(
     // ── the screen's engine ────────────────────────────────────────────────
 
     override fun configure(json: String) {
-        config = json
-        session?.send(StreamMessage.Json(StreamProtocol.CONFIG, json))
+        synchronized(configLock) {
+            config = json
+            session?.configure(json)
+        }
     }
 
     override fun command(cmd: Cmd, arg: String?, done: (String) -> Unit) {
@@ -285,8 +292,6 @@ class RemoteEngine(
     // ── the stream's listener ───────────────────────────────────────────────
 
     override fun connected(host: StreamHello) {
-        // the engine's configuration first: commands queued after it run on it
-        config?.let { session?.send(StreamMessage.Json(StreamProtocol.CONFIG, it)) }
         val o = try {
             host.obj()
         } catch (_: Exception) {
