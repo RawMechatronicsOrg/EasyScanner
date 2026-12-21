@@ -989,7 +989,10 @@ engine (`LOG_OPEN`, `LOG_CLOSE`, `PHOTO_ADD` and `PHOTO_FAILED` refused,
 every path moved into the engine's folder). `q` on the standard input ends
 every stream and stops; `--once` stops after the first stream. It takes at
 most 8 streams at once, 3 from one address, and 16 connections whose
-`HELLO` has not come; a phone's whole `HELLO` must come within 2 s.
+`HELLO` has not come; a phone's whole `HELLO` must come within 2 s. It
+asks no phone who it is, so it listens on the address the PC reaches its
+LAN from (`--bind <ip>` for another) and takes connections of that
+interface's network alone (`--allow <ip>[/<n>]`, again for more).
 
 Both write each stream as a capture (`record.mode` `stream`): the film
 remuxed into MP4 chunks without re-encoding (presentation times the

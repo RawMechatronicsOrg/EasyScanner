@@ -450,6 +450,27 @@ mod tests {
     }
 
     #[test]
+    fn an_sps_says_the_size_of_its_pictures() {
+        // High, 4:2:0, 8 bits, 120 x 68 macroblocks cropped by 8 rows at the bottom
+        let hd = [0x67, 0x64, 0x00, 0x33, 0xac, 0xb4, 0x03, 0xc0, 0x11, 0x3f, 0x2a];
+        let i = sps_info(Codec::Avc, &hd).unwrap();
+        assert_eq!((i.width, i.height, i.profile_idc, i.chroma_format_idc, i.bit_depth_luma, i.bit_depth_chroma), (1920, 1080, 100, 1, 8, 8));
+        // Baseline, 1024 x 1024 macroblocks: what a hostile phone may say
+        let huge = [0x67, 0x42, 0x00, 0x33, 0xda, 0x00, 0x10, 0x00, 0x00, 0x80, 0x19];
+        assert_eq!(sps_info(Codec::Avc, &huge).map(|i| (i.width, i.height)), Some((16384, 16384)));
+        // cut short, or nothing: not read, and no panic
+        for n in 0..hd.len() - 1 {
+            let _ = sps_info(Codec::Avc, &hd[..n]);
+            let _ = sps_info(Codec::Hevc, &hd[..n]);
+        }
+        assert_eq!(picture(Codec::Avc, &[0, 0, 0, 1, 0x65, 0x88]), Picture::Starts);
+        assert_eq!(picture(Codec::Avc, &[0, 0, 0, 1, 0x41, 0x40]), Picture::Continues);
+        assert_eq!(picture(Codec::Avc, &[0, 0, 0, 1, 0x06, 0x05]), Picture::None);
+        assert_eq!(picture(Codec::Hevc, &[0, 0, 0, 1, 0x26, 0x01, 0xaf]), Picture::Starts);
+        assert_eq!(picture(Codec::Avc, &[]), Picture::None);
+    }
+
+    #[test]
     fn the_decoder_configuration_records() {
         let p = ParamSets { vps: vec![], sps: vec![vec![0x67, 0x64, 0x00, 0x28, 0xac]], pps: vec![vec![0x68, 0xee, 0x3c, 0x80]] };
         assert_eq!(

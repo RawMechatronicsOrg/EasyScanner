@@ -829,6 +829,23 @@ complete.
 - Where this text leaves room, the host does this:
   - Phone-led, `record.address` is `tcp://<ip>:<port>`, the phone's end of
     its first connection: a phone-led phone serves no HTTP.
+  - `serve` asks no phone who it is: anyone who can connect can stream
+    to the PC and drive an engine on it. So it listens on the LAN address
+    the PC reaches its network from (`--bind`, not every interface) and
+    takes connections of the networks it is told (`--allow <ip>[/<n>]`,
+    again for more; by default the network of the interface it listens
+    on, every interface's when it listens on all), closing any other at
+    once. FFmpeg reads the phone's bytes through its pipe alone
+    (`-protocol_whitelist pipe`), one thread, no block of memory over
+    256 MiB, and is not started for pictures an SPS says are larger than
+    8192 on a side or 8K UHD's area.
+  - Proposed, not in version 1: a pairing token in the phone-led `HELLO`.
+    The host would print a short code when `serve` starts (or show it as
+    a QR code); the user types or scans it into the app with the host's
+    address; the phone's `HELLO` carries it as `pairing`, and a host that
+    was given one refuses a `HELLO` without it. A key the phone does not
+    send is ignored by a host that knows none, so it can be added within
+    version 1 as `HELLO` keys are.
   - `serve` takes at most 8 streams at once and 3 from one address: a
     `HELLO` for one more is refused, the host's `HELLO` saying why. At most
     16 connections wait for their `HELLO`: one more is closed at once. A

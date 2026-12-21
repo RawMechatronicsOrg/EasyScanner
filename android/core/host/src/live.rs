@@ -1368,6 +1368,11 @@ impl Ingest {
             return false;
         };
         let size = self.params.as_ref().and_then(|p| p.sps.last()).and_then(|s| annexb::sps_info(self.codec, s)).map_or(self.size, |i| (i.width, i.height));
+        // the SPS's size, before FFmpeg makes room for it
+        if !decode::fits(size.0, size.1) {
+            self.note(format!("the SPS says pictures of {}x{}: too large to decode, not decoded", size.0, size.1));
+            return false;
+        }
         self.session += 1;
         let session = self.session;
         *lock(&self.sh.fed) = (session, BTreeMap::new());
@@ -2198,11 +2203,24 @@ pub struct ServeOptions {
     pub max_handshakes: usize,
     /// A phone's whole `HELLO` must come within this of its connection.
     pub hello_wait: Duration,
+    /// Who may connect: a connection from elsewhere is closed at once.
+    /// Empty: anyone (`easyscanner-host serve` always gives some, the
+    /// network it listens on by default).
+    pub allow: Vec<crate::net::Net>,
 }
 
 impl Default for ServeOptions {
     fn default() -> ServeOptions {
-        ServeOptions { once: false, seconds: None, stdin: false, max_streams: 8, max_streams_per_peer: 3, max_handshakes: 16, hello_wait: life::HELLO_WAIT }
+        ServeOptions {
+            once: false,
+            seconds: None,
+            stdin: false,
+            max_streams: 8,
+            max_streams_per_peer: 3,
+            max_handshakes: 16,
+            hello_wait: life::HELLO_WAIT,
+            allow: Vec::new(),
+        }
     }
 }
 
@@ -2302,9 +2320,14 @@ struct Served {
     handshakes: Mutex<BTreeMap<u64, (Instant, TcpStream)>>,
 }
 
-/// A new connection: closed at once when too many wait for their `HELLO`,
-/// else answered on a thread of its own.
+/// A new connection: closed at once when it comes from outside the
+/// networks allowed, or when too many wait for their `HELLO`; else
+/// answered on a thread of its own.
 fn take(s: TcpStream, peer: SocketAddr, n: u64, served: &Arc<Served>, clock: &RefClock, o: &LiveOptions, so: &ServeOptions) {
+    if !so.allow.is_empty() && !so.allow.iter().any(|net| net.contains(peer.ip())) {
+        log::warn!("{peer}: not of a network allowed to connect: closed");
+        return;
+    }
     {
         let mut waiting = lock(&served.handshakes);
         if waiting.len() >= so.max_handshakes {

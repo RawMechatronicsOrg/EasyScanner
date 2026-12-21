@@ -640,3 +640,60 @@ fn a_full_disk_ends_the_stream() {
     assert_eq!(s.outcome, "failed", "{s}");
     assert!(s.end.as_ref().is_some_and(|e| matches!(e, End::Host(r) if r.contains("MiB free"))), "{s}");
 }
+
+// ── who may connect, and what is decoded ────────────────────────────────────
+
+/// A phone outside the networks allowed is closed before its `HELLO`.
+#[test]
+fn a_phone_from_outside_the_networks_allowed_is_closed() {
+    let allow = vec![easyscanner_host::net::Net::parse("10.0.0.0/8").unwrap()];
+    let so = ServeOptions { seconds: Some(2.0), allow, ..ServeOptions::default() };
+    let out = root("not-allowed");
+    let (addr, server) = serve(options(out.clone()), so);
+    let (_s, h) = phone_connects(addr, &phone_hello(STREAM_ID));
+    assert!(h.is_err(), "taken from 127.0.0.1");
+    assert!(server.join().unwrap().unwrap().is_empty());
+    assert!(captures(&out).is_empty());
+}
+
+/// An SPS that says pictures larger than any phone films: nothing is decoded.
+#[test]
+fn pictures_too_large_are_not_decoded() {
+    let o = options(root("too-large"));
+    let hello = phone_hello(STREAM_ID);
+    let st = new_stream(&o, &hello);
+    let phone = connect(&st, &hello);
+    let mut w = Writer::new(phone.try_clone().unwrap());
+    // Baseline, 1024 x 1024 macroblocks: 16384 x 16384
+    let sps = [0x67, 0x42, 0x00, 0x33, 0xda, 0x00, 0x10, 0x00, 0x00, 0x80, 0x19];
+    let au = [&[0, 0, 0, 1][..], &sps, &[0, 0, 0, 1, 0x68, 0xce, 0x38, 0x80], &[0, 0, 0, 1, 0x65, 0x88, 0x84]].concat();
+    let record = Json::from_value(json!({"ts_ns": 1_000_000_000})).unwrap();
+    w.send(&Message::Frame(easyscanner_stream::message::Frame { pts_us: 1_000_000, flags: 1, record, access_unit: au })).unwrap();
+    w.flush().unwrap();
+    thread::sleep(Duration::from_millis(500));
+    st.end("done");
+    let s = st.wait(Duration::from_secs(10)).unwrap();
+    assert!(s.notes.iter().any(|n| n.contains("16384x16384: too large")), "{s}");
+    assert_eq!(s.frames_decoded, 0);
+}
+
+/// `serve --allow`: a phone of another network is closed at once.
+#[test]
+fn serve_takes_phones_of_the_networks_it_is_told_only() {
+    use std::io::BufRead;
+    let out = root("allow-cli");
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_easyscanner-host"))
+        .args(["serve", "--out", out.to_str().unwrap(), "--bind", "127.0.0.1", "--port", "0", "--allow", "10.0.0.0/8"])
+        .args(["--seconds", "2", "--no-stdin", "--quiet"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut first).unwrap();
+    let port: u16 = first.trim().strip_prefix("listening ").unwrap().parse().unwrap();
+    let (_s, h) = phone_connects(SocketAddr::from(([127, 0, 0, 1], port)), &phone_hello(STREAM_ID));
+    assert!(h.is_err(), "a phone of 127.0.0.1 taken");
+    let o = child.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("phones from 10.0.0.0/8"), "{}", String::from_utf8_lossy(&o.stderr));
+}

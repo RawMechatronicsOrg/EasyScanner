@@ -183,6 +183,15 @@ fn matroska_unit(k: u64, sample: &[u8], key: bool) -> Vec<u8> {
 /// At most this many units wait to be written to the decoder: a second of
 /// video at 30 frames a second.
 pub const MAX_WAITING_UNITS: usize = 30;
+/// The largest picture decoded: a side of at most 8192 pixels, at most 8K
+/// UHD's area (a phone films 4096 at most on its long side).
+pub const MAX_SIDE: u32 = 8192;
+pub const MAX_PIXELS: u64 = 8192 * 4320;
+
+/// A picture of `w` × `h` is one the decoder takes.
+pub fn fits(w: u32, h: u32) -> bool {
+    w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE && w as u64 * h as u64 <= MAX_PIXELS
+}
 
 /// What became of a unit given to [`LiveDecoder::feed`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,11 +228,12 @@ impl LiveDecoder {
         F: FnMut(Event) + Send + 'static,
     {
         let mut cmd = Command::new("ffmpeg");
-        // the times as they are: each a unit's number
-        cmd.args(["-nostdin", "-hide_banner", "-nostats", "-loglevel", "info", "-copyts"]);
-        // decode at once: no probing, no frame threads, no reordering delay
-        cmd.args(["-flags", "low_delay", "-threads", "1", "-probesize", "32", "-analyzeduration", "1", "-fpsprobesize", "0"]);
-        cmd.args(["-f", "matroska", "-i", "pipe:0", "-map", "0:v:0", "-fps_mode", "passthrough"]);
+        // the times as they are: each a unit's number; no block of memory larger than a picture of the largest size needs
+        cmd.args(["-nostdin", "-hide_banner", "-nostats", "-loglevel", "info", "-copyts", "-max_alloc", "268435456"]);
+        // decode at once: no probing, no frame or filter threads, no reordering delay
+        cmd.args(["-flags", "low_delay", "-threads", "1", "-filter_threads", "1", "-probesize", "32", "-analyzeduration", "1", "-fpsprobesize", "0"]);
+        // the phone's bytes reach FFmpeg's demuxer through the pipe and nothing else
+        cmd.args(["-protocol_whitelist", "pipe", "-f", "matroska", "-i", "pipe:0", "-map", "0:v:0", "-fps_mode", "passthrough"]);
         let scale = scale.map(|(w, h)| format!("scale={w}:{h}:flags=area,")).unwrap_or_default();
         // as the replay: decoded as it is, only a full-range stream says so in its format
         cmd.args(["-vf", &format!("{scale}format=pix_fmts=yuv420p|yuvj420p,showinfo")]);
@@ -303,6 +313,10 @@ impl LiveDecoder {
                 .spawn(move || {
                     let mut out = BufReader::with_capacity(1 << 22, stdout);
                     for s in shown_rx {
+                        if !fits(s.w.min(u32::MAX as usize) as u32, s.h.min(u32::MAX as usize) as u32) {
+                            (on_out.lock().unwrap_or_else(|e| e.into_inner()))(Event::Error(format!("a frame of {}x{}: not taken", s.w, s.h)));
+                            break;
+                        }
                         let mut planes = vec![0u8; I420::bytes(s.w, s.h)];
                         if s.w == 0 || s.h == 0 || out.read_exact(&mut planes).is_err() {
                             break;

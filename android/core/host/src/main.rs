@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use easyscanner_host::live::{self, HostedOptions, LiveOptions, ServeOptions};
+use easyscanner_host::net::{self, Net};
 use easyscanner_host::record::{self, RecordOptions, Until};
 use easyscanner_host::replay::{self, Options, Source, Step};
 use serde_json::{Value, json};
@@ -88,10 +89,16 @@ EXPORT_PLY <file>, … or its code), run by the host.
 serve: listens for phones that stream on their own (phone-led: the app's
 scan screen with its engine on this PC); each phone's stream is a capture,
 its screen drives the engine with CONFIG and COMMAND. `q` on the standard
-input ends every stream and stops.
+input ends every stream and stops. Anyone allowed to connect can stream to
+this PC and drive an engine on it: it listens on the LAN, and takes phones
+of the network it listens on only.
 
   --port <n>         default 8090
-  --bind <ip>        default 0.0.0.0
+  --bind <ip>        default: the address this PC reaches its LAN from
+                     (0.0.0.0, every interface, when it has none)
+  --allow <ip[/n]>   who may connect, again for more; default: the network
+                     of the interface it listens on (each interface's on
+                     0.0.0.0)
   --once             stop once the first stream is over
   --seconds <s>      end every stream after this long and stop
 
@@ -183,7 +190,9 @@ fn main() -> ExitCode {
         },
         Some("serve") => match serve_options(&args[1..]) {
             Ok((bind, o, so)) => {
-                let listener = match std::net::TcpListener::bind(&bind) {
+                let allowed: Vec<String> = so.allow.iter().map(ToString::to_string).collect();
+                eprintln!("serving on {bind}; phones from {}", allowed.join(", "));
+                let listener = match std::net::TcpListener::bind(bind) {
                     Ok(l) => l,
                     Err(e) => {
                         eprintln!("easyscanner-host serve: cannot listen on {bind}: {e}");
@@ -392,10 +401,11 @@ fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions),
     Ok((phone.ok_or("which phone? http://<ip>[:<port>]")?, o, h))
 }
 
-fn serve_options(args: &[String]) -> Result<(String, LiveOptions, ServeOptions), String> {
+fn serve_options(args: &[String]) -> Result<(std::net::SocketAddr, LiveOptions, ServeOptions), String> {
     let mut o = LiveOptions::new(PathBuf::new());
     let mut so = ServeOptions { stdin: true, ..ServeOptions::default() };
-    let (mut bind, mut port) = ("0.0.0.0".to_string(), easyscanner_stream::life::HOST_PORT);
+    let (mut bind, mut port) = (None::<std::net::IpAddr>, easyscanner_stream::life::HOST_PORT);
+    let mut allow: Vec<Net> = Vec::new();
     let mut out = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -406,7 +416,8 @@ fn serve_options(args: &[String]) -> Result<(String, LiveOptions, ServeOptions),
         }
         match a.as_str() {
             "--port" => port = number("--port", value("--port")?)?,
-            "--bind" => bind = value("--bind")?,
+            "--bind" => bind = Some(value("--bind")?.parse().map_err(|_| "--bind: an IP address".to_string())?),
+            "--allow" => allow.push(Net::parse(&value("--allow")?).map_err(|e| format!("--allow {e}"))?),
             "--once" => so.once = true,
             "--seconds" => so.seconds = Some(number("--seconds", value("--seconds")?)?),
             "--no-stdin" => so.stdin = false,
@@ -416,5 +427,12 @@ fn serve_options(args: &[String]) -> Result<(String, LiveOptions, ServeOptions),
     if !out {
         return Err("--out: where the captures go".into());
     }
-    Ok((format!("{bind}:{port}"), o, so))
+    let bind = bind.unwrap_or_else(|| {
+        net::lan_address().unwrap_or_else(|| {
+            eprintln!("easyscanner-host serve: no route to a LAN found: listening on every interface");
+            std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
+        })
+    });
+    so.allow = if allow.is_empty() { net::default_allow(bind) } else { allow };
+    Ok((std::net::SocketAddr::new(bind, port), o, so))
 }
