@@ -114,7 +114,8 @@ class PhoneLed(
             val cameraClock = if (info.timestampRealtime) boot else mono
             val bootMinusMono = CaptureFiles.bootMinusMono(boot, mono)
             val streamId = StreamProtocol.newStreamId()
-            val hello = StreamProtocol.phoneHello(streamId, version, RemoteEngine.ACCEPTS, hello(info, chars, setup, st, version, monotonic, bootMinusMono))
+            // made for each connection: a PC that started again gets the calibrations kept since
+            val hello = { StreamProtocol.phoneHello(streamId, version, RemoteEngine.ACCEPTS, hello(info, chars, setup, st, version, monotonic, bootMinusMono)) }
             val video = RemoteEngine.Video(
                 cameraClock, fps, setup.codec, if (monotonic) bootMinusMono else null,
                 keyFrame = { enc.requestSyncFrame() },
@@ -156,7 +157,8 @@ class PhoneLed(
      * The phone's `HELLO` beyond the keys every one has (`docs/STREAM.md`,
      * "HELLO"): the device, the encoder, the clocks, the camera block as at
      * the open (the focus the screen locks later goes in its `CONFIG`s), the
-     * IMU header, the engine's camera and the calibration files.
+     * IMU header, the engine's camera and the calibration files as they are
+     * now (it is made again for each connection).
      */
     private fun hello(info: CameraInfo, chars: CameraCharacteristics, setup: FilmEncoder.Setup, st: AppSettings, version: String, monotonic: Boolean, bootMinusMono: Long): JSONObject {
         val ts = FilmFiles.timestampSource(info.timestampRealtime)

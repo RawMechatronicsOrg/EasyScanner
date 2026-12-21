@@ -125,6 +125,14 @@ class RemoteEngine(
         private set
     /** Called on the main thread when [link] or [hostStatus] changes. */
     @Volatile var onChange: (() -> Unit)? = null
+    /**
+     * Called on the main thread when a connection's host is not the last
+     * one's: its program started again, or it began another capture
+     * (`HELLO`'s `clock.boot`, `capture_id`). Its engine is new, and knows
+     * nothing of the screen's scan session or of the steps done with the old
+     * one. Before the connection's [Link.Connected].
+     */
+    @Volatile var onNewHost: (() -> Unit)? = null
 
     @Volatile private var session: StreamSession? = null
     @Volatile private var video: Video? = null
@@ -137,6 +145,8 @@ class RemoteEngine(
     @Volatile private var released = false
     /** The video broke off and the stream is ending for it. */
     private val videoFailed = AtomicBoolean(false)
+    /** The last connection's host, as its `HELLO` names it (`clock.boot`/`capture_id`); null before the first (the stream's connecting thread). */
+    private var hostInstance: String? = null
 
     private val commandLock = Any()
     private var nextSeq = 0L
@@ -159,11 +169,12 @@ class RemoteEngine(
     private val stills = ArrayList<Waiting>()
 
     /**
-     * The stream opens: [hello] is the phone's, accepting [ACCEPTS]
-     * ([StreamProtocol.phoneHello]); [video] is the scan camera's encoder.
-     * Returns the stream for a transport to connect ([StreamClient]).
+     * The stream opens: [hello] makes the phone's `HELLO` for each
+     * connection, accepting [ACCEPTS] ([StreamProtocol.phoneHello]); [video]
+     * is the scan camera's encoder. Returns the stream for a transport to
+     * connect ([StreamClient]).
      */
-    fun open(streamId: String, hello: String, video: Video, timing: StreamTiming = StreamTiming()): StreamSession {
+    fun open(streamId: String, hello: () -> String, video: Video, timing: StreamTiming = StreamTiming()): StreamSession {
         check(session == null) { "the stream is open already" }
         this.video = video
         pairing = StreamPairing(video.fps, video.monotonicOffsetNs ?: 0L, ::sendFrame)
@@ -276,12 +287,16 @@ class RemoteEngine(
     override fun connected(host: StreamHello) {
         // the engine's configuration first: commands queued after it run on it
         config?.let { session?.send(StreamMessage.Json(StreamProtocol.CONFIG, it)) }
-        val engine = try {
-            host.obj().optJSONObject("engine")
+        val o = try {
+            host.obj()
         } catch (_: Exception) {
             null
         }
-        changed(Link.Connected(engine))
+        val instance = o?.let { "${it.optJSONObject("clock")?.opt("boot")}/${it.opt("capture_id")}" }
+        val before = hostInstance
+        hostInstance = instance
+        if (before != null && instance != before) onNewHost?.let { main(Runnable(it)) }
+        changed(Link.Connected(o?.optJSONObject("engine")))
     }
 
     override fun keyFrame() {

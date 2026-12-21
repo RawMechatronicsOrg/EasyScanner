@@ -193,7 +193,7 @@ class StreamCrossTest {
         val e = RemoteEngine(screen, { it.run() }, tickMs = 10)
         e.configure("""{"board":{"squares_x":8}}""")
         val video = RemoteEngine.Video(::camera, 30, "video/hevc", null, {}, { 0L }, { null })
-        val s = e.open(id, StreamProtocol.phoneHello(id, "cross-test", RemoteEngine.ACCEPTS), video, StreamTiming(closeWaitMs = 3000))
+        val s = e.open(id, { StreamProtocol.phoneHello(id, "cross-test", RemoteEngine.ACCEPTS) }, video, StreamTiming(closeWaitMs = 3000))
         StreamClient(s, "127.0.0.1", port).start()
         val until = System.nanoTime() + 10_000_000_000L
         while (e.link !is RemoteEngine.Link.Connected && System.nanoTime() < until) Thread.sleep(5)

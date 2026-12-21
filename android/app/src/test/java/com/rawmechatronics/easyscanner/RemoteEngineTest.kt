@@ -100,6 +100,9 @@ class RemoteEngineTest {
         /** The engine's answer to a command; null: none. */
         @Volatile var answer: (JSONObject) -> String? = { "ok ${it.getInt("code")}" }
         @Volatile var engine: JSONObject? = JSONObject().put("name", "easyscanner-core").put("version", "0.1.0").put("frame_out_header", H.LEN)
+        /** What its HELLO names it by: another after a restart, or for another capture. */
+        @Volatile var boot = 7L
+        @Volatile var captureId = "test-capture"
 
         val port get() = server.localPort
 
@@ -128,7 +131,7 @@ class RemoteEngineTest {
                     StreamProtocol.HOST_HELLO,
                     JSONObject().put("schema", StreamProtocol.SCHEMA).put("role", "host").put("stream_id", JSONObject(hello.text).getString("stream_id"))
                         .put("app", "test-pc").put("accepts", JSONArray((1..11).toList())).put("engine", engine ?: JSONObject.NULL)
-                        .put("clock", JSONObject().put("boot", 7)).put("capture_id", "test-capture"),
+                        .put("clock", JSONObject().put("boot", boot)).put("capture_id", captureId),
                 )
                 while (true) {
                     val m = r.next() ?: break
@@ -210,7 +213,7 @@ class RemoteEngineTest {
 
     /** The engine's stream open and connecting to [port]. */
     private fun connect(e: RemoteEngine, port: Int, t: StreamTiming = timing): StreamClient {
-        val s = e.open(id, StreamProtocol.phoneHello(id, "test", RemoteEngine.ACCEPTS), video(), t)
+        val s = e.open(id, { StreamProtocol.phoneHello(id, "test", RemoteEngine.ACCEPTS) }, video(), t)
         toClose += AutoCloseable { s.abandon("the test ended") }
         return StreamClient(s, "127.0.0.1", port).start()
     }
@@ -514,7 +517,7 @@ class RemoteEngineTest {
     fun aStreamThatCannotGoOnOnceOpenIsClosedForTheScreen() {
         val screen = Screen()
         val e = engine(screen)
-        val s = e.open(id, StreamProtocol.phoneHello(id, "test", RemoteEngine.ACCEPTS), video(), timing)
+        val s = e.open(id, { StreamProtocol.phoneHello(id, "test", RemoteEngine.ACCEPTS) }, video(), timing)
         toClose += AutoCloseable { s.abandon("the test ended") }
         // set up after the stream opened, the connection could not be (an address that is no PC's)
         e.cannotOpen("no PC address")
@@ -532,7 +535,7 @@ class RemoteEngineTest {
         val e = engine(screen)
         val pc = Pc()
         val refusal = AtomicReference<String?>(null)
-        val s = e.open(id, StreamProtocol.phoneHello(id, "test", RemoteEngine.ACCEPTS), video { refusal.get() }, timing)
+        val s = e.open(id, { StreamProtocol.phoneHello(id, "test", RemoteEngine.ACCEPTS) }, video { refusal.get() }, timing)
         toClose += AutoCloseable { s.abandon("the test ended") }
         StreamClient(s, "127.0.0.1", pc.port).start()
         until("connected") { e.link is RemoteEngine.Link.Connected }
@@ -542,6 +545,42 @@ class RemoteEngineTest {
         assertEquals("the video to the PC broke off: the camera refused the film beside a 1280x960 analysis stream", reason)
         until("closed") { e.link is RemoteEngine.Link.Closed }
         assertEquals(reason, (e.link as RemoteEngine.Link.Closed).why)
+    }
+
+    @Test
+    fun eachConnectionsHelloIsMadeAnewAndAHostThatStartedAgainIsToldApart() {
+        val screen = Screen()
+        val e = engine(screen)
+        val newHosts = AtomicInteger()
+        e.onNewHost = { newHosts.incrementAndGet() }
+        val pc = Pc()
+        val calibration = AtomicReference(JSONObject())
+        val s = e.open(id, { StreamProtocol.phoneHello(id, "test", RemoteEngine.ACCEPTS, JSONObject().put("calibration", calibration.get())) }, video(), timing)
+        toClose += AutoCloseable { s.abandon("the test ended") }
+        StreamClient(s, "127.0.0.1", pc.port).start()
+        assertEquals(0, pc.hellos.poll(5, TimeUnit.SECONDS)!!.getJSONObject("calibration").length())
+        until("connected") { e.link is RemoteEngine.Link.Connected }
+
+        // the PC's engine saved a calibration meanwhile: the next HELLO carries it
+        calibration.set(JSONObject().put("live_intrinsics.json", JSONObject().put("fx", 1001.5)))
+        pc.drop()
+        val again = pc.hellos.poll(5, TimeUnit.SECONDS)!!
+        assertEquals(1001.5, again.getJSONObject("calibration").getJSONObject("live_intrinsics.json").getDouble("fx"), 0.0)
+        until("connected again") { s.connections == 2 && e.link is RemoteEngine.Link.Connected }
+        Thread.sleep(50)
+        assertEquals("the same program, back after a drop", 0, newHosts.get())
+
+        // the PC's program started again: another boot
+        pc.boot = 8
+        pc.drop()
+        pc.hellos.poll(5, TimeUnit.SECONDS)!!
+        until("a new host told apart") { newHosts.get() == 1 }
+        until("connected a third time") { s.connections == 3 && e.link is RemoteEngine.Link.Connected }
+        // and another capture of the same program
+        pc.captureId = "test-capture-2"
+        pc.drop()
+        pc.hellos.poll(5, TimeUnit.SECONDS)!!
+        until("another capture told apart") { newHosts.get() == 2 }
     }
 
     @Test

@@ -181,6 +181,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             remote = r
             processor = r.engine
             r.engine.onChange = { renderLink() }
+            r.engine.onNewHost = { pcRestarted() }
             // the PC's results are timed to when they are drawn (STATUS result_latency_ms)
             b.overlay.onDrawn = { r.engine.drawn(it) }
         }
@@ -643,6 +644,28 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 offerPhoneEngine(l.why)
             }
         }
+    }
+
+    /**
+     * The PC's program started again (or began another capture) since the
+     * last connection: its engine is new, and knows nothing of this screen's
+     * scan session nor of the camera check and laser plane done with the old
+     * one. The session is forgotten here, as it is there, and those steps
+     * are done again; the board and the focus lock are the phone's and stay.
+     */
+    private fun pcRestarted() {
+        if (isFinishing || isDestroyed) return
+        photoDir?.let { dir ->
+            endPhotos()
+            OpenSessions.forgotten(dir)
+        }
+        launch.cameraReady = false
+        launch.planeReady = false
+        launch.setupDone = false
+        val text = getString(R.string.pc_new_host)
+        status(text)
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+        renderPanel()
     }
 
     /** The stream to the PC is over: this phone's engine instead, or the PC once more (a new screen either way). */

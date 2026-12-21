@@ -293,7 +293,7 @@ The phone's:
 | `camera` | The [camera block](HOSTED.md#camera-block) with the capture's additions ([CAPTURE.md](CAPTURE.md#capturejson)): codec, film size, frame rate, bitrate, key frame interval, exposure, focus, the app's calibration, the phone's geometry. `chunk_s` is `null`: the host cuts the chunks. `video_pts` agrees with `video_timebase` |
 | `imu` | The `easyscanner.imu.v1` header the IMU files would have, without `chunk` and `dropped`; `null` without `imu_hz` |
 | `engine_camera` | The `camera` section of the engine configuration the phone would give its own engine for this camera (`AppSettings.nativeConfig`): `id`, `guess` (the camera's own estimate of K as `CameraController.guess` makes it, at the active array; absent when it has none), `focus_diopters` (absent while autofocus runs), `timestamp_source`. A host gives its engine these as they are, so its K before calibration is the phone's |
-| `calibration` | The phone's calibration files, by name, as JSON objects: `live_intrinsics.json`, `laser_plane.json`, `imu_calib.json`; a file the phone does not have is left out |
+| `calibration` | The phone's calibration files, by name, as JSON objects: `live_intrinsics.json`, `laser_plane.json`, `imu_calib.json`; a file the phone does not have is left out. Read for each connection: a host that started again gets the calibrations its engine saved before |
 
 The host's:
 
@@ -782,7 +782,10 @@ complete.
   result: the guided flow's are made from `CALIBRATION` (the three `_SAVED`)
   and from `CALIB_STATE` turning to verified. A command without a connection,
   or whose connection is lost before its answer, is answered `refused: …` on
-  the phone. Done, not run on a phone.
+  the phone. A connection whose host's `HELLO` has another `clock.boot` or
+  `capture_id` than the last one's is another program or capture: its engine
+  is new, and the phone forgets its scan session and does the camera check
+  and the laser plane again. Done, not run on a phone.
 
 ### Host (Rust, `easyscanner-host`)
 

@@ -81,18 +81,23 @@ interface StreamListener {
 }
 
 /**
- * One stream of the phone. [hello] is its `HELLO`
- * ([StreamProtocol.phoneHello]), the same for every connection; [clock] the
- * camera clock (the pings' `t1_ns`, the pongs' `t4_ns`). Its writer and its
- * beat run from construction until it is [end]ed or [abandon]ed.
+ * One stream of the phone. [hello] makes its `HELLO`
+ * ([StreamProtocol.phoneHello]) for each connection, so what it says (the
+ * calibration files) is as it is then; [clock] the camera clock (the pings'
+ * `t1_ns`, the pongs' `t4_ns`). Its writer and its beat run from
+ * construction until it is [end]ed or [abandon]ed.
  */
 class StreamSession(
     val streamId: String,
-    private val hello: String,
+    private val hello: () -> String,
     private val clock: () -> Long,
     private val listener: StreamListener,
     val timing: StreamTiming = StreamTiming(),
 ) {
+    /** A stream whose `HELLO` is [hello] for every connection. */
+    constructor(streamId: String, hello: String, clock: () -> Long, listener: StreamListener, timing: StreamTiming = StreamTiming()) :
+        this(streamId, { hello }, clock, listener, timing)
+
     val queue = StreamQueue(timing.maxQueuedVideoUs)
 
     private val lock = Object()
@@ -331,7 +336,7 @@ class StreamSession(
             out.write(StreamProtocol.json(StreamProtocol.HELLO, text))
             out.flush()
         }
-        if (opener) say(hello)
+        if (opener) say(hello())
         val first = reader.next(StreamProtocol.MAX_HELLO_LENGTH) ?: throw EOFException("the connection ended before the host's HELLO")
         if (first !is StreamMessage.Json || first.type != StreamProtocol.HOST_HELLO) {
             throw StreamProtocolException("the host's first message is ${StreamProtocol.name(first.type)}, not HELLO")
@@ -360,7 +365,7 @@ class StreamSession(
             }
             throw StreamRefusal(refusal)
         }
-        say(hello)
+        say(hello())
         return reader
     }
 
