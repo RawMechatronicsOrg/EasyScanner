@@ -156,6 +156,7 @@ fn a_capture_reads_by_the_formats_rules() {
             w: 1280,
             h: 960,
             src: "analysis".into(),
+            meta: None,
             imu: [(1, 218_388_420_001_234), (2, 218_388_419_876_543)].into(),
             ev: 0,
             ms: Some(23.4),
@@ -166,6 +167,9 @@ fn a_capture_reads_by_the_formats_rules() {
     );
     let LogLine::Frame(f) = &log[4] else { panic!("{:?}", log[4]) };
     assert_eq!((f.ev, f.ms, f.imu.len(), f.check.gate, f.solve.as_deref()), (9, None, 1, Some(3), Some("rejected")));
+    // what the engine was given of the capture result; a frame without the key had none
+    let given = f.meta.expect("meta");
+    assert_eq!((given.exposure_ns, given.skew_ns, given.duration_ns), (Some(4_000_000), Some(16_500_000), Some(33_333_333)));
     let LogLine::Cmd(c14) = &log[5] else { panic!() };
     assert_eq!((c14.arg.as_deref(), c14.from.as_str()), (Some(r#"{"dir":"/sdcard/x/sessions/s1"}"#), "phone"));
     assert_eq!(log[6], LogLine::Close(LogClose { frames: 2 }));

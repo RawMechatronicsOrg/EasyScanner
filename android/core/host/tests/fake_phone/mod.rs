@@ -891,8 +891,9 @@ fn end_stretch(s: &Shared, st: &mut State, id: &str) {
                 _ => unreachable!(),
             }
             st.filmed.push((ts, pose));
+            // the synthetic camera's shutter is global: no skew, which the engine would correct for
             recs.push(json!({"ts_ns": ts, "frame_number": 4000 + st.next_frame, "exposure_ns": 4000000, "iso": 200,
-                             "skew_ns": 16500000, "duration_ns": frame_ns, "focus_diopters": FOCUS, "physical_id": null,
+                             "skew_ns": 0, "duration_ns": frame_ns, "focus_diopters": FOCUS, "physical_id": null,
                              "focal_length_mm": 5.43, "lens_state": "stationary", "intrinsic": null}));
         }
         let r = st.recs.get_mut(id).unwrap();

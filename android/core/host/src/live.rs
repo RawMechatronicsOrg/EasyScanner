@@ -43,7 +43,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-use easyscanner_engine::{Engine, KIND_ACCEL, KIND_GYRO, PhotosStartArg, cmd, ev, h};
+use easyscanner_engine::{Engine, FrameMeta, KIND_ACCEL, KIND_GYRO, PhotosStartArg, cmd, ev, h};
 use easyscanner_stream::clock::{self, Exchange, Fit, RefClock};
 use easyscanner_stream::framing::{Reader, Writer};
 use easyscanner_stream::hello::{self, Expect, HandshakeError, Hello};
@@ -290,12 +290,15 @@ enum Input {
 struct Fed {
     ts_ns: i64,
     arrival_us: i64,
+    /// The FRAME record's exposure, skew and duration, for the engine.
+    meta: FrameMeta,
 }
 
 /// The newest decoded frame, waiting for the engine.
 struct Ready {
     f: Decoded,
     ts_ns: i64,
+    meta: FrameMeta,
 }
 
 enum Control {
@@ -1063,7 +1066,9 @@ impl Ingest {
         let k = d.fed();
         {
             let mut fed = lock(&self.sh.fed);
-            fed.1.insert(k, Fed { ts_ns: ts, arrival_us: t_us });
+            let rec = &f.record;
+            let meta = FrameMeta { exposure_ns: rec.i64("exposure_ns"), skew_ns: rec.i64("skew_ns"), duration_ns: rec.i64("duration_ns") };
+            fed.1.insert(k, Fed { ts_ns: ts, arrival_us: t_us, meta });
         }
         if !d.feed(&au) {
             lock(&self.sh.fed).1.remove(&k);
@@ -1114,7 +1119,7 @@ impl Ingest {
                     st.all_decode.push(ms);
                 }
                 let mut ein = lock(&self.sh.engine_in);
-                if ein.frame.replace(Ready { f: d, ts_ns: fed.ts_ns }).is_some() {
+                if ein.frame.replace(Ready { f: d, ts_ns: fed.ts_ns, meta: fed.meta }).is_some() {
                     lock(&self.sh.stats).skipped += 1;
                 }
                 drop(ein);
@@ -1439,7 +1444,7 @@ impl Driver<'_> {
             return;
         };
         let t0 = Instant::now();
-        let out = match self.e.process_from(&f.frame(), r.ts_ns, "film") {
+        let out = match self.e.process_with(&f.frame(), r.ts_ns, &r.meta, "film") {
             Ok(o) => o.to_vec(),
             Err(err) => {
                 self.e.clear_events();
