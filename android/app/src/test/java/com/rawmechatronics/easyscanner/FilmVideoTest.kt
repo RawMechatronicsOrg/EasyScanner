@@ -248,6 +248,18 @@ class FilmVideoTest {
     }
 
     @Test
+    fun aStreamsFrameRecordIsTheSidecarsLineForThatFrame() {
+        // docs/STREAM.md, "FRAME": a FRAME and a sidecar carry the same text
+        val frames = listOf(
+            FilmFrame(218_388_412_345_678L, 4411, 4_000_000, 200, 16_500_000, 33_333_333, 2.22f, "5", 5.43f, "stationary", listOf(3125f, 3125f, 2040f, 1530f, 0f)),
+            FilmFrame(218_388_445_679_011L, null, null, null, null, null, null),
+        )
+        val lines = FilmFiles.sidecarJson(1, "video_0001.mp4", "video/hevc", 3840 to 2880, frames).lines()
+        assertEquals(frames.map { FilmFiles.frameJson(it) }, listOf(lines[1].removeSuffix(","), lines[2]))
+        assertTrue(FilmFiles.frameJson(frames[1]).startsWith("{\"ts_ns\":218388445679011,\"frame_number\":null,"))
+    }
+
+    @Test
     fun eachFrameSaysItsFocalLengthLensStateAndIntrinsics() {
         val text = FilmFiles.sidecarJson(
             1, "video_0001.mp4", "video/hevc", 4000 to 3000,
