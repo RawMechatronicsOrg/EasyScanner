@@ -359,7 +359,7 @@ recent iPhones; ARKit with LiDAR is one camera plus depth.
 | The iOS stream in Swift, or through Rust? | Rust: promote the host tests' phone into `easyscanner-stream` |
 | The iOS rolling-shutter skew, which iOS does not report? | `null` until measured per model and kept as a calibration; the engine handles `null` |
 | The record types in `easyscanner-stream`, or in a new crate? | `easyscanner-stream`; split only if it grows past the wire and the records |
-| The result latency is ~225 ms on Wi-Fi against STREAM.md's estimate of 70–150 ms: where does it go? | Measured to the PC in step 6 (the `FRAME` record's phone times, `easyscanner-probe`): of 160 ms from exposure to arrival at 1440x1080, 50 are exposure and skew, ~98 the camera and the encoder up to the encoder's output, 1 the queue, 5 the network. The encoder now runs at four times the frame rate (98 → 73 ms); the host engine's time and arrival to draw are still to split |
+| The result latency is ~225 ms on Wi-Fi against STREAM.md's estimate of 70–150 ms: where does it go? | Measured to the PC in step 6 (the `FRAME` record's phone times, `easyscanner-probe`): of 160 ms from exposure to arrival at 1440x1080, 50 are exposure and skew, ~98 the camera and the encoder up to the encoder's output, 1 the queue, 5 the network. The encoder now runs at four times the frame rate (98 → 73 ms) and in Qualcomm's low-latency mode (→ 66 ms), the preview's copy is off the camera's thread ([LATENCY.md](LATENCY.md)); the host engine's time and arrival to draw are still to split |
 | Drop the analysis stream in phone-led mode? | Measure on the A23 first (heat, latency); the film is then the largest stream, so the crop rule holds |
 
 ## 7. Lessons taken

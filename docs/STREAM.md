@@ -697,16 +697,18 @@ in ms after the end of the readout, median / p95:
 
 The encoder dominates, and its time scales with the picture. Asking it for
 four times the frame rate (`KEY_OPERATING_RATE`, which this Qualcomm encoder
-clocks itself by) brought the encoder's output to 73 / 82 and 56 / 63 ms,
-and exposure to arrival to 136 / 156 and 120 / 151 ms; the stream does so
-since. The capture results come in bursts: every 100 ms one comes 40–50 ms
-late and the next two queue behind it (results are delivered in order). It
-is the hosted preview: its image is turned into NV21 on the camera's thread
-every 100 ms (`HostedCamera2.onPreviewImage`). With that copy made once in
-10 s (an experiment, not kept) the results came steadily (to the capture
-result 36 / 42 and 29 / 34 ms), no output waited for its result, and
-exposure to arrival at 960x720 was 117 / 131 ms. With the faster encoder an
-output otherwise waits for its late result: that is the p95 of the wait.
+clocks itself by) brought the encoder's output to 73 / 82 and 56 / 63 ms;
+asking it for Qualcomm's own low-latency mode
+(`vendor.qti-ext-enc-low-latency.enable`) took 7–8 ms more off. The capture
+results came in bursts, every 100 ms one 40–50 ms late and the next two
+behind it, while the hosted preview's image was turned into NV21 on the
+camera's thread; it is copied on a thread of its own since, and no output
+waits for its result any more. The stream does all of this now: exposure to
+arrival 126 / 140 ms at 1440x1080, 107 / 122 at 960x720, 98 / 113 at
+640x480, of which 50 are the exposure and the skew. The measurements, the
+method and what was tried and dropped (other encoder keys, AVC, intra
+refresh, the session without the full-size stills) are in
+[LATENCY.md](LATENCY.md).
 
 ## The capture the host writes
 
@@ -851,7 +853,8 @@ complete.
 - **`FilmEncoder`**: a mode (`stream`, `Live`) that hands each output
   (Annex B, with its key flag) and the codec configuration to the stream in
   place of `ChunkCutter`, sets `KEY_PREPEND_HEADER_TO_SYNC_FRAMES`,
-  `KEY_PRIORITY` 0 and, where the codec has the feature, `KEY_LOW_LATENCY`,
+  `KEY_PRIORITY` 0 and, where the codec has the feature, `KEY_LOW_LATENCY`
+  (on a Qualcomm encoder its vendor low-latency mode),
   and asks for sync frames without waiting (`requestSyncFrame`). Done, not
   run on a phone.
 - **`FilmFiles`**: one frame's record (`frameJson`) taken out of
