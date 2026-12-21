@@ -835,7 +835,7 @@ The `camera` of a record answer: how the film is made, fixed at the open.
 | `ois` | `true`: optical stabilisation stays on, the camera cannot switch it off |
 | `zoom` | 1.0 |
 | `intrinsics` | The app's [calibration](#intrinsics) when it holds at `focus_diopters`, else `null` |
-| `boot_minus_mono_ns` | Added within version 1: `elapsedRealtimeNanos − System.nanoTime()` read at the open, the IMU header's key and meaning; absent on a recording an earlier version left. A stream's `/stream/open` answer has the same value as `clocks.boot_minus_mono_ns` |
+| `boot_minus_mono_ns` | Added within version 1: `elapsedRealtimeNanos − System.nanoTime()` read once at the open, the IMU header's key, meaning and value; absent on a recording an earlier version left. A stream's `/stream/open` answer has the same value as `clocks.boot_minus_mono_ns` |
 | `geometry` | The camera's geometry as the phone reports it, below |
 
 `geometry`: a starting point; the host calibrates its own. Each value comes

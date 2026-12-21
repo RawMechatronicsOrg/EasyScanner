@@ -30,7 +30,9 @@ class HostedRecordTest {
         @Volatile override var frames = 0
         @Volatile override var chunks = 0
         override val physicalIds = listOf("5")
-        override fun bootMinusMonoNs(): Long? = 7_654_321_000L
+        /** What the video side reads at the open; null: it knows none. */
+        @Volatile var bootMinusMono: Long? = 7_654_321_000L
+        override fun bootMinusMonoNs(): Long? = bootMinusMono
         @Volatile var filming = false
         @Volatile var opened: HostedFilm? = null
         @Volatile var openFails: String? = null
@@ -236,6 +238,35 @@ class HostedRecordTest {
         assertEquals(7_654_321_000L, call("GET", "/record/scan-1").json.getJSONObject("camera").getLong("boot_minus_mono_ns"))
         // what the camera block had stays
         assertEquals("realtime", o.json.getJSONObject("camera").getString("timestamp_source"))
+    }
+
+    /** The JSON header of a recording's IMU file. */
+    private fun imuHeader(name: String, id: String = "scan-1"): JSONObject {
+        val b = call("GET", "/record/$id/files/$name").bytes
+        val n = java.nio.ByteBuffer.wrap(b, 8, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+        return JSONObject(String(b, 12, n, Charsets.UTF_8))
+    }
+
+    @Test
+    fun theImuHeaderHasTheCameraBlocksBootMinusMonotonicOffsetFromOneRead() {
+        // the video side and the sensors would each read another value (7_654_321_000, 1_234_567)
+        val o = open(extra = ""","imu_hz":200""")
+        assertEquals(o.error, 200, o.code)
+        imu.push(1, 7_000_000_000L, 0f, 0f, 0f)
+        assertEquals("done", call("POST", "/record/close", "{}").json.getString("outcome"))
+        assertEquals(7_654_321_000L, o.json.getJSONObject("camera").getLong("boot_minus_mono_ns"))
+        assertEquals(7_654_321_000L, imuHeader("imu_0001.bin").getLong("boot_minus_mono_ns"))
+    }
+
+    @Test
+    fun aVideoSideThatReadsNoOffsetLeavesItToTheImuHeaderAlone() {
+        video.bootMinusMono = null
+        val o = open(extra = ""","imu_hz":200""")
+        assertEquals(o.error, 200, o.code)
+        imu.push(1, 7_000_000_000L, 0f, 0f, 0f)
+        assertEquals("done", call("POST", "/record/close", "{}").json.getString("outcome"))
+        assertFalse(o.json.getJSONObject("camera").has("boot_minus_mono_ns"))
+        assertEquals(1_234_567L, imuHeader("imu_0001.bin").getLong("boot_minus_mono_ns"))
     }
 
     @Test
@@ -777,7 +808,8 @@ class HostedRecordTest {
             assertEquals("boottime", h.getString("clock"))
             assertEquals(400, h.getInt("requested_hz"))
             assertEquals("realtime", h.getString("camera_timestamp_source"))
-            assertEquals(1_234_567L, h.getLong("boot_minus_mono_ns"))
+            // the camera block's, one read at the open, not the sensors' own (1_234_567)
+            assertEquals(o.json.getJSONObject("camera").getLong("boot_minus_mono_ns"), h.getLong("boot_minus_mono_ns"))
             assertEquals(3, h.getJSONArray("sensors").length())
             assertEquals("Fake Gyro", h.getJSONArray("sensors").getJSONObject(0).getString("name"))
             assertEquals(0L, h.getLong("dropped"))
