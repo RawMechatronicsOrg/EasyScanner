@@ -924,12 +924,15 @@ result ([below](#the-phones-side)).
   error did not grow with blur up to ~10 px, and the board's corners gave out
   from ~15 px. A blurred frame is refused on its own; fewer than three in a
   row (`gate::BLUR_CLOSES_AFTER`) neither close the gate nor break a
-  recovering run. At 8°/s and 30 mm/s a 4 ms exposure is never refused; a
-  30 ms one (up to ~10 px) has 13 of 40 frames refused, around the sweep's
-  fastest, and 9 accepted of the 19 the other checks pass (it was 31 refused
-  and none accepted with the earlier 3 px over every point, off the image
-  too, and no hysteresis); the block's top of what it accepts is 0.093 mm
-  rms. `frames.jsonl` has `blur_px` where it was measured.
+  recovering run. Blur is the gate's last check: a frame that is blurred and
+  also too fast, or unpredicted, is refused as that and closes the gate as it
+  would without its exposure known. At 8°/s and 30 mm/s a 4 ms exposure is
+  never refused; a 30 ms one (up to ~10 px) has 10 of 40 frames refused as
+  blurred, around the sweep's fastest, and 9 accepted of the 19 the gate
+  accepts without the blur check (it was 31 refused and none accepted with
+  the earlier 3 px over every point, off the image too, and no hysteresis);
+  the block's top of what it accepts is 0.093 mm rms. `frames.jsonl` has
+  `blur_px` where it was measured.
 
 `rolling_shutter.correct` (on) switches the pose and the stripe correction;
 the blur gate is the gate's. A replay of a log gives each frame the `meta`

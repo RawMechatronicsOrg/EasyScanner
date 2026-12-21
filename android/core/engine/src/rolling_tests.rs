@@ -196,10 +196,13 @@ impl Sweep {
 /// What a run measured.
 #[derive(Debug, Default)]
 struct Measured {
-    /// Frames posed, accepted by the gate, refused for blur.
+    /// Frames posed, accepted by the gate, refused for blur, and that passed
+    /// every check but the blur (accepted, recovering or blurred: blur is the
+    /// gate's last check).
     posed: usize,
     accepted: usize,
     blurred: usize,
+    left: usize,
     /// Frames the gyroscope was calibrated on; `imu_calib.json` saved anew
     /// (`IMU_CALIB_SAVED`), or changed on disk by the end.
     gyro_calibrated: usize,
@@ -261,6 +264,7 @@ fn scan(frames: &[(i64, Yuv)], sw: &Sweep, sh: Shutter, meta: FrameMeta, v: Vari
         m.posed += 1;
         m.accepted += (out[h::GATE_REASON] == 0.0) as usize;
         m.blurred += (out[h::GATE_REASON] == 14.0) as usize;
+        m.left += [0.0, 11.0, 14.0].contains(&out[h::GATE_REASON]) as usize;
         let got = [out[h::CAM_X] as f64, out[h::CAM_Y] as f64, out[h::CAM_Z] as f64];
         let mid = true_row_time(sh, *ts, 0.5 * H as f64);
         let t_board = true_row_time(sh, *ts, board_row(&sw.pose(mid)));
@@ -341,7 +345,13 @@ fn the_rolling_shutter_correction_flattens_a_fast_sweep() {
             eprintln!("{line}");
             table.push(line);
         }
-        eprintln!("exposure {:>2} ms, blur limit 8 px: {} of {} posed frames refused as blurred", exposure_ns / 1_000_000, gated.blurred, gated.posed);
+        eprintln!(
+            "exposure {:>2} ms, blur limit 8 px: {} of {} posed frames refused as blurred, of {} that passed the other checks",
+            exposure_ns / 1_000_000,
+            gated.blurred,
+            gated.posed,
+            gated.left
+        );
         let (none, off, on, track) = (&runs[0].1, &runs[1].1, &runs[2].1, &runs[3].1);
         // without the metadata, and with it but uncorrected, the engine runs as before it had any — the
         // gyroscope calibrated in both, on the offset each kind of frame time has
@@ -351,7 +361,7 @@ fn the_rolling_shutter_correction_flattens_a_fast_sweep() {
         if exposure_ns > 10_000_000 {
             // ~15 px of blur at 30°/s: the board's corners themselves give out, and the blur gate
             // refuses a good part of what is left
-            assert!(gated.blurred * 3 >= gated.posed, "{} of {} refused as blurred", gated.blurred, gated.posed);
+            assert!(gated.blurred * 3 >= gated.left && gated.blurred > 0, "{} of {} refused as blurred", gated.blurred, gated.left);
             continue;
         }
         assert!(on.points > 500 && off.points > 500, "{} and {} points on the top", on.points, off.points);

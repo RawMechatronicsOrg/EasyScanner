@@ -455,10 +455,13 @@ impl FrameGate {
 }
 
 /// The first check a frame fails, in order: pose quality, gyro, a jump
-/// against the prediction, blur, motion, and last that there was no prediction.
-/// A jump is reported before the motion because one flipped frame also
+/// against the prediction, motion, that there was a prediction, and last
+/// blur. A jump is reported before the motion because one flipped frame also
 /// reads as fast motion (it is the speed window's newest end): the HUD then
-/// says what happened, not what it looked like.
+/// says what happened, not what it looked like. Blur comes last because
+/// [`FrameGate`] takes it alone more lightly than any other reject: a frame
+/// that is blurred and also too fast, or unpredicted, is refused as that,
+/// and closes the gate as it would without its exposure known.
 fn raw_verdict(cfg: &GateCfg, input: Option<&FrameInput>) -> Result<(), Reject> {
     let f = input.ok_or(Reject::NoPose)?;
     check_support(cfg, f.corners, f.board_corners, f.from_markers, f.sigma_mm, f.reproj_rms, f.margin)?;
@@ -471,9 +474,6 @@ fn raw_verdict(cfg: &GateCfg, input: Option<&FrameInput>) -> Result<(), Reject> 
     if f.jump.is_some_and(|j| !at_most(j.mm, cfg.max_jump_mm)) {
         return Err(Reject::Jump);
     }
-    if f.blur_px.is_some_and(|b| !at_most(b, cfg.max_blur_px)) {
-        return Err(Reject::Blurred);
-    }
     let (v, w) = f.motion.ok_or(Reject::Settling)?;
     if !at_most(v, cfg.max_speed_mm_s) {
         return Err(Reject::Moving);
@@ -483,6 +483,9 @@ fn raw_verdict(cfg: &GateCfg, input: Option<&FrameInput>) -> Result<(), Reject> 
     }
     if f.jump.is_none() {
         return Err(Reject::Unpredictable);
+    }
+    if f.blur_px.is_some_and(|b| !at_most(b, cfg.max_blur_px)) {
+        return Err(Reject::Blurred);
     }
     Ok(())
 }
@@ -861,9 +864,11 @@ mod tests {
         assert_eq!(v(FrameInput { blur_px: Some(7.5), ..good() }), Ok(()));
         assert_eq!(v(FrameInput { blur_px: Some(8.5), ..good() }), Err(Reject::Blurred));
         assert_eq!(v(FrameInput { blur_px: Some(f64::NAN), ..good() }), Err(Reject::Blurred));
-        // a fast frame is told by its blur before its speed, a flip by its jump before its blur
-        assert_eq!(v(FrameInput { blur_px: Some(12.0), motion: Some((80.0, 20.0)), ..good() }), Err(Reject::Blurred));
+        // blur is told only when nothing else is wrong: a fast, flipped or unpredicted frame is that first
+        assert_eq!(v(FrameInput { blur_px: Some(12.0), motion: Some((80.0, 20.0)), ..good() }), Err(Reject::Moving));
+        assert_eq!(v(FrameInput { blur_px: Some(12.0), motion: Some((20.0, 12.0)), ..good() }), Err(Reject::Turning));
         assert_eq!(v(FrameInput { blur_px: Some(12.0), jump: Some(Jump { mm: 80.0, deg: 25.0 }), ..good() }), Err(Reject::Jump));
+        assert_eq!(v(FrameInput { blur_px: Some(12.0), jump: None, ..good() }), Err(Reject::Unpredictable));
         assert_eq!(v(FrameInput { motion: None, ..good() }), Err(Reject::Settling));
         assert_eq!(v(FrameInput { motion: Some((60.0, 2.0)), ..good() }), Err(Reject::Moving));
         assert_eq!(v(FrameInput { motion: Some((20.0, 12.0)), ..good() }), Err(Reject::Turning));
@@ -940,6 +945,14 @@ mod tests {
         assert_eq!(g.check(&cfg, Some(&blurred)), Verdict::Reject(Reject::Blurred));
         assert_eq!(g.good_run(), cfg.recover_frames - 1);
         assert_eq!(g.check(&cfg, Some(&good())), Verdict::Accept);
+        // a frame both blurred and too fast is refused for its speed, and closes an open gate
+        let mut g = FrameGate::default();
+        for _ in 0..cfg.recover_frames {
+            g.check(&cfg, Some(&good()));
+        }
+        let fast_blurred = FrameInput { blur_px: Some(12.0), motion: Some((80.0, 2.0)), ..good() };
+        assert_eq!(g.check(&cfg, Some(&fast_blurred)), Verdict::Reject(Reject::Moving));
+        assert_eq!(g.check(&cfg, Some(&good())), Verdict::Reject(Reject::Recovering));
         // any other reject in between ends the blurred run
         let mut g = FrameGate::default();
         let fast = FrameInput { motion: Some((80.0, 2.0)), ..good() };
