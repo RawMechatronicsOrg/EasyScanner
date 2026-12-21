@@ -265,7 +265,8 @@ was rejected) or **cyan** (the point was); yellow ones go into the cloud.
 The HUD's `gate:` line says why a frame is held (`pose jumped`, `steadying
 2/5`, …), the share of the last 30 frames accepted and the prediction jump;
 the guided Scan step says it while scanning. The thresholds are editable in
-Settings → Advanced → Scan gates (expert mode).
+Settings → Advanced → Scan gates (expert mode), but for the gyro's, the
+tilt's, the ring markers' and the blur's, which keep the engine's defaults.
 
 ## Calibration notes
 
@@ -846,8 +847,9 @@ A phone's camera reads its sensor out row by row, the last row starting
 what each frame's capture result says of it —
 `Engine::process_with(frame, ts_ns, &FrameMeta { exposure_ns, skew_ns,
 duration_ns }, src)`, `core/algo/src/rolling.rs` — and uses it four ways.
-Without it (`process`, `process_from`, every frame of the phone's own engine
-today) the engine runs exactly as before.
+Without it (`process`, `process_from`, or three −1s through JNI) the engine
+runs exactly as before. The phone's engine gets it from each analysis
+frame's capture result ([below](#the-phones-side)).
 
 - **Times.** By Android's definitions `SENSOR_TIMESTAMP` is the start of the
   first row's exposure, `SENSOR_ROLLING_SHUTTER_SKEW` the time from there to
@@ -911,39 +913,60 @@ poses are too loose to calibrate by and no plane is saved; corrected, 0.012°
 and 0.03 mm off. At 10°/s: 0.094° / 0.09 mm not corrected, 0.066° / 0.08 mm
 corrected. The correction is on by default: it was better in every run.
 
-**Not verified on a device**: the phone's engine is given no metadata yet
-(below), and no real capture with its sidecars has been replayed through it.
+**Not verified on a device**: none of it has run on a phone — the
+correction, the blur gate, the phone's side below — and no real capture with
+its sidecars has been replayed through it.
 
-### The phone's side: what the JNI call needs
+### The phone's side
 
-The engine's side is done; the phone's is one call and one lookup.
+The phone's engine gets each analysis frame's metadata. Built for arm64 and
+JVM-tested; not yet run on a phone.
 
-- **JNI**: `nativeProcess` gains three `long`s after `timestamp_ns`:
+- **JNI**: `nativeProcess` takes three `long`s after `timestamp_ns`:
   `exposure_ns`, `skew_ns`, `duration_ns`, −1 for a value the result did not
   report. The bridge builds `FrameMeta::from_ns(exposure_ns, skew_ns,
   duration_ns)` (a negative value is `None`) and calls
-  `engine.process_with(&frame, timestamp_ns, &meta, "analysis")` instead of
-  `process`; the rest stays. With three −1s it is today's call exactly.
-- **Keys**: from the repeating request's `TotalCaptureResult`,
-  `SENSOR_TIMESTAMP` (the key), `SENSOR_EXPOSURE_TIME`,
-  `SENSOR_ROLLING_SHUTTER_SKEW`, `SENSOR_FRAME_DURATION` — the same values
-  `filmFrame` (`FilmEncoder.kt`) already takes for a film's sidecar records.
-- **Pairing**: `CameraController`'s `frameCallback.onCaptureCompleted` puts
-  each result's three values into a `FrameResults` keyed by its
-  `SENSOR_TIMESTAMP` (the class the film's sidecars and the stream's frames
-  are paired with, under a lock, trimmed with `forgetBefore`).
-  `FrameProcessor.onImageAvailable` looks up the analysis `Image`'s
-  `timestamp` — the same request's `SENSOR_TIMESTAMP`, to the nanosecond
-  (`nearest(ts, 1_000)` allows a rounding) — and passes what it finds. A
-  result can come after its image; then pass the newest result's values
-  (exposure and skew change slowly under auto-exposure, the skew not at all
-  within a sensor mode) rather than none: frames that alternate between
-  metadata and none alternate the gyro's frame time, and its calibration pairs
-  are forgotten at every change. The engine logs what it was given, so a
-  replay reproduces the run either way.
-- **HUD**: `FrameResult.Gate` gains `BLURRED = 14` and `Hud.gateLabel` a line
-  for it ("moved while the shutter was open"); until then a PC's engine that
-  refuses a frame for blur shows `?` on the phone.
+  `engine.process_with(&frame, timestamp_ns, &meta, "analysis")`; with three
+  −1s that is `process` exactly.
+- **Keys**: `CameraController` makes of each `TotalCaptureResult` of a
+  request that feeds the analysis stream — the repeating request's, and a
+  still's, whose request feeds it too — the record `filmFrame`
+  (`FilmEncoder.kt`) makes for a film's sidecar, and adds it to
+  `FrameProcessor.frameMeta`, a `FrameMetaStore`, by its `SENSOR_TIMESTAMP`;
+  the engine takes `SENSOR_EXPOSURE_TIME`, `SENSOR_ROLLING_SHUTTER_SKEW` and
+  `SENSOR_FRAME_DURATION` from it. A device capture's film, a stream's
+  frames and the engine read the keys through that one function.
+- **Pairing** (`FrameMetaStore.kt`: no Android types, JVM tests in
+  `FrameMetaStoreTest`): `FrameProcessor.onImageAvailable` asks, right before
+  `nativeProcess`, for the analysis `Image`'s `timestamp` — the same
+  request's `SENSOR_TIMESTAMP` — within 1 µs. A result can come after its
+  image; the frame then gets the newest result's values (exposure and skew
+  change slowly under auto-exposure, the skew not at all within a sensor
+  mode) rather than none: frames that alternate between metadata and none
+  alternate the gyro's frame time, and at every change its calibration pairs
+  are forgotten and a calibration solved on the other kind is put aside.
+  Only before the first result ever does a frame get −1s; the store is not
+  emptied when the camera opens again, for the same reason. Results are kept
+  1 s behind the newest.
+- **The engine's log**: a frame line's `meta` is what the engine was given
+  ([`../docs/CAPTURE.md`](../docs/CAPTURE.md)), so a replay of a device
+  capture runs as the phone did. A frame that got the newest result's values
+  has them in its `meta` and its own result in the film's sidecar: by
+  `ts_ns`, the two tell how often a phone's results came late.
+- **HUD**: `FrameResult.Gate.BLURRED` (14), "moved while the shutter was
+  open" (it was `?`, also from a PC's engine).
+- **Settings**: none new. `rolling_shutter.correct` (on) and
+  `gate.max_blur_px` (3 px) are the engine's defaults: the app's
+  configuration leaves them out, as it leaves out the gyro's, the tilt's and
+  the ring markers' gate thresholds, which Settings → Scan gates does not
+  offer either.
+- **Open until a phone has run it**: that the analysis `ImageReader`'s
+  timestamps equal the results' `SENSOR_TIMESTAMP` on every device, as
+  Camera2 defines them (a phone where they never did would give every frame
+  the newest result's values, not none); how often a result comes after its
+  image; and the process's first frame: when its result comes after it, it
+  goes with none, and a saved gyro calibration solved on the middle of the
+  exposure is put aside and solved again.
 
 ## Toolchain
 
@@ -1293,3 +1316,9 @@ published.
   next unit comes: about one frame interval and 5 ms of decoding), the
   engine 4 ms, 88 ms from exposure to the `RESULT` sent. Not yet run against
   a phone, nor against the app's Kotlin side.
+- After v0.6.0: [frame metadata](#frame-metadata-rolling-shutter-and-motion-blur).
+  The engine takes each frame's exposure, rolling-shutter skew and duration
+  (host tests on frames rendered row by row, above), and
+  [the phone's engine](#the-phones-side) gets them from each analysis frame's
+  capture result; the HUD names the blur gate's verdict. JVM tests pass and
+  the arm64 library builds; nothing of it has run on a phone.
