@@ -518,34 +518,78 @@ code map. This section is what the mode is on the phone.
   Recordings are in `files/node-recordings/<rec_id>/` until the host has
   fetched and deleted every file; a recording an earlier version left is
   still served, its clock log under the old name `rig_NNNN.jsonl`.
+- **A live stream.** A host that has locked the camera can also have it
+  live, below.
 - **The code.** `HostedApi.kt` (routes, status, shots, the profile rules),
   `HostedHttp.kt` (a small HTTP/1.1 server with keep-alive; the platform has
-  none), `HostedRecording.kt`, `ClockClient.kt`, `ClockLog.kt`, `ImuFiles.kt`,
-  `FilmFiles.kt` and `StillPairing.kt` have no Android classes and are tested
-  on the JVM, the routes and recordings over real HTTP with a fake camera
-  and a fake clock reference (`HostedApiTest`, `HostedRecordTest`,
-  `ClockClientTest`, `ClockLogTest`). `HostedCamera2.kt` is the camera,
-  `HostedService.kt` the service; neither runs in a JVM test.
+  none), `HostedRecording.kt`, `HostedStreaming.kt`, `StreamPairing.kt`,
+  `ClockClient.kt`, `ClockLog.kt`, `ImuFiles.kt`, `FilmFiles.kt` and
+  `StillPairing.kt` have no Android classes and are tested on the JVM, the
+  routes, recordings and streams over real HTTP with a fake camera and a
+  fake clock reference (`HostedApiTest`, `HostedRecordTest`,
+  `HostedStreamTest`, `ClockClientTest`, `ClockLogTest`). `HostedCamera2.kt`
+  is the camera, `HostedService.kt` the service; neither runs in a JVM test.
 
 Not run on a phone yet in this version: the camera side (`HostedCamera2`:
 `/tilt`'s readings, `device.thermal`, the calibration in the answers), the
-film, and the clock exchanges against a real host on Wi-Fi.
+film, the stream, and the clock exchanges against a real host on Wi-Fi.
 
-## Live stream (the libraries)
+## Live stream
 
 The live stream `easyscanner.stream.v1` ([`../docs/STREAM.md`](../docs/STREAM.md))
 sends a host on the PC every encoded frame with its capture result, the IMU
 and the clock exchanges over one TCP connection, and brings each frame's
-result back. Its protocol exists as a library on each side, with nothing
-behind it yet: no route opens a stream, no camera or encoder feeds it, no
-engine answers it. In the app, `StreamProtocol.kt` (every message, the
-reader, the `HELLO`s), `StreamQueue.kt` (the send queue: at most 150 ms of
-video waits, pings go first), `StreamSession.kt` (one stream across its
-connections: the writer, the ping and status beat, the takeover, the end),
-`HostedStream.kt` (the phone listens, the host connects) and
-`StreamClient.kt` (the phone connects to a host on the local network); none
-has an Android class, and the JVM tests run them over the loopback interface
-(`StreamProtocolTest`, `StreamQueueTest`, `StreamSessionTest`). On the host,
+result back.
+
+**How a PC starts a stream** (hosted mode, the PC is the brain):
+
+1. The phone is in hosted mode (above). The PC checks `GET /capabilities`:
+   `stream` is not `null` (else `stream_refusal` says why), and `stream.port`
+   is where it will connect (Settings → Hosted mode → Connection → *Stream
+   port*, `node_stream_port`, 8081 unless set; never the hosted port).
+2. `POST /lock` (and `/profile` as it likes): the stream runs on the locked
+   profile, with the white balance set by hand.
+3. `POST /stream/open` with the stream's settings, every one optional:
+   `{"fps": 30, "max_long_side": 1920, "imu_hz": 200, ...}`
+   ([`HOSTED.md`](../docs/HOSTED.md#stream-post-streamopen-post-streamclose)).
+   The answer has the `stream_id` and the `port`; the phone listens there and
+   has set its encoder up next to the stills, but films nothing yet.
+4. The PC connects to `<phone>:<port>`, sends its `HELLO` with that
+   `stream_id`, reads the phone's. From then on the camera feeds the encoder:
+   `CODEC_CONFIG`, a key frame, then every `FRAME` with its record, `IMU`
+   every 20 ms, clock pings ten a second, a `STATUS` a second. The PC answers
+   the pings, may send `RESULT`, `CLOUD`, `KEY_FRAME`, `STILL_REQUEST`
+   (stills come back as `STILL`, taken with the next frame) and, when
+   `/stream/open` asked for `calibration`, `CALIBRATION`. A lost connection is
+   made again with the same `stream_id`; 60 s without one and the phone closes
+   the stream.
+5. `POST /stream/close`, or the PC's own `END`: the phone sends what is
+   queued, then `END`, and the camera is the stills' again. While a stream is
+   open the profile, `POST /shots` and `/record/open` answer `409`.
+
+The echo host does steps 4–5 without an engine:
+`cargo run -p easyscanner-stream --example stream-echo -- connect <phone-ip>:8081 <stream_id>`.
+
+On the phone, `HostedStreaming.kt` (`HostedStreamer`: the two routes, the
+`HELLO`, the IMU, the stills, the app's `STATUS` keys; the camera's stream
+side behind `HostedStreamVideo`), `StreamPairing.kt` (each encoder output
+paired with its frame's capture result by time, on the sensor's timebase or
+the monotonic one of Android 12), `FilmEncoder`'s stream mode (the parameter
+sets in front of every key frame, realtime priority, low latency where the
+codec has it, sync frames on request) and `HostedCamera2`'s stream side (the
+encoder in the session, fed only while a host is connected, stills in one
+request with an encoder frame). The phone counts the host's `RESULT`s and
+how old they arrive; it does not draw them yet. The protocol under it:
+`StreamProtocol.kt` (every message, the reader, the `HELLO`s),
+`StreamQueue.kt` (the send queue: at most 150 ms of video waits, pings go
+first), `StreamSession.kt` (one stream across its connections: the writer,
+the ping and status beat, the takeover, the end), `HostedStream.kt` (the
+phone listens, the host connects) and `StreamClient.kt` (the phone connects
+to a host on the local network, for the phone-led way still to come). None
+of these but `HostedCamera2` and `FilmEncoder` has an Android class, and the
+JVM tests run them over HTTP and the loopback interface
+(`StreamProtocolTest`, `StreamQueueTest`, `StreamSessionTest`,
+`StreamPairingTest`, `HostedStreamTest`). On the host,
 the Rust crate `easyscanner-stream` (`core/stream`, no OpenCV: it builds and
 tests on Windows and Linux) has the same messages, the clock fit, the host's
 send queue and connection threads, and an echo host without an engine,
@@ -553,8 +597,9 @@ send queue and connection threads, and an echo host without an engine,
 read the same golden messages, written from the specification alone by
 `tools/stream_fixtures.py` into `app/src/test/resources/stream/`
 (`StreamFixturesTest`, `core/stream/tests/fixtures.rs`), and once `cargo test
--p easyscanner-stream` has built the echo host, `StreamCrossTest` runs it
-against the Kotlin side both ways.
+-p easyscanner-stream` (or `cargo build -p easyscanner-stream --examples`)
+has built the echo host, `StreamCrossTest` runs it against the Kotlin side
+both ways, and against a node whose stream it opened over HTTP.
 
 ## Gyroscope (IMU)
 

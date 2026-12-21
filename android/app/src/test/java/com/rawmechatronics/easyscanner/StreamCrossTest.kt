@@ -169,6 +169,85 @@ class StreamCrossTest {
         assertEquals("user", phone.closedWhy)
     }
 
+    /**
+     * The whole hosted way, as `easyscanner-host` will drive it: `POST
+     * /stream/open` over HTTP to a node whose camera is [FakeStreamVideo]
+     * (a frame every 20 ms while fed, its result paired with its output,
+     * two IMU samples each), the echo host connecting to the port the answer
+     * names, getting the frames, the IMU and the clock, asking for a still and
+     * ending the stream after 10 frames; the node closes it as `/stream/close`
+     * would.
+     */
+    @Test
+    fun hostedTheRustHostStreamsFromANodeOpenedOverHttp() {
+        assumeTrue("stream-echo is not built: cargo build -p easyscanner-stream --examples in android/core", echo() != null)
+        val loopback = InetAddress.getLoopbackAddress()
+        val video = FakeStreamVideo().apply { autoMs = 20 }
+        val imu = FakeImu().also { video.imu = it }
+        val store = java.nio.file.Files.createTempDirectory("easyscanner-cross-shots").toFile()
+        val node = HostedApi(
+            FakeStreamCamera(video, imu), store, appVersion = "cross-test", streamPort = 0,
+            streamSocket = { ServerSocket(it, 4, loopback) }, streamTiming = StreamTiming(closeWaitMs = 3000),
+        )
+        val http = HostedHttpServer(loopback, 0) { node.handle(it) }
+        fun call(path: String, body: String? = null): JSONObject {
+            val c = java.net.URL("http://127.0.0.1:${http.port}$path").openConnection() as java.net.HttpURLConnection
+            c.connectTimeout = 2000
+            c.readTimeout = 20_000
+            if (body != null) {
+                c.requestMethod = "POST"
+                c.doOutput = true
+                c.outputStream.use { it.write(body.toByteArray()) }
+            }
+            val code = c.responseCode
+            val text = (if (code >= 400) c.errorStream else c.inputStream).use { it.readBytes().toString(Charsets.UTF_8) }
+            assertEquals(text, 200, code)
+            return JSONObject(text)
+        }
+        try {
+            val open = call("/stream/open", """{"imu_hz":200}""")
+            val streamId = open.getString("stream_id")
+            val echo = Echo("connect", "127.0.0.1:${open.getInt("port")}", streamId, "--end-after", "10")
+            val summary = JSONObject(echo.line("summary "))
+            assertTrue(echo.process.waitFor(10, TimeUnit.SECONDS))
+            assertEquals(0, echo.process.exitValue())
+            // the host's END: the node closed the stream as /stream/close would
+            val until = System.nanoTime() + 10_000_000_000L
+            while (!call("/status").isNull("stream") && System.nanoTime() < until) Thread.sleep(20)
+            assertTrue(call("/status").isNull("stream"))
+
+            assertEquals(streamId, summary.getString("stream_id"))
+            assertTrue(summary.toString(), summary.getInt("frames") >= 10)
+            assertTrue(summary.getInt("key_frames") >= 1)
+            assertEquals(1, summary.getInt("codec_configs"))
+            assertTrue(summary.getInt("imu_samples") > 0)
+            assertEquals("[1,2]", summary.getJSONArray("imu_kinds").toString())
+            assertEquals("the still the echo host asks for after its second frame", 1, summary.getInt("stills"))
+            assertTrue(summary.getInt("clock_done") >= 1)
+            assertTrue(summary.getInt("statuses") >= 0)
+            assertTrue(summary.getBoolean("host_ended"))
+            assertEquals("host", summary.getString("end"))
+            assertTrue(summary.isNull("lost"))
+            // every frame the host got is one the camera made, in order, with its own time
+            val times = summary.getJSONArray("frame_ts_ns").let { a -> (0 until a.length()).map { a.getLong(it) } }
+            assertTrue(video.made.containsAll(times))
+            assertEquals(times.sorted(), times)
+
+            val closed = call("/stream/close", "{}")
+            assertEquals(streamId, closed.getString("stream_id"))
+            assertEquals("the host ended the stream: done", closed.getString("reason"))
+            assertEquals(1L, closed.getLong("stills_sent"))
+            assertTrue(closed.getLong("frames_sent") >= 10)
+            assertTrue(closed.getBoolean("prepend_header_seen"))
+            assertEquals(1, video.closes.get())
+            assertTrue(video.keyFrames.get() >= 1)
+        } finally {
+            node.close()
+            http.close()
+            store.deleteRecursively()
+        }
+    }
+
     @Test
     fun hostedTheRustHostConnectsToTheKotlinPhoneAndEnds() {
         val phone = Phone()

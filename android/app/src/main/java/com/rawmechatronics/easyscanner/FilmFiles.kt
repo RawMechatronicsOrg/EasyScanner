@@ -255,13 +255,6 @@ object FilmFiles {
      * record each, one per line.
      */
     fun sidecarJson(chunk: Int, file: String, codec: String, size: Pair<Int, Int>, frames: List<FilmFrame>): String {
-        // a float that is not a number would not be JSON: it is written as nothing reported
-        fun v(x: Any?) = when {
-            x == null -> "null"
-            x is Float && !x.isFinite() -> "null"
-            x is Double && !x.isFinite() -> "null"
-            else -> x.toString()
-        }
         val sb = StringBuilder()
         sb.append("{\"chunk\":").append(chunk)
             .append(",\"file\":").append(JSONObject.quote(file))
@@ -270,20 +263,37 @@ object FilmFiles {
             .append(",\"frames\":[")
         frames.forEachIndexed { i, f ->
             sb.append(if (i == 0) "\n" else ",\n")
-            sb.append("{\"ts_ns\":").append(f.tsNs)
-                .append(",\"frame_number\":").append(v(f.frameNumber))
-                .append(",\"exposure_ns\":").append(v(f.exposureNs))
-                .append(",\"iso\":").append(v(f.iso))
-                .append(",\"skew_ns\":").append(v(f.skewNs))
-                .append(",\"duration_ns\":").append(v(f.durationNs))
-                .append(",\"focus_diopters\":").append(v(f.focusDiopters))
-                .append(",\"physical_id\":").append(f.physicalId?.let { JSONObject.quote(it) } ?: "null")
-                .append(",\"focal_length_mm\":").append(v(f.focalLengthMm))
-                .append(",\"lens_state\":").append(f.lensState?.let { JSONObject.quote(it) } ?: "null")
-                .append(",\"intrinsic\":").append(f.intrinsic?.takeIf { it.all { x -> x.isFinite() } }?.joinToString(",", "[", "]") ?: "null")
-                .append('}')
+            frameJson(f, sb)
         }
         sb.append("\n]}\n")
         return sb.toString()
+    }
+
+    /**
+     * One frame's record, `ts_ns` first, as a sidecar lists it: a stream's
+     * `FRAME` carries the same text (`docs/STREAM.md`, "FRAME").
+     */
+    fun frameJson(f: FilmFrame): String = frameJson(f, StringBuilder()).toString()
+
+    private fun frameJson(f: FilmFrame, sb: StringBuilder): StringBuilder {
+        // a float that is not a number would not be JSON: it is written as nothing reported
+        fun v(x: Any?) = when {
+            x == null -> "null"
+            x is Float && !x.isFinite() -> "null"
+            x is Double && !x.isFinite() -> "null"
+            else -> x.toString()
+        }
+        return sb.append("{\"ts_ns\":").append(f.tsNs)
+            .append(",\"frame_number\":").append(v(f.frameNumber))
+            .append(",\"exposure_ns\":").append(v(f.exposureNs))
+            .append(",\"iso\":").append(v(f.iso))
+            .append(",\"skew_ns\":").append(v(f.skewNs))
+            .append(",\"duration_ns\":").append(v(f.durationNs))
+            .append(",\"focus_diopters\":").append(v(f.focusDiopters))
+            .append(",\"physical_id\":").append(f.physicalId?.let { JSONObject.quote(it) } ?: "null")
+            .append(",\"focal_length_mm\":").append(v(f.focalLengthMm))
+            .append(",\"lens_state\":").append(f.lensState?.let { JSONObject.quote(it) } ?: "null")
+            .append(",\"intrinsic\":").append(f.intrinsic?.takeIf { it.all { x -> x.isFinite() } }?.joinToString(",", "[", "]") ?: "null")
+            .append('}')
     }
 }

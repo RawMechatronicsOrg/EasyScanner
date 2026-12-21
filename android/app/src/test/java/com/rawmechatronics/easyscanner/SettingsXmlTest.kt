@@ -21,7 +21,8 @@ class SettingsXmlTest {
     /**
      * tag key default dependency [extra...] — preferences.xml as of 086ae28, the
      * hosted mode's port (prefs_hosted.xml) as feat/normal-node had it (530fb03),
-     * and Keep raw data (the device capture, docs/CAPTURE.md), off unless asked for.
+     * Keep raw data (the device capture, docs/CAPTURE.md), off unless asked for,
+     * and the hosted mode's stream port (docs/STREAM.md).
      */
     private val expected = """
         SwitchPreferenceCompat expert_mode false -
@@ -81,6 +82,7 @@ class SettingsXmlTest {
         SwitchPreferenceCompat draw_volume true -
         SwitchPreferenceCompat draw_cloud true -
         EditTextPreference node_port 8080 -
+        EditTextPreference node_stream_port 8081 -
     """.trimIndent().lines().associate { line -> line.split(' ').let { it[1] to line } }
 
     private fun Element.attr(ns: String, name: String) = getAttributeNS(ns, name).ifEmpty { "-" }

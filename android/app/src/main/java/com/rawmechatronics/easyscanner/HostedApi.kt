@@ -32,6 +32,8 @@ import kotlin.concurrent.withLock
  *   DELETE /record/{id}/files/{name}
  *                                a recording of film, IMU and clock exchanges
  *                                ([HostedRecorder]; `capabilities.record`)
+ *   POST /stream/open /close     the live stream to the host (`docs/STREAM.md`;
+ *                                [HostedStreamer]; `capabilities.stream`)
  *
  * Errors are `{"error": "..."}`. No Android classes: the camera is behind
  * [HostedCamera], and the whole of this runs in JVM tests.
@@ -397,6 +399,12 @@ interface HostedCamera {
 
     /** The phone's inertial sensors, for a recording's `imu_NNNN.bin` files; null where there are none. */
     fun imu(): HostedImu? = null
+
+    /** The stream side, for a live stream ([HostedStreamer]); null on a camera that cannot stream. */
+    fun stream(): HostedStreamVideo? = null
+
+    /** Why this camera cannot stream; null when it can. */
+    fun streamRefusal(): String? = null
 }
 
 /**
@@ -421,6 +429,13 @@ class HostedApi(
     /** No request for this long closes an open recording. */
     recordIdleMs: Long = HostedRecorder.IDLE_MS,
     clockPeriodMs: Long = ClockLogger.PERIOD_MS,
+    /** The port a host connects to for a stream: Settings' *Stream port*. */
+    streamPort: Int = DEFAULT_STREAM_PORT,
+    /** A socket listening on a port for a stream's host, on the address the node listens on. */
+    streamSocket: (Int) -> java.net.ServerSocket = { java.net.ServerSocket(it) },
+    streamTiming: StreamTiming = StreamTiming(),
+    /** A scan of the app's own is open: no stream is opened beside it. */
+    private val appScanOpen: () -> Boolean = { false },
 ) {
     private class Shot(val id: String, val meta: Any?, val createdMs: Long, val profile: HostedProfile) {
         @Volatile var state = QUEUED
@@ -447,6 +462,8 @@ class HostedApi(
 
     /** The recordings, where the camera can record and the node keeps them. */
     private val recorder = recordings?.takeIf { camera.video() != null }?.let { HostedRecorder(it, camera, clockClient, nowMs, recordIdleMs, clockPeriodMs) }
+    /** The live streams. */
+    private val streamer = HostedStreamer(camera, appVersion, streamPort, streamSocket, streamTiming)
     /** Looks now and then for a recording whose host has gone quiet. */
     private val watchdog = recorder?.let { r ->
         java.util.concurrent.Executors.newSingleThreadScheduledExecutor { t -> Thread(t, "node-record-watchdog").apply { isDaemon = true } }.also {
@@ -470,6 +487,10 @@ class HostedApi(
     /** Frees every still and ends every wait; a recording that is open is closed, and its files stay. */
     fun close() {
         closed = true
+        try {
+            streamer.shutdown()
+        } catch (_: Exception) {
+        }
         watchdog?.shutdownNow()
         try {
             recorder?.shutdown()
@@ -498,6 +519,7 @@ class HostedApi(
                 path == "/healthz" && get -> HostedResponse.Bytes(200, "text/plain", "ok".toByteArray())
                 // the film is on the profile: it is not changed under it
                 camOps && post && recorder?.filming == true -> error(409, "filming: the profile cannot change until POST /record/stop")
+                camOps && post && streamer.isOpen -> error(409, "a stream is open: the profile cannot change until POST /stream/close")
                 path == "/lock" && post -> {
                     // a hint the lock could not take is refused before the camera meters: it is left as it was
                     val hint = body(request).also { HostedControls.checkHint(it) }
@@ -520,6 +542,8 @@ class HostedApi(
                 path == "/preview" && get -> HostedResponse.Stream("multipart/x-mixed-replace; boundary=$BOUNDARY", ::preview)
                 path == "/tilt" && get -> json(200, camera.tilt())
                 path.startsWith("/record") -> record(request.method, path, request)
+                path == "/stream/open" && post -> json(200, streamer.open(body(request), streamBusy()))
+                path == "/stream/close" && post -> json(200, streamer.close(body(request)))
                 path in ROUTES -> error(405, "${request.method} is not for $path")
                 else -> error(404, "no route $path")
             }
@@ -527,6 +551,8 @@ class HostedApi(
             error(400, e.message ?: "bad request")
         } catch (e: RecordException) {
             error(e.status, e.message ?: "recording failure")
+        } catch (e: StreamException) {
+            error(e.status, e.message ?: "stream failure")
         } catch (e: HostedCameraException) {
             // the camera could not do it: not this request's fault, and the same request later may work
             error(503, e.message ?: "camera failure")
@@ -551,6 +577,7 @@ class HostedApi(
     private fun record(method: String, path: String, request: HostedRequest): HostedResponse {
         val r = recorder ?: return camera.videoRefusal()?.let { error(503, it) } ?: error(404, "this phone does not record")
         val post = method == "POST"
+        if (path == "/record/open" && post && streamer.isOpen) return error(409, "a stream is open: a recording waits for POST /stream/close")
         return when (path) {
             "/record/open" -> if (post) json(200, r.open(body(request))) else error(405, "$method is not for $path")
             "/record/start" -> if (post) json(200, r.start(body(request))) else error(405, "$method is not for $path")
@@ -591,7 +618,16 @@ class HostedApi(
         o.put("record", record ?: JSONObject.NULL)
         // why not, where the phone has a video side it cannot time; every /record route says the same
         o.put("record_refusal", if (record == null) camera.videoRefusal() ?: JSONObject.NULL else JSONObject.NULL)
+        o.put("stream", streamer.capabilities() ?: JSONObject.NULL)
+        o.put("stream_refusal", streamer.refusal() ?: JSONObject.NULL)
         return o
+    }
+
+    /** Why no stream can be opened beside what the node does now; null when one can. */
+    private fun streamBusy(): String? = when {
+        recorder?.isOpen == true -> "recording ${recorder.summary()?.optString("rec_id")} is open; close it first"
+        appScanOpen() -> "a scan of the app's own is open on the phone"
+        else -> null
     }
 
     // ── status ──────────────────────────────────────────────────────────────
@@ -615,6 +651,7 @@ class HostedApi(
                 put("stored_bytes", lock.withLock { shots.values.sumOf { it.size } })
             })
             .put("recording", recorder?.summary() ?: JSONObject.NULL)
+            .put("stream", streamer.status() ?: JSONObject.NULL)
         val device = camera.device()
         if (device.has("storage_free_bytes")) o.put("storage_free_bytes", device.remove("storage_free_bytes"))
         return o.put("device", device)
@@ -645,6 +682,7 @@ class HostedApi(
         val shot = known ?: run {
             // the stills are taken between the stretches, not while one is filmed
             if (recorder?.filming == true) return error(409, "filming: a still is taken between the stretches, after POST /record/stop")
+            if (streamer.isOpen) return error(409, "a stream is open: its stills go through STILL_REQUEST")
             var c = camera.state()
             // nothing is recorded for a refusal: the same id may be sent again
             if (c.state != "ready") return error(503, "camera is ${c.state}" + (c.lastError?.let { ": $it" } ?: ""))
@@ -892,13 +930,15 @@ class HostedApi(
         const val PROTOCOL_VERSION = 1
         /** The port unless Settings say another. */
         const val DEFAULT_PORT = 8080
+        /** The port a stream's host connects to unless Settings say another; never [DEFAULT_PORT]'s. */
+        const val DEFAULT_STREAM_PORT = 8081
 
         const val QUEUED = "queued"
         const val EXPOSED = "exposed"
         const val STORED = "stored"
         const val FAILED = "failed"
         private val STATES = listOf(QUEUED, EXPOSED, STORED, FAILED)
-        private val ROUTES = setOf("/status", "/capabilities", "/lock", "/profile", "/unlock", "/shots", "/preview", "/tilt", "/healthz")
+        private val ROUTES = setOf("/status", "/capabilities", "/lock", "/profile", "/unlock", "/shots", "/preview", "/tilt", "/healthz", "/stream/open", "/stream/close")
         private val ID = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
         /** Below this much free storage no new still is taken. */
         const val MIN_FREE_BYTES = 200L * 1024 * 1024

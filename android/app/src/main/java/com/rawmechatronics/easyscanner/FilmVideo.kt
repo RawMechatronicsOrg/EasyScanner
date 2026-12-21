@@ -126,9 +126,8 @@ class FilmSidecars(
     }
 
     /** By `SENSOR_TIMESTAMP / 1000`. */
-    private val results = TreeMap<Long, FilmFrame>()
+    private val results = FrameResults()
     private val chunks = ArrayList<Chunk>()
-    private var newestResultUs = Long.MIN_VALUE
 
     /** Frames listed without a result. */
     @get:Synchronized var unmatched = 0
@@ -136,9 +135,7 @@ class FilmSidecars(
 
     @Synchronized
     fun result(f: FilmFrame) {
-        val us = (f.tsNs - ptsOffsetNs) / 1000
-        results[us] = f
-        if (us > newestResultUs) newestResultUs = us
+        results.add((f.tsNs - ptsOffsetNs) / 1000, f)
     }
 
     /** A frame went into chunk [n] of the MP4; frames come in the MP4's order. */
@@ -168,7 +165,8 @@ class FilmSidecars(
             val last = c.pts.maxOrNull()
             val complete = c.pts.all { find(it) != null }
             // results a good while after the chunk's last frame: the missing ones are not coming
-            val overdue = last != null && newestResultUs != Long.MIN_VALUE && newestResultUs - last >= waitUs
+            val newest = results.newest
+            val overdue = last != null && newest != Long.MIN_VALUE && newest - last >= waitUs
             if (!(complete || flush || overdue)) break
             chunks.removeAt(0)
             // the MP4's order is the order of presentation: no B-frames, so also the order they came in
@@ -176,21 +174,49 @@ class FilmSidecars(
                 find(pts) ?: FilmFrame(pts * 1000 + ptsOffsetNs, null, null, null, null, null, null).also { unmatched++ }
             }
             // the results of frames before this chunk's last are not needed any more
-            if (last != null) results.headMap(last - waitUs).clear()
+            if (last != null) results.forgetBefore(last - waitUs)
         }
         return out
     }
 
     /** The result for a frame at [ptsUs]: its timestamp, or one microsecond off for a rounding on the way; the nearest within [matchUs] when that is wider. */
-    private fun find(ptsUs: Long): FilmFrame? {
-        if (matchUs <= 1L) return results[ptsUs] ?: results[ptsUs - 1] ?: results[ptsUs + 1]
-        val below = results.floorEntry(ptsUs)?.takeIf { ptsUs - it.key <= matchUs }
-        val above = results.ceilingEntry(ptsUs)?.takeIf { it.key - ptsUs <= matchUs }
+    private fun find(ptsUs: Long): FilmFrame? = results.nearest(ptsUs, maxOf(matchUs, 1L))
+}
+
+/**
+ * Capture results by a time key, to join an encoder's outputs to them: a
+ * film's sidecars ([FilmSidecars], by microseconds of the film's clock) and a
+ * stream's frames ([StreamPairing], by nanoseconds of the camera clock).
+ * Not thread-safe: its owner locks.
+ */
+class FrameResults {
+    private val byTime = TreeMap<Long, FilmFrame>()
+
+    /** The newest key added; [Long.MIN_VALUE] before the first. */
+    var newest = Long.MIN_VALUE
+        private set
+
+    val size: Int get() = byTime.size
+
+    fun add(key: Long, f: FilmFrame) {
+        byTime[key] = f
+        if (key > newest) newest = key
+    }
+
+    /** The result nearest [key], at most [within] from it; of two as near, the earlier. Null when none is that near. */
+    fun nearest(key: Long, within: Long): FilmFrame? {
+        val below = byTime.floorEntry(key)?.takeIf { key - it.key <= within }
+        val above = byTime.ceilingEntry(key)?.takeIf { it.key - key <= within }
         return when {
             below == null -> above?.value
             above == null -> below.value
-            ptsUs - below.key <= above.key - ptsUs -> below.value
+            key - below.key <= above.key - key -> below.value
             else -> above.value
         }
+    }
+
+    /** The results before [key] are not needed any more. */
+    fun forgetBefore(key: Long) {
+        byTime.headMap(key).clear()
     }
 }

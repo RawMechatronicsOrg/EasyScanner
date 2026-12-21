@@ -151,6 +151,9 @@ class HostedRecorder(
     /** Frames go into the film: no still is taken meanwhile. */
     val filming get() = current?.state == FILMING
 
+    /** A recording is open: filming or between its stretches. */
+    val isOpen get() = current?.let { it.state != CLOSED } == true
+
     /** The recording that is open, or null: for `/status`. */
     fun summary(): JSONObject? = current?.let { JSONObject().put("rec_id", it.id).put("state", it.state) }
 

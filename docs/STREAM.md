@@ -14,21 +14,35 @@ engine (`core/android/src/engine.rs`) is the same code on both machines: the
 floats of a frame's result are the ones the phone's own engine would have
 drawn.
 
-**Status.** The protocol is implemented as a library on each side, with no
-camera, encoder or engine behind it yet. On the host, the Rust crate
-`easyscanner-stream` (`core/stream`): every message, the framing and its
-limits, the `HELLO`s, the clock exchange and its fit, the host's send queue,
-a connection's reading and writing threads, and an echo host without an
-engine (the example `stream-echo`). On the phone, `app/StreamProtocol.kt`,
-`app/StreamQueue.kt`, `app/StreamSession.kt`, `app/HostedStream.kt` and
-`app/StreamClient.kt`, tested on the JVM. Both read the same golden messages
-(`android/app/src/test/resources/stream/`, written from this document alone by
-`android/tools/stream_fixtures.py`), and the app's tests run the crate's echo
-host against the Kotlin side both ways (`StreamCrossTest`). Not yet: the
-routes `/stream/open` and `/stream/close`, the camera's and the encoder's
-stream side, the pairing of outputs with capture results, the drawing of
-results, and `easyscanner-host`'s client, capture writer, decoder and engine
-thread. Nothing of it has run on a phone.
+**Status.** The protocol is implemented as a library on each side. On the
+host, the Rust crate `easyscanner-stream` (`core/stream`): every message, the
+framing and its limits, the `HELLO`s, the clock exchange and its fit, the
+host's send queue, a connection's reading and writing threads, and an echo
+host without an engine (the example `stream-echo`). On the phone,
+`app/StreamProtocol.kt`, `app/StreamQueue.kt`, `app/StreamSession.kt`,
+`app/HostedStream.kt` and `app/StreamClient.kt`, tested on the JVM. Both read
+the same golden messages (`android/app/src/test/resources/stream/`, written
+from this document alone by `android/tools/stream_fixtures.py`), and the
+app's tests run the crate's echo host against the Kotlin side both ways
+(`StreamCrossTest`).
+
+The phone's hosted side is done: the routes `/stream/open` and
+`/stream/close` with `capabilities.stream` and `status.stream`
+(`app/HostedStreaming.kt`), the pairing of encoder outputs with capture
+results on either timebase (`app/StreamPairing.kt`), the encoder's stream
+mode (`FilmEncoder`), and the camera's stream side (`HostedCamera2`): fed
+only while a host is connected, `KEY_FRAME` and the drop rule asking the
+encoder for a sync frame, the IMU at the asked rate, stills taken with the
+next frame on `STILL_REQUEST`, the app's keys in `STATUS`, `CALIBRATION`
+kept when asked. It is tested on the JVM over HTTP and the loopback
+interface with a fake camera and encoder, also against the echo host
+(`HostedStreamTest`, `StreamPairingTest`, `StreamCrossTest`). The phone counts
+the host's `RESULT`s and measures how old they arrive, but draws neither
+`RESULT` nor `CLOUD` yet, and shows no `MESSAGES`. Not yet: the drawing,
+the phone-led way on the app's own scan screen, and `easyscanner-host`'s
+client, capture writer, decoder and engine thread. Nothing of it has run on
+a phone: the camera and encoder side (`HostedCamera2`, `FilmEncoder`) runs on
+a phone only.
 
 Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
 `core/` is `android/core/`. Code is cited by file and function, not by line.
@@ -129,8 +143,8 @@ in the phone's [`HELLO`](#hello-1-and-64).
 |---|---|
 | `400` | A bad body or value |
 | `404` | The phone cannot stream (`stream` is `null`) |
-| `409` | A stream is open already (its id in the text); a recording is open; no locked profile; the white balance is only frozen; the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 without a gyroscope or an accelerometer |
-| `503` | The camera is not ready; no encoder takes the sensor's aspect at `fps`; the camera refuses video next to full-size stills |
+| `409` | A stream is open already (its id in the text); a recording is open; a scan of the app's own is open; no locked profile; the white balance is only frozen; the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 without a gyroscope or an accelerometer |
+| `503` | The camera is not ready, or busy with another operation; no encoder takes the sensor's aspect at `fps` within `max_long_side`; the camera refuses video next to full-size stills; the stream port cannot be opened |
 
 While a stream is open, `POST /lock`, `/profile`, `/unlock`, `/shots` and
 `/record/open` are `409` (`a stream is open`); stills go through
@@ -143,8 +157,11 @@ Body `{"stream_id"}`, which may be left out. The phone stops taking frames,
 sends what is queued, then `END`, shuts its side of the connection down and,
 once the host has closed its side or 2 s have passed, closes it. The encoder
 and the sensors stop, and the camera is the stills' alone again. `200` with
-the last `STATUS`'s counters and `"state": "closed"`; with no stream open,
-`{"stream_id": null, "state": "closed"}`.
+the last `STATUS`'s counters, read at the close, `"state": "closed"` and
+`reason`, how it ended (`close`, `the host ended the stream: …`, `no host for
+60.0 s`, `the node was stopped`); a stream that closed already is answered
+as it ended. With no stream at all, `{"stream_id": null, "state": "closed"}`.
+The phone's `END` for `/stream/close` has the reason `close`.
 
 ## The connection
 
@@ -707,31 +724,39 @@ complete.
   `CLOCK_DONE`s, the `STILL_REQUEST`s that wait, the end),
   `app/HostedStream.kt` (the hosted side: listening, the idle close),
   `app/StreamClient.kt` (the phone-led side: connecting, again once a second,
-  giving up). Done. Still to come: `app/StreamPairing.kt` (encoder outputs
-  with capture results, on either timebase).
+  giving up), `app/StreamPairing.kt` (encoder outputs with capture results,
+  on either timebase; `FrameResults` in `app/FilmVideo.kt` is the table of
+  results it shares with the sidecars), `app/HostedStreaming.kt`
+  (`HostedStreamer`: the routes' rules, the phone's `HELLO`, the IMU drained
+  every 20 ms into `IMU` messages, the stills, the app's `STATUS` keys;
+  `HostedStreamVideo`, the camera's stream side behind an interface). Done.
 - **`HostedApi.handle`**: `POST /stream/open`, `/stream/close`;
   `capabilities.stream`, `stream_refusal`, `status.stream`; the `409`s while
-  a stream is open.
-- **`HostedCamera2`**: a stream side beside `videoSide`: the encoder attached
-  to the session, fed only while a host is connected; each repeating result
-  to the pairing; a still taken with the next repeating request on
-  `STILL_REQUEST`, paired by `StillPairing`.
-- **`FilmEncoder`**: a mode that hands each output (Annex B, with its flags)
-  to a callback in place of `ChunkCutter`, keeps the codec configuration,
-  sets `KEY_PREPEND_HEADER_TO_SYNC_FRAMES`, `KEY_PRIORITY` 0 and, where the
-  codec has the feature, `KEY_LOW_LATENCY`, and asks for sync frames.
+  a stream is open. Done.
+- **`HostedCamera2`**: `streamSide` beside `videoSide`: the encoder attached
+  to the session, fed only while a host is connected; each film result to
+  the pairing; a still taken in one request with the next frame that goes
+  to the encoder (`TEMPLATE_VIDEO_SNAPSHOT`, the encoder among its targets)
+  on `STILL_REQUEST`, paired by `StillPairing`. Done, not run on a phone.
+- **`FilmEncoder`**: a mode (`stream`, `Live`) that hands each output
+  (Annex B, with its key flag) and the codec configuration to the stream in
+  place of `ChunkCutter`, sets `KEY_PREPEND_HEADER_TO_SYNC_FRAMES`,
+  `KEY_PRIORITY` 0 and, where the codec has the feature, `KEY_LOW_LATENCY`,
+  and asks for sync frames without waiting (`requestSyncFrame`). Done, not
+  run on a phone.
 - **`FilmFiles`**: one frame's record (`frameJson`) taken out of
-  `sidecarJson`, so a `FRAME` and a sidecar carry the same text.
+  `sidecarJson`, so a `FRAME` and a sidecar carry the same text. Done.
 - **`ImuSource.drain`** every 20 ms into `IMU` messages; `ImuFiles.header`
-  for the `HELLO`'s `imu`.
+  for the `HELLO`'s `imu`. Done.
 - **Drawing**: a `RESULT`'s floats go into a `FrameResult` of the
   `TripleBuffer`, as `nativeProcess`'s do, and `OverlayView` draws them, on
   the scan screen (phone-led) and over the hosted screen's picture (hosted).
-  `CLOUD` to `CloudView`; `MESSAGES` to `onMessages`; `CALIBRATION` into the
-  files directory, for the three names only.
+  `CLOUD` to `CloudView`; `MESSAGES` to `onMessages`. Still to come; hosted,
+  `CALIBRATION` already goes into the files directory, for the three names
+  only, when the open asked for it.
 - **`HELLO`'s `engine_camera`**: what `AppSettings.nativeConfig` puts under
-  `camera`; the hosted camera needs `CameraController.guess` for its own
-  characteristics.
+  `camera`; the hosted camera takes the guess from its own `CameraInfo`
+  (`HostedCamera2.engineCamera`), and the locked profile's focus.
 - **Phone-led**: a `RemoteEngine` with `FrameProcessor`'s `configure`,
   `command` and result API, so `MainActivity` drives either engine; the
   host's address in Settings.

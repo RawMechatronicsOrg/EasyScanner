@@ -18,8 +18,11 @@ Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
 
 The scan output the app writes on its own, without a host, is a different
 format: [SCAN_SESSION.md](SCAN_SESSION.md). A recording becomes a capture
-when a host adds files to it, [CAPTURE.md](CAPTURE.md); the live stream to a
-host is [STREAM.md](STREAM.md) (both specified, not yet implemented).
+when a host adds files to it, [CAPTURE.md](CAPTURE.md) (specified, not yet
+implemented by a host). The live stream to a host is
+[STREAM.md](STREAM.md): this protocol opens and closes it
+([Stream](#stream-post-streamopen-post-streamclose)); its connection is that
+document's.
 
 ## Transport
 
@@ -75,6 +78,7 @@ A host recognises the phone by `/status` and polls it every few seconds.
   "profile_fingerprint": "3f9a0c1d22e4",
   "shots": {"queued": 0, "exposed": 0, "stored": 2, "failed": 0, "stored_bytes": 6123456},
   "recording": null,
+  "stream": null,
   "storage_free_bytes": 52000000000,
   "device": {"battery_pct": 81, "charging": true, "battery_temp_c": 31.5, "thermal": "none"}
 }
@@ -90,13 +94,14 @@ A host recognises the phone by `/status` and polls it every few seconds.
 | `mode` | `locked` on a [profile](#profile), or `metering` (auto focus, exposure, white balance) |
 | `settled` | Locked, and the latest frame is on the profile within the [tolerances](#shot-record) |
 | `settle_issues` | Why not settled: `no frame yet`, `exposure`, `iso`, `focus`, `lens moving` |
-| `control_op` | An operation under way, for display: `lock`, `profile change`, `unlock`, `record`; else `null` |
+| `control_op` | An operation under way, for display: `lock`, `profile change`, `unlock`, `record`, `stream`; else `null` |
 | `last_error` | The camera's last failure, `null` once it works again |
 | `camera_id` | The Camera2 id of the camera served |
 | `still_size` | `[w, h]` of the stills, sensor-native |
 | `profile`, `profile_fingerprint` | The locked profile; both `null` while metering |
 | `shots` | Shots held, by state, and `stored_bytes` of their JPEGs |
 | `recording` | The open recording, `{"rec_id", "state"}`, or `null` |
+| `stream` | The open [stream](#stream-post-streamopen-post-streamclose), `{"stream_id", "connected"}` (`connected`: a host is on it now), or `null` |
 | `storage_free_bytes` | Free bytes on the phone's storage |
 | `device` | `battery_pct` (0–100), `charging`, `battery_temp_c`, `thermal` (Android's thermal status: `none`, `light`, `moderate`, `severe`, `critical`, `emergency`, `shutdown`). A value the phone does not give is left out |
 
@@ -131,7 +136,11 @@ What the open camera is and can do.
     "files": ["video_NNNN.mp4", "video_NNNN.json", "imu_NNNN.bin", "clock_NNNN.jsonl", "run.json"],
     "imu": {"kinds": [1, 2, 3, 4], "max_hz": 500}
   },
-  "record_refusal": null
+  "record_refusal": null,
+  "stream": {"version": 1, "schema": "easyscanner.stream.v1",
+             "routes": ["POST /stream/open", "POST /stream/close"], "port": 8081,
+             "video_timebase": "sensor", "imu": {"kinds": [1, 2, 3, 4], "max_hz": 500}},
+  "stream_refusal": null
 }
 ```
 
@@ -155,10 +164,13 @@ What the open camera is and can do.
 | `record.idle_close_s` | An open recording is closed after this long without a request about it ([idle close](#idle-close-and-restarts)) |
 | `record.files` | The file names a recording has |
 | `record.imu` | The inertial sensors the [IMU files](#imu-files-easyscannerimuv1) can hold: `kinds`, and `max_hz`, the fastest rate all of them claim (at most 1000). Android may give less (200 Hz while the phone's microphone access is switched off): the rate that counts is the one in the timestamps. `null`: no gyroscope and no accelerometer |
+| `stream` | What a [stream](#stream-post-streamopen-post-streamclose) can do; `null` when this phone cannot stream. `version` 1; `schema` the stream's protocol; `routes`; `port`, the one a host connects to (Settings → Hosted mode → Connection → *Stream port*, `node_stream_port`, default 8081, never the hosted port: the next one when it is); `video_timebase`, the clock of the encoder's presentation times (`sensor`, or `monotonic` on Android 12 with a camera that stamps `REALTIME`: [STREAM.md](STREAM.md#android-12-the-encoders-clock)); `imu` as `record.imu` |
+| `stream_refusal` | Why not, when `stream` is `null`: the camera cannot be locked (no manual exposure, or autofocus without manual focus), or no encoder takes a video of the sensor's aspect. `null` otherwise |
 
 Code: `HostedCamera2.capabilities()`, `HostedCameras.lens()`, `HostedLens`,
 `HostedApi.capabilities()`, `HostedCamera2.videoRefusal()`, `HostedRecorder`
-(`VERSION`, `IDLE_MS`, `ROUTES`), `ImuSource.maxHz`.
+(`VERSION`, `IDLE_MS`, `ROUTES`), `ImuSource.maxHz`, `HostedStreamer`
+(`capabilities`, `refusal`), `HostedCamera2.streamRefusal()`.
 
 ### `intrinsics`
 
@@ -241,7 +253,7 @@ A refused lock leaves the camera as it was.
 | Status | Why |
 |---|---|
 | `400` | The body is not a JSON object; both hints; a hint that is not a positive number |
-| `409` | A recording is filming |
+| `409` | A recording is filming; a stream is open |
 | `503` | The camera is not ready; it has no manual exposure; it focuses by itself but takes no distance by hand; another operation is under way (`busy: …`); autofocus did not finish within 4 s; no frame; not settled within 3 s |
 
 ### `POST /profile`
@@ -256,13 +268,13 @@ profile the patch must carry `exposure_ns`, `iso` and, unless `focus_fixed`,
 Answer as `/lock`. Refused: `400` an unknown key, a value of the wrong kind
 (`exposure_ns` or `iso` not a positive number, `focus_diopters` not a
 number, `torch` not a boolean), or no saved profile and an incomplete patch;
-`409` filming; `503` not ready, busy, not settled within 3 s.
+`409` filming, or a stream is open; `503` not ready, busy, not settled within 3 s.
 
 ### `POST /unlock`
 
 Back to metering; the saved profile is kept for a `{}` patch. The torch is
 off while unlocked. `200` `{"mode": "metering", "settled": false, "profile":
-null, "profile_fingerprint": null}`. `409` while filming.
+null, "profile_fingerprint": null}`. `409` while filming or while a stream is open.
 
 ### A camera that is taken away
 
@@ -312,7 +324,7 @@ A refusal records nothing, and the same id may be sent again:
 | Status | Why |
 |---|---|
 | `400` | A bad body, `id`, `wait` or `timeout_ms` |
-| `409` | A recording is filming (stills are taken between stretches); no locked profile |
+| `409` | A recording is filming (stills are taken between stretches); a stream is open (its stills go through its `STILL_REQUEST`); no locked profile |
 | `503` | The camera is not ready; still not settled after waiting up to 3 s; 8 shots already waiting |
 | `507` | Less than 200 MiB free |
 
@@ -478,7 +490,7 @@ A refused open keeps nothing.
 |---|---|
 | `400` | A bad body or value; `exposure_ns` longer than a frame (`1e9 / fps`); `clock` not an [acceptable URL](#the-reference) |
 | `404` | This app cannot record at all |
-| `409` | Another recording is open; `rec_id` exists; no locked profile; `wb_mode` not `manual` (the camera session is rebuilt, and a white balance only frozen would not survive it); the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 on a phone without a gyroscope or accelerometer |
+| `409` | Another recording is open; a stream is open; `rec_id` exists; no locked profile; `wb_mode` not `manual` (the camera session is rebuilt, and a white balance only frozen would not survive it); the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 on a phone without a gyroscope or accelerometer |
 | `502` | The clock reference did not answer the open's exchange |
 | `503` | The camera is not ready; no encoder takes the sensor's aspect at `fps`; the camera refuses video next to full-size stills; the phone cannot film on the sensor clock (`record_refusal`) |
 | `507` | The recording cannot be written |
@@ -572,6 +584,98 @@ Its `rig_NNNN.jsonl` files are served as before.
 
 Code: `HostedRecorder.tick`, `touch`, `shutdown`, `init`, `writeMeta`
 (`.recording.json`, the phone's own note of a recording, never served).
+
+## Stream: `POST /stream/open`, `POST /stream/close`
+
+The live stream ([STREAM.md](STREAM.md)): every frame the encoder gives, with
+its capture result, the IMU and the clock exchanges, over one TCP connection
+the host opens to the phone, and the host's results back. These two routes
+open and close it; everything on the connection is STREAM.md's. The keys and
+statuses below are the whole of what this protocol adds for it, as
+[Transport](#transport) allows: `protocol_version` stays 1. They came after
+app 0.6.0: a host tells a phone that has them by `capabilities.stream`.
+
+One stream at a time, never beside a recording. While a stream is open,
+`POST /lock`, `/profile`, `/unlock`, `/shots` (a new id) and `/record/open`
+are `409` (`a stream is open`): the stream is on the profile, and its stills
+go through its own `STILL_REQUEST`.
+
+### `POST /stream/open`
+
+Body, every key optional:
+
+```json
+{"fps": 30, "bitrate": 20000000, "bitrate_mode": "vbr", "max_long_side": 1920, "key_frame_s": 1,
+ "imu_hz": 200, "low_latency": true, "exposure_ns": null, "iso": null, "results": true,
+ "calibration": false}
+```
+
+| Key | Meaning |
+|---|---|
+| `fps`, `bitrate`, `bitrate_mode`, `exposure_ns`, `iso`, `imu_hz` | As for [`/record/open`](#post-recordopen). Defaults: `fps` 30, `bitrate` 20 000 000, `bitrate_mode` `vbr`, `exposure_ns` and `iso` the locked profile's, `imu_hz` 200 where the phone has a gyroscope or an accelerometer, else 0. `null` is the default |
+| `max_long_side` | 160–4096, default 1920: the film is the largest size of the sensor's aspect the encoder takes at `fps`, no longer than this |
+| `key_frame_s` | Whole seconds, 1–60, default 1 |
+| `low_latency` | Default `true`: `KEY_LOW_LATENCY` where the encoder has `FEATURE_LowLatency` |
+| `results` | Default `true`: the phone's `HELLO` accepts `RESULT` and `CLOUD` |
+| `calibration` | Default `false`: the phone's `HELLO` accepts `CALIBRATION`, and the phone keeps what the host's engine saves |
+
+The phone sets the encoder up next to the full-size stills on the locked
+profile, starts the inertial sensors, and listens on `port` for one host.
+The camera feeds the encoder only while a host is connected. Answer `200`:
+
+```json
+{"stream_id": "5f1c2a9e0b7d", "port": 8081, "state": "listening",
+ "video": {"encoder": "c2.exynos.hevc.encoder", "prepend_header_requested": true, "low_latency": false},
+ "clocks": {"timestamp_source": "realtime", "video_timebase": "sensor", "boot_minus_mono_ns": 1234567890123},
+ "camera": {"...": "the camera block"}, "imu": {"...": "the IMU header"}}
+```
+
+`stream_id`: 12 lower-case hex digits, the one the host's `HELLO` names.
+`video`, `clocks`, `camera` (the [camera block](#camera-block) with
+`chunk_s` `null` and `video_pts` as `video_timebase` says), `imu` (the
+[IMU files'](#imu-files-easyscannerimuv1) header without `chunk` and
+`dropped`; `null` without `imu_hz`): as in the phone's `HELLO`
+([STREAM.md](STREAM.md#hello-1-and-64)). A refused open keeps nothing.
+
+| Status | Why |
+|---|---|
+| `400` | A bad body or value; `exposure_ns` longer than a frame |
+| `404` | The phone cannot stream (`stream` is `null`; the text says why) |
+| `409` | A stream is open already (its id in the text); a recording is open; a scan of the app's own is open; no locked profile; `wb_mode` not `manual`; the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 without a gyroscope or an accelerometer |
+| `503` | The camera is not ready, or busy with another operation; no encoder takes the sensor's aspect at `fps` within `max_long_side`; the camera refuses video next to full-size stills; the stream port cannot be opened |
+
+A stream with no host connected for 60 s is closed as `/stream/close`
+closes it, without `END`.
+
+### `POST /stream/close`
+
+Body `{"stream_id"}`, which may be left out. The phone stops taking frames,
+sends what is queued, then a last `STATUS` and `END` (reason `close`), shuts
+its side of the connection down and, once the host has closed its side or
+2 s have passed, closes it. The encoder and the sensors stop, the port
+listens no more, and the camera is the stills' alone again. Answered once
+the stream is closed:
+
+```json
+{"stream_id": "5f1c2a9e0b7d", "state": "closed", "reason": "close",
+ "frames_encoded": 1800, "frames_sent": 1796, "frames_dropped": 4, "key_frames_asked": 3,
+ "queue_ms": 0, "bytes_sent": 183456789, "stills_sent": 12, "results": 0,
+ "imu_dropped": 0, "prepend_header_seen": true, "boot_minus_mono_ns": 1234567890123,
+ "result_latency_ms": null, "encoder_failure": null, "device": {"battery_pct": 78}}
+```
+
+The counters of the stream's last `STATUS` ([STREAM.md](STREAM.md#status-7)),
+read at the close, and `reason`: how it ended (`close`; `the host ended the
+stream: <its reason>`; `no host for 60.0 s`; `the node was stopped`).
+Idempotent: a stream that closed already, by any of these, is answered as it
+ended; with no stream at all, `{"stream_id": null, "state": "closed"}`. A
+`stream_id` that is not the open stream's is `409`, one that is not a string
+`400`.
+
+Code: `app/HostedStreaming.kt` (`HostedStreamer`, `HostedStreamVideo`,
+`StreamFilm`), `HostedApi.handle`, `app/StreamPairing.kt`,
+`app/StreamSession.kt`, `app/HostedStream.kt`, `HostedCamera2.streamSide`,
+`FilmEncoder.stream`.
 
 ## Clock
 
@@ -933,6 +1037,7 @@ update the host first.
 | Camera, stills, preview, tilt, device | `app/HostedCamera2.kt` |
 | JPEG pairing | `app/StillPairing.kt` |
 | Recording | `app/HostedRecording.kt` |
+| Stream | `app/HostedStreaming.kt`, `app/StreamPairing.kt`; the connection `app/StreamProtocol.kt`, `app/StreamQueue.kt`, `app/StreamSession.kt`, `app/HostedStream.kt` ([STREAM.md](STREAM.md)) |
 | Encoder, chunks, sidecars | `app/FilmEncoder.kt`, `app/FilmVideo.kt`, `app/FilmFiles.kt` |
 | IMU files | `app/ImuFiles.kt`, `app/ImuSource.kt`, `core/algo/src/imu_record.rs` |
 | Clock exchanges | `app/ClockClient.kt` (`ClockClient`, `ClockExchange`, `LocalAddress`), `app/ClockLog.kt` (`ClockLog`, `ClockLogger`) |

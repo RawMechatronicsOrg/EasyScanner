@@ -9,11 +9,13 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Size
 import android.view.Surface
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -109,6 +111,13 @@ fun cameraGeometry(chars: CameraCharacteristics, r: CaptureResult?): CameraGeome
  * The camera's thread hands each frame's capture result to [result];
  * everything else runs on the encoder's own thread, and [start], [begin],
  * [resume], [pause], [end] and [release] wait for it.
+ *
+ * A live stream ([stream], `docs/STREAM.md`) uses the encoder without
+ * chunks: each output goes to the stream's sink as it comes, Annex B with its
+ * key flag, and so does the codec configuration; the encoder is set up for
+ * it ([Live]) with the parameter sets in front of every key frame, realtime
+ * priority and, where the codec has it, low latency, and gives a sync frame
+ * when asked ([requestSyncFrame]).
  */
 class FilmEncoder {
     /** An encoder and the sizes it can film at for a camera. */
@@ -124,7 +133,14 @@ class FilmEncoder {
     class Setup(
         val surface: Surface, val size: Pair<Int, Int>, val codec: String, val encoder: String,
         val bitrate: Int, val bitrateMode: String, val quality: Int?,
+        /** `KEY_PREPEND_HEADER_TO_SYNC_FRAMES` was given (a stream). */
+        val prependHeader: Boolean = false,
+        /** `KEY_LOW_LATENCY` was given (a stream, on a codec that has the feature). */
+        val lowLatency: Boolean = false,
     )
+
+    /** What a stream asks of the encoder beyond a recording: its key frame interval, and low latency where the codec has it. */
+    class Live(val keyFrameS: Int, val lowLatency: Boolean)
 
     private val thread = HandlerThread("sweep-codec").apply { start() }
     private val handler = Handler(thread.looper)
@@ -153,6 +169,8 @@ class FilmEncoder {
     @Volatile private var muxing = false
     @Volatile private var firstFrame = CountDownLatch(1)
     @Volatile private var ended = CountDownLatch(1)
+    /** A stream's sink: every output goes to it, in place of the chunks. */
+    @Volatile private var live: StreamVideoSink? = null
 
     /** Why the film broke off: the encoder or the muxer failed. */
     @Volatile var failure: String? = null
@@ -170,13 +188,30 @@ class FilmEncoder {
     /** The format the encoder said it writes, once it has said it (before its first frame). */
     val outputFormat: MediaFormat? get() = outFormat
 
-    /** Configures and starts the encoder for [size] from [choice]: what the film will be, and its surface. */
-    fun start(choice: Choice, size: Pair<Int, Int>, fps: Int, bitrate: Int, bitrateMode: String): Setup {
+    /**
+     * Configures and starts the encoder for [size] from [choice]: what the
+     * film will be, and its surface. [live]: for a stream rather than a
+     * recording.
+     */
+    fun start(choice: Choice, size: Pair<Int, Int>, fps: Int, bitrate: Int, bitrateMode: String, live: Live? = null): Setup {
         val rate = choice.video.bitrateRange.clamp(bitrate)
         val f = MediaFormat.createVideoFormat(choice.mime, size.first, size.second)
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
         f.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-        f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, KEY_FRAME_INTERVAL_S)
+        f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, live?.keyFrameS ?: KEY_FRAME_INTERVAL_S)
+        var lowLatency = false
+        if (live != null) {
+            // a host that joins, or loses frames, decodes from the next key frame without waiting for a CODEC_CONFIG
+            f.setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
+            // realtime: the codec keeps up with the frames rather than saving power
+            f.setInteger(MediaFormat.KEY_PRIORITY, 0)
+            if (live.lowLatency && Build.VERSION.SDK_INT >= 30 &&
+                choice.info.getCapabilitiesForType(choice.mime).isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
+            ) {
+                f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                lowLatency = true
+            }
+        }
         // no B-frames: the MP4's order is the order the frames were exposed in
         f.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
         f.setInteger(MediaFormat.KEY_BIT_RATE, rate)
@@ -210,7 +245,7 @@ class FilmEncoder {
                 codec = c
                 outFormat = null
                 failure = null
-                Setup(surface, size, choice.mime, choice.info.name, rate, mode, quality).also { setup = it }
+                Setup(surface, size, choice.mime, choice.info.name, rate, mode, quality, prependHeader = live != null, lowLatency = lowLatency).also { setup = it }
             } catch (e: Exception) {
                 c.release()
                 throw e
@@ -253,6 +288,33 @@ class FilmEncoder {
         }
         if (failure != null) latch.countDown()
         latch
+    }
+
+    /**
+     * A stream begins: from now on each output goes to [sink] as it comes
+     * (Annex B, with its key flag), and so does the codec configuration, in
+     * place of the chunks.
+     */
+    fun stream(sink: StreamVideoSink) = on {
+        if (codec == null) throw FilmException("the encoder is not set up")
+        muxing = false
+        live = sink
+    }
+
+    /** The stream is over: the outputs go nowhere. */
+    fun unstream() = on { live = null }
+
+    /**
+     * Asks the encoder for a sync frame next. Returns at once and may be
+     * called from any thread: a stream asks from the encoder's own when its
+     * queue dropped frames.
+     */
+    fun requestSyncFrame() {
+        try {
+            codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+        } catch (e: IllegalStateException) {
+            // the encoder failed or went: what it has said so is in [failure]
+        }
     }
 
     /** The film stops: the chunk under way gets its final name, and frames still in the encoder are not filmed. */
@@ -300,6 +362,7 @@ class FilmEncoder {
     fun release() {
         try {
             on {
+                live = null
                 val c = codec
                 codec = null
                 try {
@@ -318,6 +381,7 @@ class FilmEncoder {
     fun quit() {
         handler.post {
             muxing = false
+            live = null
             try {
                 muxer?.release()
             } catch (e: Exception) {
@@ -342,11 +406,23 @@ class FilmEncoder {
         override fun onInputBufferAvailable(c: MediaCodec, index: Int) {}
 
         override fun onOutputFormatChanged(c: MediaCodec, format: MediaFormat) {
-            if (c === codec) outFormat = format
+            if (c !== codec) return
+            outFormat = format
+            val s = live ?: return
+            try {
+                csd(format)?.let { s.codecConfig(it) }
+            } catch (e: Exception) {
+                broke("the codec configuration could not be sent: ${e.message ?: e.javaClass.simpleName}")
+            }
         }
 
         override fun onOutputBufferAvailable(c: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
             if (c !== codec) return
+            val s = live
+            if (s != null) {
+                streamed(s, c, index, info)
+                return
+            }
             try {
                 val config = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
                 if (muxing && !config && info.size > 0) {
@@ -375,6 +451,43 @@ class FilmEncoder {
         override fun onError(c: MediaCodec, e: MediaCodec.CodecException) {
             if (c === codec) broke("the encoder failed: ${e.diagnosticInfo}")
         }
+    }
+
+    /** A stream's output: to [s] as it is, and the buffer back to the encoder at once. */
+    private fun streamed(s: StreamVideoSink, c: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
+        try {
+            val buf = if (info.size > 0) c.getOutputBuffer(index) else null
+            if (buf != null) {
+                buf.limit(info.offset + info.size)
+                buf.position(info.offset)
+                if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+                    s.codecConfig(ByteArray(info.size).also { buf.get(it) })
+                } else {
+                    s.output(info.presentationTimeUs, info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0, buf)
+                }
+            }
+        } catch (e: Exception) {
+            broke("the stream's frame could not be sent: ${e.message ?: e.javaClass.simpleName}")
+        } finally {
+            try {
+                c.releaseOutputBuffer(index, false)
+            } catch (e: IllegalStateException) {
+                // the encoder failed or went
+            }
+        }
+    }
+
+    /** The codec configuration of [format], Annex B as the encoder gives it: `csd-0`, then `csd-1` (AVC's PPS) where there is one. */
+    private fun csd(format: MediaFormat): ByteArray? {
+        val out = ByteArrayOutputStream()
+        for (key in listOf("csd-0", "csd-1", "csd-2")) {
+            if (!format.containsKey(key)) continue
+            val b = format.getByteBuffer(key)?.duplicate() ?: continue
+            val bytes = ByteArray(b.remaining())
+            b.get(bytes)
+            out.write(bytes)
+        }
+        return out.toByteArray().takeIf { it.isNotEmpty() }
     }
 
     private fun sample(c: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
@@ -493,9 +606,10 @@ class FilmEncoder {
          * [fps]: HEVC where an encoder takes a size of the sensor's aspect at
          * that rate, else H.264; hardware encoders first. Null when none does.
          * [only]: that size alone (a device capture films at the analysis
-         * stream's size).
+         * stream's size). [maxLongSide]: no size longer than this (a stream's
+         * `max_long_side`).
          */
-        fun choose(chars: CameraCharacteristics, fps: Int, only: Pair<Int, Int>? = null): Choice? {
+        fun choose(chars: CameraCharacteristics, fps: Int, only: Pair<Int, Int>? = null, maxLongSide: Int = FilmVideo.MAX_LONG_SIDE): Choice? {
             val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
             val offered = map.getOutputSizes(MediaCodec::class.java)?.map { it.width to it.height }
@@ -515,6 +629,7 @@ class FilmEncoder {
                     val sizes = FilmVideo.sizes(
                         active.width(), active.height(), offered, streams,
                         encodes = { w, h -> video.areSizeAndRateSupported(w, h, fps.toDouble()) },
+                        maxLongSide = maxLongSide,
                     )
                     if (sizes.isNotEmpty()) return Choice(ci, mime, sizes, video)
                 }
