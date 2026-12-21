@@ -50,13 +50,9 @@ produced in one place (`core/android/src/board.rs`) so another source can
 replace it. The first such source is ring markers, for where the object hides
 the board (Settings → Ring markers, off by default): [`../docs/MARKER_POSE.md`](../docs/MARKER_POSE.md).
 
-Besides scanning by hand, the phone works with an
-[Orbiter](https://github.com/RawMechatronicsOrg/Orbiter) rig (Settings →
-Orbiter): it drives the rig and films its laser sweeps
-([Rig mode](#rig-mode-the-phone-drives-an-orbiter-rig)), serves as the Orbiter
-server's camera ([Camera for the Orbiter server](#camera-for-the-orbiter-server)),
-and sends its scan sessions to a host in the background
-([Uploading sessions to a host](#uploading-sessions-to-a-host)).
+Besides scanning by hand, the phone has a [hosted mode](#hosted-mode): a PC
+can control it over Wi-Fi (Settings → Hosted mode). The protocol is in
+[`../docs/HOSTED.md`](../docs/HOSTED.md).
 
 ## The scanner screen
 
@@ -102,11 +98,9 @@ from a `TextAppearance.RWM.*` style: the theme sets no global
 ```
 android/
   app/                    Android app (Kotlin): Camera2, resolution governor, overlay, UI,
-                          the Orbiter rig client (Rig*.kt), the camera for the Orbiter server
-                          (CaptureNode.kt, NodeHttp.kt, StillPairing.kt, Camera2Node.kt,
-                          CaptureNodeService.kt),
-                          the upload of sessions to a host (HostClient.kt, SessionUpload.kt,
-                          UploadQueue.kt, Uploads.kt)
+                          the hosted mode (CaptureNode.kt, NodeHttp.kt, NodeRecording.kt,
+                          StillPairing.kt, Camera2Node.kt, CaptureNodeService.kt; the film:
+                          Sweep*.kt) and the rig clock its recordings log (Rig*.kt, PoseLog.kt)
   core/                   Rust workspace
     algo/                 pure Rust, host-testable: laser detector, geometry, plane fit,
                           stripe reconstruction, volume ROI, overlay geometry, focus,
@@ -410,14 +404,20 @@ scan with the laser and take photos in the same session. Changing the board
 or the camera, re-calibrating the camera, or (expert mode) leaving Scan mode
 closes the session, its files kept.
 
-## Camera for the Orbiter server
+## Hosted mode
 
-The other way round from [rig mode](#rig-mode-the-phone-drives-an-orbiter-rig):
-the Orbiter server on a computer drives the rig, and the phone on the arm is
-its camera. Settings → Orbiter → **Camera for the Orbiter server** →
-*Start serving the camera*. The screen then shows the address to enter in the
-server (Orbiter UI → Machine config → Connections → camera URL), for example
-`http://192.168.1.23:8080`; the port is Settings → Orbiter → Rig, server camera & host → *Camera port*.
+A program on a PC controls the phone over Wi-Fi: it locks the camera, takes
+stills, films and reads the motion sensors. Settings → Hosted mode → **Let a
+PC control this phone** → *Start serving the camera*. The screen then shows
+the address to enter on the PC, for example `http://192.168.1.23:8080`; the
+port is Settings → Hosted mode → Connection → *Port*.
+
+What follows is the mode as the app has it today, written against its first
+host, the Orbiter server (the "server" below; Orbiter UI → Machine config →
+Connections → camera URL). Its wire names — `"app": "camerastreamer"`, the
+`rig` of `/record/open`, the rig's clock logged as `rig_NNNN.jsonl` — are
+being replaced: [`../docs/HOSTED.md`](../docs/HOSTED.md) is the protocol they
+move to.
 
 **Which camera.** The mode's screen names the camera the server gets, in
 words — *Main camera (id 0) · 4080×3060 · autofocus*, *Ultra-wide camera
@@ -513,17 +513,19 @@ phone with neither a gyroscope nor an accelerometer).
   1 s). What the characteristics lack is taken from that result; a key the
   phone does not report is `null`. Every frame of a
   sidecar gains `focal_length_mm`, `lens_state` (`stationary`, `moving`) and
-  `intrinsic` (that frame's `[fx, fy, cx, cy, s]`, or `null`); the phone's
-  own sweep writes them too.
+  `intrinsic` (that frame's `[fx, fy, cx, cy, s]`, or `null`).
 
 - **A foreground service** (`CaptureNodeService`) with a notification that
   shows the address and has a Stop action. It holds the camera, a wake lock
   and the Wi-Fi lock; the screen stays on while the mode's screen is shown.
   Leave that screen in front for a scan: with the screen off Android puts
   the Wi-Fi back into power saving, and the answers get slow.
-  Permissions it adds: `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CAMERA`,
-  `POST_NOTIFICATIONS` (asked on Android 13+; refused, the service still
-  runs) and `WAKE_LOCK`.
+  Permissions it adds: `INTERNET` and `ACCESS_NETWORK_STATE` (the listener,
+  and the rig clock's requests sent over the Wi-Fi even when it has no
+  internet; the rig speaks plain HTTP, so `network_security_config.xml`
+  permits cleartext and `RigAddress` keeps it to local addresses),
+  `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CAMERA`, `POST_NOTIFICATIONS`
+  (asked on Android 13+; refused, the service still runs) and `WAKE_LOCK`.
 - **Only on the local network, only while on.** It listens on the Wi-Fi
   interface's own address, not on every interface, and nothing listens when
   the mode is off. There is no token: the server's client sends no
@@ -537,10 +539,7 @@ phone with neither a gyroscope nor an accelerometer).
   moves when it has not.
 - **One master at a time.** The mode is switched on and off on its own
   screen and nowhere else. It does not start while a scan of the app's own
-  is open; while it runs, the scan screen and the rig screen send the user
-  back to it, the phone sends nothing to the rig, and no session is
-  uploaded. The QR scan in Settings is refused meanwhile: the camera app
-  would take the camera from the server.
+  is open; while it runs, the scan screen sends the user back to it.
 - **A camera that is taken comes back.** Another app that opens the camera
   takes it from the mode: `/status` says `error`, and every still on its way
   fails at once. When the camera is free again the mode opens it again, on
@@ -608,345 +607,7 @@ it during a scan and the stills the server has not fetched yet are gone
 
 Not run on a phone or against the server. The server's tilt display assumes
 the lens at right angles to the arm (`el = lens_pitch + 90` in its
-`phone_sensor.py`), while rig mode's levelling assumes the camera looking
-along the arm: on the rig, one of the two is 90° off — which one depends on
-how the phone is clamped.
-
-## Uploading sessions to a host
-
-A host — the Orbiter server, later a service in front of a GPU farm — takes
-in the sessions the phone recorded
-([`docs/HOST_API.md`](https://github.com/RawMechatronicsOrg/Orbiter/blob/main/docs/HOST_API.md)
-in Orbiter). Storage on the phone comes first and nothing about saving a scan
-changed: a session is written, copied to Download and shown in Scans exactly
-as before, and the upload only reads what was saved. It runs on its own
-low-priority thread, never on the scan's.
-
-- **Settings → Orbiter → Rig, server camera & host → Host.** *Host address*: the Orbiter server, like
-  `192.168.1.10:8000` (port 8000 when none is given), or an `https://`
-  address; empty sends nothing. Plain HTTP is taken only for an address on
-  the local network — the token would otherwise cross the internet readable.
-  *Host token* when the host asks for one. *Upload on Wi-Fi only*, on by
-  default. *Read the address from a QR code* takes a picture with the
-  phone's camera app and reads the code in it with OpenCV, which the app
-  carries anyway — no scanner library and no Play services. The code holds
-  the address (`http://192.168.1.10:8000`), or the address and the token as
-  `{"host": "…", "token": "…"}`. Nothing is set before the address was shown
-  and confirmed: a code is easy to put in front of a camera. A token is one
-  host's — a code for another host without a token clears the one that was
-  set. A token is printable ASCII without spaces, what a header can carry.
-- **What is sent, and when.** A session goes to the host as it grows: the
-  session (`session.json`, written with the first photograph), each
-  photograph with its row as soon as the core has named it, the cloud
-  snapshots (`laser.ply`, `scan.ply`) whenever they are written anew, and,
-  once the scan is closed, the finish with the number of photographs — the
-  host seals the session only if it holds exactly that many. A scan without
-  photographs has no `session.json` and is nothing a host takes.
-- **Which sessions.** The ones recorded since the host was set go by
-  themselves; older ones wait for *Upload* in the scan's view, so naming a
-  host does not send every scan ever made.
-- **Resuming.** Every pass starts by asking the host what it holds
-  (`GET /host/sessions/{id}`) and sends only what is missing, so nothing is
-  uploaded twice — not after a dropped connection, a lost answer, the app
-  being closed, or days later. What the host refuses for good (another
-  session under the same id, a sealed session the phone has more
-  photographs for, a bad file) is marked failed and not retried by itself.
-  What passes is waited out: a host that is down or busy (`5xx`, `408`,
-  `429`), a network that is gone, a sign-in page answering in the host's
-  place. A token that is refused (`401`, `403`) waits for the setting.
-- **One session never holds up the others.** A pass ends early for one
-  thing only: a host that does not answer at all, which is the same for
-  every session. When a request got no answer the host is asked once more,
-  for nothing in particular; silence again ends the pass. As long as the
-  host is there, whatever does not go through holds up that session alone —
-  the next one is asked for in its turn, and the pass comes back later.
-- **What is given up, and what never is.** What the host says of itself —
-  unwell, busy, its disk full — and an answer that takes too long pass with
-  time: such a session waits, however often. Only a connection that broke
-  on a file while the host answers before it and after it counts against a
-  session; with nothing new arriving in five such passes in a row it is
-  marked failed and waits for *Retry upload*. That is what a host looks
-  like that closes the connection on a file too large for it, and no number
-  of tries would change it. A scan that is closed is tried at once, also
-  while the job is waiting out a delay. While a session is in such trouble
-  the job comes back by its delay: a scan still being recorded is followed
-  less closely meanwhile, and goes at once when it is closed.
-- **In the background.** The work is a `JobScheduler` job
-  (`UploadJobService`, the platform's own; no dependency). It runs with the
-  app closed, waits for the network the settings ask for — one without
-  internet counts, the host may be on the LAN — and comes back with a
-  growing delay after a failure. A host at a plain-HTTP address is on the
-  local network: it is reached over the Wi-Fi (or a cable) also when that
-  has no internet and the phone's default network is the mobile one; a VPN
-  the job was given is used only when it has a route of its own to the
-  host's address.
-  Android may stop a job after some minutes; it stops between two files and
-  is rescheduled, and one pass runs at a time. The job is not kept across
-  a restart of the phone (that would need the boot permission): the next
-  start of the app picks the uploads up again.
-- **In Scans.** Each session shows where it stands: not uploaded, upload
-  queued, uploading n of m, uploaded n so far (the scan is still open),
-  upload waiting with the reason, uploaded, or upload failed with the
-  reason. The scan's own view has the same line and a button: *Upload*,
-  *Retry upload*, *Upload again*. The state is kept next to the session in
-  `.upload.json`, a dot-file that neither the copy to Download nor the
-  upload takes along.
-- **The code.** `HostClient.kt` (the routes), `SessionUpload.kt` (one
-  session, one pass), `UploadQueue.kt` (which sessions, and what is written
-  down about each) have no Android classes and are tested against
-  `FakeHost`, a host on the loopback interface with the real one's rules:
-  the whole way, a break at every request, a lost answer, a stop, conflicts,
-  a refused token, a host that is down, busy, slow or cannot store, a
-  session it keeps failing on, a sign-in page, a file that never goes
-  through, a network that goes away in the middle of a file, a cloud not
-  sent twice. `Uploads.kt` is the Android side:
-  settings, the job, and what `MainActivity` tells it — a session opened, a
-  photograph added, the clouds written, the session closed by the core.
-
-Not checked against the real Orbiter server, and not run on a phone. Limits:
-a scan that is discarded after some of it was sent stays on the host as an
-unfinished session (the host has no route to delete one); the stripe
-sidecars the desktop workbench writes do not exist on the phone and are not
-sent; reconstruction on the host is not part of its API yet.
-
-## Rig mode: the phone drives an Orbiter rig
-
-Settings → Orbiter → **Rig control** opens a screen that finds an
-[Orbiter](https://github.com/RawMechatronicsOrg/Orbiter) rig on the local
-network and drives it by hand over the rig's own HTTP API, with no computer
-in between: live azimuth and elevation, jog buttons (1°, 5° or 15° a press),
-motors on and off, the three flash LEDs (cross-polarised, parallel-polarised,
-neutral; one at a time), the line laser, a Stop button that is always on
-screen, and levelling the arm from the phone's tilt. The rig can be driven
-from the Orbiter server's browser UI at the same time
-([Sharing the rig](#sharing-the-rig)). It is the first step of the phone
-becoming the rig's camera head and master; the guided scan and the four
-expert modes do not know it exists. There is no automatic capture plan yet.
-
-**Finding the rig.** The firmware advertises the mDNS service
-`_orbiter._tcp`; the screen searches for it with Android's `NsdManager`
-(`RigDiscovery.kt`) and connects to what it finds — first to the address
-typed in Settings → Orbiter → Rig, server camera & host → *Rig address* when there is one, then to the rig of last
-time, then to whatever the search shows; other rigs in view are listed to
-tap. Before anything is sent, `GET /health` must show an Orbiter rig with an
-API version the app knows. Rigs whose firmware predates `api_version` and
-`capabilities` work: the elevation travel then defaults to −25…+90°.
-
-**Permissions**, all granted at install, none with a prompt:
-
-| permission | why |
-|------------|-----|
-| `INTERNET` | Any socket at all: HTTP to the rig, `NsdManager`'s search, and the upload of sessions to a host. While the app targets API 36 it also covers local-network access; targeting API 37 will need `ACCESS_LOCAL_NETWORK`, a runtime permission. |
-| `ACCESS_NETWORK_STATE` | To send the requests over the Wi-Fi network by name. On the rig's own access point there is no internet, and Android would otherwise route them to mobile data. Also for the upload job to wait for a network. |
-| `CHANGE_WIFI_MULTICAST_STATE` | The multicast lock without which Android 12 and older do not hand mDNS answers to `NsdManager`. |
-
-The rig has no TLS, so cleartext HTTP is permitted
-(`res/xml/network_security_config.xml`). Android can limit cleartext to named
-hosts but not to private address ranges, and the rig's address comes from
-DHCP, so the limit is kept in code: `RigClient` only gets addresses that
-`RigAddress` accepts — private, link-local and loopback IPv4, and `*.local`
-names — and the uploader's `HostClient` takes plain HTTP only for such an
-address and `https://` for any other. The client is the platform's
-`HttpURLConnection`, with no added dependency: a few small JSON requests to
-one host need nothing more. Each request closes its connection, so a
-connection the rig's small server already dropped is never reused.
-
-**The client** (`RigClient.kt`, `RigProtocol.kt`; no Android classes) is what
-the capture plan will reuse: read the state; move to an azimuth and elevation
-and return when the move is really over; motors, light, laser; stop. A move
-is followed through `runner` in `GET /state` by the `task_id` the `202`
-named, and ends as done, failed, timed out (the rig's verdict, or the app's
-own clock when the rig never reports an end), busy (`409`, nothing started),
-stopped (here, or by another client's stop), or out of range (elevation
-outside the travel is never sent). A rig
-that drops off the network during a move is an error, not an outcome: it may
-still be moving. Errors say which of five things happened: unreachable,
-timeout, refused (with the rig's own message), held (another client has the
-control lease), bad reply.
-
-### Levelling the arm from the phone
-
-The rig's elevation zero used to be set with a spirit level on the arm. The
-phone on the arm knows where down is, so it can do it: with the phone in its
-clamp, camera looking along the arm at the platform, the screen shows the
-arm's elevation as the phone measures it next to the rig's encoder reading
-and their difference, and **Set the rig's elevation zero from the phone**
-rewrites the encoder zero so that the two agree. The arm does not move.
-
-- *Geometry.* Orbiter defines elevation 0° as the arm horizontal and +90° as
-  the arm vertical with the camera looking straight down (its
-  `docs/ARCHITECTURE.md`). So the arm's elevation is the angle of the
-  camera's optical axis **below** the horizontal. The gravity sensor reports
-  the upward direction in the phone's frame; the back camera looks along
-  the phone's −z; the elevation is `atan2(g_z, |g_xy|)` — +90° lying flat
-  with the screen up, 0° upright. A turn about the optical axis (portrait or
-  landscape in the clamp) changes nothing.
-- *The zero.* The firmware reports `wrap180(el_sign · (raw − zero))`
-  (`el_user_from_raw`), so the new zero is `zero + el_sign · (reading −
-  target)`, wrapped to [0°, 360°), sent as `POST /calibrate
-  {"axis":"el","mode":"explicit","el_raw_deg":…}`. It is computed from
-  `GET /state` alone: `raw` there is the encoder angle after the firmware's
-  motor-calibration correction, the frame the zero lives in, while
-  `GET /test/encoder` gives the uncorrected sensor angle. `/test/encoder` is
-  read only to see that the sensor answers at all, right before and right
-  after the state is taken — when it does not, `/state` repeats the last
-  good angle.
-- *Measuring.* The gravity sensor (the accelerometer where there is none),
-  averaged as a vector over the last 1.5 s, and used only while the phone is
-  still: samples within 0.3° RMS of their mean, the two halves of the window
-  within 0.1° of each other, the mean as long as gravity (`TiltAverager`).
-- *Refusals.* Not while anything moves or spins, not while the phone is not
-  steady, not when the elevation encoder does not answer, not when the
-  firmware does not report `el_sign`. It asks before writing, showing the old
-  and the new zero, and works the zero out again at the moment of writing: if
-  the phone or the rig moved since the question, nothing is written. After
-  writing it reads the state back and shows what difference is left.
-- *Settings → Orbiter → Rig, server camera & host → Camera pitch in the clamp*: how many degrees the clamp tips the
-  camera below the direction the arm points (default 0; its nominal value
-  comes from the clamp's CAD model, a machine calibration will refine it). It
-  is taken off the phone's angle.
-- *Expected accuracy.* The average is quiet — about 0.01° of noise — and
-  repeats to about 0.1°. What limits it is the accelerometer's own zero
-  offset, which no averaging removes: a few tenths of a degree on a phone
-  whose sensor was trimmed at the factory, up to 1–2° on one that was not,
-  and not the same at every tilt, so the pitch setting can absorb it at one
-  elevation only. To see what a phone does: flat on a level table, screen up,
-  it should show +90°. For comparison, the encoder resolves 0.088° and a
-  `/move` arrives within ±1°. Other limits: the measurement is against
-  gravity, so a rig standing on a slope gets a zero that is level to the
-  world, not to its own base (as with a spirit level); and gravity says
-  nothing about azimuth.
-
-### Sharing the rig
-
-The rig can be driven from this screen and from the Orbiter server's browser
-UI at the same time. Newer firmware has a control lease and a universal stop
-for that; the app reads `capabilities` in `GET /health` and works without
-either on a rig that predates them.
-
-- **Who drives.** While somebody holds the lease (`control` in
-  `GET /state`), the screen says "Controlled by …" with the time left on the
-  lease. The rig then refuses what this phone sends — a move, motors on,
-  light or laser on, a new zero — and the app says that the holder is
-  driving, not that something failed. Reading, Stop, laser off, light off
-  and motors off always go through.
-- **Driving by hand claims nothing.** With no lease held, the phone and the
-  browser both drive. *Take over control* is an explicit step behind a
-  confirmation: a forced claim, after which the rig refuses the other side.
-  The phone then keeps the lease alive while the screen is shown (15 s,
-  renewed every 5 s) and gives it back with *Release control* or on leaving
-  the screen; giving back a lease the other side has taken meanwhile is not
-  an error. If the lease runs out instead, the firmware switches the laser
-  and the lights off.
-- **In the client**, for the capture plan to come: `claim(ttlS, force)`,
-  `renew()`, `release()`, `holdsLease`, with an owner id made once per
-  install (`es-xxxxxxxx`) and the label `EasyScanner <model>`. The header
-  `X-Orbiter-Owner` goes out with every request, lease or not: a lease the
-  rig still holds for this install — a release that got lost, the app
-  restarted — would otherwise lock the phone out of its own rig, and without
-  a lease the header means nothing. A refusal by a held rig is
-  `RigException.Kind.HELD` and names the holder.
-
-### Safety
-
-- **Leaving switches off what is the phone's to switch off.** When the
-  screen stops being shown — back, home, another app, the screen switching
-  off — and when another rig is taken, the app switches the laser and the
-  light off, whoever switched them on, and stops a move this phone started.
-  A move or a spin started from the browser is left running: the phone
-  walking away must not kill somebody else's capture, and Stop is there for
-  that. Each step is tried even when another fails. From that moment the
-  client refuses to switch anything on or start a move, and the switch-offs
-  wait for a switch-on that is still on its way, so a "laser on" tapped just
-  before cannot land after them; a jog whose `/move` is still on its way is
-  halted as soon as the rig has taken it. A failure is shown at once in a
-  toast (after Back there is no screen to return to) and on the screen on
-  return. A process that crashes or a phone that runs out of battery cannot
-  do any of this.
-- **Which move is the phone's.** The task the rig named in its `202`, for as
-  long as the rig could still be running it: past the move's timeout the
-  firmware has ended it, and what runs then is somebody else's. A later task
-  in the rig's one slot is another client's. A rig that restarted counts its
-  tasks from 1 again, so the same number may be somebody else's move: its
-  `uptime_ms` in `/health` is compared with what it was when the move was
-  taken. On leaving, a move that cannot be seen — the state unreadable — is
-  reported and not stopped blind, because by then it may not be the phone's;
-  the move then ends as failed, not as "stopped". Stop, which the user asks
-  for, halts what it cannot see.
-- **Stop** stops everything, whoever started it. It has its own thread and
-  never waits for a running command; laser off, light off and motors off do
-  not wait for one either.
-  - *A rig with `POST /stop`*: that one request. The firmware aborts a move
-    — also one it has accepted and not yet started — both spins and a motor
-    calibration, and the drivers stay as they were, holding the axes.
-  - *A rig without it*: a spinning axis is stopped with `POST /spin/stop`,
-    sent only for an axis that spins — with nothing spinning that firmware's
-    handler releases the motion mutex whoever holds it, and during a `/move`
-    that is the runner task: an assert, a reboot of the rig in the middle of
-    a move. A `/move` cannot be aborted there, so it is halted the only way
-    there is: the motor drivers are switched off, which leaves both axes
-    free — an arm with a phone on it can then sink. Inside the firmware the
-    halted move keeps stepping until its timeout (15 s at most), and motors
-    on in that time would let the arm drive on to its old target: the
-    client refuses motors on while the rig still shows a task running, and
-    the button is disabled. When the state cannot be read, the motors are
-    cut all the same. With nothing moving the motors are left as they are,
-    so an arm that is being held stays held. The message says which of the
-    two happened: held by the rig, or cut and free.
-  - *A stop in the moment a move is being sent* is not lost. The runner
-    starts a move a moment after it answered `202` — first the state says
-    "running", then the motors are switched on — so on that firmware a cut
-    that lands before is undone. The move therefore halts its own task: it
-    waits for the task to show, cuts, and counts it as halted only when it
-    saw it twice in a row with the motors off. A Stop pressed between the
-    tap on a jog and the jog being sent stops it before it is sent. When the
-    answer to the `/move` itself is lost on a weak network, the rig is asked
-    what it runs. Only the task numbered right after the one in the slot
-    when the move was sent can be the phone's, and only if the slot was free
-    then (a task running there means the phone's move was refused as busy):
-    that one is halted before the error is shown, and anything else is left,
-    with a note to press STOP should the rig move. The firmware does not say
-    who started a task: two clients sending a move in the same instant, with
-    the phone's answer lost, cannot be told apart — a client that must be
-    sure holds the lease.
-  - Stop never waits long behind a halt that leaving has under way: a
-    moment, and then it halts on its own; doing it twice does no harm.
-- **A jog is its step and no more.** An elevation jog is cut short at the
-  end of the travel, never moves against its button and never further than
-  its step. A rig whose zero is not set reads anything; from a reading far
-  outside the travel no jog is made at all (level the arm first), instead of
-  a "5° up" that becomes 80° down to the nearest limit.
-- **The laser is never on unseen**: while the rig reports it on, a red bar
-  across the top says so and the button is red — also when the rig has
-  stopped answering, from its last word.
-- **One rig, one network.** Commands go only to an address where `/health`
-  showed an Orbiter rig, over the Wi-Fi network it was seen on. When the
-  phone changes network the rig is asked who it is again before anything is
-  sent there: the same address may be another device. Until the answer is
-  in, the rig as it was known stays in use, so Stop is never waiting. If the
-  board's MAC address is the same, the same client carries on over the new
-  network, with the move it started and a lease it holds; if another rig
-  answers there (two rigs on their own access points share one address), the
-  first is left and nothing known of it is carried over.
-- A move switches the motors on by itself (the firmware does). Jog targets
-  are absolute angles worked out from the last state, and every command is a
-  state or a target, so one sent twice does no harm. A move is not started
-  on firmware whose `/state` has no task runner to follow it by.
-- The tests never talk to a rig: `FakeRig` is a small HTTP server on the
-  loopback interface that answers like the firmware — with and without the
-  lease and `/stop` — starts a move a moment after its `202`, shows it
-  running before it switches the motors on and moves it only with the motors
-  on, as the firmware does, and records as a violation any request the real
-  firmware accepts and then misbehaves on (a `/spin/stop` during a move,
-  motors on over a halted move).
-
-Not checked on hardware yet: nothing here has been run against a real rig or
-on a real phone, and the screen itself has not been seen on a device. The
-lease and `/stop` were written from their contract and then compared with
-the firmware source that implements them, which had not been flashed or
-committed at the time. The first run should go in this order — state only;
-lights; levelling with the arm clear; one small move; then the browser
-alongside.
+`phone_sensor.py`): whether that holds depends on how the phone is clamped.
 
 ## Gyroscope (IMU)
 
@@ -1105,7 +766,7 @@ into `preBuild`:
 
 ```
 gradlew assembleDebug        # or assembleRelease (signed with the debug key)
-gradlew testDebugUnitTest    # Kotlin tests: governor, wizard, PLY reader, rig client, levelling, uploads, capture node
+gradlew testDebugUnitTest    # Kotlin tests: governor, wizard, PLY reader, rig client, capture node
 cd core && cargo test -p scan-algo   # Rust algorithm tests (host)
 ```
 
@@ -1179,4 +840,7 @@ slashes.
   flow, the RWM screens, the scan gates, voxel consensus, the gyroscope and
   ring markers (`feat/marker-pose`), and the Orbiter rig, its sweeps, the
   server's camera and the uploads (`feat/normal-node`). The merged app has
-  not run on a phone yet; each part's own state is in its section.
+  not run on a phone yet; each part's own state is in its section. Since
+  then the rig control, the sweeps and the uploads are gone from the app: a
+  PC drives the rig and the phone, the phone's part is the
+  [hosted mode](#hosted-mode).

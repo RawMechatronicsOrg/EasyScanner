@@ -33,7 +33,7 @@ v0.5 calibrates on every launch and then leads through a scan of its own;
 only frames and points that can be trusted enter the cloud, and only points
 that independent views agree on are exported; the gyroscope checks the board
 pose; [ring markers](#ring-markers) carry the pose where the object hides
-the board; and the phone works with an [Orbiter rig](#with-an-orbiter-rig).
+the board; and a PC can control the phone in [hosted mode](#hosted-mode).
 The rules of what a scan may trust are shared with an iOS app
 ([docs/SHARED_CORE.md](docs/SHARED_CORE.md)). These parts are tested on the
 host, the JVM and the emulator; v0.5 as a whole has not run on a phone yet.
@@ -187,13 +187,12 @@ board's squares) and turn on Settings → Ring markers. How to place them and
 where the scale comes from: [`markers/README.md`](markers/README.md),
 [`docs/MARKER_POSE.md`](docs/MARKER_POSE.md).
 
-## With an Orbiter rig
+## Hosted mode
 
-Settings → Orbiter connects the phone to an
-[Orbiter](https://github.com/RawMechatronicsOrg/Orbiter) rig: it finds the rig
-on the network and drives it by hand or films its laser sweeps, it serves as
-the Orbiter server's camera, and it sends scan sessions to a host in the
-background. How each works: [android/README.md](android/README.md#camera-for-the-orbiter-server).
+A program on a PC can control the phone over Wi-Fi (Settings → Hosted mode):
+it locks the camera, takes stills, films and reads the motion sensors, while
+the app's own scan stands still. The protocol: [docs/HOSTED.md](docs/HOSTED.md);
+what the app does today: [android/README.md](android/README.md#hosted-mode).
 
 ## Repository map
 
@@ -209,7 +208,7 @@ EasyScanner/
 │       └── LICENSE  ← CC BY-NC-SA 4.0
 ├── charuco/         ← ChArUco board generator and ready PDFs (A4–A0)
 ├── markers/         ← ring marker sheet and code table
-└── docs/            ← ring-marker pose, the core shared with iOS; images/: renders used here
+└── docs/            ← ring-marker pose, the core shared with iOS, the hosted mode's protocol; images/: renders used here
 ```
 
 ## License
