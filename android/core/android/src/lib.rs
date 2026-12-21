@@ -74,7 +74,7 @@ pub extern "system" fn Java_com_rawmechatronics_easyscanner_NativeLib_nativeCrea
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("EasyScanner"));
     guard(&mut env, 0, |env| {
         let dir = PathBuf::from(string_arg(env, &files_dir)?);
-        let e = Engine::new(dir).map_err(|e| e.to_string())?;
+        let e = Engine::new(dir)?;
         Ok(Box::into_raw(Box::new(e)) as jlong)
     })
 }
@@ -182,18 +182,18 @@ pub extern "system" fn Java_com_rawmechatronics_easyscanner_NativeLib_nativeProc
     out: JFloatArray<'l>,
 ) -> jint {
     guard(&mut env, 0, |env| {
-        let (w, h) = (width as usize, height as usize);
-        let (ys, uvs, ps) = (y_stride as usize, uv_stride as usize, uv_pixel_stride as usize);
-        if w < 16 || h < 16 || ys < w || ps == 0 {
-            return Err(format!("bad frame geometry {w}x{h} stride {ys} ps {ps}"));
-        }
-        let (yb, ub, vb) = (buffer(env, &y)?, buffer(env, &u)?, buffer(env, &v)?);
-        let uv_need = (h / 2 - 1) * uvs + (w / 2 - 1) * ps + 1;
-        if yb.len() < (h - 1) * ys + w || ub.len() < uv_need || vb.len() < uv_need {
-            return Err("image planes smaller than their geometry".into());
-        }
-        let frame = YuvFrame { width: w, height: h, y: yb, y_stride: ys, u: ub, v: vb, uv_stride: uvs, uv_pixel_stride: ps };
-        let data = unsafe { engine(handle) }?.process(&frame, timestamp_ns).map_err(|e| e.to_string())?;
+        // negative ints become huge sizes, which the engine refuses
+        let frame = YuvFrame {
+            width: width as usize,
+            height: height as usize,
+            y: buffer(env, &y)?,
+            y_stride: y_stride as usize,
+            u: buffer(env, &u)?,
+            v: buffer(env, &v)?,
+            uv_stride: uv_stride as usize,
+            uv_pixel_stride: uv_pixel_stride as usize,
+        };
+        let data = unsafe { engine(handle) }?.process(&frame, timestamp_ns)?;
         let cap = env.get_array_length(&out).map_err(|e| e.to_string())? as usize;
         if data.len() > cap {
             return Ok(-(data.len() as jint));

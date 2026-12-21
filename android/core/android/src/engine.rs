@@ -197,9 +197,11 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(dir: PathBuf) -> opencv::Result<Engine> {
+    /// An engine keeping its calibrations and exports in `dir`.
+    pub fn new(dir: PathBuf) -> Result<Engine, String> {
         let cfg = Config::default();
-        let tracker = BoardTracker::new(cfg.board, cfg.detector.aruco3, cfg.detector.roi_tracking)?;
+        let tracker =
+            BoardTracker::new(cfg.board, cfg.detector.aruco3, cfg.detector.roi_tracking).map_err(|e| e.to_string())?;
         let mut e = Engine {
             calib: LiveCalibrator::new(cfg.calib_views),
             plane_cal: PlaneCalibrator::new(cfg.plane_views),
@@ -333,8 +335,14 @@ impl Engine {
     }
 
     /// One analysis frame; `ts_ns` is its sensor timestamp, the clock the
-    /// stills of a photo session are matched on.
-    pub fn process(&mut self, f: &YuvFrame, ts_ns: i64) -> opencv::Result<&[f32]> {
+    /// stills of a photo session are matched on. Returns the frame's result
+    /// (`frame_out`); its one-shot events stay set until `clear_events`.
+    pub fn process(&mut self, f: &YuvFrame, ts_ns: i64) -> Result<&[f32], String> {
+        check_frame(f)?;
+        self.analyse(f, ts_ns).map_err(|e| e.to_string())
+    }
+
+    fn analyse(&mut self, f: &YuvFrame, ts_ns: i64) -> opencv::Result<&[f32]> {
         let t0 = Instant::now();
         let (w, hgt) = (f.width as u32, f.height as u32);
         if self.last_wh != (w, hgt) {
@@ -1353,6 +1361,23 @@ fn remove_empty_session(photos: &Path) {
     {
         let _ = fs::remove_dir(dir);
     }
+}
+
+/// A frame whose planes hold its geometry: the luma plane is handed to OpenCV
+/// in place, so a short one would be read past its end.
+fn check_frame(f: &YuvFrame) -> Result<(), String> {
+    let (w, h) = (f.width, f.height);
+    let (ys, uvs, ps) = (f.y_stride, f.uv_stride, f.uv_pixel_stride);
+    if w < 16 || h < 16 || i32::try_from(w).is_err() || i32::try_from(h).is_err() || ys < w || ps == 0 {
+        return Err(format!("bad frame geometry {w}x{h} stride {ys} ps {ps}"));
+    }
+    let y_need = (h - 1).checked_mul(ys).and_then(|n| n.checked_add(w));
+    let uv_need = (h / 2 - 1).checked_mul(uvs).and_then(|n| n.checked_add((w / 2 - 1).checked_mul(ps)?.checked_add(1)?));
+    let holds = |plane: &[u8], need: Option<usize>| need.is_some_and(|n| plane.len() >= n);
+    if !holds(f.y, y_need) || !holds(f.u, uv_need) || !holds(f.v, uv_need) {
+        return Err("image planes smaller than their geometry".into());
+    }
+    Ok(())
 }
 
 /// the desktop prototype's fallback when nothing better is known: f = 1500 at 1920x1080.
