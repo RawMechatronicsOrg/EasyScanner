@@ -24,6 +24,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.rawmechatronics.easyscanner.databinding.ActivityLibraryBinding
 import com.rawmechatronics.easyscanner.databinding.ItemScanCardBinding
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -146,7 +147,11 @@ class LibraryActivity : AppCompatActivity() {
         val session = item.dir
         io.execute {
             val ok = root.deleteRecursively()
-            session?.let { OpenSessions.forgotten(it) }
+            session?.let {
+                // the raw data kept beside it (Settings → Keep raw data) goes with it
+                CaptureFiles.of(it).forEach(File::deleteRecursively)
+                OpenSessions.forgotten(it)
+            }
             runOnUiThread {
                 val note = getString(if (ok) R.string.library_deleted else R.string.library_delete_failed, item.name)
                 Toast.makeText(app, note, Toast.LENGTH_LONG).show()

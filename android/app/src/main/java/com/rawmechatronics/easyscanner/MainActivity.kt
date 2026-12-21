@@ -1135,7 +1135,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             if (c.photos > 0) resources.getQuantityString(R.plurals.photos, c.photos, c.photos) else null,
             "session.json".takeIf { it in c.names },
         )
-        return getString(R.string.done_body, c.relativeDir, parts.joinToString(", "), c.files)
+        val raw = c.captures.joinToString("") { getString(R.string.done_raw, it) }
+        return getString(R.string.done_body, c.relativeDir, parts.joinToString(", "), c.files) + raw
     }
 
     /** The core closed the session mid-scan; its files go to Download now, with a note. */

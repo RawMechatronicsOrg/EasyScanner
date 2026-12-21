@@ -18,6 +18,8 @@ import java.util.TimeZone
  * adb can read) into `Download/EasyScanner/<session>/`, where a computer sees
  * them over USB and a photogrammetry tool can import the folder as it is. The original
  * stays; a marker file records the copy so a session is offered only once.
+ * A device capture made beside the session (Settings → Keep raw data,
+ * `docs/CAPTURE.md`) goes with it, into `Download/EasyScanner/captures/<capture_id>/`.
  */
 object SessionExport {
     const val DOWNLOADS_DIR = "EasyScanner"
@@ -28,8 +30,14 @@ object SessionExport {
     /** The core's per-frame diagnostics (`core/algo/src/photo_session.rs`): copied, but not a capture by itself. */
     const val FRAMES_LOG = "frames.jsonl"
 
-    /** [names]: the top-level files copied (scan.ply, session.json, ...). */
-    class Copied(val relativeDir: String, val files: Int, val photos: Int, val names: Set<String>, val scanUri: Uri?)
+    /** How long a copy waits for a capture beside the session to finish closing. */
+    private const val CAPTURE_CLOSE_WAIT_MS = 30_000L
+
+    /** [names]: the top-level files copied (scan.ply, session.json, ...); [captures]: where the session's captures went. */
+    class Copied(
+        val relativeDir: String, val files: Int, val photos: Int, val names: Set<String>, val scanUri: Uri?,
+        val captures: List<String> = emptyList(),
+    )
 
     /** Sessions under [root] with something in them that was never copied out, oldest first. */
     fun pending(root: File, except: File?): List<File> =
@@ -47,12 +55,15 @@ object SessionExport {
         .toList()
 
     /**
-     * Copy every file of [dir]; throws on the first file that fails. The
-     * files before it stay copied and are skipped when the copy is retried.
+     * Copy every file of [dir], then of the captures beside it; throws on the
+     * first file that fails. The files before it stay copied and are skipped
+     * when the copy is retried.
      */
     fun copyToDownloads(ctx: Context, dir: File): Copied {
         val files = contents(dir)
         if (files.none { it.name != FRAMES_LOG }) throw IOException("nothing was captured")
+        // a capture of this process still closing: its last chunks and run.json first
+        DeviceCapture.awaitClosed(dir.name, CAPTURE_CLOSE_WAIT_MS)
         val base = "${Environment.DIRECTORY_DOWNLOADS}/$DOWNLOADS_DIR/${dir.name}"
         val progress = File(dir, PROGRESS)
         val done = if (progress.exists()) progress.readLines().toHashSet() else HashSet()
@@ -65,11 +76,24 @@ object SessionExport {
             if (rel == SCAN_PLY) scanUri = uri
             progress.appendText("$rel\n")
         }
+        val captures = CaptureFiles.of(dir).map { c ->
+            val to = "${Environment.DIRECTORY_DOWNLOADS}/$DOWNLOADS_DIR/${CaptureFiles.DIR}/${c.name}"
+            for (f in contents(c)) {
+                val rel = f.relativeTo(c).path.replace(File.separatorChar, '/')
+                // in the session's progress, under a name no file of the session has
+                val key = "${CaptureFiles.DIR}/${c.name}/$rel"
+                if (key in done) continue
+                val sub = rel.substringBeforeLast('/', "")
+                copyOne(ctx, f, if (sub.isEmpty()) "$to/" else "$to/$sub/")
+                progress.appendText("$key\n")
+            }
+            to
+        }
         val utc = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
         File(dir, MARKER).writeText(JSONObject().put("downloads", base).put("files", files.size).put("utc", utc).toString(1))
         progress.delete()
         val names = files.filter { it.parentFile == dir }.map { it.name }.toSet()
-        return Copied(base, files.size, photoCount(dir), names, scanUri)
+        return Copied(base, files.size, photoCount(dir), names, scanUri, captures)
     }
 
     /** One file into the Downloads collection (our own entries need no storage permission); [relativePath] ends in '/'. */
@@ -100,6 +124,7 @@ object SessionExport {
     private fun mime(name: String) = when (name.substringAfterLast('.').lowercase(Locale.US)) {
         "jpg", "jpeg" -> "image/jpeg"
         "json" -> "application/json"
+        "mp4" -> "video/mp4"
         else -> "application/octet-stream"
     }
 }
