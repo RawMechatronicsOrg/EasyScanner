@@ -3,8 +3,9 @@
 //! through `Engine::process` as YUV 4:2:0, and the recovered pose,
 //! intrinsics and laser plane are checked against the truth.
 //!
-//! They need `libopencv_java4.so`, so they run on an Android device or
-//! emulator (see README → Toolchain), not on the host.
+//! They need OpenCV: `libopencv_java4.so` on an Android device or emulator,
+//! or a desktop OpenCV on a Linux host (README → Toolchain). Their files go
+//! into the system's temporary directory.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -220,8 +221,15 @@ fn step_at(e: &mut Engine, yuv: &Yuv, ts_ns: i64) -> Vec<f32> {
     out
 }
 
+/// Where a test keeps its engine's files: in the system's temporary
+/// directory, never the source tree. Each test empties its own on start and
+/// leaves it for a look afterwards.
+fn test_dir(name: &str) -> PathBuf {
+    std::env::temp_dir().join("easyscanner-e2e").join(name)
+}
+
 fn engine(name: &str, guess: Intrinsics) -> (Engine, PathBuf) {
-    let dir = PathBuf::from(format!("./e2e_{name}"));
+    let dir = test_dir(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut e = Engine::new(dir.clone()).unwrap();
@@ -252,13 +260,13 @@ fn viewpoints(n: usize) -> Vec<Pose> {
 #[test]
 fn pose_matches_the_rendered_board() {
     let k = truth_k();
-    let (mut e, _) = engine("pose", k);
+    let (mut e, dir) = engine("pose", k);
     let r = Renderer::new();
     for (i, p) in viewpoints(6).iter().enumerate() {
         let yuv = r.render(&k, p, None);
         let out = step(&mut e, &yuv);
         if out[h::DETECTED] != 1.0 {
-            let _ = std::fs::write(format!("./e2e_pose_view{i}.gray"), &yuv.y);
+            let _ = std::fs::write(dir.join(format!("view{i}.gray")), &yuv.y);
         }
         assert_eq!(out[h::DETECTED], 1.0, "view {i}: board not found ({} corners)", out[h::N_CORNERS]);
         let truth = p.camera_position();
