@@ -4,6 +4,7 @@ import com.rawmechatronics.easyscanner.FrameResult.Gate
 import com.rawmechatronics.easyscanner.FrameResult.H
 import com.rawmechatronics.easyscanner.FrameResult.Imu
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -42,6 +43,17 @@ class HudTest {
         assertNull(Hud.hold(jumped, gateOn = true, scanning = false))
         assertNull(Hud.hold(jumped, gateOn = false, scanning = true))
         assertNull(Hud.hold(frame(H.GATE_REASON to Gate.ACCEPT.toFloat()), gateOn = true, scanning = true))
+    }
+
+    @Test
+    fun everyGateVerdictOfTheEngineHasALabel() {
+        // scan_algo::gate::Reject, 1 to 14; 14 is the blur gate's
+        assertEquals(14, Gate.BLURRED)
+        for (reason in Gate.ACCEPT..Gate.BLURRED) {
+            assertNotEquals("verdict $reason", "?", Hud.gateLabel(reason, 2, 5))
+        }
+        assertEquals("moved while the shutter was open", Hud.gateLabel(Gate.BLURRED, 0, 5))
+        assertEquals("?", Hud.gateLabel(Gate.BLURRED + 1, 0, 5))
     }
 
     @Test
