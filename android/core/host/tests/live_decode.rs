@@ -171,6 +171,47 @@ fn decode_live(codec: Codec, units: &[(Vec<u8>, bool)], scale: Option<(usize, us
     (frames, lat)
 }
 
+/// Every unit fed one at a time, each once the frames of all but the last
+/// two units before it are out; returns how many units the frames trailed
+/// at the end. FFmpeg 6.1 decodes and filters each unit as it comes, but
+/// writes a frame out only when a later one has gone through its filters:
+/// normally the next one, so a frame comes out about one frame interval
+/// after its unit; on a loaded machine it can fall one frame further behind
+/// and stay there for the rest of the stream (with every core busy, 15 of
+/// 100 streams did, from their first unit or a later one, and none fell
+/// further). A frame not out 10 s after the second unit after it went in is
+/// held back by something else: frame threads, a reordering delay, probing,
+/// a pipe not flushed.
+fn held_back(codec: Codec, units: &[(Vec<u8>, bool)]) -> usize {
+    let got: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+    let g = got.clone();
+    let config = ParamSets::from_annexb(codec, &units[0].0).unwrap().config_record(codec).unwrap();
+    let mut d = LiveDecoder::start(codec, &config, (W as u32, H as u32), None, Colour::FILM_DEFAULT, move |e| {
+        if let Event::Frame(f) = e {
+            g.lock().unwrap().push(f.k);
+        }
+    })
+    .unwrap();
+    for (i, (u, key)) in units.iter().enumerate() {
+        let t = Instant::now();
+        assert_eq!(d.feed(u, *key), Feed::Fed(i as u64));
+        if i < 2 {
+            continue;
+        }
+        // however slow the machine, no unit goes in until the frame two units before it is out
+        while !got.lock().unwrap().contains(&(i as u64 - 2)) {
+            assert!(t.elapsed() < Duration::from_secs(10), "unit {}'s frame not out 10 s after unit {i} went in: the decoder holds more than two units", i - 2);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    // the frames still held once the last unit is in and has had a moment
+    std::thread::sleep(Duration::from_millis(200));
+    let behind = units.len() - got.lock().unwrap().len();
+    assert_eq!(d.finish(|_| {}), "ffmpeg ended");
+    assert_eq!(*got.lock().unwrap(), (0..units.len() as u64).collect::<Vec<_>>(), "a frame for every unit, in order, the last at the end");
+    behind
+}
+
 fn round_trip(codec: Codec, name: &str) {
     let dir = root(name);
     let units = encode(codec, 30);
@@ -214,8 +255,11 @@ fn round_trip(codec: Codec, name: &str) {
         sorted[sorted.len() * 95 / 100],
         sorted[sorted.len() - 1]
     );
-    // FFmpeg 6's loop hands a frame on when the next unit comes: about one interval
-    assert!(sorted[sorted.len() / 2] < 80.0, "the live decoder takes {:.1} ms", sorted[sorted.len() / 2]);
+    // the times above are FFmpeg's frame or two held (`held_back`), the decoder's time and the machine's load,
+    // so no bound in ms holds on every machine: what is checked is how many units the frames trail, which the
+    // load moves by one at most
+    let behind = held_back(codec, &units);
+    eprintln!("{name}: fed one at a time, the frames came out {behind} unit(s) behind their own");
 }
 
 #[test]
@@ -378,7 +422,14 @@ fn a_warning_is_no_error() {
 }
 
 /// A decoder behind the units takes no more until it has caught up, and
-/// says so: what waits for it is bounded, and it goes on.
+/// says so: what waits for it is bounded, and it goes on, from the next key
+/// frame, as the host feeds it (`live.rs`). A unit after one it did not
+/// take may need that one: given it, FFmpeg makes no frame of it. Here the
+/// film comes ten times at once, so which units find room depends on how
+/// fast the decoder takes them: on a loaded machine room came free in the
+/// middle of a later repetition's group of pictures, whose key frame had
+/// found none, and the test fed those units anyway: 29 to 31 frames for 32
+/// units.
 #[test]
 fn a_decoder_behind_takes_no_more_and_goes_on() {
     if !encoder_available("libx264") {
@@ -395,14 +446,24 @@ fn a_decoder_behind_takes_no_more_and_goes_on() {
         }
     })
     .unwrap();
-    // ten times the film at once, no unit waited for
+    // ten times the film at once, no unit waited for; after one not taken, nothing until a key frame
     let mut full = 0;
     let mut fed = 0;
+    let mut need_key = false;
     for _ in 0..10 {
         for (u, key) in &units {
+            if need_key && !key {
+                continue;
+            }
             match d.feed(u, *key) {
-                Feed::Fed(_) => fed += 1,
-                Feed::Full => full += 1,
+                Feed::Fed(_) => {
+                    fed += 1;
+                    need_key = false;
+                }
+                Feed::Full => {
+                    full += 1;
+                    need_key = true;
+                }
                 other => panic!("{other:?}"),
             }
         }
