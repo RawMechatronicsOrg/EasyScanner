@@ -35,6 +35,10 @@ class HostedActivity : AppCompatActivity() {
     private lateinit var b: ActivityHostedBinding
     private val main = Handler(Looper.getMainLooper())
     private var lastPreview = -1L
+    /** Decodes and turns the preview off the main thread, one frame at a time. */
+    private val previewThread = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "node-preview").apply { isDaemon = true } }
+    /** A preview frame is being decoded: a newer one waits for the next tick (main thread). */
+    private var decoding = false
     private var working = false
     /** The phone's back cameras, read when the screen comes up. */
     private var lenses: List<HostedLens> = emptyList()
@@ -173,6 +177,11 @@ class HostedActivity : AppCompatActivity() {
         b.nodeCloud.onPause()
     }
 
+    override fun onDestroy() {
+        previewThread.shutdownNow()
+        super.onDestroy()
+    }
+
     override fun onSupportNavigateUp(): Boolean {
         finish()
         return true
@@ -270,14 +279,25 @@ class HostedActivity : AppCompatActivity() {
             ?: camera.capabilities().optInt("sensor_orientation", 0).also { turnOf = camera to it }
         renderStream(service.streamScreen, turn)
         val frame = camera.preview()
-        if (frame != null && frame.first != lastPreview) {
-            lastPreview = frame.first
-            val bmp = BitmapFactory.decodeByteArray(frame.second, 0, frame.second.size)
-            if (bmp != null) {
-                b.nodePreview.setImageBitmap(
-                    if (turn == 0) bmp
-                    else android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(turn.toFloat()) }, true)
-                )
+        if (frame != null && frame.first != lastPreview && !decoding) {
+            val (id, jpeg) = frame
+            lastPreview = id
+            decoding = true
+            // a full-size JPEG decoded and turned on the main thread would hold up the stream's overlay ten times a second
+            previewThread.execute {
+                var bmp: android.graphics.Bitmap? = null
+                try {
+                    bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.let {
+                        if (turn == 0) it
+                        else android.graphics.Bitmap.createBitmap(it, 0, 0, it.width, it.height, Matrix().apply { postRotate(turn.toFloat()) }, true)
+                    }
+                } finally {
+                    main.post {
+                        decoding = false
+                        // the mode stopped meanwhile, or a newer frame is shown: this one is not
+                        if (bmp != null && lastPreview == id && !isDestroyed) b.nodePreview.setImageBitmap(bmp)
+                    }
+                }
             }
         }
     }

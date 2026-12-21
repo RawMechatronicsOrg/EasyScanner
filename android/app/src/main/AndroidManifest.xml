@@ -20,7 +20,9 @@
       FOREGROUND_SERVICE, FOREGROUND_SERVICE_CAMERA   a foreground service that uses the camera
       POST_NOTIFICATIONS           its notification (Android 13+ asks the user; refused, the
                                    service still runs and is listed among the active apps)
-      WAKE_LOCK                    the processor and the Wi-Fi radio stay awake while it serves
+      WAKE_LOCK                    the processor and the Wi-Fi radio stay awake while it serves;
+                                   the scan screen's stream to a PC (PhoneLed) keeps the Wi-Fi
+                                   radio awake and quick too
       HIGH_SAMPLING_RATE_SENSORS   a recording's gyroscope and accelerometer above 200 Hz, as the
                                    host asks (imu_hz); without it Android 12+ caps them at 200 Hz.
                                    Granted at install, no prompt.

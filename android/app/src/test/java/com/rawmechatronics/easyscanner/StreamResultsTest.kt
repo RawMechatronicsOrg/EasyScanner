@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -137,6 +138,23 @@ class StreamResultsTest {
     }
 
     @Test
+    fun aBufferGrowsNoFurtherThanItsCap() {
+        fun dots(n: Int) = FloatArray(3 + 2 * n).also {
+            it[0] = Layer.CLOUD_L1.toFloat()
+            it[1] = 2f
+            it[2] = n.toFloat()
+        }
+        // doubling would pass the cap: the buffer stops at it
+        val out = FrameResult(capacity = StreamResults.MAX_FLOATS - 1000)
+        assertTrue(StreamResults.fill(result(header(H.LEN), dots(StreamResults.MAX_FLOATS / 2 - 100)), out))
+        assertEquals(StreamResults.MAX_FLOATS, out.data.size)
+        // a result that needs more is not drawn, and the buffer is left as it was
+        val before = out.data
+        assertFalse(StreamResults.fill(result(header(H.LEN), dots(StreamResults.MAX_FLOATS / 2)), out))
+        assertSame(before, out.data)
+    }
+
+    @Test
     fun aCloudsDotsTakeTheirLevelsColours() {
         val colours = intArrayOf(0xFF102030.toInt(), 0xFF405060.toInt(), 0xFF708090.toInt(), 0xFFA0B0C0.toInt())
         val m = StreamMessage.Cloud(5, floatArrayOf(1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f), byteArrayOf(0, 3, 7))
@@ -200,6 +218,11 @@ class StreamResultsTest {
         assertNotNull(r)
         screen.drawn(r!!)
         screen.cloud(StreamMessage.Cloud(1, floatArrayOf(1f, 2f, 3f), byteArrayOf(1)))
+        // more dots than a CLOUD has, and status lines longer than the engine's, are not taken
+        val many = StreamProtocol.MAX_CLOUD_DOTS + 1
+        screen.cloud(StreamMessage.Cloud(2, FloatArray(3 * many), ByteArray(many)))
+        screen.messages("{\"scan\":\"" + "x".repeat(StreamProtocol.MAX_MESSAGES_LENGTH) + "\"}")
+        assertNull(screen.messages)
         screen.messages("""{"intrinsics":"calibrated 1920x1440","calib":"","scan":"scanning | 12k points","k_focus":2.5}""")
         screen.hostStatus("""{"frames_received":30,"frames_processed":29}""")
         assertEquals(150.0, screen.latencyMs()!!, 1e-6)

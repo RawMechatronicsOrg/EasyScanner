@@ -81,18 +81,23 @@ interface StreamListener {
 }
 
 /**
- * One stream of the phone. [hello] is its `HELLO`
- * ([StreamProtocol.phoneHello]), the same for every connection; [clock] the
- * camera clock (the pings' `t1_ns`, the pongs' `t4_ns`). Its writer and its
- * beat run from construction until it is [end]ed or [abandon]ed.
+ * One stream of the phone. [hello] makes its `HELLO`
+ * ([StreamProtocol.phoneHello]) for each connection, so what it says (the
+ * calibration files) is as it is then; [clock] the camera clock (the pings'
+ * `t1_ns`, the pongs' `t4_ns`). Its writer and its beat run from
+ * construction until it is [end]ed or [abandon]ed.
  */
 class StreamSession(
     val streamId: String,
-    private val hello: String,
+    private val hello: () -> String,
     private val clock: () -> Long,
     private val listener: StreamListener,
     val timing: StreamTiming = StreamTiming(),
 ) {
+    /** A stream whose `HELLO` is [hello] for every connection. */
+    constructor(streamId: String, hello: String, clock: () -> Long, listener: StreamListener, timing: StreamTiming = StreamTiming()) :
+        this(streamId, { hello }, clock, listener, timing)
+
     val queue = StreamQueue(timing.maxQueuedVideoUs)
 
     private val lock = Object()
@@ -102,6 +107,8 @@ class StreamSession(
     private val writerDone = CountDownLatch(1)
     /** The newest codec configuration, as a message: sent again at the start of every connection. */
     @Volatile private var config: ByteArray? = null
+    /** The engine's newest configuration ([configure]); under [lock]. */
+    private var engineConfig: StreamMessage.Json? = null
     /** Pings written and not yet answered: `seq` to `t1_ns`. */
     private val pending = ConcurrentHashMap<Long, Long>()
     /** `STILL_REQUEST` ids the app has not answered yet. */
@@ -110,6 +117,8 @@ class StreamSession(
     private val resultTimes = ArrayDeque<Long>()
     private var pingSeq = 0L
     private val beat: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "stream-beat").apply { isDaemon = true } }
+    /** Connections whose `HELLO`s are not over: the stream's end closes them, as their deadline goes with the beat. */
+    private val shaking = ConcurrentHashMap.newKeySet<Conn>()
     internal val closeHooks = CopyOnWriteArrayList<() -> Unit>()
 
     /** Why the stream closed; null while it is open. */
@@ -160,6 +169,22 @@ class StreamSession(
         val m = StreamProtocol.encode(StreamMessage.CodecConfig(data))
         config = m
         if (connected) queue.other(m)
+    }
+
+    /**
+     * The engine's configuration (`CONFIG`, phone-led): queued now for the
+     * host that is connected, and at the start of every connection before
+     * anything the app sends, so the commands after it run on it. The newest
+     * replaces the one before; a host that does not accept `CONFIG` gets none.
+     */
+    fun configure(json: String) {
+        val m = StreamMessage.Json(StreamProtocol.CONFIG, json)
+        synchronized(lock) {
+            engineConfig = m
+            // a connection that begins after this queues it itself, before it is active
+            val c = current?.takeIf { it.active } ?: return
+            if (c.host.mayReceive(StreamProtocol.CONFIG)) queue.other(StreamProtocol.encode(m))
+        }
     }
 
     /**
@@ -298,6 +323,8 @@ class StreamSession(
      * [StreamProtocol.MAX_HELLO_LENGTH].
      */
     private fun handshake(c: Conn, opener: Boolean): StreamReader {
+        // in the set before the deadline is asked for: an end after this closes it, whether or not the deadline was taken
+        shaking += c
         val deadline = try {
             beat.schedule(Runnable {
                 synchronized(c) {
@@ -309,6 +336,7 @@ class StreamSession(
             }, timing.helloWaitMs.toLong(), TimeUnit.MILLISECONDS)
         } catch (_: RejectedExecutionException) {
             // the stream is closing: the connection goes with it
+            closeSocket(c)
             null
         }
         try {
@@ -316,6 +344,7 @@ class StreamSession(
         } finally {
             synchronized(c) { c.helloOver = true }
             deadline?.cancel(false)
+            shaking -= c
         }
     }
 
@@ -331,7 +360,7 @@ class StreamSession(
             out.write(StreamProtocol.json(StreamProtocol.HELLO, text))
             out.flush()
         }
-        if (opener) say(hello)
+        if (opener) say(hello())
         val first = reader.next(StreamProtocol.MAX_HELLO_LENGTH) ?: throw EOFException("the connection ended before the host's HELLO")
         if (first !is StreamMessage.Json || first.type != StreamProtocol.HOST_HELLO) {
             throw StreamProtocolException("the host's first message is ${StreamProtocol.name(first.type)}, not HELLO")
@@ -360,7 +389,7 @@ class StreamSession(
             }
             throw StreamRefusal(refusal)
         }
-        say(hello)
+        say(hello())
         return reader
     }
 
@@ -377,6 +406,8 @@ class StreamSession(
             current = c
             c.epoch = queue.reset()
             config?.let { queue.other(it) }
+            // the engine's configuration before the connection is active: nothing of the app's goes ahead of it
+            engineConfig?.takeIf { c.host.mayReceive(StreamProtocol.CONFIG) }?.let { queue.other(StreamProtocol.encode(it)) }
             pending.clear()
             val now = System.nanoTime()
             c.nextPingNs = now
@@ -580,6 +611,8 @@ class StreamSession(
             closing = true
         }
         beat.shutdownNow()
+        // the HELLOs under way lost their deadline with the beat: their connections go now
+        for (h in shaking) closeSocket(h)
         val c = current?.takeIf { it.active }
         if (c != null && sendEnd) {
             try {

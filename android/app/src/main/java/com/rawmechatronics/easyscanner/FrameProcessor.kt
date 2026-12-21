@@ -6,6 +6,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.Process
 import android.util.Log
+import org.json.JSONObject
 
 /**
  * The processing thread. Owns the native engine handle; camera frames,
@@ -30,8 +31,19 @@ class FrameProcessor(
         /** Status lines changed (JSON from the core), on the main thread. */
         fun onMessages(json: String)
 
+        /** Status lines changed, parsed already off the main thread (a PC's engine, [RemoteEngine]); on the main thread. */
+        fun onMessages(json: JSONObject) = onMessages(json.toString())
+
         /** The core wants a photo keyframe now (called on the processing thread). */
         fun onPhotoDue()
+
+        /**
+         * A PC's engine wants a photo keyframe for its request [tag]
+         * ([RemoteEngine], called on a stream thread): the still taken for it
+         * carries [tag] ([CameraController.captureStill], [Still.tag]), and so
+         * does its failure.
+         */
+        fun onStillAsked(tag: String) = onPhotoDue()
 
         fun onError(msg: String)
     }

@@ -17,6 +17,8 @@ import java.util.Locale
 object StreamResults {
     /** A kind, stride or count larger than this is not one: no result holds that many floats. */
     private const val MAX_WHOLE = 1e8f
+    /** A buffer grows to at most this many floats (2 MiB): a result that needs more is not drawn. */
+    const val MAX_FLOATS = 1 shl 19
 
     /**
      * [m]'s floats into [out], laid out as this app's own engine writes them
@@ -37,7 +39,9 @@ object StreamResults {
         if (!(w > 0f && w.isFinite() && h > 0f && h.isFinite())) return false
         val layers = layersEnd(f, header) - header
         val need = H.LEN + layers
-        if (out.data.size < need) out.data = FloatArray(maxOf(need, 2 * out.data.size))
+        // a host's result is not let grow the screen's three buffers without end
+        if (need > MAX_FLOATS) return false
+        if (out.data.size < need) out.data = FloatArray(minOf(maxOf(need, 2 * out.data.size), MAX_FLOATS))
         val known = minOf(header, H.LEN)
         System.arraycopy(f, 0, out.data, 0, known)
         Arrays.fill(out.data, known, H.LEN, Float.NaN)
@@ -220,12 +224,16 @@ class StreamScreen {
         onResult?.invoke()
     }
 
+    /** A cloud of more dots than a `CLOUD` has is not drawn. */
     fun cloud(m: StreamMessage.Cloud) {
+        if (m.count > StreamProtocol.MAX_CLOUD_DOTS) return
         cloud = m
         cloudCount++
     }
 
+    /** The engine's status lines, parsed here on the stream's thread; too long, or not an object, they are not shown. */
     fun messages(text: String) {
+        if (text.length > StreamProtocol.MAX_MESSAGES_LENGTH) return
         messages = try {
             JSONObject(text)
         } catch (_: Exception) {

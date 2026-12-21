@@ -659,6 +659,28 @@ changing the camera or the frame rate, starts the screen again with a new
 stream; the stream films at the first analysis size an encoder takes, with no
 resolution governor. With the setting off the screen runs as it always did.
 
+What a lost connection leaves. A command is answered `refused: …` on the
+phone when it could not be sent (no connection to the PC), and also when the
+connection went before its answer came, although the PC may then have run
+it: the phone cannot tell the two apart. Finish, Discard, Recalibrate and the
+expert Photos switch wait for the PC's answer to `PHOTOS_STOP`; refused, the
+scan session stays open on the phone as it may still be on the PC, the screen
+says so, and the stop is tried again once the PC is back (an engine that did
+close it then answers as it answers a stop with no session open). A photo the
+PC asked for is answered by the still taken for that request or by why it
+failed, never by another (each request carries a tag of its own to the
+camera); the requests a lost connection leaves are answered `connection
+lost`, and one the camera says nothing more about fails after 10 s plus twice
+the exposure. A PC whose program started again, or began another capture,
+since the last connection (its `HELLO`'s `clock.boot`, `capture_id`) has a new
+engine: the phone forgets the scan session, the camera check and the laser
+plane are done again, and its `HELLO`, made anew for each connection, carries
+the calibrations kept since. A film the camera stops taking (it refused it
+next to the analysis stream, or the encoder failed) ends the stream, with why.
+While the stream runs the phone holds a low-latency Wi-Fi lock, as the hosted
+mode does. An address that is not a PC on the local network opens nothing and
+says where to give one.
+
 `PhoneLed.kt` (the encoder, the camera's film, the `HELLO`, the connection),
 `RemoteEngine.kt` (`ScanEngine`, the interface the screen drives, which
 `FrameProcessor` also is; the commands, results, events, stills and sensors,

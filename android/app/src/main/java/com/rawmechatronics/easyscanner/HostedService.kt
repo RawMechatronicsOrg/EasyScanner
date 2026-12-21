@@ -185,8 +185,9 @@ class HostedService : Service() {
         if (ip?.hostAddress == address && server != null) return
         server?.close()
         server = null
-        // a stream listens on the address it opened on: it ends, and the PC opens one on the new address
-        if (address != null) Thread({ runCatching { n.endStream("the phone's Wi-Fi address changed") } }, "node-stream-end").start()
+        // a stream listens on the address it opened on: another address ends it, and the PC opens one there; with none
+        // for a while (a short Wi-Fi drop) it waits for its host, and gives up after 60 s as any stream without one does
+        ip?.hostAddress?.let { next -> Thread({ runCatching { n.addressChanged(next) } }, "node-stream-address").start() }
         address = null
         if (ip == null) {
             problem = getString(R.string.node_no_wifi)

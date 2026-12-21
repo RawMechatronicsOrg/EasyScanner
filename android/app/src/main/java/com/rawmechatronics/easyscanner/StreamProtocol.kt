@@ -114,6 +114,12 @@ object StreamProtocol {
     const val MAX_HELLO_LENGTH = 64 shl 10
     /** The longest `length` of a `STILL`: a JPEG of 50 to 200 megapixels can pass 16 MiB. */
     const val MAX_STILL_LENGTH = 256 shl 20
+    /** A `CALIBRATION` longer than this, in characters, is not kept: a calibration file is a few kB. */
+    const val MAX_CALIBRATION_LENGTH = 1 shl 20
+    /** A `MESSAGES` longer than this, in characters, is not shown: the engine's status lines are a few hundred bytes. */
+    const val MAX_MESSAGES_LENGTH = 64 shl 10
+    /** A `CLOUD` has at most this many dots (`docs/STREAM.md`); one with more is not drawn. */
+    const val MAX_CLOUD_DOTS = 4000
 
     // phone to host
     const val HELLO = 1

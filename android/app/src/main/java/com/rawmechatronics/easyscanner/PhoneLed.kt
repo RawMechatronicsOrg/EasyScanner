@@ -6,6 +6,7 @@ import android.content.IntentFilter
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
 import android.media.ImageReader
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -65,6 +66,9 @@ class PhoneLed(
     @Volatile private var encoder: FilmEncoder? = null
     @Volatile private var film: CaptureFilm? = null
     private var closed = false
+    /** The Wi-Fi kept awake and quick while the stream runs, as the hosted mode keeps it (the screen may dim, the radio must not doze). */
+    private val wifiLock = ctx.applicationContext.getSystemService(WifiManager::class.java)
+        ?.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "easyscanner:phone-led")?.apply { setReferenceCounted(false) }
 
     /** The first of [info]'s analysis sizes an encoder of this phone films at [fps]; null when none does. */
     fun size(info: CameraInfo, chars: CameraCharacteristics, fps: Int): Size? = info.analysisSizes.firstOrNull { s ->
@@ -86,6 +90,11 @@ class PhoneLed(
         if (key != null) return
         key = Key(info.id, size, st.targetFps)
         camera.stillResultsWanted = true
+        try {
+            wifiLock?.acquire()
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "no Wi-Fi lock", e)
+        }
         val version = installedVersion(ctx)
         Thread({
             try {
@@ -98,48 +107,58 @@ class PhoneLed(
     }
 
     private fun start(camera: CameraController, info: CameraInfo, chars: CameraCharacteristics, size: Size, st: AppSettings, version: String) {
+        // no PC to connect to: nothing is set up for it
+        StreamClient.refusal(host, port)?.let { throw IOException(it) }
         val fps = st.targetFps
         val wh = size.width to size.height
         val choice = FilmEncoder.choose(chars, fps, wh) ?: throw IOException("no encoder on this phone takes ${size.width}x${size.height} at $fps fps")
         val enc = FilmEncoder()
-        val setup = try {
-            enc.start(choice, wh, fps, BITRATE, FilmFiles.MODE_VBR, FilmEncoder.Live(KEY_FRAME_S, lowLatency = true))
+        // the encoder, its codec and its input surface go with whatever below fails: only once the camera has its film is it the film's
+        try {
+            val setup = enc.start(choice, wh, fps, BITRATE, FilmFiles.MODE_VBR, FilmEncoder.Live(KEY_FRAME_S, lowLatency = true))
+            // before Android 13 a REALTIME camera hands an encoder the monotonic clock (docs/STREAM.md, "Android 12")
+            val monotonic = Build.VERSION.SDK_INT < 33 && info.timestampRealtime
+            val boot = { SystemClock.elapsedRealtimeNanos() }
+            val mono = { System.nanoTime() }
+            val cameraClock = if (info.timestampRealtime) boot else mono
+            val bootMinusMono = CaptureFiles.bootMinusMono(boot, mono)
+            val streamId = StreamProtocol.newStreamId()
+            // made for each connection: a PC that started again gets the calibrations kept since
+            val hello = { StreamProtocol.phoneHello(streamId, version, RemoteEngine.ACCEPTS, hello(info, chars, setup, st, version, monotonic, bootMinusMono)) }
+            val video = RemoteEngine.Video(
+                cameraClock, fps, setup.codec, if (monotonic) bootMinusMono else null,
+                keyFrame = { enc.requestSyncFrame() },
+                bootMinusMono = { CaptureFiles.bootMinusMono(boot, mono) },
+                failure = { film?.refusal ?: enc.failure },
+                exposureNs = {
+                    val now = AppSettings.load(ctx)
+                    if (now.manualExposure && info.manualSensor) now.exposureUs * 1000L else 0L
+                },
+            )
+            val session = engine.open(streamId, hello, video)
+            // the address was checked above: from here on a failure closes the open stream (RemoteEngine.cannotOpen)
+            val client = StreamClient(session, host, port)
+            enc.stream(engine)
+            // the stream goes on across a sleep with the new offset (docs/STREAM.md, "Clocks"): no monotonic offset for the camera to refuse it by
+            val f = CaptureFilm(
+                enc, setup.surface, info.id, size.width, size.height,
+                ptsClock = if (monotonic || !info.timestampRealtime) mono else boot, cameraClock = cameraClock,
+                results = engine::result,
+            )
+            synchronized(lock) {
+                if (closed) {
+                    // the screen went meanwhile: its release has ended the stream
+                    enc.quit()
+                    return
+                }
+                encoder = enc
+                film = f
+                camera.setFilm(f)
+                client.start()
+            }
         } catch (e: Exception) {
             enc.quit()
             throw e
-        }
-        // before Android 13 a REALTIME camera hands an encoder the monotonic clock (docs/STREAM.md, "Android 12")
-        val monotonic = Build.VERSION.SDK_INT < 33 && info.timestampRealtime
-        val boot = { SystemClock.elapsedRealtimeNanos() }
-        val mono = { System.nanoTime() }
-        val cameraClock = if (info.timestampRealtime) boot else mono
-        val bootMinusMono = CaptureFiles.bootMinusMono(boot, mono)
-        val streamId = StreamProtocol.newStreamId()
-        val hello = StreamProtocol.phoneHello(streamId, version, RemoteEngine.ACCEPTS, hello(info, chars, setup, st, version, monotonic, bootMinusMono))
-        val video = RemoteEngine.Video(
-            cameraClock, fps, setup.codec, if (monotonic) bootMinusMono else null,
-            keyFrame = { enc.requestSyncFrame() },
-            bootMinusMono = { CaptureFiles.bootMinusMono(boot, mono) },
-            failure = { film?.refusal ?: enc.failure },
-        )
-        val session = engine.open(streamId, hello, video)
-        enc.stream(engine)
-        // the stream goes on across a sleep with the new offset (docs/STREAM.md, "Clocks"): no monotonic offset for the camera to refuse it by
-        val f = CaptureFilm(
-            enc, setup.surface, info.id, size.width, size.height,
-            ptsClock = if (monotonic || !info.timestampRealtime) mono else boot, cameraClock = cameraClock,
-            results = engine::result,
-        )
-        synchronized(lock) {
-            if (closed) {
-                // the screen went meanwhile: its release has ended the stream
-                enc.quit()
-                return
-            }
-            encoder = enc
-            film = f
-            camera.setFilm(f)
-            StreamClient(session, host, port).start()
         }
     }
 
@@ -147,7 +166,8 @@ class PhoneLed(
      * The phone's `HELLO` beyond the keys every one has (`docs/STREAM.md`,
      * "HELLO"): the device, the encoder, the clocks, the camera block as at
      * the open (the focus the screen locks later goes in its `CONFIG`s), the
-     * IMU header, the engine's camera and the calibration files.
+     * IMU header, the engine's camera and the calibration files as they are
+     * now (it is made again for each connection).
      */
     private fun hello(info: CameraInfo, chars: CameraCharacteristics, setup: FilmEncoder.Setup, st: AppSettings, version: String, monotonic: Boolean, bootMinusMono: Long): JSONObject {
         val ts = FilmFiles.timestampSource(info.timestampRealtime)
@@ -257,6 +277,7 @@ class PhoneLed(
         engine.release(released)
         if (f != null) camera.dropFilm(f) { enc?.quit() } else enc?.quit()
         frameThread.quitSafely()
+        wifiLock?.let { if (it.isHeld) it.release() }
     }
 
     private companion object {

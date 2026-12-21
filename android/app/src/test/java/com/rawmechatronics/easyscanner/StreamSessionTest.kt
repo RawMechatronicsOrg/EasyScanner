@@ -244,13 +244,38 @@ class StreamSessionTest {
     }
 
     @Test
+    fun theEnginesConfigurationGoesFirstAtEveryConnection() {
+        val rec = Recorder()
+        val server = server()
+        val s = session(rec)
+        s.configure("""{"n":1}""")
+        val client = StreamClient(s, "127.0.0.1", server.localPort).start()
+        val host = accept(server)
+        host.read()
+        host.hello(id)
+        // queued as the connection begins, before the app can send anything on it
+        val first = host.read() as StreamMessage.Json
+        assertEquals(StreamProtocol.CONFIG, first.type)
+        assertEquals("""{"n":1}""", first.text)
+        host.startReading()
+        assertTrue(rec.connected.poll(5, TimeUnit.SECONDS) != null)
+        // while connected, the newest goes at once
+        s.configure("""{"n":2}""")
+        assertEquals("""{"n":2}""", host.next<StreamMessage.Json>(StreamProtocol.CONFIG).text)
+        client.stop()
+    }
+
+    @Test
     fun optionalTypesGoOnlyToAHostThatAcceptsThem() {
         val rec = Recorder()
-        val (s, client, _) = phoneLed(rec, accepts = listOf(1, 2, 3, 4, 5, 6, 7, 11))
+        val (s, client, host) = phoneLed(rec, accepts = listOf(1, 2, 3, 4, 5, 6, 7, 11))
         assertFalse(s.send(StreamMessage.Still("""{"id":"p1"}""", ByteArray(0))))
         assertFalse(s.send(StreamMessage.Json(StreamProtocol.CONFIG, "{}")))
         assertFalse(s.send(StreamMessage.Json(StreamProtocol.COMMAND, "{}")))
+        s.configure("{}")
         assertTrue(s.send(StreamMessage.Json(StreamProtocol.STATUS, "{}")))
+        host.next<StreamMessage.Json>(StreamProtocol.STATUS)
+        assertNull(host.received.firstOrNull { it.type == StreamProtocol.CONFIG })
         client.stop()
     }
 
@@ -386,6 +411,39 @@ class StreamSessionTest {
     }
 
     @Test
+    fun aHandshakeUnderWayWhenTheStreamEndsIsClosedWithIt() {
+        val rec = Recorder()
+        val h = hosted(rec)
+        val peer = Socket(loopback, h.port).also { toClose += it }
+        // a HELLO of 1000 bytes, a byte at a time: no read waits long enough to time out
+        val out = peer.getOutputStream()
+        out.write(byteArrayOf(0xE8.toByte(), 0x03, 0, 0, StreamProtocol.HOST_HELLO.toByte()))
+        out.flush()
+        Thread {
+            try {
+                repeat(990) {
+                    out.write(' '.code)
+                    out.flush()
+                    Thread.sleep(50)
+                }
+            } catch (_: Exception) {
+            }
+        }.apply { isDaemon = true }.start()
+        Thread.sleep(200)
+        h.close("closed")
+        // its connection goes with the stream, not once its HELLO is done
+        peer.soTimeout = 1500
+        val closed = try {
+            peer.getInputStream().read() == -1
+        } catch (_: java.net.SocketTimeoutException) {
+            false
+        } catch (_: IOException) {
+            true
+        }
+        assertTrue("the handshake's connection is closed", closed)
+    }
+
+    @Test
     fun aStillAnsweredWhileNoHostIsConnectedNoLongerWaits() {
         val rec = Recorder()
         val h = hosted(rec)
@@ -474,6 +532,10 @@ class StreamSessionTest {
         for (bad in listOf("8.8.8.8", "example.com:8090", "192.168.0.2:0", "192.168.0.2:65536", "192.168.0.2:", "192.168.0.2:x", "")) {
             assertNull(bad, StreamClient.parse(bad))
         }
+        // the engine on a PC with no good address (AppSettings.engineAt's ("", 0)): refused before anything is set up for it
+        assertEquals("no PC address is set", StreamClient.refusal("", 0))
+        assertEquals("8.8.8.8 is not a host on the local network", StreamClient.refusal("8.8.8.8", 8090))
+        assertNull(StreamClient.refusal("192.168.0.215", 8090))
         try {
             StreamClient(session(Recorder()).also { toClose += AutoCloseable { it.abandon("test") } }, "8.8.8.8", 8090)
             throw AssertionError("a public address taken")

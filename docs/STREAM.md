@@ -189,7 +189,12 @@ The phone's `END` for `/stream/close` has the reason `close`.
   other answers with its own `HELLO` at once. Nothing else goes before both.
   A `HELLO` that is missing, late, of another `stream_id` (hosted) or of an
   unknown `schema` ends the connection; a side that refuses says why in its
-  own `HELLO` (`refused`) and closes.
+  own `HELLO` (`refused`) and closes. A `HELLO` is at most 64 KiB: the phone
+  reads no more of a connection's first message, and the 2 s are for the
+  whole of it, however slowly its bytes come. Hosted, at most 4 connections
+  wait for their `HELLO` at once (the host's, its next one after a drop, and
+  two to spare); one more is closed as it comes. A connection still waiting
+  for its `HELLO` when the stream ends is closed with it.
 - **One connection per stream.** A second connection for a stream that has
   one is refused, unless the first has been silent for 2 s: then the new one
   takes its place (a connection left half-open by a Wi-Fi drop does not lock
@@ -301,7 +306,7 @@ The phone's:
 | `camera` | The [camera block](HOSTED.md#camera-block) with the capture's additions ([CAPTURE.md](CAPTURE.md#capturejson)): codec, film size, frame rate, bitrate, key frame interval, exposure, focus, the app's calibration, the phone's geometry. `chunk_s` is `null`: the host cuts the chunks. `video_pts` agrees with `video_timebase` |
 | `imu` | The `easyscanner.imu.v1` header the IMU files would have, without `chunk` and `dropped`; `null` without `imu_hz` |
 | `engine_camera` | The `camera` section of the engine configuration the phone would give its own engine for this camera (`AppSettings.nativeConfig`): `id`, `guess` (the camera's own estimate of K as `CameraController.guess` makes it, at the active array; absent when it has none), `focus_diopters` (absent while autofocus runs), `timestamp_source`. A host gives its engine these as they are, so its K before calibration is the phone's |
-| `calibration` | The phone's calibration files, by name, as JSON objects: `live_intrinsics.json`, `laser_plane.json`, `imu_calib.json`; a file the phone does not have is left out |
+| `calibration` | The phone's calibration files, by name, as JSON objects: `live_intrinsics.json`, `laser_plane.json`, `imu_calib.json`; a file the phone does not have is left out. Read for each connection: a host that started again gets the calibrations its engine saved before |
 
 The host's:
 
@@ -503,7 +508,8 @@ The header's one-shot events (`EVENTS`) are the host's business: it sends
 them; it acts on none.
 
 A result reaches the phone 100–200 ms after its exposure: the phone draws the
-newest it has over its live picture, and knows how old it is by `ts_ns`.
+newest it has over its live picture, and knows how old it is by `ts_ns`. It
+draws none that needs more than 512 Ki floats (2 MiB).
 
 ### `CLOUD` (68)
 
@@ -522,7 +528,7 @@ the colours of android/README.md, "Voxel consensus"). A `CLOUD` replaces the
 one before it whole; `n` 0 empties it. Sent when the engine samples its
 preview anew, about every 10 frames. `RESULT` already has these dots
 projected into the frame (layer kinds 13–16); `CLOUD` is for a view of its
-own, turned freely.
+own, turned freely. The phone draws none of more than 4000 dots.
 
 ### `MESSAGES` (71)
 
@@ -530,7 +536,8 @@ The engine's status lines, the JSON object `Engine::messages` returns
 (`calib`, `plane`, `scan`, `photos`, `imu`, `intrinsics`, …), as the phone's
 `FrameProcessor.Listener.onMessages` gets them from its own engine. Sent after
 every `CONFIG` and `COMMAND`, and after a frame whose `EVENTS` has the flag
-`MESSAGES` (1). The flags are `frame_out::ev`'s values.
+`MESSAGES` (1). The flags are `frame_out::ev`'s values. The phone shows none
+longer than 64 KiB, nor one that is not a JSON object.
 
 ### `CALIBRATION` (72)
 
@@ -542,7 +549,9 @@ host's engine saved, after a frame whose `EVENTS` has the flag
 files directory, through a temporary name, as its own engine would have
 saved it: the phone's next scan, on the phone or streamed, starts from it.
 `content` `null`: the host's engine deleted the file (`FORGET_INTRINSICS`,
-`FORGET_PLANE`), and the phone deletes its own.
+`FORGET_PLANE`), and the phone deletes its own. A `CALIBRATION` without
+`content` is neither, and one longer than 1 MiB is not kept: a calibration
+file is a few kB.
 
 `name` is one of the three names above, or the phone ignores the message:
 it never writes a file of another name. The phone accepts `CALIBRATION`
@@ -790,7 +799,10 @@ complete.
   result: the guided flow's are made from `CALIBRATION` (the three `_SAVED`)
   and from `CALIB_STATE` turning to verified. A command without a connection,
   or whose connection is lost before its answer, is answered `refused: …` on
-  the phone. Done, not run on a phone.
+  the phone. A connection whose host's `HELLO` has another `clock.boot` or
+  `capture_id` than the last one's is another program or capture: its engine
+  is new, and the phone forgets its scan session and does the camera check
+  and the laser plane again. Done, not run on a phone.
 
 ### Host (Rust, `easyscanner-host`)
 

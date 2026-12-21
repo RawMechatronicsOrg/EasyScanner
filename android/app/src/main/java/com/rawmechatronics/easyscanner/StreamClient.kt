@@ -25,8 +25,7 @@ class StreamClient(
     private val connect: (InetSocketAddress, Int) -> Socket = { a, timeout -> Socket().also { it.connect(a, timeout) } },
 ) {
     init {
-        require(LocalAddress.isLocal(host)) { "$host is not a host on the local network" }
-        require(port in 1..65535) { "port $port" }
+        refusal(host, port)?.let { throw IllegalArgumentException(it) }
     }
 
     /** Why the last attempt to connect, or the last connection, ended; null before any. */
@@ -76,6 +75,14 @@ class StreamClient(
     companion object {
         /** The host's port unless it says another. */
         const val DEFAULT_PORT = 8090
+
+        /** Why the phone does not connect to [host]:[port]; null when it does: a host on the local network and a port of 1–65535. */
+        fun refusal(host: String, port: Int): String? = when {
+            host.isBlank() -> "no PC address is set"
+            !LocalAddress.isLocal(host) -> "$host is not a host on the local network"
+            port !in 1..65535 -> "port $port"
+            else -> null
+        }
 
         /**
          * The host's address as the user gives it, `<ip>:<port>` or `<ip>`

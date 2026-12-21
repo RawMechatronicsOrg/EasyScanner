@@ -41,6 +41,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The phone's camera behind the hosted mode ([HostedCamera]): one Camera2
@@ -1244,17 +1245,28 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     /**
      * The session again with [enc] next to the preview and the full-size
      * stills; true when the camera took it. Asked first where the camera
-     * answers the question without a session. When it does not take it, the
-     * session is the stills' alone again.
+     * answers the question without a session. When it does not take it, or
+     * does not answer within [SESSION_WAIT_MS], the session is the stills'
+     * alone again: a session the camera configures after the wait gave up is
+     * closed, so it never holds the encoder the caller lets go (which would
+     * leave [encoderFree] refusing for good).
      */
     private fun attach(enc: Surface): Boolean {
         val configured = CountDownLatch(1)
         var ok = false
+        /** The camera's answer or the wait's end, whichever comes first, decides. */
+        val decided = AtomicBoolean(false)
         val asked = onCamera {
             val d = device ?: throw HostedCameraException("camera is $state")
             val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs(enc), { handler.post(it) },
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) {
+                        if (!decided.compareAndSet(false, true)) {
+                            // too late: the caller has let the encoder go; the stills' own session again
+                            s.close()
+                            if (device === d) startSession(d)
+                            return
+                        }
                         if (device === d) {
                             session = s
                             encoderSurface = enc
@@ -1264,6 +1276,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
                     }
 
                     override fun onConfigureFailed(s: CameraCaptureSession) {
+                        decided.set(true)
                         // the stills' own session again
                         if (device === d) startSession(d)
                         configured.countDown()
@@ -1283,7 +1296,12 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             supported
         }
         if (!asked) return false
-        configured.await(SESSION_WAIT_MS, TimeUnit.MILLISECONDS)
+        if (!configured.await(SESSION_WAIT_MS, TimeUnit.MILLISECONDS)) {
+            // given up: a session configured from now on is closed
+            if (decided.compareAndSet(false, true)) return false
+            // the camera answered just now: its answer stands
+            configured.await(SESSION_WAIT_MS, TimeUnit.MILLISECONDS)
+        }
         return ok
     }
 

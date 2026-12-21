@@ -182,17 +182,18 @@ class StreamCrossTest {
         val echo = Echo("listen")
         val port = echo.line("listening ").trim().toInt()
         val drawn = LinkedBlockingQueue<Long>()
-        val due = LinkedBlockingQueue<Int>()
+        val due = LinkedBlockingQueue<String>()
         val screen = object : FrameProcessor.Listener {
             override fun onResult(r: FrameResult) = drawn.put(r.timestampNs)
             override fun onMessages(json: String) {}
-            override fun onPhotoDue() = due.put(1)
+            override fun onPhotoDue() {}
+            override fun onStillAsked(tag: String) = due.put(tag)
             override fun onError(msg: String) {}
         }
         val e = RemoteEngine(screen, { it.run() }, tickMs = 10)
         e.configure("""{"board":{"squares_x":8}}""")
         val video = RemoteEngine.Video(::camera, 30, "video/hevc", null, {}, { 0L }, { null })
-        val s = e.open(id, StreamProtocol.phoneHello(id, "cross-test", RemoteEngine.ACCEPTS), video, StreamTiming(closeWaitMs = 3000))
+        val s = e.open(id, { StreamProtocol.phoneHello(id, "cross-test", RemoteEngine.ACCEPTS) }, video, StreamTiming(closeWaitMs = 3000))
         StreamClient(s, "127.0.0.1", port).start()
         val until = System.nanoTime() + 10_000_000_000L
         while (e.link !is RemoteEngine.Link.Connected && System.nanoTime() < until) Thread.sleep(5)
@@ -210,8 +211,8 @@ class StreamCrossTest {
             sent += ts
             if (i == 2) {
                 // the echo host asks for a still after its second frame: the screen takes it
-                assertEquals(1, due.poll(5, TimeUnit.SECONDS))
-                e.still(Still(byteArrayOf(-1, -40, -1, -39), sent[1], 2, 2))
+                val tag = due.poll(5, TimeUnit.SECONDS) ?: throw AssertionError("no still asked for")
+                e.still(Still(byteArrayOf(-1, -40, -1, -39), sent[1], 2, 2, tag = tag))
             }
             Thread.sleep(20)
         }
