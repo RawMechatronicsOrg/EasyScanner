@@ -46,6 +46,8 @@ pub enum Filed {
     BeforeKey,
     /// No parameter sets to write the chunk's sample entry with.
     NoParams,
+    /// The disk has not the room the capture keeps free: why in [`StreamCapture::no_room`].
+    NoRoom,
 }
 
 pub struct StreamCapture {
@@ -71,6 +73,11 @@ pub struct StreamCapture {
     last_cut: Instant,
     log: BufWriter<File>,
     pub notes: Vec<String>,
+    /// The disk keeps this much free: a chunk or a still that would begin
+    /// with less is not written.
+    pub min_free: u64,
+    /// Why the last chunk or still found no room.
+    pub no_room: Option<String>,
 }
 
 impl StreamCapture {
@@ -121,6 +128,8 @@ impl StreamCapture {
             last_cut: Instant::now(),
             log: BufWriter::new(log),
             notes: Vec::new(),
+            min_free: 0,
+            no_room: None,
         })
     }
 
@@ -148,6 +157,9 @@ impl StreamCapture {
                 let Some(config) = self.params.as_ref().and_then(|p| p.config_record(self.codec)) else {
                     return Ok(Filed::NoParams);
                 };
+                if !self.room() {
+                    return Ok(Filed::NoRoom);
+                }
                 let n = self.video_chunks + 1;
                 let part = self.w.part(&numbered_name("video", n, "mp4"))?;
                 let _ = std::fs::remove_file(&part);
@@ -289,6 +301,9 @@ impl StreamCapture {
     /// A still with its JPEG: the file, then its line. `meta` is the
     /// `STILL`'s object (a `stills.jsonl` line without `n` and `file`).
     pub fn still(&mut self, meta: &Json, jpeg: &[u8]) -> Result<Still, String> {
+        if !self.room() {
+            return Err(self.no_room.clone().unwrap_or_default());
+        }
         let text = |k: &str| meta.str(k).map(str::to_string);
         let num = |k: &str| meta.get(k).and_then(Value::as_f64);
         let st = Still {
@@ -306,6 +321,17 @@ impl StreamCapture {
             ..Still::default()
         };
         self.w.add_still(jpeg, st)
+    }
+
+    /// The disk has the room the capture keeps free; else why not is in `no_room`.
+    fn room(&mut self) -> bool {
+        match crate::writer::free_bytes(self.w.dir()) {
+            Some(free) if free < self.min_free => {
+                self.no_room = Some(format!("the disk holding the capture has {} MiB free, less than the {} MiB it keeps", free >> 20, self.min_free >> 20));
+                false
+            }
+            _ => true,
+        }
     }
 
     /// A line of `stream.jsonl`, at once on the disk.

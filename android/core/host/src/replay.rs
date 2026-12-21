@@ -312,15 +312,30 @@ pub(crate) fn object<T: serde::de::DeserializeOwned>(arg: &str) -> Result<T, Str
     serde_json::from_value(v).map_err(|e| e.to_string())
 }
 
-/// `p`, or `p-2`, `p-3`, … when it is taken.
+/// `p`, or `p-2`, `p-3`, … when it is taken: the names made here are
+/// taken in a row, so the first one free is found by doubling and halving,
+/// in a few looks however many there are.
 pub(crate) fn unused(p: PathBuf) -> PathBuf {
-    let mut q = p.clone();
-    let mut i = 2;
-    while q.exists() {
-        q = p.with_file_name(format!("{}-{i}", p.file_name().unwrap_or_default().to_string_lossy()));
-        i += 1;
+    if !p.exists() {
+        return p;
     }
-    q
+    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let nth = |i: u64| if i < 2 { p.clone() } else { p.with_file_name(format!("{name}-{i}")) };
+    // `lo` taken (1 is `p` itself), `hi` free
+    let mut hi = 2;
+    while nth(hi).exists() {
+        hi *= 2;
+    }
+    let mut lo = hi / 2;
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if nth(mid).exists() {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    nth(hi)
 }
 
 struct Replay<'a> {
@@ -893,5 +908,29 @@ impl Replay<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unused_name_is_found_past_those_taken() {
+        let d = std::env::temp_dir().join(format!("easyscanner-unused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("x.ply");
+        assert_eq!(unused(p.clone()), p);
+        std::fs::write(&p, b"").unwrap();
+        assert_eq!(unused(p.clone()), d.join("x.ply-2"));
+        for i in 2..=100 {
+            std::fs::write(d.join(format!("x.ply-{i}")), b"").unwrap();
+        }
+        assert_eq!(unused(p.clone()), d.join("x.ply-101"));
+        // a name freed among them: a free one all the same
+        std::fs::remove_file(d.join("x.ply-40")).unwrap();
+        assert!(!unused(p.clone()).exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -33,7 +33,7 @@
 //! its first command or frame (`fresh`), so `easyscanner-host replay` gives
 //! a new engine the same inputs: a replay of the capture is the live run.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -75,6 +75,10 @@ const IMU_KEEP: usize = 16_384;
 /// At most this many commands and configurations wait for the engine: one
 /// more `COMMAND` is answered `refused` at once.
 const MAX_CONTROLS: usize = 256;
+/// A phone's commands make at most this many exports and photo sessions in
+/// a stream's engine folder.
+const MAX_EXPORTS: usize = 64;
+const MAX_SESSIONS: usize = 64;
 
 #[derive(Clone, Debug)]
 pub struct LiveOptions {
@@ -102,6 +106,9 @@ pub struct LiveOptions {
     /// At most this many bytes of messages wait for the ingest thread: past
     /// them the connection ends, as the phone's messages but video are never dropped.
     pub max_queued_bytes: usize,
+    /// The disk that holds the captures keeps this much free: a chunk that
+    /// would begin with less ends the stream, a still is not written.
+    pub min_free_bytes: u64,
 }
 
 impl LiveOptions {
@@ -117,6 +124,7 @@ impl LiveOptions {
             give_up: life::GIVE_UP,
             max_queued_frames: 30,
             max_queued_bytes: 512 << 20,
+            min_free_bytes: 512 << 20,
         }
     }
 }
@@ -394,6 +402,8 @@ struct Shared {
     queued_bytes: AtomicUsize,
     /// A connection was cut because more waited for the ingest than it may.
     behind: AtomicBool,
+    /// The ids of the `STILL_REQUEST`s whose `STILL` has not come.
+    asked_stills: Mutex<BTreeSet<String>>,
     done: Mutex<Option<StreamSummary>>,
     done_cv: Condvar,
 }
@@ -687,6 +697,7 @@ impl Stream {
         let meta = stream_meta(&opening, o.chunk_s, clock.boot, &names, complete, stills);
         let imu_head = hj.get("imu").cloned().unwrap_or(Value::Null);
         let mut cap = StreamCapture::open(w, &meta, &files, codec, size, o.chunk_s, key_s, imu_head)?;
+        cap.min_free = o.min_free_bytes;
         cap.notes.extend(notes);
 
         // the engine: new, its log open before anything else
@@ -725,6 +736,7 @@ impl Stream {
             queued_frames: AtomicUsize::new(0),
             queued_bytes: AtomicUsize::new(0),
             behind: AtomicBool::new(false),
+            asked_stills: Mutex::new(BTreeSet::new()),
             done: Mutex::new(None),
             done_cv: Condvar::new(),
         });
@@ -979,7 +991,8 @@ impl Ingest {
                 Err(mpsc::RecvTimeoutError::Timeout) => false,
                 Err(mpsc::RecvTimeoutError::Disconnected) => true,
             };
-            if over {
+            // a failure on the way (the disk full) ends the stream too
+            if over || self.failed.is_some() {
                 break;
             }
             if Instant::now() >= next_tick {
@@ -1209,9 +1222,15 @@ impl Ingest {
                 self.last_status = Some(s);
             }
             Message::Still(st) => {
+                // only a still the host asked for is written and given to the engine
+                let id = st.meta.str("id").unwrap_or("").to_string();
+                if !lock(&self.sh.asked_stills).remove(&id) {
+                    self.note(format!("a STILL {id:?} no request of this host's asked for: not written"));
+                    return false;
+                }
                 if st.error().is_none() && !st.jpeg.is_empty() {
                     if let Err(e) = self.cap.still(&st.meta, &st.jpeg) {
-                        self.note(format!("still {}: {e}", st.meta.str("id").unwrap_or("?")));
+                        self.note(format!("still {id}: {e}"));
                     }
                 }
                 self.control(Control::Still(st.meta, st.jpeg));
@@ -1281,6 +1300,11 @@ impl Ingest {
         }
         match self.cap.frame(&f, ts) {
             Ok(Filed::Written) => lock(&self.sh.stats).written += 1,
+            Ok(Filed::NoRoom) => {
+                let why = self.cap.no_room.clone().unwrap_or_else(|| "the disk is full".into());
+                self.fail(why);
+                return;
+            }
             Ok(Filed::NoParams) => {
                 self.note(format!("frame {ts}: a key frame without parameter sets, and no CODEC_CONFIG before it: not written"));
             }
@@ -1824,9 +1848,12 @@ impl Driver<'_> {
         self.stills_asked += 1;
         let id = format!("p{:04}", self.stills_asked);
         let req = json!({"id": id, "meta": {"ts_ns": ts_ns}});
+        // asked before it goes: its STILL may come back at once
+        lock(&self.sh.asked_stills).insert(id.clone());
         if self.sh.send(Message::StillRequest(Json::from_value(req).expect("an object"))) {
             self.pending.insert(id, self.session.clone());
         } else {
+            lock(&self.sh.asked_stills).remove(&id);
             self.run(cmd::PHOTO_FAILED, "the still could not be asked for: no connection", "host");
         }
     }
@@ -1936,6 +1963,9 @@ impl Driver<'_> {
                 let new = match self.sessions.iter().find(|(o, _)| *o == orig) {
                     Some((_, n)) => n.clone(),
                     None => {
+                        if self.sessions.len() >= MAX_SESSIONS {
+                            return Err(format!("this stream has made {MAX_SESSIONS} photo sessions"));
+                        }
                         let n = unused(self.sh.engine_dir.join("sessions").join(base_name(&orig)));
                         self.sessions.push((orig, n.clone()));
                         n
@@ -1952,6 +1982,9 @@ impl Driver<'_> {
             cmd::EXPORT_PLY => {
                 if arg.trim().is_empty() {
                     return Err("no file".into());
+                }
+                if self.exports.len() >= MAX_EXPORTS {
+                    return Err(format!("this stream has made {MAX_EXPORTS} exports"));
                 }
                 let dir = self.sh.engine_dir.join("exports");
                 fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;

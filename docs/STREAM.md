@@ -654,7 +654,9 @@ reconnection goes on in the same capture.
   their numbers stay in step. When no chunk has been cut for `chunk_s` plus
   `key_frame_interval_s` of host time (the video stalled), the IMU and clock
   files are cut on their own.
-- **`stills.jsonl`**, **`still_NNNN.jpg`**: each `STILL` that has a JPEG.
+- **`stills.jsonl`**, **`still_NNNN.jpg`**: each `STILL` that has a JPEG,
+  of a `STILL_REQUEST` of the host's (one no request asked for is noted,
+  and neither written nor given to the engine).
 - **`calibration/`**: the `HELLO`'s files; **`calibration/close/`** the files
   the host's engine saved since, at the end.
 - **`engine.jsonl`**: the host's engine's log (`src: "film"`), opened when
@@ -897,6 +899,12 @@ complete.
     10 s, and 256 commands and configurations (one more `COMMAND` is
     answered `refused`). A decoded frame goes to the engine from the
     decoder's own thread, never through a queue.
+  - What a phone's commands make in the engine's folder is counted: at
+    most 64 exports (`EXPORT_PLY`) and 64 photo sessions (`PHOTOS_START`
+    of a new `dir`) a stream; one more is answered `refused`. The disk
+    that holds the captures keeps 512 MiB free: a chunk that would begin
+    with less ends the stream (the host's `END` says why, `outcome`
+    `failed`), a still is not written.
   - A `HELLO`'s `key_frame_interval_s` that is no time to wait for (a
     negative one, Android's "a key frame at the start only", or none) is
     taken as 1 s where the capture cuts the IMU and clock files of a

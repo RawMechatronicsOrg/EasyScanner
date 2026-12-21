@@ -551,3 +551,92 @@ fn messages_past_what_may_wait_end_the_connection() {
     let lines = fs::read_to_string(s.capture.join("stream.jsonl")).unwrap();
     assert!(lines.contains("the host fell behind"), "{lines}");
 }
+
+// ── what a phone may make the host write ────────────────────────────────────
+
+/// The phone's end of a connection, reading on a thread of its own: the
+/// `COMMAND_ANSWER`s it got.
+fn answers_of(phone: &TcpStream) -> Arc<Mutex<Vec<Value>>> {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let g = got.clone();
+    let mut r = Reader::new(BufReader::new(phone.try_clone().unwrap()), Side::Host);
+    thread::spawn(move || {
+        while let Ok(Some(m)) = r.read() {
+            if let Message::CommandAnswer(a) = m {
+                g.lock().unwrap().push(Value::Object(a.object().clone()));
+            }
+        }
+    });
+    got
+}
+
+/// A still no request of the host's asked for is neither written nor given to the engine.
+#[test]
+fn a_still_nobody_asked_for_is_not_written() {
+    let o = options(root("unasked-still"));
+    let hello = phone_hello(STREAM_ID);
+    let st = new_stream(&o, &hello);
+    let phone = connect(&st, &hello);
+    let mut w = Writer::new(phone.try_clone().unwrap());
+    let meta = Json::from_value(json!({"id": "p9999", "ts_ns": 1, "w": 8, "h": 8, "error": null})).unwrap();
+    w.send(&Message::Still(easyscanner_stream::message::Still { meta, jpeg: vec![0xff, 0xd8, 0xff, 0xd9] })).unwrap();
+    w.flush().unwrap();
+    thread::sleep(Duration::from_millis(500));
+    st.end("done");
+    let s = st.wait(Duration::from_secs(10)).unwrap();
+    assert_eq!(s.stills, 0, "{s}");
+    assert!(!s.capture.join("stills.jsonl").exists());
+    assert!(s.notes.iter().any(|n| n.contains("p9999")), "{s}");
+}
+
+/// A phone's commands make at most so many exports and photo sessions.
+#[test]
+fn exports_and_sessions_are_counted() {
+    let o = options(root("exports"));
+    let hello = phone_hello(STREAM_ID);
+    let st = new_stream(&o, &hello);
+    let phone = connect(&st, &hello);
+    let answers = answers_of(&phone);
+    let mut w = Writer::new(phone.try_clone().unwrap());
+    let mut seq = 0;
+    let mut command = |code: i32, arg: String| {
+        w.send(&Message::Command(Json::from_value(json!({"seq": seq, "code": code, "arg": arg})).unwrap())).unwrap();
+        w.flush().unwrap();
+        seq += 1;
+    };
+    for _ in 0..66 {
+        command(easyscanner_engine::cmd::EXPORT_PLY, "/sdcard/x.ply".into());
+    }
+    for i in 0..66 {
+        let s = json!({"dir": format!("/sdcard/sessions/s{i}"), "session_id": format!("s{i}"), "started_utc": "2026-12-21T12:00:00Z", "photos": false, "fresh": true});
+        command(easyscanner_engine::cmd::PHOTOS_START, s.to_string());
+    }
+    assert!(until(Duration::from_secs(20), || answers.lock().unwrap().len() == 132), "{} answers", answers.lock().unwrap().len());
+    let a = answers.lock().unwrap().clone();
+    let refused = |range: std::ops::Range<usize>| a[range].iter().filter(|a| a["answer"].as_str().unwrap().starts_with("refused")).count();
+    assert_eq!(refused(0..64), 0, "{:?}", &a[..3]);
+    assert_eq!(refused(64..66), 2, "{:?}", &a[64..66]);
+    assert_eq!(refused(130..132), 2, "{:?}", &a[130..132]);
+    st.end("done");
+    st.wait(Duration::from_secs(10)).unwrap();
+}
+
+/// A disk without the room the host keeps free ends the stream at the
+/// first chunk, failed and saying why, rather than filling the disk.
+#[test]
+fn a_full_disk_ends_the_stream() {
+    let mut o = options(root("disk-full"));
+    o.min_free_bytes = u64::MAX;
+    let hello = phone_hello(STREAM_ID);
+    let st = new_stream(&o, &hello);
+    let phone = connect(&st, &hello);
+    let mut w = Writer::new(phone.try_clone().unwrap());
+    // a key frame with its parameter sets: the first chunk begins with it
+    let au = [&[0, 0, 0, 1, 0x67, 0x64, 0x00, 0x28, 0xac][..], &[0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80], &[0, 0, 0, 1, 0x65, 0x88, 0x84]].concat();
+    let record = Json::from_value(json!({"ts_ns": 1_000_000_000})).unwrap();
+    w.send(&Message::Frame(easyscanner_stream::message::Frame { pts_us: 1_000_000, flags: 1, record, access_unit: au })).unwrap();
+    w.flush().unwrap();
+    let s = st.wait(Duration::from_secs(10)).expect("the stream ends by itself");
+    assert_eq!(s.outcome, "failed", "{s}");
+    assert!(s.end.as_ref().is_some_and(|e| matches!(e, End::Host(r) if r.contains("MiB free"))), "{s}");
+}
