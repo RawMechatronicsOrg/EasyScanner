@@ -855,8 +855,10 @@ wsl.exe -d Ubuntu-24.04 -- bash -lc 'export PATH=$HOME/.cargo/bin:/usr/local/sbi
 makes the PC the brain of a hosted recording ([`../docs/HOSTED.md`](../docs/HOSTED.md)).
 It refuses a phone that does not answer `easyscanner.hosted` version 1; locks
 the camera with `--lock` (else it must be locked already); writes the app's
-calibration of the camera from `/capabilities` as
-`calibration/live_intrinsics.json`; opens the recording with the PC as its
+calibration files as they are on the phone into `calibration/` (`GET
+/calibration`, each checked by its SHA-256; a phone from before that route
+gives only its camera calibration, from `/capabilities`, as
+`calibration/live_intrinsics.json`); opens the recording with the PC as its
 clock reference (a small HTTP endpoint on the address the phone reaches the
 PC by, `--clock-ip` to name another); takes `--stills <n>` before the film,
 each fetched, checked and freed on the phone; films, asking after the

@@ -142,6 +142,7 @@ name = "easyscanner-host"
 version = "0.1.0"
 dependencies = [
  "easyscanner-engine",
+ "easyscanner-stream",
  "log",
  "scan-algo",
  "serde",

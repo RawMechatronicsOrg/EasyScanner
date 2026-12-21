@@ -30,6 +30,9 @@ use crate::http::{Client, Response};
 use crate::sha256::Sha256;
 use crate::writer::publish;
 
+/// The calibration files a phone holds and a capture's `calibration/` keeps.
+pub use easyscanner_stream::message::CALIBRATION_FILES;
+
 pub const APP: &str = "easyscanner";
 pub const PROTOCOL: &str = "easyscanner.hosted";
 pub const PROTOCOL_VERSION: i64 = 1;
@@ -126,6 +129,14 @@ pub struct Status {
 }
 
 impl Status {
+    /// What the phone is, from `device` (added within version 1:
+    /// `manufacturer`, `model`, `sdk_int`); each `None` on a phone from
+    /// before it.
+    pub fn identity(&self) -> (Option<String>, Option<String>, Option<i64>) {
+        let text = |k: &str| self.device.get(k).and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string);
+        (text("manufacturer"), text("model"), self.device.get("sdk_int").and_then(Value::as_i64))
+    }
+
     /// The phone answers protocol `easyscanner.hosted` version 1, or why not.
     pub fn check(&self) -> Result<(), Error> {
         if self.vendor.as_deref() == Some(APP) && self.protocol.is_empty() {
@@ -173,8 +184,28 @@ pub struct Capabilities {
     /// `null` where the phone cannot record (`record_refusal` says why).
     pub record: Option<RecordCaps>,
     pub record_refusal: Option<String>,
+    /// The live stream (`docs/STREAM.md`): `null` where the phone cannot
+    /// stream (`stream_refusal` says why), absent on a phone from before it.
+    pub stream: Option<StreamCaps>,
+    pub stream_refusal: Option<String>,
+    /// Added within version 1: the calibration files the phone serves
+    /// (`routes`, `names`); absent on a phone from before them.
+    pub calibration: Option<Value>,
     #[serde(skip)]
     pub raw: Value,
+}
+
+/// `capabilities.stream`.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct StreamCaps {
+    pub version: Option<i64>,
+    pub schema: String,
+    pub routes: Vec<String>,
+    /// The port the phone listens on for its host once a stream is open.
+    pub port: Option<u16>,
+    pub video_timebase: Option<String>,
+    pub imu: Option<ImuCaps>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -196,6 +227,12 @@ pub struct ImuCaps {
 }
 
 impl Capabilities {
+    /// The phone serves its calibration files (`GET /calibration`): a
+    /// phone from before them has no `calibration` key.
+    pub fn serves_calibration(&self) -> bool {
+        self.calibration.as_ref().is_some_and(Value::is_object)
+    }
+
     /// `calibration/live_intrinsics.json` of a hosted capture: the
     /// `intrinsics` block, whose keys are the file's (CAPTURE.md,
     /// "Calibration snapshot"). `None` when the app holds no calibration of
@@ -256,6 +293,10 @@ pub struct ShotRecord {
     pub height: u32,
     pub bytes: u64,
     pub sha256: Option<String>,
+    /// Added within version 1: how the JPEG was paired with its capture
+    /// result, `timestamp` or `order`; `None` until stored, and on a phone
+    /// from before it.
+    pub paired: Option<String>,
     pub intrinsics: Option<Value>,
     #[serde(skip)]
     pub raw: Value,
@@ -646,6 +687,67 @@ impl Phone {
         }
         drop(file);
         publish(&part, &to).map_err(|e| Error::new(None, e))
+    }
+
+    // ── calibration ─────────────────────────────────────────────────────
+
+    /// `GET /calibration` (added within version 1): the calibration files
+    /// the app holds, each `{name, size, sha256}`.
+    pub fn calibration_list(&mut self) -> Result<Vec<FileEntry>, Error> {
+        let (_, v) = self.json("GET", "/calibration", None, T_QUICK)?;
+        serde_json::from_value(v).map_err(|e| Error::new(None, format!("GET /calibration: not a list of files: {e}")))
+    }
+
+    /// `GET /calibration/{name}`: the file's bytes, checked against
+    /// `X-Sha256`. Only the three names a capture's `calibration/` holds.
+    pub fn calibration_file(&mut self, name: &str) -> Result<Vec<u8>, Error> {
+        if !CALIBRATION_FILES.contains(&name) {
+            return Err(Error::new(None, format!("{name:?} is not a calibration file")));
+        }
+        let path = format!("/calibration/{name}");
+        let r = self.call("GET", &path, None, T_QUICK)?;
+        if r.status != 200 {
+            return Err(Error::refused(&format!("GET {path}"), &r));
+        }
+        let said = r.header("x-sha256").unwrap_or("").to_ascii_lowercase();
+        let got = crate::sha256::hex(&r.body);
+        if said != got {
+            return Err(Error::new(None, format!("{name}: its bytes hash to {got}, X-Sha256 says {said:?}")));
+        }
+        Ok(r.body)
+    }
+
+    /// Every calibration file the phone holds, as it holds it, each checked
+    /// by its `X-Sha256`: `(name, bytes)`. Names other than the three of a
+    /// capture's `calibration/` are left out. A file the app saved anew
+    /// between the list and its fetch is taken as fetched, and noted.
+    pub fn calibration_files(&mut self, notes: &mut Vec<String>) -> Result<Vec<(String, Vec<u8>)>, Error> {
+        let mut out = Vec::new();
+        for f in self.calibration_list()? {
+            if !CALIBRATION_FILES.contains(&f.name.as_str()) || out.iter().any(|(n, _)| *n == f.name) {
+                notes.push(format!("GET /calibration lists {:?}: not a calibration file, left out", f.name));
+                continue;
+            }
+            let bytes = self.calibration_file(&f.name)?;
+            if crate::sha256::hex(&bytes) != f.sha256.to_ascii_lowercase() || bytes.len() as u64 != f.size {
+                notes.push(format!("calibration/{}: the app saved it anew between the list and its fetch; the fetched one is kept", f.name));
+            }
+            out.push((f.name, bytes));
+        }
+        Ok(out)
+    }
+
+    // ── stream ──────────────────────────────────────────────────────────
+
+    /// `POST /stream/open` (`docs/STREAM.md`): the answer as it came.
+    pub fn stream_open(&mut self, body: &Value) -> Result<Value, Error> {
+        self.json("POST", "/stream/open", Some(body), T_RECORD).map(|(_, v)| v)
+    }
+
+    /// `POST /stream/close`: the stream's last counters and how it ended.
+    pub fn stream_close(&mut self, stream_id: Option<&str>) -> Result<Value, Error> {
+        let body = stream_id.map_or_else(|| json!({}), |id| json!({ "stream_id": id }));
+        self.json("POST", "/stream/close", Some(&body), T_RECORD).map(|(_, v)| v)
     }
 
     /// `DELETE /record/{rec_id}/files/{name}`: the host holds the file, the phone frees it.

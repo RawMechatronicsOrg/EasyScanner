@@ -29,8 +29,10 @@ reference), and IMU kinds 3 and 4. `easyscanner-host` reads every file of a
 capture and replays it (`easyscanner-host replay`, android/README.md, "The
 host on a PC"), checked on synthetic device captures and on captures written
 by the phone's own writers on the JVM; `easyscanner-host record` writes the
-capture of a hosted recording (`capture.json`, the stills,
-`calibration/live_intrinsics.json`), checked against a fake phone. Not yet
+capture of a hosted recording (`capture.json`, the stills, `calibration/`
+from `GET /calibration`, or `live_intrinsics.json` alone from a phone
+without it), checked against a fake phone with and without the additions
+within version 1. Not yet
 implemented: the captures a host writes of a stream.
 
 Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
@@ -758,8 +760,10 @@ reference), `record`, and the binary.
   there were (`device` has `platform`, `app_version` and, from `/status`,
   `manufacturer`, `model`, and `sdk` from `sdk_int`; `clocks.boot_minus_mono_ns` is the camera
   block's, `null` on a recording from before it; `source` the answers at the
-  open). The host side above is what the additions are for; the host that
-  still writes the old way is not wrong, only less complete.
+  open). On a phone from before the additions within version 1 the host
+  writes the old way, and says so in `record.notes`: `live_intrinsics.json`
+  alone (`complete` `false`), `paired` `null`, no device identity, no
+  `boot_minus_mono_ns`.
   Not yet: a stream capture ([STREAM.md](STREAM.md#the-capture-the-host-writes)).
 
 ### Engine (Rust, `core/engine/src/engine.rs`)
