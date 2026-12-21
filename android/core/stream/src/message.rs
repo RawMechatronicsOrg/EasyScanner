@@ -460,6 +460,23 @@ fn json(payload: &[u8], what: &str) -> Result<Json, ProtocolError> {
 }
 
 impl Message {
+    /// About the bytes it takes, in memory and on the wire: for the limits
+    /// of what may wait.
+    pub fn weight(&self) -> usize {
+        use Message::*;
+        16 + match self {
+            Hello(j) | Status(j) | Config(j) | Command(j) | End(j) | HostHello(j) | StillRequest(j) | CommandAnswer(j) | Messages(j)
+            | Calibration(j) | HostStatus(j) | HostEnd(j) => j.text().len(),
+            Frame(f) => f.record.text().len() + f.access_unit.len(),
+            CodecConfig(b) => b.len(),
+            Imu(v) => v.len() * 24,
+            Still(s) => s.meta.text().len() + s.jpeg.len(),
+            Result(r) => r.floats.len() * 4,
+            Cloud(c) => c.dots.len() * 16,
+            ClockPing(_) | ClockDone(_) | ClockPong(_) | KeyFrame => 40,
+        }
+    }
+
     /// Its type on the wire.
     pub fn ty(&self) -> u8 {
         use Message::*;

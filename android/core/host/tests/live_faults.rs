@@ -495,3 +495,59 @@ fn serve_takes_many_connections_at_once() {
     assert_eq!(caps.len(), 6);
     assert!(caps.iter().all(|c| c.join("run.json").is_file()));
 }
+
+// ── what waits for the host is bounded ──────────────────────────────────────
+
+fn frame(ts_ns: i64, key: bool) -> Message {
+    let record = Json::from_value(json!({"ts_ns": ts_ns})).unwrap();
+    Message::Frame(easyscanner_stream::message::Frame { pts_us: ts_ns / 1000, flags: u32::from(key), record, access_unit: vec![0, 0, 0, 1, 0x65, 0x88, 0x84] })
+}
+
+/// Video the ingest cannot take now is dropped down to a key frame, which
+/// the host asks for; it never waits without bound.
+#[test]
+fn video_past_what_may_wait_is_dropped_and_a_key_frame_asked() {
+    let mut o = options(root("frames-behind"));
+    o.max_queued_frames = 0;
+    let hello = phone_hello(STREAM_ID);
+    let st = new_stream(&o, &hello);
+    let phone = connect(&st, &hello);
+    let mut w = Writer::new(phone.try_clone().unwrap());
+    for i in 0..5 {
+        w.send(&frame(1_000_000_000 + i * 33_000_000, i == 0)).unwrap();
+    }
+    w.flush().unwrap();
+    // the host's KEY_FRAME comes back
+    phone.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut r = Reader::new(BufReader::new(phone.try_clone().unwrap()), Side::Host);
+    let mut asked = false;
+    while let Ok(Some(m)) = r.read() {
+        if matches!(m, Message::KeyFrame) {
+            asked = true;
+            break;
+        }
+    }
+    assert!(asked, "a KEY_FRAME");
+    st.end("done");
+    let s = st.wait(Duration::from_secs(10)).unwrap();
+    assert_eq!((s.frames_dropped, s.frames_received), (5, 0), "{s}");
+}
+
+/// What is never dropped and does not fit ends the connection, as lost.
+#[test]
+fn messages_past_what_may_wait_end_the_connection() {
+    let mut o = options(root("bytes-behind"));
+    o.max_queued_bytes = 4096;
+    let hello = phone_hello(STREAM_ID);
+    let st = new_stream(&o, &hello);
+    let phone = connect(&st, &hello);
+    let mut w = Writer::new(phone.try_clone().unwrap());
+    let meta = Json::from_value(json!({"id": "p0001", "ts_ns": 1, "error": null})).unwrap();
+    w.send(&Message::Still(easyscanner_stream::message::Still { meta, jpeg: vec![0xff; 16384] })).unwrap();
+    w.flush().unwrap();
+    assert!(until(Duration::from_secs(3), || !st.is_connected()), "the connection is cut");
+    st.end("done");
+    let s = st.wait(Duration::from_secs(10)).unwrap();
+    let lines = fs::read_to_string(s.capture.join("stream.jsonl")).unwrap();
+    assert!(lines.contains("the host fell behind"), "{lines}");
+}

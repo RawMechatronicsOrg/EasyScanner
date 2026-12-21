@@ -141,13 +141,21 @@ fn decode_live(codec: Codec, units: &[(Vec<u8>, bool)], scale: Option<(usize, us
     let mut fed = Vec::new();
     for (i, (u, key)) in units.iter().enumerate() {
         let t = Instant::now();
-        match d.feed(u, *key) {
-            Feed::Fed(k) => {
-                assert_eq!(k as usize, fed.len());
-                fed.push((i, t));
+        loop {
+            match d.feed(u, *key) {
+                Feed::Fed(k) => {
+                    assert_eq!(k as usize, fed.len());
+                    fed.push((i, t));
+                }
+                Feed::NoPicture(_) => {}
+                // every unit goes in here: the test waits for the decoder
+                Feed::Full => {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+                Feed::Gone => panic!("the decoder is gone"),
             }
-            Feed::NoPicture(_) => {}
-            Feed::Gone => panic!("the decoder is gone"),
+            break;
         }
         std::thread::sleep(gap);
     }
@@ -304,4 +312,39 @@ fn units_that_start_no_picture_move_no_frame() {
             None => {}
         }
     }
+}
+
+/// A decoder behind the units takes no more until it has caught up, and
+/// says so: what waits for it is bounded, and it goes on.
+#[test]
+fn a_decoder_behind_takes_no_more_and_goes_on() {
+    if !encoder_available("libx264") {
+        eprintln!("SKIPPED: needs ffmpeg with libx264 on the PATH");
+        return;
+    }
+    let units = encode(Codec::Avc, 30);
+    let config = ParamSets::from_annexb(Codec::Avc, &units[0].0).unwrap().config_record(Codec::Avc).unwrap();
+    let frames = Arc::new(Mutex::new(0usize));
+    let f = frames.clone();
+    let mut d = LiveDecoder::start(Codec::Avc, &config, (W as u32, H as u32), None, Colour::FILM_DEFAULT, move |e| {
+        if let Event::Frame(_) = e {
+            *f.lock().unwrap() += 1;
+        }
+    })
+    .unwrap();
+    // ten times the film at once, no unit waited for
+    let mut full = 0;
+    let mut fed = 0;
+    for _ in 0..10 {
+        for (u, key) in &units {
+            match d.feed(u, *key) {
+                Feed::Fed(_) => fed += 1,
+                Feed::Full => full += 1,
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+    assert!(full > 0, "the decoder was never behind: {fed} fed");
+    assert_eq!(d.finish(|_| {}), "ffmpeg ended");
+    assert_eq!(*frames.lock().unwrap(), fed, "a frame for every unit fed");
 }

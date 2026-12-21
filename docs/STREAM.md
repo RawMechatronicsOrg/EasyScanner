@@ -885,6 +885,18 @@ complete.
     `result_latency_ms`, `decode_ms`, `engine_ms`.
   - Frames the phone sent after the host's `END` and before its side
     closed are written into the capture and given to the engine.
+  - What waits is bounded. For the phone: at most 64 pongs (the oldest
+    gives way to a newer one) and 4096 other messages or 64 MiB; past
+    them, or when nothing could be written to the phone for 5 s, it is
+    taken not to read and its connection is lost. For the host's ingest:
+    at most 30 `FRAME`s (more are dropped down to the next key frame,
+    which is asked for; `run.json`'s `stream.frames_dropped`) and 512 MiB
+    of messages in all (past it the connection is lost: what is not video
+    is never dropped). For the decoder: 30 units (more, and it goes on
+    from the next key frame). For the engine: the IMU samples of the last
+    10 s, and 256 commands and configurations (one more `COMMAND` is
+    answered `refused`). A decoded frame goes to the engine from the
+    decoder's own thread, never through a queue.
   - A `HELLO`'s `key_frame_interval_s` that is no time to wait for (a
     negative one, Android's "a key frame at the start only", or none) is
     taken as 1 s where the capture cuts the IMU and clock files of a

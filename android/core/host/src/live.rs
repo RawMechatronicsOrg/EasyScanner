@@ -40,7 +40,7 @@ use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -68,6 +68,13 @@ pub const ACCEPTS: [u8; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The clock fit holds once it has this many exchanges.
 const FIT_EXCHANGES: usize = 10;
+/// The engine gets at most the IMU samples of this long before its next
+/// frame (a stream whose frames stopped keeps no more), and at most this many.
+const IMU_KEEP_NS: i64 = 10_000_000_000;
+const IMU_KEEP: usize = 16_384;
+/// At most this many commands and configurations wait for the engine: one
+/// more `COMMAND` is answered `refused` at once.
+const MAX_CONTROLS: usize = 256;
 
 #[derive(Clone, Debug)]
 pub struct LiveOptions {
@@ -89,6 +96,12 @@ pub struct LiveOptions {
     pub print: bool,
     /// A stream with no connection this long ends ([`life::GIVE_UP`]).
     pub give_up: Duration,
+    /// At most this many `FRAME`s wait for the ingest thread: past them,
+    /// video is dropped down to the next key frame, which is asked for.
+    pub max_queued_frames: usize,
+    /// At most this many bytes of messages wait for the ingest thread: past
+    /// them the connection ends, as the phone's messages but video are never dropped.
+    pub max_queued_bytes: usize,
 }
 
 impl LiveOptions {
@@ -102,6 +115,8 @@ impl LiveOptions {
             photos: false,
             print: true,
             give_up: life::GIVE_UP,
+            max_queued_frames: 30,
+            max_queued_bytes: 512 << 20,
         }
     }
 }
@@ -181,6 +196,8 @@ pub struct StreamSummary {
     pub outcome: String,
     pub connections: u32,
     pub frames_received: u64,
+    /// `FRAME`s dropped because the host was behind.
+    pub frames_dropped: u64,
     pub frames_written: u64,
     pub frames_decoded: u64,
     pub frames_processed: u64,
@@ -231,8 +248,14 @@ impl fmt::Display for StreamSummary {
         )?;
         writeln!(
             f,
-            "  frames: {} received, {} written, {} decoded, {} processed ({} skipped by the engine), {} key frames asked",
-            self.frames_received, self.frames_written, self.frames_decoded, self.frames_processed, self.frames_skipped, self.key_frames_asked
+            "  frames: {} received ({} dropped, the host behind), {} written, {} decoded, {} processed ({} skipped by the engine), {} key frames asked",
+            self.frames_received,
+            self.frames_dropped,
+            self.frames_written,
+            self.frames_decoded,
+            self.frames_processed,
+            self.frames_skipped,
+            self.key_frames_asked
         )?;
         writeln!(
             f,
@@ -281,7 +304,6 @@ enum Input {
     Link(u32, HostLink, String),
     Msg(u32, Message, i64),
     Closed(u32, Option<String>),
-    Decoder(u32, decode::Event),
     /// The host ends the stream.
     End(End),
     /// A command typed on the host.
@@ -323,6 +345,8 @@ struct EngineIn {
 #[derive(Default)]
 struct Stats {
     received: u64,
+    /// `FRAME`s dropped because the ingest thread was behind.
+    dropped: u64,
     bytes: u64,
     written: u64,
     decoded: u64,
@@ -365,6 +389,11 @@ struct Shared {
     liveness: Mutex<Liveness>,
     /// The newest connection attached, set under `liveness`'s lock.
     latest: AtomicU32,
+    /// What waits for the ingest thread: `FRAME`s, and the bytes of every message.
+    queued_frames: AtomicUsize,
+    queued_bytes: AtomicUsize,
+    /// A connection was cut because more waited for the ingest than it may.
+    behind: AtomicBool,
     done: Mutex<Option<StreamSummary>>,
     done_cv: Condvar,
 }
@@ -384,6 +413,60 @@ impl Shared {
 
     fn input(&self, i: Input) {
         let _ = lock(&self.input).send(i);
+    }
+
+    /// A decoder's event, on its thread: a frame to the engine, matched to
+    /// its unit, the newest replacing one the engine has not taken.
+    fn decoded(&self, session: u32, e: decode::Event) {
+        match e {
+            decode::Event::Frame(d) => {
+                let (fed, undecoded) = {
+                    let mut fed = lock(&self.fed);
+                    if fed.0 != session {
+                        return;
+                    }
+                    // units before this one that gave no frame did not decode
+                    let undecoded = fed.1.range(..d.k).count();
+                    let f = fed.1.remove(&d.k);
+                    fed.1 = fed.1.split_off(&d.k);
+                    (f, undecoded)
+                };
+                if undecoded > 0 {
+                    self.ask_key_frame("a frame did not decode");
+                }
+                let Some(fed) = fed else { return };
+                let now_us = self.clock.now_us();
+                {
+                    let mut st = lock(&self.stats);
+                    st.decoded += 1;
+                    let ms = (now_us - fed.arrival_us) as f64 / 1000.0;
+                    st.w_decode.push(ms);
+                    st.all_decode.push(ms);
+                }
+                let mut ein = lock(&self.engine_in);
+                if ein.frame.replace(Ready { f: d, ts_ns: fed.ts_ns }).is_some() {
+                    lock(&self.stats).skipped += 1;
+                }
+                drop(ein);
+                self.engine_cv.notify_all();
+            }
+            decode::Event::Error(line) => {
+                if lock(&self.fed).0 == session {
+                    lock(&self.stats).decoder_errors += 1;
+                    log::info!("decoder: {line}");
+                    self.ask_key_frame("the decoder reported an error");
+                }
+            }
+            decode::Event::Ended(_) => {}
+        }
+    }
+
+    /// A message the ingest thread took: no longer waiting.
+    fn taken(&self, m: &Message) {
+        if matches!(m, Message::Frame(_)) {
+            self.queued_frames.fetch_sub(1, Ordering::SeqCst);
+        }
+        self.queued_bytes.fetch_sub(m.weight(), Ordering::SeqCst);
     }
 
     /// `KEY_FRAME`, at most once a second, and a line in `stream.jsonl`.
@@ -419,6 +502,8 @@ pub struct Stream {
     sh: Arc<Shared>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     next_connection: Mutex<u32>,
+    max_queued_frames: usize,
+    max_queued_bytes: usize,
 }
 
 /// What the stream begins with: the phone's `HELLO` and, hosted, what the
@@ -637,6 +722,9 @@ impl Stream {
             fit: Mutex::new(None),
             liveness: Mutex::new(Liveness::new(now)),
             latest: AtomicU32::new(0),
+            queued_frames: AtomicUsize::new(0),
+            queued_bytes: AtomicUsize::new(0),
+            behind: AtomicBool::new(false),
             done: Mutex::new(None),
             done_cv: Condvar::new(),
         });
@@ -715,7 +803,13 @@ impl Stream {
             .name("stream-ingest".into())
             .spawn(move || ingest.run(rx))
             .map_err(|e| e.to_string())?;
-        Ok(Arc::new(Stream { sh, threads: Mutex::new(vec![ingest_thread]), next_connection: Mutex::new(1) }))
+        Ok(Arc::new(Stream {
+            sh,
+            threads: Mutex::new(vec![ingest_thread]),
+            next_connection: Mutex::new(1),
+            max_queued_frames: o.max_queued_frames,
+            max_queued_bytes: o.max_queued_bytes,
+        }))
     }
 
     pub fn stream_id(&self) -> &str {
@@ -762,12 +856,34 @@ impl Stream {
             n
         };
         let sh = self.sh.clone();
+        let cut = stream.try_clone().map_err(|e| format!("the connection: {e}"))?;
+        let (max_frames, max_bytes) = (self.max_queued_frames, self.max_queued_bytes);
+        // the ingest is behind: video goes again from a key frame
+        let mut dropping = false;
         let link = HostLink::start(reader, stream, peer.accepts, self.sh.clock.clone(), move |ev, _tx| {
+            lock(&sh.liveness).heard(Instant::now());
             let i = match ev {
-                Event::Message(m, t) => Input::Msg(n, m, t),
+                Event::Message(m, t) => {
+                    if let Message::Frame(f) = &m {
+                        if sh.queued_frames.load(Ordering::SeqCst) >= max_frames || (dropping && !f.is_key()) {
+                            dropping = true;
+                            lock(&sh.stats).dropped += 1;
+                            sh.ask_key_frame("the host fell behind");
+                            return;
+                        }
+                        dropping = false;
+                        sh.queued_frames.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let w = m.weight();
+                    if sh.queued_bytes.fetch_add(w, Ordering::SeqCst) + w > max_bytes {
+                        // what is never dropped does not fit: the connection ends, lost
+                        sh.behind.store(true, Ordering::SeqCst);
+                        let _ = cut.shutdown(std::net::Shutdown::Both);
+                    }
+                    Input::Msg(n, m, t)
+                }
                 Event::Closed(why) => Input::Closed(n, why),
             };
-            lock(&sh.liveness).heard(Instant::now());
             sh.input(i);
         })
         .map_err(|e| format!("the connection's threads: {e}"))?;
@@ -1000,12 +1116,18 @@ impl Ingest {
             }
             Input::Log(line) => self.cap.log(&line),
             Input::Msg(n, m, t) => {
+                self.sh.taken(&m);
                 self.begin(n);
                 if n == self.current {
                     return self.message(m, t);
                 }
             }
             Input::Closed(n, why) => {
+                let why = if self.sh.behind.swap(false, Ordering::SeqCst) {
+                    Some("the host fell behind: more of the phone's messages waited for it than it keeps".to_string())
+                } else {
+                    why
+                };
                 if n == self.current && self.link.is_some() {
                     self.link = None;
                     match (why, &self.end) {
@@ -1018,7 +1140,6 @@ impl Ingest {
                     }
                 }
             }
-            Input::Decoder(session, e) => self.decoder_event(session, e),
             Input::End(end) => {
                 if self.end.is_none() {
                     self.end = Some(end.clone());
@@ -1039,7 +1160,18 @@ impl Ingest {
     }
 
     fn control(&mut self, c: Control) {
-        lock(&self.sh.engine_in).controls.push_back(c);
+        let mut ein = lock(&self.sh.engine_in);
+        if ein.controls.len() >= MAX_CONTROLS {
+            drop(ein);
+            if let Control::Command(j) = &c {
+                let a = json!({"seq": j.get("seq"), "code": j.get("code"), "answer": format!("refused: {MAX_CONTROLS} commands wait for the engine")});
+                self.sh.send(Message::CommandAnswer(Json::from_value(a).expect("an object")));
+            }
+            self.note(format!("{MAX_CONTROLS} commands and configurations waited for the engine: one more was not given to it"));
+            return;
+        }
+        ein.controls.push_back(c);
+        drop(ein);
         self.sh.engine_cv.notify_all();
     }
 
@@ -1058,6 +1190,7 @@ impl Ingest {
                 }
                 let mut ein = lock(&self.sh.engine_in);
                 ein.imu.extend(samples.iter().filter(|s| s.kind as i32 == KIND_GYRO || s.kind as i32 == KIND_ACCEL));
+                trim_imu(&mut ein.imu);
             }
             Message::ClockDone(d) => {
                 if let Err(e) = self.cap.clock_done(&d) {
@@ -1190,8 +1323,18 @@ impl Ingest {
             let mut fed = lock(&self.sh.fed);
             fed.1.insert(k, Fed { ts_ns: ts, arrival_us: t_us });
         }
-        if d.feed(&au, key) != Feed::Fed(k) {
-            lock(&self.sh.fed).1.remove(&k);
+        match d.feed(&au, key) {
+            Feed::Fed(_) => {}
+            Feed::Full => {
+                // the decoder is behind: it goes on from the next key frame
+                lock(&self.sh.fed).1.remove(&k);
+                self.need_key = true;
+                self.note(format!("frame {ts}: the decoder was behind: units left out until the next key frame"));
+                self.sh.ask_key_frame("the decoder fell behind");
+            }
+            Feed::NoPicture(_) | Feed::Gone => {
+                lock(&self.sh.fed).1.remove(&k);
+            }
         }
     }
 
@@ -1205,7 +1348,8 @@ impl Ingest {
         let session = self.session;
         *lock(&self.sh.fed) = (session, BTreeMap::new());
         let sh = self.sh.clone();
-        match LiveDecoder::start(self.codec, &config, size, self.scale, self.fallback, move |e| sh.input(Input::Decoder(session, e))) {
+        // each decoded frame goes to the engine from the decoder's own thread: none waits in a queue
+        match LiveDecoder::start(self.codec, &config, size, self.scale, self.fallback, move |e| sh.decoded(session, e)) {
             Ok(d) => {
                 self.decoder = Some(d);
                 true
@@ -1214,50 +1358,6 @@ impl Ingest {
                 self.note(format!("the decoder: {e}"));
                 false
             }
-        }
-    }
-
-    fn decoder_event(&mut self, session: u32, e: decode::Event) {
-        match e {
-            decode::Event::Frame(d) => {
-                let (fed, undecoded) = {
-                    let mut fed = lock(&self.sh.fed);
-                    if fed.0 != session {
-                        return;
-                    }
-                    // units before this one that gave no frame did not decode
-                    let undecoded = fed.1.range(..d.k).count();
-                    let f = fed.1.remove(&d.k);
-                    fed.1 = fed.1.split_off(&d.k);
-                    (f, undecoded)
-                };
-                if undecoded > 0 {
-                    self.sh.ask_key_frame("a frame did not decode");
-                }
-                let Some(fed) = fed else { return };
-                let now_us = self.sh.clock.now_us();
-                {
-                    let mut st = lock(&self.sh.stats);
-                    st.decoded += 1;
-                    let ms = (now_us - fed.arrival_us) as f64 / 1000.0;
-                    st.w_decode.push(ms);
-                    st.all_decode.push(ms);
-                }
-                let mut ein = lock(&self.sh.engine_in);
-                if ein.frame.replace(Ready { f: d, ts_ns: fed.ts_ns }).is_some() {
-                    lock(&self.sh.stats).skipped += 1;
-                }
-                drop(ein);
-                self.sh.engine_cv.notify_all();
-            }
-            decode::Event::Error(line) => {
-                if lock(&self.sh.fed).0 == session {
-                    lock(&self.sh.stats).decoder_errors += 1;
-                    log::info!("decoder: {line}");
-                    self.sh.ask_key_frame("the decoder reported an error");
-                }
-            }
-            decode::Event::Ended(_) => {}
         }
     }
 
@@ -1360,7 +1460,6 @@ impl Ingest {
                 Input::Msg(n, m, t) if n == self.current => {
                     self.message(m, t);
                 }
-                Input::Decoder(s, e) => self.decoder_event(s, e),
                 Input::Log(line) => self.cap.log(&line),
                 _ => {}
             }
@@ -1370,17 +1469,9 @@ impl Ingest {
         if let Err(e) = self.cap.lost() {
             self.note(e);
         }
+        // its last frames go to the engine as it finishes
         if let Some(d) = self.decoder.take() {
-            let session = self.session;
             let _ = d.finish(|_| {});
-            // its last frames are queued as inputs: hand them on
-            while let Ok(i) = rx.try_recv() {
-                if let Input::Decoder(s, e) = i
-                    && s == session
-                {
-                    self.decoder_event(s, e);
-                }
-            }
         }
         {
             lock(&self.sh.engine_in).stop = true;
@@ -1421,7 +1512,7 @@ impl Ingest {
         }
         let complete = matches!(end, End::Phone(_) | End::Host(_));
         let stream = json!({
-            "connections": self.connections, "frames_received": st.received, "frames_written": st.written,
+            "connections": self.connections, "frames_received": st.received, "frames_dropped": st.dropped, "frames_written": st.written,
             "frames_undecodable": st.received.saturating_sub(st.decoded), "frames_decoded": st.decoded,
             "frames_processed": done.frames_processed, "frames_skipped": st.skipped, "frames_missing": st.missing,
             "key_frames_asked": st.key_frames_asked,
@@ -1456,6 +1547,7 @@ impl Ingest {
             end: Some(end),
             connections: self.connections,
             frames_received: st.received,
+            frames_dropped: st.dropped,
             frames_written: st.written,
             frames_decoded: st.decoded,
             frames_processed: done.frames_processed,
@@ -1484,6 +1576,20 @@ impl Ingest {
 }
 
 // ── the engine thread ───────────────────────────────────────────────────────
+
+/// The IMU samples waiting for the engine, without those more than
+/// [`IMU_KEEP_NS`] older than the newest, and at most [`IMU_KEEP`] of them.
+fn trim_imu(imu: &mut Vec<ImuSample>) {
+    if imu.len() <= IMU_KEEP / 2 {
+        return;
+    }
+    if let Some(newest) = imu.iter().map(|s| s.t_ns).max() {
+        imu.retain(|s| s.t_ns >= newest.saturating_sub(IMU_KEEP_NS));
+    }
+    if imu.len() > IMU_KEEP {
+        imu.drain(..imu.len() - IMU_KEEP);
+    }
+}
 
 struct Plan {
     script: Vec<Step>,
@@ -2265,6 +2371,18 @@ mod tests {
         assert_eq!(parse_command("export_ply  out.ply "), Some((cmd::EXPORT_PLY, "out.ply".into())));
         assert_eq!(parse_command("8"), Some((8, String::new())));
         assert_eq!(parse_command("SCAN"), None);
+    }
+
+    #[test]
+    fn the_imu_waiting_for_the_engine_is_its_last_ten_seconds() {
+        // 30 s at 1 kHz, no frame taken: the last 10 s stay
+        let mut imu: Vec<ImuSample> = (0..30_000).map(|i| ImuSample { t_ns: i * 1_000_000, kind: 1, v: [0.0; 3] }).collect();
+        trim_imu(&mut imu);
+        assert_eq!((imu.len(), imu[0].t_ns), (10_001, 29_999_000_000 - IMU_KEEP_NS));
+        // times that do not move: the count is bounded all the same
+        let mut same: Vec<ImuSample> = (0..40_000).map(|_| ImuSample { t_ns: 5, kind: 2, v: [0.0; 3] }).collect();
+        trim_imu(&mut same);
+        assert_eq!(same.len(), IMU_KEEP);
     }
 
     #[test]

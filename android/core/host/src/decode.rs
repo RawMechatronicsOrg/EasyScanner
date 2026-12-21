@@ -180,6 +180,10 @@ fn matroska_unit(k: u64, sample: &[u8], key: bool) -> Vec<u8> {
     ebml(&[0x1f, 0x43, 0xb6, 0x75], &[ebml_uint(&[0xe7], k), ebml(&[0xa3], &block)].concat())
 }
 
+/// At most this many units wait to be written to the decoder: a second of
+/// video at 30 frames a second.
+pub const MAX_WAITING_UNITS: usize = 30;
+
 /// What became of a unit given to [`LiveDecoder::feed`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feed {
@@ -187,6 +191,8 @@ pub enum Feed {
     Fed(u64),
     /// It starts no picture: not fed.
     NoPicture(Picture),
+    /// [`MAX_WAITING_UNITS`] wait already, the decoder behind: not fed.
+    Full,
     /// The decoder is gone.
     Gone,
 }
@@ -195,7 +201,7 @@ pub enum Feed {
 pub struct LiveDecoder {
     codec: Codec,
     child: Child,
-    input: Option<mpsc::Sender<Vec<u8>>>,
+    input: Option<mpsc::SyncSender<Vec<u8>>>,
     threads: Vec<JoinHandle<()>>,
     fed: u64,
     errors: Arc<Mutex<Vec<String>>>,
@@ -232,7 +238,7 @@ impl LiveDecoder {
         let mut threads = Vec::new();
 
         // the units in, on a thread of their own: a slow decoder never holds up the caller
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(MAX_WAITING_UNITS);
         tx.send(matroska_head(codec, config, size.0, size.1)).map_err(|e| e.to_string())?;
         threads.push(
             std::thread::Builder::new()
@@ -317,7 +323,8 @@ impl LiveDecoder {
 
     /// One access unit (Annex B, start codes included, parameter sets in
     /// front where it needs them), a key frame or not: it becomes unit
-    /// [`LiveDecoder::fed`] before the call, unless it starts no picture.
+    /// [`LiveDecoder::fed`] before the call, unless it starts no picture or
+    /// the decoder is behind. It never waits.
     pub fn feed(&mut self, au: &[u8], key: bool) -> Feed {
         let p = annexb::picture(self.codec, au);
         if p != Picture::Starts {
@@ -325,11 +332,14 @@ impl LiveDecoder {
         }
         let k = self.fed;
         let b = matroska_unit(k, &annexb::to_sample(self.codec, au), key);
-        if !self.input.as_ref().is_some_and(|tx| tx.send(b).is_ok()) {
-            return Feed::Gone;
+        match self.input.as_ref().map(|tx| tx.try_send(b)) {
+            Some(Ok(())) => {
+                self.fed += 1;
+                Feed::Fed(k)
+            }
+            Some(Err(mpsc::TrySendError::Full(_))) => Feed::Full,
+            _ => Feed::Gone,
         }
-        self.fed += 1;
-        Feed::Fed(k)
     }
 
     /// Access units fed so far.
