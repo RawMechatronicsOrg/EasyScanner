@@ -186,8 +186,16 @@ From one clock to another:
   `(ts_ns − boot_minus_mono_ns) / 1000` µs, to the few µs of the reads.
 - **Camera to reference.** The lower-envelope fit of the exchanges in
   `clock_NNNN.jsonl`, by the formulas of [HOSTED.md](HOSTED.md#clock_nnnnjsonl):
-  1–3 ms on a quiet LAN. Without clock files a capture has no reference, and
-  everything in it is still on the phone's clocks.
+  in each second of camera time (by the exchange's middle) the exchange with
+  the least round trip, a least-squares line of their offsets, then the line
+  again without those further from it than three times the median distance
+  and 100 µs (a second in which every exchange waited, more one way than the
+  other); with fewer than three seconds nothing is dropped. One fit per
+  reference clock. 1–3 ms on a quiet LAN. The host has this one fit
+  (`easyscanner_stream::clock::fit`): a stream's `run.json` (`stream.clock`),
+  a hosted recording's summary and the replay of either capture report the
+  same. Without clock files a capture has no reference, and everything in it
+  is still on the phone's clocks.
 - **A sleep.** When `run.json`'s `boot_minus_mono_ns_end` differs from
   `capture.json`'s by more than 1 ms, the phone slept: `unknown` camera times
   and `monotonic` video times cannot be joined to the IMU across the sleep.
@@ -695,9 +703,12 @@ binary.
   frame). Kinds 1 and 2 only to `imu_samples`.
 - **Reading.** `capture.json` with serde, every struct `#[serde(default)]`
   and none `deny_unknown_fields`; the sidecars; the IMU series through
-  `scan_algo::imu_record::read`, one file after another; the clock fit with
-  the formulas of HOSTED.md (in each second of camera time the exchange with
-  the least round trip, a line through those, one fit per reference clock);
+  `scan_algo::imu_record::read`, one file after another; the sidecars' frame
+  records and the lines of `stills.jsonl` as the types of
+  `easyscanner_stream::records` (`FrameRecord`, `Sidecar`, `Still`), the `x`
+  lines as `easyscanner_stream::clock::Exchange`; the clock fit of
+  [Clocks](#clocks) (`easyscanner_stream::clock::fits`, one per reference
+  clock);
   the MP4 chunks demuxed and decoded (FFmpeg's `ffprobe` and `ffmpeg` as
   child processes, in software), converted to full-range BT.601 I420 and
   given to the engine as a `YuvFrame` (`core/algo/src/laser.rs`). The colour

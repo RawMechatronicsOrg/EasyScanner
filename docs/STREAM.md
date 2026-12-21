@@ -401,7 +401,10 @@ After both `HELLO`s, 20 pings 25 ms apart, then one every 100 ms until the
 end. The host writes each `CLOCK_DONE` as an `x` line of `clock_NNNN.jsonl`
 ([HOSTED.md](HOSTED.md#clock_nnnnjsonl)), and fits offset and drift by the
 lower envelope there: a ping that waited behind video in the phone's socket
-has a long round trip and does not count.
+has a long round trip and does not count, and a second in which every ping
+waited is left out of the line ([CAPTURE.md](CAPTURE.md#clocks)). It is the
+one fit of the host: `run.json`'s `clock` and the replay of the capture
+report the same.
 
 ### `STATUS` (7)
 
