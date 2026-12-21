@@ -20,6 +20,12 @@
 //! <out>/exports/<name>  clouds the log's EXPORT_PLY wrote, by the name it gave
 //! ```
 //!
+//! Every frame goes to the engine with what the camera reported of it
+//! (`Engine::process_with`): with a log, what the log says the phone's
+//! engine was given (nothing, in a log from before it was given anything),
+//! so the replay runs as the phone did; without one, its sidecar record's
+//! exposure, rolling-shutter skew and duration, where the record has them.
+//!
 //! A path in a logged command never reaches the engine as it is: a command
 //! whose argument cannot be moved into the output folder (not an object of
 //! the engine's argument, no file) is not run, and the replay says so.
@@ -30,7 +36,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use easyscanner_engine::{Engine, KIND_ACCEL, KIND_GYRO, PhotoAddArg, PhotosStartArg, cmd, ev, h};
+use easyscanner_engine::{Engine, FrameMeta, KIND_ACCEL, KIND_GYRO, PhotoAddArg, PhotosStartArg, cmd, ev, h};
 use scan_algo::imu_record::Record;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -533,8 +539,8 @@ impl Replay<'_> {
 
     /// One frame through the engine, as the phone's JNI call does it: the
     /// result's events read, then cleared. Returns the result's header.
-    fn step(&mut self, ts_ns: i64, f: &I420, src: &'static str) -> Result<Vec<f32>, String> {
-        let o = self.engine.process_from(&f.frame(), ts_ns, src)?[..h::LEN].to_vec();
+    fn step(&mut self, ts_ns: i64, f: &I420, src: &'static str, meta: &FrameMeta) -> Result<Vec<f32>, String> {
+        let o = self.engine.process_with(&f.frame(), ts_ns, meta, src)?[..h::LEN].to_vec();
         self.engine.clear_events();
         let e = o[h::EVENTS] as u32;
         if e & (ev::INTRINSICS_SAVED | ev::INTRINSICS_VERIFIED | ev::PLANE_SAVED | ev::IMU_CALIB_SAVED) != 0 {
@@ -650,7 +656,8 @@ impl Replay<'_> {
             self.wait_for_solve();
             self.engine.release_solve();
         }
-        let stepped = self.step(fl.ts_ns, &f, src);
+        // what the phone's engine was given, no more: a replay runs as the phone did
+        let stepped = self.step(fl.ts_ns, &f, src, &fl.meta.unwrap_or_default());
         let solve = self.engine.last_solve();
         if fl.solve.is_some() || solve.is_some() {
             let r = self.s.log.as_mut().expect("set");
@@ -830,7 +837,9 @@ impl Replay<'_> {
                 self.s.skipped.push(ts);
                 continue;
             };
-            let o = self.step(ts, &f, src)?;
+            // the capture result's numbers from the film's record of the frame, raw or not
+            let meta = self.film.as_ref().and_then(|fm| fm.record(ts)).map(|r| r.meta()).unwrap_or_default();
+            let o = self.step(ts, &f, src, &meta)?;
             let e = o[h::EVENTS] as u32;
             let done = match steps.get(at) {
                 Some(Step::Calib) => e & (ev::INTRINSICS_SAVED | ev::INTRINSICS_VERIFIED) != 0,

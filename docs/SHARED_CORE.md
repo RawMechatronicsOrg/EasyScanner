@@ -32,6 +32,9 @@ reaches it when that commit is published and the `rev` is moved.
 | Points are exported when independent looks agree | `voxel.rs` | yes | own, `LaserViewConsensus` |
 | Points a surface is seen through are removed | `voxel.rs` (`carve`) | yes | own, `LaserVisibilityEvidence` |
 | Laser stripe, triangulation, photo trigger | `laser.rs`, `stripe.rs`, `keyframe.rs` | yes | yes |
+| A frame's moment is the middle of its board's exposure (`ts + exposure/2 + skew·(y + ½)/H`), and the gyroscope is joined there | `rolling.rs` (`FrameMeta`), `imu.rs` (`FrameTime`) | with the frame's metadata | not yet |
+| Through a rolling shutter: the board's pose solved with each corner from its own row's pose, each stripe point mapped from its own row's pose | `rolling.rs` (`refine_pose`, `Shutter`), `stripe.rs` (`on_board_at_rows`) | with the frame's skew | not yet |
+| Most motion blur over the exposure: 3 px | `gate.rs` (`max_blur_px`), `rolling.rs` (`blur_px`) | with the frame's exposure | own, turn × exposure |
 
 Four of them came from the iOS app: the plane's check, the expected error, the
 gravity check and the removal of points seen through. Ring markers went the
@@ -48,7 +51,11 @@ sensors, its camera, its frame rate, its screen.
   point 300 mm away by up to 5 mm between its first row and its last. The
   limits hold while measuring, not while the laser is being calibrated, as on
   Android. iOS keeps its blur limit (turn × exposure) and its limit on jolts
-  on top, in both.
+  on top, in both. Android's blur limit (`max_blur_px`) counts the camera's
+  speed too, at the board and the working volume, and with the frame's skew
+  it corrects for the rolling shutter rather than only limiting it
+  (`rolling.rs`); the iOS app can take both up from the shared crate, its
+  camera's exposure and readout given as numbers.
 - **Jump.** At 15 fps a hand that speeds up by 1 m/s² is already several
   millimetres from a straight line through the frames before, so a limit that
   catches flips also pauses honest scans (in simulation, 10 pauses a minute).

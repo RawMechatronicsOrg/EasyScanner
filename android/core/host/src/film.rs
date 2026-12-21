@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use serde_json::Value;
 
-use crate::capture::{Capture, Chunk};
+use crate::capture::{Capture, Chunk, FrameRecord};
 use crate::yuv::{Colour, I420, to_camera};
 
 /// `ffmpeg` and `ffprobe` both answer.
@@ -374,6 +374,12 @@ impl Film {
 
     pub fn holds(&self, ts_ns: i64) -> bool {
         self.record_at(ts_ns).is_some()
+    }
+
+    /// The sidecar's record of `ts_ns`, within the MP4's precision.
+    pub fn record(&self, ts_ns: i64) -> Option<&FrameRecord> {
+        let (k, i) = self.record_at(ts_ns)?;
+        self.chunks[k].1.records().get(i)
     }
 
     /// The film's size at `ts_ns`: its sidecar's, as the decoder gives it.

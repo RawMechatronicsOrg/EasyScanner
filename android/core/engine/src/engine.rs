@@ -21,11 +21,12 @@ use scan_algo::focus::laplacian_variance;
 use scan_algo::frame_pose::{Frame, FramePose, PoseSource};
 use scan_algo::gate::{self, FrameGate, FrameInput, FrameRow, PointCounts, PointFate, Verdict, Witness};
 use scan_algo::geom::{FaceOutFrame, Intrinsics, Pose, V3, euler_xyz_deg};
-use scan_algo::imu::{BoardObs, Inertial};
+use scan_algo::imu::{BoardObs, FrameTime, Inertial};
 use scan_algo::keyframe::{Due, Hold, Miss, PoseTrack, TrackedPose, Trigger};
 use scan_algo::laser::{LaserDetector, LaserParams, Roi, YuvFrame};
 use scan_algo::photo_session::{Cylinder, FRAMES_JSONL, PhotoSession, SessionInfo};
 use scan_algo::plane::{PlaneCalibrator, PlaneFit, PlaneNeed};
+use scan_algo::rolling::{self, FrameMeta, Motion, Shutter};
 use scan_algo::stripe::{self, BoardStripe};
 use scan_algo::volume::Volume;
 use scan_algo::voxel::LEVELS;
@@ -119,6 +120,15 @@ const MAX_INTERP_GAP_NS: i64 = 140_000_000;
 /// A still is given up on when no frame at or after its exposure arrives in
 /// this many frames.
 const STILL_PATIENCE_FRAMES: u32 = 60;
+/// The camera's velocity is taken from the pose track only over a step at
+/// most this long (≈ 3 frames at 30 fps): motion is never followed across a
+/// board loss or a skipped stretch.
+const MOTION_GAP_NS: i64 = 100_000_000;
+/// The gyro's angular velocity is averaged over at least this either side
+/// of the frame's moment, and over its readout where that is longer.
+const OMEGA_HALF_NS: i64 = 5_000_000;
+/// A step of the pose track faster than this is a pose gone wrong, not a hand.
+const MAX_TRACK_SPEED_MM_S: f64 = 1500.0;
 /// Laser points this close to the board are its surface, not the object
 /// (`session.json`'s `volume.floor_mm`).
 const FLOOR_MM: f64 = 5.0;
@@ -253,6 +263,18 @@ pub struct Engine {
     solve_taken: Option<&'static str>,
     /// The outcome the last frame took up.
     last_solve: Option<&'static str>,
+    /// The last posed frame, for the camera's velocity over the next step.
+    moved_from: Option<Moved>,
+}
+
+/// A posed frame's moment (`rolling`) and its pose as solved, and as solved
+/// again through the rolling shutter: the camera's velocity is taken between
+/// two poses of one kind, whose errors are alike.
+#[derive(Clone, Copy)]
+struct Moved {
+    t_ns: i64,
+    solved: Pose,
+    refined: Option<Pose>,
 }
 
 /// One line into the control log when one is open; a log that cannot be
@@ -339,6 +361,7 @@ impl Engine {
             solve_released: false,
             solve_taken: None,
             last_solve: None,
+            moved_from: None,
             cfg,
         };
         Ok(e)
@@ -451,27 +474,40 @@ impl Engine {
     /// `analysis` (a camera's YUV, as on the phone) or `film` (a decoded
     /// film frame, on a host).
     pub fn process_from(&mut self, f: &YuvFrame, ts_ns: i64, src: &str) -> Result<&[f32], String> {
+        self.process_with(f, ts_ns, &FrameMeta::default(), src)
+    }
+
+    /// [`Engine::process_from`] with what the camera reported of the frame
+    /// (its `CaptureResult`: exposure, rolling-shutter skew, duration). With
+    /// the exposure known the frame's moment is the middle of the board's
+    /// exposure (the gyroscope is joined there) and its motion blur is
+    /// judged (`gate.max_blur_px`); with the skew known each stripe point is
+    /// mapped from its own row's pose (`rolling_shutter.correct`). An empty
+    /// `meta` is [`Engine::process_from`] exactly. The control log keeps
+    /// `meta` with the frame, so a replay gives it again.
+    pub fn process_with(&mut self, f: &YuvFrame, ts_ns: i64, meta: &FrameMeta, src: &str) -> Result<&[f32], String> {
         check_frame(f)?;
         self.ran = true;
         self.solve_taken = None;
-        let done = self.analyse(f, ts_ns).map(|_| ()).map_err(|e| e.to_string());
+        let done = self.analyse(f, ts_ns, meta).map(|_| ()).map_err(|e| e.to_string());
         let solve = self.solve_taken.take();
         self.last_solve = solve;
         let wh = (f.width, f.height);
+        let given = (!meta.is_empty()).then_some(meta);
         match done {
             Ok(()) => {
-                log_to(&mut self.log, |l| l.frame(ts_ns, wh, src, &self.imu_newest, &self.out.buf, solve));
+                log_to(&mut self.log, |l| l.frame(ts_ns, wh, src, given, &self.imu_newest, &self.out.buf, solve));
                 Ok(&self.out.buf)
             }
             Err(e) => {
                 // the frame may have changed the engine before it failed (a solve taken up): a replay must see it
-                log_to(&mut self.log, |l| l.failed_frame(ts_ns, wh, src, &self.imu_newest, solve, &e));
+                log_to(&mut self.log, |l| l.failed_frame(ts_ns, wh, src, given, &self.imu_newest, solve, &e));
                 Err(e)
             }
         }
     }
 
-    fn analyse(&mut self, f: &YuvFrame, ts_ns: i64) -> opencv::Result<&[f32]> {
+    fn analyse(&mut self, f: &YuvFrame, ts_ns: i64, meta: &FrameMeta) -> opencv::Result<&[f32]> {
         let t0 = Instant::now();
         let (w, hgt) = (f.width as u32, f.height as u32);
         if self.last_wh != (w, hgt) {
@@ -491,12 +527,20 @@ impl Engine {
         let vol = self.volume();
         let board = self.cfg.board;
         let board_corners = ((board.squares_x - 1).max(0) * (board.squares_y - 1).max(0)) as usize;
+        let pivot = [0.5 * board.width_mm(), 0.5 * board.height_mm(), 0.0];
+        // the frame's moment: the middle of the exposure of the rows its board's corners lie on, when
+        // the exposure is known (`rolling`), else the sensor timestamp; the gyro is joined there
+        let corners_row = (self.tracker.corners.len() >= 4)
+            .then(|| self.tracker.corners.iter().map(|c| c.y as f64).sum::<f64>() / self.tracker.corners.len() as f64);
+        let mid_row = 0.5 * (f.height as f64 - 1.0);
+        let at_row = |y: f64| meta.row_time_ns(ts_ns, y, f.height).unwrap_or(ts_ns);
+        self.imu.set_frame_time(if meta.exposure().is_some() { FrameTime::MidExposure } else { FrameTime::Sensor });
         // gravity and the gyro decide between tied IPPE branches, then judge the pose
-        let hints = self.imu.hints(ts_ns);
+        let hints = self.imu.hints(at_row(corners_row.unwrap_or(mid_row)));
         let board_pose = self.tracker.solve_pose(&k, &hints, &vol)?;
         // no markers while the camera is being calibrated: their map would be
         // in a camera model about to go
-        let pose_res = if self.calib_active {
+        let mut pose_res = if self.calib_active {
             board_pose
         } else {
             let corners = self.tracker.matched();
@@ -515,6 +559,49 @@ impl Engine {
         if let Some(p) = pose_res.filter(|p| p.from_markers) {
             self.tracker.set_rotation(p.pose.r);
         }
+        // the row the pose belongs to: its corners' middle, or for a pose of the markers alone where it
+        // puts the board's middle
+        let y_ref = corners_row
+            .or_else(|| pose_res.as_ref().and_then(|p| k.project(p.pose.to_cam(pivot))).map(|q| q[1].clamp(0.0, f.height as f64 - 1.0)))
+            .unwrap_or(mid_row);
+        let t_pose = at_row(y_ref);
+        // the camera's motion at that moment: the gyro's turn, else the pose track's, and the pose track's
+        // velocity from the frame before
+        let gyro_omega = self.imu.angular_velocity(t_pose, meta.skew().map_or(0, |s| s / 2).max(OMEGA_HALF_NS));
+        let motion_from = |from: Option<(i64, Pose)>, pose: &Pose| {
+            let track = from
+                .and_then(|from| rolling::track_motion(from, (t_pose, *pose), MOTION_GAP_NS))
+                .filter(|m| m.rates().1 <= MAX_TRACK_SPEED_MM_S);
+            match gyro_omega {
+                Some(omega) => Some(Motion { omega, velocity: track.map_or([0.0; 3], |m| m.velocity) }),
+                None => track,
+            }
+        };
+        let solved = pose_res.as_ref().map(|p| p.pose);
+        let mut motion = solved.and_then(|p| motion_from(self.moved_from.map(|m| (m.t_ns, m.solved)), &p));
+        // a rolling shutter bends the board's image while the camera moves: its pose again with each corner
+        // seen from its own row's pose; then, when the frame before was solved so too, again with the
+        // velocity between the two, kept when it fits better
+        let mut refined = None;
+        if self.cfg.rolling_shutter.correct
+            && meta.skew().is_some_and(|s| s > 0)
+            && let Some(p) = pose_res.as_mut().filter(|p| !p.from_markers)
+        {
+            let corners = self.tracker.matched();
+            if let Some((mut pose, mut rms)) = motion.and_then(|m| rolling::refine_pose(&k, &corners, &p.pose, &m, meta, f.height, y_ref)) {
+                let before = self.moved_from.and_then(|m| m.refined.map(|r| (m.t_ns, r)));
+                if let Some(m2) = before.and_then(|from| motion_from(Some(from), &pose))
+                    && let Some((pose2, rms2)) = rolling::refine_pose(&k, &corners, &pose, &m2, meta, f.height, y_ref)
+                    && rms2 <= rms
+                {
+                    (pose, rms, motion) = (pose2, rms2, Some(m2));
+                }
+                // its expected error anew, from the corners' fit through the shutter
+                *p = FramePose::of_board(&k, pose, rms, p.margin, &corners, &vol);
+                refined = Some(pose);
+            }
+        }
+        self.moved_from = solved.map(|s| Moved { t_ns: t_pose, solved: s, refined });
         if self.calib_active || self.plane_active {
             // both ask for the board to be moved about, or may be done that way
             self.imu.board_moves();
@@ -532,7 +619,7 @@ impl Engine {
             board_corners,
             margin: p.margin,
         });
-        self.imu.observe(ts_ns, obs.as_ref());
+        self.imu.observe(t_pose, obs.as_ref());
         let imu_ev = self.imu.take_events();
         if imu_ev.calib_saved {
             self.events |= ev::IMU_CALIB_SAVED;
@@ -572,9 +659,22 @@ impl Engine {
         // ── laser stripe, confined to the projected working volume ──
         let t_laser0 = Instant::now();
         let params = self.laser_params();
-        let pivot = [0.5 * self.cfg.board.width_mm(), 0.5 * self.cfg.board.height_mm(), 0.0];
         // the rotation steadied by the gyro, when `imu.smooth` is on
-        let pose = pose_res.as_ref().map(|p| self.imu.smoothed(ts_ns, p.pose, pivot));
+        let pose = pose_res.as_ref().map(|p| self.imu.smoothed(t_pose, p.pose, pivot));
+        // the pose of each row, and the blur over the exposure
+        let shutter = match (self.cfg.rolling_shutter.correct, pose, motion) {
+            (true, Some(p), Some(m)) => Shutter::new(p, m, meta, y_ref, f.height),
+            _ => None,
+        };
+        let blur = match (meta.exposure(), pose, motion) {
+            (Some(e), Some(p), Some(m)) => {
+                let (bw, bh) = (board.width_mm(), board.height_mm());
+                let mut refs = vec![[0.0, 0.0, 0.0], [bw, 0.0, 0.0], [0.0, bh, 0.0], [bw, bh, 0.0]];
+                refs.extend(vol.probes());
+                rolling::blur_px(&k, &p, &m, e as f64 * 1e-9, &refs)
+            }
+            _ => None,
+        };
         let mut found = false;
         let mut roi_frac = f64::NAN;
         let mut board_stripe: Option<BoardStripe> = None;
@@ -596,7 +696,10 @@ impl Engine {
                 found = self.laser.detect(f, roi, &params, &mut self.laser_px);
             }
             if let (true, Some(p)) = (found, pose) {
-                board_stripe = stripe::on_board(&self.laser_px, &k, &p, &vol);
+                board_stripe = match &shutter {
+                    Some(s) => stripe::on_board_at_rows(&self.laser_px, &k, |y| s.pose_at_row(y), &vol),
+                    None => stripe::on_board(&self.laser_px, &k, &p, &vol),
+                };
             }
         }
         if !found {
@@ -637,8 +740,9 @@ impl Engine {
         // the jump is measured at the volume's corners: it bounds every point inside;
         // the gyro's check of this frame's board rotation is None until it is calibrated
         let witness = Witness { rotation_disagreement_deg: self.imu.disagreement_deg(), tilt_error_deg: self.imu.tilt_error_deg() };
-        let gate_in =
-            pose.and_then(|p| FrameInput::from_track(&self.cfg.gate, &self.track, &vol.corners(&p), board_corners, witness));
+        let gate_in = pose
+            .and_then(|p| FrameInput::from_track(&self.cfg.gate, &self.track, &vol.corners(&p), board_corners, witness))
+            .map(|g| FrameInput { blur_px: blur, ..g });
         let verdict = self.gate.check(&self.cfg.gate, gate_in.as_ref());
         if verdict.is_accept() && let Some(p) = &pose_res {
             self.source.accepted(&self.cfg.markers, &self.cfg.gate, &k, p);
@@ -663,13 +767,17 @@ impl Engine {
             let (cloud, px, scan_on) = (&mut self.cloud, &self.laser_px, self.scan_on);
             let (gate_cfg, mass) = (&self.cfg.gate, self.laser.masses());
             stripe::to_laser_plane(px, &k, n, d, |i, x| {
-                let b = p.to_board(x);
+                // the laser is rigid with the camera: x is the point in its own row's camera, which
+                // a rolling shutter put elsewhere than the frame's
+                let row_pose = shutter.as_ref().map(|s| s.pose_at_row(px[i][1] as f64));
+                let b = row_pose.as_ref().unwrap_or(&p).to_board(x);
                 if vol.contains(&p, b) {
                     // a mass that is missing (it never is) counts as no light at all
                     let fate = gate::point_fate(gate_cfg, verdict, x, n, mass.get(i).copied().unwrap_or(0.0));
                     inside[i] = Some(fate);
                     if scan_on && fate == PointFate::Kept {
-                        kept_cam.push(x);
+                        // the carving looks from the frame's pose
+                        kept_cam.push(if row_pose.is_some() { p.to_cam(b) } else { x });
                         let (u, v) = (px[i][0].round() as usize, px[i][1].round() as usize);
                         cloud.push(b, f.rgb_at(u.min(f.width - 1), v.min(f.height - 1)), frame, cam);
                         pushed = true;
@@ -790,6 +898,12 @@ impl Engine {
     /// it: `solved`, `rejected`, `holds`, `drifted`; `None` for none.
     pub fn last_solve(&self) -> Option<&'static str> {
         self.last_solve
+    }
+
+    /// The cloud, raw: for the tests' measures.
+    #[cfg(test)]
+    pub(crate) fn cloud(&self) -> &PointCloud {
+        &self.cloud
     }
 
     /// A laser plane is loaded that fits the camera in use: a scan can use it

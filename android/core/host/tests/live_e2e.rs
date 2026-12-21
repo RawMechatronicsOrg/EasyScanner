@@ -459,7 +459,8 @@ fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<Buf
                     .flat_map(|n| [&[0, 0, 0, 1][..], n].concat())
                     .collect();
             }
-            let record = json!({"ts_ns": ts, "frame_number": 4000 + i, "exposure_ns": 4000000, "iso": 200, "skew_ns": 16500000,
+            // the synthetic camera's shutter is global: no skew, which the engine would correct for
+            let record = json!({"ts_ns": ts, "frame_number": 4000 + i, "exposure_ns": 4000000, "iso": 200, "skew_ns": 0,
                                 "duration_ns": FRAME_NS, "focus_diopters": null, "physical_id": null, "focal_length_mm": 5.43,
                                 "lens_state": "stationary", "intrinsic": null});
             let f = Frame { pts_us: ts / 1000, flags: u32::from(shot.key), record: Json::from_value(record).unwrap(), access_unit: au };

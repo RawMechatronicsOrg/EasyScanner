@@ -83,6 +83,12 @@ impl PointCloud {
         self.xyz.is_empty()
     }
 
+    /// Every point held (board frame, mm), pending ones included, in the
+    /// order they came.
+    pub fn points(&self) -> &[[f32; 3]] {
+        &self.xyz
+    }
+
     /// Points of confirmed voxels: what an export writes.
     pub fn confirmed_len(&self) -> usize {
         self.grid.counts().confirmed_points

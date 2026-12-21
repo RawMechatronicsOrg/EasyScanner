@@ -238,7 +238,8 @@ gates saw and decided. For diagnosis; rows may gain keys.
 | `jump_mm`, `jump_deg` | How far the pose is from the one predicted from the frames before |
 | `imu_disagree_deg` | The gyroscope against the pose's rotation |
 | `tilt_error_deg` | The pose's board against gravity |
-| `verdict` | `accept`, or why not: `no_pose`, `few_corners`, `pose_rms`, `ambiguous`, `imu_disagree`, `settling`, `moving`, `turning`, `unpredictable`, `jump`, `recovering`, `imprecise`, `tilted` |
+| `blur_px` | Motion blur over the exposure, px: the longest path the board's corners and the working volume draw on the image while the shutter is open. Present only where the frame's exposure was known |
+| `verdict` | `accept`, or why not: `no_pose`, `few_corners`, `pose_rms`, `ambiguous`, `imu_disagree`, `settling`, `moving`, `turning`, `unpredictable`, `jump`, `recovering`, `imprecise`, `tilted`, `blurred` |
 | `good_run` | Frames in a row that passed, this one included |
 | `stripe_px`, `in_volume` | Stripe pixels found, and of those triangulated into the working volume |
 | `points` | Where those went: `kept`, `frame_gated`, `too_near`, `too_far`, `grazing`, `faint` |

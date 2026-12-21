@@ -24,6 +24,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use scan_algo::imu_record::{self, Record};
+use scan_algo::rolling::FrameMeta;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
@@ -198,6 +199,13 @@ pub struct FrameRecord {
     pub focal_length_mm: Option<f64>,
     pub lens_state: Option<String>,
     pub intrinsic: Option<[f64; 5]>,
+}
+
+impl FrameRecord {
+    /// What the engine is given of the record ([`easyscanner_engine::Engine::process_with`]).
+    pub fn meta(&self) -> FrameMeta {
+        FrameMeta { exposure_ns: self.exposure_ns, skew_ns: self.skew_ns, duration_ns: self.duration_ns }
+    }
 }
 
 /// One chunk of the film: its number, its MP4 (when it is there) and its
@@ -405,6 +413,9 @@ pub struct LogFrame {
     pub h: usize,
     /// `analysis` or `film`.
     pub src: String,
+    /// What the engine was given of the frame's capture result; `None` for
+    /// nothing (and in every log from before it was given any).
+    pub meta: Option<FrameMeta>,
     /// By kind, the newest IMU sample given before this frame.
     pub imu: BTreeMap<i32, i64>,
     pub ev: u32,

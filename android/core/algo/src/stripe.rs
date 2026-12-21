@@ -28,11 +28,21 @@ pub struct BoardStripe {
 /// fit the line with a median-based outlier pass. `None` when fewer than two
 /// points survive.
 pub fn on_board(pixels: &[[f32; 2]], k: &Intrinsics, pose: &Pose, vol: &Volume) -> Option<BoardStripe> {
-    let n = pose.board_normal();
-    let d = dot(n, pose.t);
+    on_board_at_rows(pixels, k, |_| *pose, vol)
+}
+
+/// [`on_board`] for a frame whose rows were seen from poses of their own (a
+/// rolling shutter while the camera moves, [`crate::rolling::Shutter`]):
+/// `pose_of_row(y)` is the pose of image row `y`. Each pixel's ray meets the
+/// board where its own row's camera saw it; its camera coordinates are that
+/// camera's, the laser's own frame.
+pub fn on_board_at_rows(pixels: &[[f32; 2]], k: &Intrinsics, pose_of_row: impl Fn(f64) -> Pose, vol: &Volume) -> Option<BoardStripe> {
     let mut cam_pts = Vec::with_capacity(pixels.len());
     let mut board_pts = Vec::with_capacity(pixels.len());
     for p in pixels {
+        let pose = pose_of_row(p[1] as f64);
+        let n = pose.board_normal();
+        let d = dot(n, pose.t);
         if let Some(x) = ray_plane(k.ray(p[0] as f64, p[1] as f64), n, d) {
             let b = pose.to_board(x);
             if vol.in_footprint(b) {
