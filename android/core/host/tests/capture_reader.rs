@@ -160,10 +160,12 @@ fn a_capture_reads_by_the_formats_rules() {
             ev: 0,
             ms: Some(23.4),
             check: LogCheck { corners: Some(49), gate: Some(0), points: Some(12345) },
+            solve: None,
+            error: None,
         })
     );
     let LogLine::Frame(f) = &log[4] else { panic!("{:?}", log[4]) };
-    assert_eq!((f.ev, f.ms, f.imu.len(), f.check.gate), (9, None, 1, Some(3)));
+    assert_eq!((f.ev, f.ms, f.imu.len(), f.check.gate, f.solve.as_deref()), (9, None, 1, Some(3), Some("rejected")));
     let LogLine::Cmd(c14) = &log[5] else { panic!() };
     assert_eq!((c14.arg.as_deref(), c14.from.as_str()), (Some(r#"{"dir":"/sdcard/x/sessions/s1"}"#), "phone"));
     assert_eq!(log[6], LogLine::Close(LogClose { frames: 2 }));
