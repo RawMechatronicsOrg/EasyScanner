@@ -17,15 +17,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** Why a film cannot go on, in words for the screen and for `run.json`. */
-class SweepException(message: String, cause: Throwable? = null) : Exception(message, cause)
+class FilmException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
  * The film of a sweep, from the camera's frames to MP4 chunks and their
  * sidecars (Orbiter `docs/SWEEP.md`): a `MediaCodec` encoder whose input
  * surface the camera feeds, its output cut into self-contained chunks by
  * `MediaMuxer` ([ChunkCutter]), each chunk with the capture results of its
- * frames ([SweepSidecars]). Used by the capture node's recording
- * ([Camera2Node]).
+ * frames ([FilmSidecars]). Used by the capture node's recording
+ * ([HostedCamera2]).
  *
  * One encoder per film. The film may [pause] and [resume]: the chunk under
  * way is closed, and the next begins with a key frame asked for at the
@@ -38,7 +38,7 @@ class SweepException(message: String, cause: Throwable? = null) : Exception(mess
  * everything else runs on the encoder's own thread, and [start], [begin],
  * [resume], [pause], [end] and [release] wait for it.
  */
-class SweepEncoder {
+class FilmEncoder {
     /** An encoder and the sizes it can film at for a camera. */
     class Choice(val info: MediaCodecInfo, val mime: String, val sizes: List<Pair<Int, Int>>, val video: MediaCodecInfo.VideoCapabilities) {
         /** The rate control modes; a video encoder has them, and one that does not say is taken as having none. */
@@ -61,7 +61,7 @@ class SweepEncoder {
     @Volatile private var setup: Setup? = null
     private var outFormat: MediaFormat? = null
     private var cutter = ChunkCutter(5_000_000L)
-    @Volatile private var sidecars = SweepSidecars()
+    @Volatile private var sidecars = FilmSidecars()
     private val physical = CopyOnWriteArrayList<String>()
     private var muxer: MediaMuxer? = null
     private var track = -1
@@ -108,7 +108,7 @@ class SweepEncoder {
         f.setInteger(MediaFormat.KEY_BIT_RATE, rate)
         var quality: Int? = null
         val mode = when {
-            bitrateMode == SweepFiles.MODE_CQ && choice.cq -> {
+            bitrateMode == FilmFiles.MODE_CQ && choice.cq -> {
                 f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ)
                 // the best the encoder offers: the frame is dark but for the line, and the line is the point
                 quality = choice.modes!!.qualityRange.upper
@@ -146,11 +146,11 @@ class SweepEncoder {
 
     /** A film into [dir] begins, paused: nothing is filmed until [resume]. [closed] hears every file that got its final name. */
     fun begin(dir: File, chunkS: Double, closed: (File) -> Unit) = on {
-        if (codec == null) throw SweepException("the encoder is not set up")
+        if (codec == null) throw FilmException("the encoder is not set up")
         this.dir = dir
         onClosed = closed
         cutter = ChunkCutter((chunkS * 1e6).toLong()).apply { pause() }
-        sidecars = SweepSidecars()
+        sidecars = FilmSidecars()
         physical.clear()
         frames = 0
         chunks = 0
@@ -188,7 +188,7 @@ class SweepEncoder {
     }
 
     /** A frame's capture result, from the camera's thread. */
-    fun result(f: SweepFrame) {
+    fun result(f: FilmFrame) {
         f.physicalId?.let { if (it !in physical) physical += it }
         val s = sidecars
         s.result(f)
@@ -231,7 +231,7 @@ class SweepEncoder {
                 setup?.surface?.release()
                 setup = null
             }
-        } catch (e: SweepException) {
+        } catch (e: FilmException) {
         }
     }
 
@@ -312,7 +312,7 @@ class SweepEncoder {
     private fun openChunk(n: Int) {
         val d = dir!!
         val format = outFormat ?: throw IllegalStateException("the encoder gave no format before its first frame")
-        val f = File(d, SweepFiles.partName(SweepFiles.name(VIDEO, n, "mp4")))
+        val f = File(d, FilmFiles.partName(FilmFiles.name(VIDEO, n, "mp4")))
         val m = MediaMuxer(f.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         // the sensor's own rows and columns, as the stills: the sidecar's rows are the sensor's
         m.setOrientationHint(0)
@@ -339,7 +339,7 @@ class SweepEncoder {
         } finally {
             m.release()
         }
-        val done = SweepFiles.publish(f, SweepFiles.name(VIDEO, n, "mp4"))
+        val done = FilmFiles.publish(f, FilmFiles.name(VIDEO, n, "mp4"))
         chunks++
         sidecars.closed(n)
         onClosed(done)
@@ -349,8 +349,8 @@ class SweepEncoder {
         val d = dir ?: return
         val s = setup ?: return
         for ((n, list) in sidecars.ready(flush)) {
-            val name = SweepFiles.name(VIDEO, n, "json")
-            onClosed(SweepFiles.writeAtomically(d, name, SweepFiles.sidecarJson(n, SweepFiles.name(VIDEO, n, "mp4"), s.codec, s.size, list)))
+            val name = FilmFiles.name(VIDEO, n, "json")
+            onClosed(FilmFiles.writeAtomically(d, name, FilmFiles.sidecarJson(n, FilmFiles.name(VIDEO, n, "mp4"), s.codec, s.size, list)))
         }
     }
 
@@ -399,8 +399,8 @@ class SweepEncoder {
         if (!handler.post {
                 out = runCatching(block)
                 done.countDown()
-            }) throw SweepException("the encoder is closed")
-        if (!done.await(WAIT_MS, TimeUnit.MILLISECONDS)) throw SweepException("the encoder's thread does not answer")
+            }) throw FilmException("the encoder is closed")
+        if (!done.await(WAIT_MS, TimeUnit.MILLISECONDS)) throw FilmException("the encoder's thread does not answer")
         return out!!.getOrThrow()
     }
 
@@ -430,7 +430,7 @@ class SweepEncoder {
                     } catch (e: IllegalArgumentException) {
                         continue
                     } ?: continue
-                    val sizes = SweepVideo.sizes(
+                    val sizes = FilmVideo.sizes(
                         active.width(), active.height(), offered, streams,
                         encodes = { w, h -> video.areSizeAndRateSupported(w, h, fps.toDouble()) },
                     )

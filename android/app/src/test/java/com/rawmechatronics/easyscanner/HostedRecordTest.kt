@@ -22,30 +22,30 @@ import java.util.concurrent.CopyOnWriteArrayList
  * delete it. The camera's video side is a fake that writes stand-in chunks;
  * the clock reference is [FakeClock].
  */
-class NodeRecordTest {
+class HostedRecordTest {
     /** The video side: a chunk for every stretch filmed, written when it stops. */
-    private class FakeVideo : NodeVideo {
+    private class FakeVideo : HostedVideo {
         override val clock: () -> Long = System::nanoTime
         @Volatile override var failure: String? = null
         @Volatile override var frames = 0
         @Volatile override var chunks = 0
         override val physicalIds = listOf("5")
         @Volatile var filming = false
-        @Volatile var opened: NodeFilm? = null
+        @Volatile var opened: HostedFilm? = null
         @Volatile var openFails: String? = null
         @Volatile var closes = 0
         private var dir: File? = null
         private var closed: (File) -> Unit = {}
 
-        override fun open(film: NodeFilm, dir: File, closed: (File) -> Unit): SweepVideoSpec {
-            openFails?.let { throw NodeCameraException(it) }
+        override fun open(film: HostedFilm, dir: File, closed: (File) -> Unit): FilmSpec {
+            openFails?.let { throw HostedCameraException(it) }
             // a film of its own, counted from its first chunk, as the encoder's
             frames = 0
             chunks = 0
             opened = film
             this.dir = dir
             this.closed = closed
-            return SweepVideoSpec(
+            return FilmSpec(
                 "0", "realtime", 4080 to 3060, 4000 to 3000, film.fps, "video/hevc", "fake.encoder", film.bitrate, film.bitrateMode, null, 1,
                 film.chunkS, 90, film.exposureNs ?: 10_000_000, film.iso ?: 100, 3.0, false,
                 geometry = GEOMETRY,
@@ -62,8 +62,8 @@ class NodeRecordTest {
             filming = false
             chunks++
             val d = dir!!
-            closed(SweepFiles.writeAtomically(d, SweepFiles.name("video", chunks, "mp4"), "mp4 of chunk $chunks " + "x".repeat(1000 * chunks)))
-            closed(SweepFiles.writeAtomically(d, SweepFiles.name("video", chunks, "json"), """{"chunk":$chunks}"""))
+            closed(FilmFiles.writeAtomically(d, FilmFiles.name("video", chunks, "mp4"), "mp4 of chunk $chunks " + "x".repeat(1000 * chunks)))
+            closed(FilmFiles.writeAtomically(d, FilmFiles.name("video", chunks, "json"), """{"chunk":$chunks}"""))
         }
 
         override fun close() {
@@ -73,7 +73,7 @@ class NodeRecordTest {
     }
 
     /** The sensors: what a test pushes is what the next drain hands on. */
-    private class FakeImu : NodeImu {
+    private class FakeImu : HostedImu {
         override val sensors = listOf(
             ImuSensor(1, "Fake Gyro", "Test", 0.001f, 34.9f, 2000),
             ImuSensor(2, "Fake Accel", "Test", 0.002f, 78.4f, 2000),
@@ -128,21 +128,21 @@ class NodeRecordTest {
     }
 
     /** A camera locked on a profile whose white balance is set by hand, stills automatic. */
-    private class FakeCamera(val video: FakeVideo?, val imu: NodeImu? = null) : NodeCamera {
+    private class FakeCamera(val video: FakeVideo?, val imu: HostedImu? = null) : HostedCamera {
         @Volatile var wbMode = "manual"
-        @Volatile var profile = NodeProfile(10_000_000, 100, 3.0f, "manual", false, listOf(2.0f, 1.0f, 1.0f, 1.8f))
+        @Volatile var profile = HostedProfile(10_000_000, 100, 3.0f, "manual", false, listOf(2.0f, 1.0f, 1.0f, 1.8f))
         @Volatile var taken = 0
 
-        override fun state() = NodeCameraState("ready", "locked", settled = true, cameraId = "0", stillSize = 4080 to 3060, profile = profile.copy(wbMode = wbMode))
+        override fun state() = HostedCameraState("ready", "locked", settled = true, cameraId = "0", stillSize = 4080 to 3060, profile = profile.copy(wbMode = wbMode))
         override fun capabilities(): JSONObject = JSONObject().put("camera_id", "0").put("sensor_orientation", 90)
         override fun lock(hint: JSONObject) = profile
         override fun profile(patch: JSONObject) = profile.copy(torch = patch.optBoolean("torch", profile.torch)).also { profile = it }
         override fun unlock() {}
 
-        override fun shoot(onExposed: (NodeFrame) -> Unit, onJpeg: (ByteArray, Int, Int) -> Unit, onFailed: (String) -> Unit) {
+        override fun shoot(onExposed: (HostedFrame) -> Unit, onJpeg: (ByteArray, Int, Int) -> Unit, onFailed: (String) -> Unit) {
             taken++
             Thread {
-                onExposed(NodeFrame(System.nanoTime(), profile.exposureNs, profile.iso, profile.focusDiopters, "5"))
+                onExposed(HostedFrame(System.nanoTime(), profile.exposureNs, profile.iso, profile.focusDiopters, "5"))
                 onJpeg(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 1, 2, 3, 0xFF.toByte(), 0xD9.toByte()), 4080, 3060)
             }.start()
         }
@@ -152,10 +152,10 @@ class NodeRecordTest {
         /** The app's calibration of this camera; null: none. */
         @Volatile var calibration: JSONObject? = null
         override fun calibration(): JSONObject? = calibration
-        override fun video(): NodeVideo? = video
+        override fun video(): HostedVideo? = video
         @Volatile var refusal: String? = null
         override fun videoRefusal(): String? = refusal
-        override fun imu(): NodeImu? = imu
+        override fun imu(): HostedImu? = imu
     }
 
     private val ref = FakeClock()
@@ -165,16 +165,16 @@ class NodeRecordTest {
     private val store: File = Files.createTempDirectory("easyscanner-node-shots").toFile()
     private val recordings: File = Files.createTempDirectory("easyscanner-node-recordings").toFile()
     private var node = node(camera)
-    private val servers = CopyOnWriteArrayList<NodeHttpServer>()
+    private val servers = CopyOnWriteArrayList<HostedHttpServer>()
     private var base = serve(node)
 
-    private fun node(cam: NodeCamera, idleMs: Long = NodeRecorder.IDLE_MS) = CaptureNode(
+    private fun node(cam: HostedCamera, idleMs: Long = HostedRecorder.IDLE_MS) = HostedApi(
         cam, store, appVersion = "0.3.1", recordings = recordings, clockClient = { ClockClient(it, connectTimeoutMs = 2000, readTimeoutMs = 2000) },
         recordIdleMs = idleMs, clockPeriodMs = 5,
     )
 
-    private fun serve(n: CaptureNode): String {
-        val s = NodeHttpServer(InetAddress.getLoopbackAddress(), 0) { n.handle(it) }
+    private fun serve(n: HostedApi): String {
+        val s = HostedHttpServer(InetAddress.getLoopbackAddress(), 0) { n.handle(it) }
         servers += s
         return "http://127.0.0.1:${s.port}"
     }
@@ -283,7 +283,7 @@ class NodeRecordTest {
         // no imu_hz: no sensors and no IMU files
         assertFalse(imu.listening)
         assertFalse(o.json.has("imu"))
-        assertEquals(NodeFilm(30, 80_000_000, "cq", 5.0, 2_000_000, 400), video.opened)
+        assertEquals(HostedFilm(30, 80_000_000, "cq", 5.0, 2_000_000, 400), video.opened)
         // the open's exchange is made and logged before it answers
         val clock = o.json.getJSONObject("clock")
         assertEquals(ref.url, clock.getString("url"))
@@ -619,7 +619,7 @@ class NodeRecordTest {
         node.close()
         // as a version before record version 3 left it: the rig in its note, the clock log as rig_NNNN.jsonl
         val dir = File(recordings, "old-1").apply { mkdirs() }
-        File(dir, NodeRecorder.META).writeText("""{"rec_id":"old-1","camera":{"camera_id":"0"},"rig":{"address":"192.168.0.20","pose_hz":200},"outcome":"done"}""")
+        File(dir, HostedRecorder.META).writeText("""{"rec_id":"old-1","camera":{"camera_id":"0"},"rig":{"address":"192.168.0.20","pose_hz":200},"outcome":"done"}""")
         File(dir, "video_0001.mp4").writeText("mp4")
         File(dir, "rig_0001.jsonl").writeText("""{"k":"x","t1_ns":1,"t2_us":2,"t3_us":3,"t4_ns":4}""" + "\n")
         File(dir, "run.json").writeText("""{"outcome":"done","rig_segments":1,"rings":[]}""")

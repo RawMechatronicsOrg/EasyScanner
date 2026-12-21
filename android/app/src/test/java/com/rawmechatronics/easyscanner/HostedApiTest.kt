@@ -27,11 +27,11 @@ import java.util.concurrent.TimeUnit
  * shoot, fetch, check and free the stills, the preview and the tilt. The
  * camera is a fake.
  */
-class CaptureNodeTest {
+class HostedApiTest {
     /** A camera that exposes and delivers when the test lets it. */
-    private class FakeCamera : NodeCamera {
+    private class FakeCamera : HostedCamera {
         @Volatile var state = "ready"
-        @Volatile var profile: NodeProfile? = NodeProfile(10_000_000, 100, 3.0f, "locked", false)
+        @Volatile var profile: HostedProfile? = HostedProfile(10_000_000, 100, 3.0f, "locked", false)
         @Volatile var mode = "locked"
         @Volatile var settled = true
         @Volatile var lockFails: String? = null
@@ -44,13 +44,13 @@ class CaptureNodeTest {
         /** Locks asked of the camera. */
         @Volatile var locks = 0
         @Volatile var failNext: String? = null
-        val shots = CopyOnWriteArrayList<Triple<(NodeFrame) -> Unit, (ByteArray, Int, Int) -> Unit, (String) -> Unit>>()
+        val shots = CopyOnWriteArrayList<Triple<(HostedFrame) -> Unit, (ByteArray, Int, Int) -> Unit, (String) -> Unit>>()
         @Volatile var taken = 0
         @Volatile var frames = 0L
         /** The preview has no new frame: the camera was lost. */
         @Volatile var frozen = false
 
-        override fun state() = NodeCameraState(
+        override fun state() = HostedCameraState(
             state, mode, settled = mode == "locked" && settled,
             settleIssues = if (mode == "locked" && !settled) listOf("focus") else emptyList(),
             lastError = if (state == "error") "camera device error" else null,
@@ -59,15 +59,15 @@ class CaptureNodeTest {
 
         override fun capabilities(): JSONObject = JSONObject().put("camera_id", "0").put("sensor_orientation", 90)
 
-        override fun lock(hint: JSONObject): NodeProfile {
+        override fun lock(hint: JSONObject): HostedProfile {
             locks++
-            lockFails?.let { throw NodeCameraException(it) }
+            lockFails?.let { throw HostedCameraException(it) }
             mode = "locked"
-            return profile ?: NodeProfile(8_000_000, 200, 2.5f, "locked", false).also { profile = it }
+            return profile ?: HostedProfile(8_000_000, 200, 2.5f, "locked", false).also { profile = it }
         }
 
-        override fun profile(patch: JSONObject): NodeProfile {
-            val p = profile ?: throw NodeCameraException("no saved profile: lock first")
+        override fun profile(patch: JSONObject): HostedProfile {
+            val p = profile ?: throw HostedCameraException("no saved profile: lock first")
             val next = p.copy(
                 exposureNs = patch.optLong("exposure_ns", p.exposureNs), iso = patch.optInt("iso", p.iso),
                 torch = patch.optBoolean("torch", p.torch),
@@ -81,7 +81,7 @@ class CaptureNodeTest {
             mode = "metering"
         }
 
-        override fun shoot(onExposed: (NodeFrame) -> Unit, onJpeg: (ByteArray, Int, Int) -> Unit, onFailed: (String) -> Unit) {
+        override fun shoot(onExposed: (HostedFrame) -> Unit, onJpeg: (ByteArray, Int, Int) -> Unit, onFailed: (String) -> Unit) {
             taken++
             shots += Triple(onExposed, onJpeg, onFailed)
             if (automatic) {
@@ -99,9 +99,9 @@ class CaptureNodeTest {
             }
         }
 
-        fun frameOf(n: Int): NodeFrame {
+        fun frameOf(n: Int): HostedFrame {
             val p = profile!!
-            return NodeFrame(1_000_000_000L * (n + 1), actualExposureNs ?: p.exposureNs, p.iso, actualFocus ?: p.focusDiopters, null)
+            return HostedFrame(1_000_000_000L * (n + 1), actualExposureNs ?: p.exposureNs, p.iso, actualFocus ?: p.focusDiopters, null)
         }
 
         fun jpegOf(n: Int) = byteArrayOf(0xFF.toByte(), 0xD8.toByte()) + "still-$n".toByteArray() + ByteArray(3000) { (it * 7 + n).toByte() } +
@@ -115,9 +115,9 @@ class CaptureNodeTest {
             return n to (byteArrayOf(0xFF.toByte(), 0xD8.toByte()) + "frame-$n".toByteArray() + byteArrayOf(0xFF.toByte(), 0xD9.toByte()))
         }
 
-        override fun tilt(): JSONObject = NodeTilt.json(
-            NodeTilt.Reading(floatArrayOf(0.0f, 0.7071f, 0.0f, 0.7071f, 0.1f), 5_000_000_000L, 5_001_000_000L),
-            NodeTilt.Reading(floatArrayOf(0.0f, 0.0f, 9.81f), 5_002_000_000L, 5_003_000_000L),
+        override fun tilt(): JSONObject = HostedTilt.json(
+            HostedTilt.Reading(floatArrayOf(0.0f, 0.7071f, 0.0f, 0.7071f, 0.1f), 5_000_000_000L, 5_001_000_000L),
+            HostedTilt.Reading(floatArrayOf(0.0f, 0.0f, 9.81f), 5_002_000_000L, 5_003_000_000L),
             5_045_000_000L,
         )
 
@@ -128,8 +128,8 @@ class CaptureNodeTest {
 
     private val camera = FakeCamera()
     private val store: File = Files.createTempDirectory("easyscanner-node").toFile()
-    private val node = CaptureNode(camera, store, appVersion = "0.3.1", settleWaitMs = 1500, previewStallMs = 300)
-    private val server = NodeHttpServer(InetAddress.getLoopbackAddress(), 0) { node.handle(it) }
+    private val node = HostedApi(camera, store, appVersion = "0.3.1", settleWaitMs = 1500, previewStallMs = 300)
+    private val server = HostedHttpServer(InetAddress.getLoopbackAddress(), 0) { node.handle(it) }
     private val base = "http://127.0.0.1:${server.port}"
 
     @After
@@ -273,23 +273,23 @@ class CaptureNodeTest {
         assertTrue(near.toString(), near.getBoolean("verified"))
         assertEquals(0, near.getJSONArray("deviations").length())
 
-        assertTrue(NodeProfile.near(100.0, 102.0, NodeProfile.ISO_TOLERANCE, 1.0))
-        assertFalse(NodeProfile.near(100.0, 110.0, NodeProfile.ISO_TOLERANCE, 1.0))
+        assertTrue(HostedProfile.near(100.0, 102.0, HostedProfile.ISO_TOLERANCE, 1.0))
+        assertFalse(HostedProfile.near(100.0, 110.0, HostedProfile.ISO_TOLERANCE, 1.0))
         // the lens reports where it stands: a tenth of a dioptre is the same focus, half of one is not
-        assertTrue(NodeProfile.near(0.5, 0.58, NodeProfile.FOCUS_TOLERANCE, NodeProfile.FOCUS_SLACK_DIOPTERS))
-        assertFalse(NodeProfile.near(3.0, 3.5, NodeProfile.FOCUS_TOLERANCE, NodeProfile.FOCUS_SLACK_DIOPTERS))
+        assertTrue(HostedProfile.near(0.5, 0.58, HostedProfile.FOCUS_TOLERANCE, HostedProfile.FOCUS_SLACK_DIOPTERS))
+        assertFalse(HostedProfile.near(3.0, 3.5, HostedProfile.FOCUS_TOLERANCE, HostedProfile.FOCUS_SLACK_DIOPTERS))
         // what the camera did not report is not held against the still
-        assertTrue(NodeProfile.near(100.0, null, 0.0, 0.0))
+        assertTrue(HostedProfile.near(100.0, null, 0.0, 0.0))
     }
 
     @Test
     fun theWhiteBalanceIsPartOfTheProfile() {
-        val a = NodeProfile(10_000_000, 100, 3.0f, "manual", false, listOf(2.0f, 1.0f, 1.0f, 1.6f))
+        val a = HostedProfile(10_000_000, 100, 3.0f, "manual", false, listOf(2.0f, 1.0f, 1.0f, 1.6f))
         val b = a.copy(wbGains = listOf(1.7f, 1.0f, 1.0f, 2.1f))
         assertFalse(a.fingerprint == b.fingerprint)
         assertEquals(a.fingerprint, a.copy().fingerprint)
         assertEquals(4, a.toJson().getJSONArray("wb_gains").length())
-        assertTrue(NodeProfile(10_000_000, 100, 3.0f, "auto_locked", false).toJson().isNull("wb_gains"))
+        assertTrue(HostedProfile(10_000_000, 100, 3.0f, "auto_locked", false).toJson().isNull("wb_gains"))
     }
 
     // ── a shot ──────────────────────────────────────────────────────────────
@@ -463,7 +463,7 @@ class CaptureNodeTest {
     @Test
     fun aLensThatDoesNotMoveIsInTheProfileAndNoStillIsHeldAgainstIt() {
         // the Galaxy S24's ultra-wide: manual exposure, a lens with no focus to set
-        val wide = NodeControls("2", manualSensor = true, focusMinDiopters = 0f, isoRange = 48..3200, exposureRangeNs = 60_000L..100_000_000L)
+        val wide = HostedControls("2", manualSensor = true, focusMinDiopters = 0f, isoRange = 48..3200, exposureRangeNs = 60_000L..100_000_000L)
         camera.profile = wide.metered(8_000_000, 200, null, JSONObject(), "manual", false, listOf(2.0f, 1.0f, 1.0f, 1.6f))
         val p = call("GET", "/status").json.getJSONObject("profile")
         assertTrue(p.getBoolean("focus_fixed"))
@@ -477,7 +477,7 @@ class CaptureNodeTest {
         assertEquals(0, record.getJSONArray("deviations").length())
 
         // a lens that moves and stands elsewhere is a deviation, as before
-        camera.profile = NodeProfile(8_000_000, 200, 2.5f, "manual", false)
+        camera.profile = HostedProfile(8_000_000, 200, 2.5f, "manual", false)
         camera.actualFocus = 3.5f
         assertEquals(201, trigger("moved-1").code)
         assertEquals(200, fetch("moved-1").code)
@@ -622,14 +622,14 @@ class CaptureNodeTest {
     @Test
     fun aTiltReadingThatIsNotThereIsNullAndAMissingScalarIsWorkedOut() {
         // no sensor, or no reading yet
-        val none = NodeTilt.json(null, null, 0)
+        val none = HostedTilt.json(null, null, 0)
         assertTrue(none.isNull("rotation"))
         assertTrue(none.isNull("gravity"))
         // three values: w from the unit length; Android's -1, or no fifth value: no heading accuracy
-        val three = NodeTilt.json(NodeTilt.Reading(floatArrayOf(0.6f, 0f, 0f), 1, 1), null, 1).getJSONObject("rotation")
+        val three = HostedTilt.json(HostedTilt.Reading(floatArrayOf(0.6f, 0f, 0f), 1, 1), null, 1).getJSONObject("rotation")
         assertEquals(0.8, three.getJSONArray("q_wxyz").getDouble(0), 1e-6)
         assertTrue(three.isNull("heading_accuracy_rad"))
-        val unknown = NodeTilt.json(NodeTilt.Reading(floatArrayOf(0f, 0f, 0f, 1f, -1f), 1, 1), null, 1).getJSONObject("rotation")
+        val unknown = HostedTilt.json(HostedTilt.Reading(floatArrayOf(0f, 0f, 0f, 1f, -1f), 1, 1), null, 1).getJSONObject("rotation")
         assertTrue(unknown.isNull("heading_accuracy_rad"))
     }
 
@@ -637,19 +637,19 @@ class CaptureNodeTest {
     fun theCalibrationIsTheAppsFileForThisCameraAndHoldsAtItsFocus() {
         val file = """{"fx":1001.2,"fy":1000.8,"cx":639.1,"cy":480.3,"width":1280,"height":960,"dist":[0.08,-0.2,0.0,0.0,0.15],""" +
             """"rms_px":0.31,"focus_diopters":2.22,"calibrated":true,"camera_id":"0","note":"anything else"}"""
-        val k = NodeCalibration.block(file, "0")!!
-        assertEquals(NodeCalibration.KEYS.sorted(), k.keys().asSequence().toList().sorted())
+        val k = HostedCalibration.block(file, "0")!!
+        assertEquals(HostedCalibration.KEYS.sorted(), k.keys().asSequence().toList().sorted())
         assertEquals(1280, k.getInt("width"))
         // another camera's, or not JSON: none
-        assertNull(NodeCalibration.block(file, "2"))
-        assertNull(NodeCalibration.block("{", "0"))
+        assertNull(HostedCalibration.block(file, "2"))
+        assertNull(HostedCalibration.block("{", "0"))
         // a file from before the id was kept is this camera's
-        assertEquals("0", NodeCalibration.block("""{"fx":1.0}""", "0")!!.getString("camera_id"))
+        assertEquals("0", HostedCalibration.block("""{"fx":1.0}""", "0")!!.getString("camera_id"))
         // within a tenth of a diopter of its focus, not further, and not without a focus
-        assertEquals(k, NodeCalibration.at(k, 2.3))
-        assertNull(NodeCalibration.at(k, 2.4))
-        assertNull(NodeCalibration.at(k, null))
-        assertNull(NodeCalibration.at(NodeCalibration.block("""{"fx":1.0}""", "0"), 0.0))
+        assertEquals(k, HostedCalibration.at(k, 2.3))
+        assertNull(HostedCalibration.at(k, 2.4))
+        assertNull(HostedCalibration.at(k, null))
+        assertNull(HostedCalibration.at(HostedCalibration.block("""{"fx":1.0}""", "0"), 0.0))
     }
 
     @Test
@@ -729,7 +729,7 @@ class CaptureNodeTest {
 
     @Test
     fun noMoreConnectionsThanTheNodeAllowsAndTheRestAreToldSo() {
-        NodeHttpServer(InetAddress.getLoopbackAddress(), 0, maxConnections = 2) { node.handle(it) }.use { small ->
+        HostedHttpServer(InetAddress.getLoopbackAddress(), 0, maxConnections = 2) { node.handle(it) }.use { small ->
             val held = (1..2).map { Socket(InetAddress.getLoopbackAddress(), small.port) }
             try {
                 // both are being served
@@ -764,7 +764,7 @@ class CaptureNodeTest {
 
     @Test
     fun aPreviewNobodyReadsGivesItsConnectionBack() {
-        NodeHttpServer(InetAddress.getLoopbackAddress(), 0, maxConnections = 1, streamWriteTimeoutMs = 300) { node.handle(it) }.use { one ->
+        HostedHttpServer(InetAddress.getLoopbackAddress(), 0, maxConnections = 1, streamWriteTimeoutMs = 300) { node.handle(it) }.use { one ->
             Socket(InetAddress.getLoopbackAddress(), one.port).use { viewer ->
                 // asks for the preview and never reads a byte of it: the stream soon stands in a write
                 viewer.getOutputStream().write("GET /preview HTTP/1.1\r\nHost: phone\r\n\r\n".toByteArray())
@@ -794,7 +794,7 @@ class CaptureNodeTest {
 
     @Test
     fun aRequestSentAByteNowAndThenDoesNotHoldAConnection() {
-        NodeHttpServer(InetAddress.getLoopbackAddress(), 0, requestTimeoutMs = 300) { node.handle(it) }.use { quick ->
+        HostedHttpServer(InetAddress.getLoopbackAddress(), 0, requestTimeoutMs = 300) { node.handle(it) }.use { quick ->
             Socket(InetAddress.getLoopbackAddress(), quick.port).use { socket ->
                 socket.soTimeout = 200
                 val out = socket.getOutputStream()

@@ -43,7 +43,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * The phone's camera behind the capture node ([NodeCamera]): one Camera2
+ * The phone's camera behind the capture node ([HostedCamera]): one Camera2
  * session with a small YUV stream for the preview and a full-resolution JPEG
  * stream for the stills, both in sensor-native orientation — the server turns
  * them by `sensor_orientation` from `/capabilities`.
@@ -56,8 +56,8 @@ import java.util.concurrent.TimeUnit
  * Camera callbacks run on this class's own thread; [lock], [profile] and
  * [shoot] are called from the node's request threads and wait for it.
  *
- * A recording ([video], [NodeRecorder]) adds the input surface of a
- * [SweepEncoder] to the session, next to the preview and the full-size JPEG
+ * A recording ([video], [HostedRecorder]) adds the input surface of a
+ * [FilmEncoder] to the session, next to the preview and the full-size JPEG
  * stream: the stills stay as they are, and while filming the repeating
  * request feeds the encoder too, on the locked profile (its exposure and
  * sensitivity may be the recording's own). A camera that cannot take the
@@ -65,18 +65,18 @@ import java.util.concurrent.TimeUnit
  * smaller for it.
  */
 /** The phone's back cameras, for the choice of the one the server gets. */
-object NodeCameras {
+object HostedCameras {
     /** The setting the choice is kept in; the app's own scans have theirs (`camera_id`). */
     const val PREF = "node_camera_id"
 
-    fun lens(c: CameraCharacteristics, info: CameraInfo): NodeLens {
+    fun lens(c: CameraCharacteristics, info: CameraInfo): HostedLens {
         val sensor = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
         val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
         // a camera of several lenses lists the focal lengths of all of them: no one angle of view to name it by
         val logical = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA in caps
         val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull().takeIf { !logical }
-        return NodeLens(
-            info.id, NodeLens.equivalentFocalMm(focal, sensor?.width, sensor?.height),
+        return HostedLens(
+            info.id, HostedLens.equivalentFocalMm(focal, sensor?.width, sensor?.height),
             info.stillSizes.firstOrNull()?.let { it.width to it.height }, focusFixed(c), info.manualSensor, logical,
         )
     }
@@ -92,7 +92,7 @@ object NodeCameras {
     }
 
     /** Every back camera the system describes, in its own order. */
-    fun lenses(mgr: CameraManager): List<NodeLens> = CameraInfo.backCameraIds(mgr).mapNotNull { id ->
+    fun lenses(mgr: CameraManager): List<HostedLens> = CameraInfo.backCameraIds(mgr).mapNotNull { id ->
         try {
             lens(mgr.getCameraCharacteristics(id), CameraInfo.query(mgr, id, 30, 0))
         } catch (e: Exception) {
@@ -102,19 +102,19 @@ object NodeCameras {
     }
 
     /** The camera the mode uses: the one chosen on its screen, else the main rear camera. */
-    fun chosen(context: Context): NodeLens? {
+    fun chosen(context: Context): HostedLens? {
         val saved = androidx.preference.PreferenceManager.getDefaultSharedPreferences(context).getString(PREF, null)
-        return NodeLens.choose(saved, lenses(context.getSystemService(CameraManager::class.java)))
+        return HostedLens.choose(saved, lenses(context.getSystemService(CameraManager::class.java)))
     }
 }
 
-class Camera2Node(private val context: Context, private val cameraId: String) : NodeCamera, SensorEventListener {
+class HostedCamera2(private val context: Context, private val cameraId: String) : HostedCamera, SensorEventListener {
     private val mgr = context.getSystemService(CameraManager::class.java)
     private val chars = mgr.getCameraCharacteristics(cameraId)
     private val info = CameraInfo.query(mgr, cameraId, 30, 0)
-    private val lens = NodeCameras.lens(chars, info)
+    private val lens = HostedCameras.lens(chars, info)
     /** What a lock sets by hand on this camera, and what it leaves alone. */
-    private val controls = NodeControls(
+    private val controls = HostedControls(
         cameraId, info.manualSensor, info.maxDiopters,
         info.isoRange?.let { it.lower..it.upper }, info.exposureRangeNs?.let { it.lower..it.upper }, lens.focusFixed,
     )
@@ -134,7 +134,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     @Volatile private var state = "opening"
     @Volatile private var lastError: String? = null
     @Volatile private var mode = "metering"
-    @Volatile private var profile: NodeProfile? = null
+    @Volatile private var profile: HostedProfile? = null
     @Volatile private var controlOp: String? = null
     @Volatile private var latest: TotalCaptureResult? = null
     /** Bumped with every result of the repeating request: [await] wakes on it. */
@@ -180,13 +180,13 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
 
     // ── a recording ────────────────────────────────────────────────────────
     /** The film's encoder, made with the first recording and kept for the next. */
-    @Volatile private var encoder: SweepEncoder? = null
+    @Volatile private var encoder: FilmEncoder? = null
     /** Its surface, part of the session while a recording is open. */
     @Volatile private var encoderSurface: Surface? = null
     /** The repeating request feeds the encoder. */
     @Volatile private var filming = false
     /** What the recording films with: its exposure and sensitivity where it has its own. */
-    @Volatile private var film: NodeFilm? = null
+    @Volatile private var film: HostedFilm? = null
     /** Why the film can no longer go on, the camera's side of it. */
     @Volatile private var videoLost: String? = null
 
@@ -198,8 +198,8 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     /** A recording's gyroscope and accelerometer, the uncalibrated ones too where the phone has them. */
     private val imuSource = ImuSource(sensors, uncalibrated = true)
     /** The latest readings for `/tilt`. */
-    @Volatile private var rotation: NodeTilt.Reading? = null
-    @Volatile private var accel: NodeTilt.Reading? = null
+    @Volatile private var rotation: HostedTilt.Reading? = null
+    @Volatile private var accel: HostedTilt.Reading? = null
 
     // ── life ────────────────────────────────────────────────────────────────
 
@@ -501,7 +501,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             if (request.tag !== FILM) return
             val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
             encoder?.result(
-                SweepFrame(
+                FilmFrame(
                     tsNs = ts,
                     frameNumber = result.frameNumber,
                     exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
@@ -511,7 +511,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
                     focusDiopters = controls.focus(result.get(CaptureResult.LENS_FOCUS_DISTANCE)),
                     physicalId = if (logical) result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null,
                     focalLengthMm = result.get(CaptureResult.LENS_FOCAL_LENGTH),
-                    lensState = SweepFiles.lensState(result.get(CaptureResult.LENS_STATE)),
+                    lensState = FilmFiles.lensState(result.get(CaptureResult.LENS_STATE)),
                     intrinsic = result.get(CaptureResult.LENS_INTRINSIC_CALIBRATION)?.toList(),
                 )
             )
@@ -564,7 +564,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             val deadline = System.nanoTime() + 5_000_000_000L
             while (out == null && System.nanoTime() < deadline) done.wait(100)
         }
-        return (out ?: throw NodeCameraException("the camera thread does not answer")).getOrThrow()
+        return (out ?: throw HostedCameraException("the camera thread does not answer")).getOrThrow()
     }
 
     /** Waits until a result of the repeating request satisfies [test]; false after [ms]. */
@@ -581,12 +581,12 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         }
     }
 
-    // ── NodeCamera ──────────────────────────────────────────────────────────
+    // ── HostedCamera ──────────────────────────────────────────────────────────
 
-    override fun state(): NodeCameraState {
+    override fun state(): HostedCameraState {
         val p = profile.takeIf { mode == "locked" }
         val issues = if (p != null) settleIssues(p, latest) else emptyList()
-        return NodeCameraState(
+        return HostedCameraState(
             state = state, mode = mode, settled = p != null && issues.isEmpty() && state == "ready",
             settleIssues = issues, lastError = lastError, cameraId = cameraId,
             stillSize = stillSize?.let { it.width to it.height }, profile = p, controlOp = controlOp,
@@ -594,18 +594,18 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
     }
 
     /** Where the latest frame is not on the profile yet. */
-    private fun settleIssues(p: NodeProfile, r: TotalCaptureResult?): List<String> {
+    private fun settleIssues(p: HostedProfile, r: TotalCaptureResult?): List<String> {
         if (r == null) return listOf("no frame yet")
         val out = ArrayList<String>()
-        val frame = NodeFrame(
+        val frame = HostedFrame(
             0, r.get(CaptureResult.SENSOR_EXPOSURE_TIME), r.get(CaptureResult.SENSOR_SENSITIVITY), r.get(CaptureResult.LENS_FOCUS_DISTANCE),
         )
         // the same tolerances a still is verified with: a camera rounds what it is asked for to its own steps
-        if (!NodeProfile.near(p.exposureNs.toDouble(), frame.exposureNs?.toDouble(), NodeProfile.EXPOSURE_TOLERANCE, 0.0)) out += "exposure"
-        if (!NodeProfile.near(p.iso.toDouble(), frame.iso?.toDouble(), NodeProfile.ISO_TOLERANCE, 1.0)) out += "iso"
+        if (!HostedProfile.near(p.exposureNs.toDouble(), frame.exposureNs?.toDouble(), HostedProfile.EXPOSURE_TOLERANCE, 0.0)) out += "exposure"
+        if (!HostedProfile.near(p.iso.toDouble(), frame.iso?.toDouble(), HostedProfile.ISO_TOLERANCE, 1.0)) out += "iso"
         // a lens that does not move is where it is: nothing to wait for
         if (!p.focusFixed) {
-            if (!NodeProfile.near(p.focusDiopters.toDouble(), frame.focusDiopters?.toDouble(), NodeProfile.FOCUS_TOLERANCE, NodeProfile.FOCUS_SLACK_DIOPTERS)) out += "focus"
+            if (!HostedProfile.near(p.focusDiopters.toDouble(), frame.focusDiopters?.toDouble(), HostedProfile.FOCUS_TOLERANCE, HostedProfile.FOCUS_SLACK_DIOPTERS)) out += "focus"
             if (r.get(CaptureResult.LENS_STATE) == CameraMetadata.LENS_STATE_MOVING) out += "lens moving"
         }
         return out
@@ -628,13 +628,13 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         .put("focus_fixed", controls.focusFixed)
 
     private fun requireManual() {
-        if (state != "ready") throw NodeCameraException("camera is $state" + (lastError?.let { ": $it" } ?: ""))
-        controls.refusal()?.let { throw NodeCameraException(it) }
+        if (state != "ready") throw HostedCameraException("camera is $state" + (lastError?.let { ": $it" } ?: ""))
+        controls.refusal()?.let { throw HostedCameraException(it) }
     }
 
     private inline fun <T> control(name: String, block: () -> T): T {
         synchronized(this) {
-            if (controlOp != null) throw NodeCameraException("busy: $controlOp in progress")
+            if (controlOp != null) throw HostedCameraException("busy: $controlOp in progress")
             controlOp = name
         }
         try {
@@ -644,7 +644,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         }
     }
 
-    override fun lock(hint: JSONObject): NodeProfile = control("lock") {
+    override fun lock(hint: JSONObject): HostedProfile = control("lock") {
         requireManual()
         val before = profile to mode
         val lossesBefore = losses
@@ -654,7 +654,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         try {
             onCamera {
                 repeat(forLock = true, tag = metering)
-                val d = device ?: throw NodeCameraException("camera is closed")
+                val d = device ?: throw HostedCameraException("camera is closed")
                 if (!controls.focusFixed) {
                     val b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
                     b.addTarget(yuv.surface)
@@ -668,7 +668,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             // whatever the camera threw: back to where it was, and said in the node's words
             mode = modeAsBefore(before.second, lossesBefore)
             runCatching { onCamera { repeat() } }
-            throw NodeCameraException("the camera could not meter: ${e.message}")
+            throw HostedCameraException("the camera could not meter: ${e.message}")
         }
         val meteringSince = System.nanoTime()
         val balanceBefore = wb
@@ -677,7 +677,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             wb = balanceBefore
             mode = modeAsBefore(before.second, lossesBefore)
             runCatching { onCamera { repeat() } }
-            throw NodeCameraException(why)
+            throw HostedCameraException(why)
         }
         if (!controls.focusFixed) {
             val focused = await(AF_WAIT_MS) {
@@ -717,7 +717,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         apply(p) { restore(it) }
     }
 
-    override fun profile(patch: JSONObject): NodeProfile = control("profile change") {
+    override fun profile(patch: JSONObject): HostedProfile = control("profile change") {
         requireManual()
         val next = controls.patched(profile, patch)
         val before = profile to mode
@@ -726,7 +726,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             profile = before.first
             mode = modeAsBefore(before.second, lossesBefore)
             runCatching { onCamera { repeat() } }
-            throw NodeCameraException(why)
+            throw HostedCameraException(why)
         }
     }
 
@@ -740,7 +740,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         if (mode == "locked" && wb == null && losses != lossesBefore) "metering" else mode
 
     /** Makes [p] the profile and waits until the camera is on it. */
-    private inline fun apply(p: NodeProfile, restore: (String) -> Nothing): NodeProfile {
+    private inline fun apply(p: HostedProfile, restore: (String) -> Nothing): HostedProfile {
         profile = p
         mode = "locked"
         val repeating = try {
@@ -761,7 +761,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         Unit
     }
 
-    override fun shoot(onExposed: (NodeFrame) -> Unit, onJpeg: (ByteArray, Int, Int) -> Unit, onFailed: (String) -> Unit) {
+    override fun shoot(onExposed: (HostedFrame) -> Unit, onJpeg: (ByteArray, Int, Int) -> Unit, onFailed: (String) -> Unit) {
         val posted = handler.post {
             val d = device
             val s = session
@@ -787,7 +787,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
                         if (shot.done) return
                         val timestampNs = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L
                         onExposed(
-                            NodeFrame(
+                            HostedFrame(
                                 sensorTimestampNs = timestampNs,
                                 exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
                                 iso = result.get(CaptureResult.SENSOR_SENSITIVITY),
@@ -916,29 +916,29 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
      */
     private val filmable = Build.VERSION.SDK_INT >= 33 || !realtime
 
-    override fun video(): NodeVideo? = if (filmable) videoSide else null
+    override fun video(): HostedVideo? = if (filmable) videoSide else null
 
     override fun videoRefusal(): String? = if (filmable) null else TIMEBASE_REFUSAL
 
-    override fun imu(): NodeImu? = imuSource.takeIf { it.sensors.isNotEmpty() }
+    override fun imu(): HostedImu? = imuSource.takeIf { it.sensors.isNotEmpty() }
 
-    private val videoSide = object : NodeVideo {
-        override val clock: () -> Long = this@Camera2Node.clock
+    private val videoSide = object : HostedVideo {
+        override val clock: () -> Long = this@HostedCamera2.clock
         override val failure: String? get() = videoLost ?: encoder?.failure
         override val frames: Int get() = encoder?.frames ?: 0
         override val chunks: Int get() = encoder?.chunks ?: 0
         override val physicalIds: List<String> get() = encoder?.physicalIds ?: emptyList()
 
-        override fun open(film: NodeFilm, dir: File, closed: (File) -> Unit): SweepVideoSpec = control("record") {
+        override fun open(film: HostedFilm, dir: File, closed: (File) -> Unit): FilmSpec = control("record") {
             requireManual()
-            val p = profile?.takeIf { mode == "locked" } ?: throw NodeCameraException("no locked profile")
-            val still = stillSize ?: throw NodeCameraException("no still size")
+            val p = profile?.takeIf { mode == "locked" } ?: throw HostedCameraException("no locked profile")
+            val still = stillSize ?: throw HostedCameraException("no still size")
             val choice = try {
-                SweepEncoder.choose(chars, film.fps)
+                FilmEncoder.choose(chars, film.fps)
             } catch (e: Exception) {
                 null
-            } ?: throw NodeCameraException("no encoder on this phone takes a video of the sensor's aspect at ${film.fps} fps")
-            val enc = encoder ?: SweepEncoder().also { encoder = it }
+            } ?: throw HostedCameraException("no encoder on this phone takes a video of the sensor's aspect at ${film.fps} fps")
+            val enc = encoder ?: FilmEncoder().also { encoder = it }
             videoLost = null
             var why = "it refused every video size"
             for (size in choice.sizes) {
@@ -949,30 +949,30 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
                     continue
                 }
                 if (attach(setup.surface)) {
-                    this@Camera2Node.film = film
+                    this@HostedCamera2.film = film
                     try {
                         enc.begin(dir, film.chunkS, closed)
-                    } catch (e: SweepException) {
+                    } catch (e: FilmException) {
                         detach()
                         enc.release()
-                        throw NodeCameraException(e.message ?: "the encoder cannot film")
+                        throw HostedCameraException(e.message ?: "the encoder cannot film")
                     }
                     return@control spec(setup, film, p, geometry())
                 }
                 why = "it refused a ${size.first}x${size.second} video next to them"
                 enc.release()
             }
-            throw NodeCameraException("the camera cannot film next to full-size ${still.width}x${still.height} stills: $why")
+            throw HostedCameraException("the camera cannot film next to full-size ${still.width}x${still.height} stills: $why")
         }
 
         override fun start() {
-            val enc = encoder ?: throw NodeCameraException("no recording is open")
-            if (encoderSurface == null) throw NodeCameraException(failure ?: "the video is not part of the camera's session")
+            val enc = encoder ?: throw HostedCameraException("no recording is open")
+            if (encoderSurface == null) throw HostedCameraException(failure ?: "the video is not part of the camera's session")
             // the frames from now on, in a new chunk that begins with a key frame asked for now
             val latch = try {
                 enc.resume(clock() / 1000)
-            } catch (e: SweepException) {
-                throw NodeCameraException(e.message ?: "the encoder does not answer")
+            } catch (e: FilmException) {
+                throw HostedCameraException(e.message ?: "the encoder does not answer")
             }
             val fed = onCamera {
                 filming = true
@@ -980,19 +980,19 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             }
             if (!fed) {
                 filming = false
-                throw NodeCameraException("camera is $state" + (lastError?.let { ": $it" } ?: ""))
+                throw HostedCameraException("camera is $state" + (lastError?.let { ": $it" } ?: ""))
             }
             if (!latch.await(FIRST_FRAME_MS, TimeUnit.MILLISECONDS)) {
                 stop()
-                throw NodeCameraException("no frame reached the encoder within ${FIRST_FRAME_MS / 1000} s")
+                throw HostedCameraException("no frame reached the encoder within ${FIRST_FRAME_MS / 1000} s")
             }
             failure?.let { why ->
                 // the encoder broke as it began: it is fed no more, and the recording is back where it was
                 try {
                     stop()
-                } catch (_: NodeCameraException) {
+                } catch (_: HostedCameraException) {
                 }
-                throw NodeCameraException(why)
+                throw HostedCameraException(why)
             }
         }
 
@@ -1005,8 +1005,8 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             } finally {
                 try {
                     encoder?.pause()
-                } catch (e: SweepException) {
-                    throw NodeCameraException(e.message ?: "the encoder does not answer")
+                } catch (e: FilmException) {
+                    throw HostedCameraException(e.message ?: "the encoder does not answer")
                 }
             }
         }
@@ -1015,8 +1015,8 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             if (filming) stop()
             try {
                 encoder?.end()
-            } catch (e: SweepException) {
-                throw NodeCameraException(e.message ?: "the encoder does not answer")
+            } catch (e: FilmException) {
+                throw HostedCameraException(e.message ?: "the encoder does not answer")
             } finally {
                 detach()
                 film = null
@@ -1035,7 +1035,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         val configured = CountDownLatch(1)
         var ok = false
         val asked = onCamera {
-            val d = device ?: throw NodeCameraException("camera is $state")
+            val d = device ?: throw HostedCameraException("camera is $state")
             val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs(enc), { handler.post(it) },
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) {
@@ -1078,7 +1078,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         encoderSurface = null
         try {
             onCamera { device?.let { startSession(it) } }
-        } catch (e: NodeCameraException) {
+        } catch (e: HostedCameraException) {
             // the camera's thread is gone: the node is closing
         }
     }
@@ -1120,20 +1120,20 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
             physicalSizeMm = physical?.let { it.width to it.height },
             cropRegion = rect(r?.get(CaptureResult.SCALER_CROP_REGION)),
             // the film's requests ask for both off where the camera offers it ([configure])
-            distortionCorrection = SweepFiles.modeInForce(
+            distortionCorrection = FilmFiles.modeInForce(
                 chars.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES),
-                r?.get(CaptureResult.DISTORTION_CORRECTION_MODE), SweepFiles.DISTORTION_CORRECTION_MODES,
+                r?.get(CaptureResult.DISTORTION_CORRECTION_MODE), FilmFiles.DISTORTION_CORRECTION_MODES,
             ),
-            videoStabilization = SweepFiles.modeInForce(
+            videoStabilization = FilmFiles.modeInForce(
                 chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES),
-                r?.get(CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE), SweepFiles.VIDEO_STABILIZATION_MODES,
+                r?.get(CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE), FilmFiles.VIDEO_STABILIZATION_MODES,
             ),
         )
     }
 
-    private fun spec(setup: SweepEncoder.Setup, film: NodeFilm, p: NodeProfile, geometry: CameraGeometry) = SweepVideoSpec(
+    private fun spec(setup: FilmEncoder.Setup, film: HostedFilm, p: HostedProfile, geometry: CameraGeometry) = FilmSpec(
         cameraId = cameraId,
-        timestampSource = SweepFiles.timestampSource(realtime),
+        timestampSource = FilmFiles.timestampSource(realtime),
         activeArray = active.width() to active.height(),
         size = setup.size,
         fps = film.fps,
@@ -1142,7 +1142,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         bitrate = setup.bitrate,
         bitrateMode = setup.bitrateMode,
         quality = setup.quality,
-        keyFrameIntervalS = SweepEncoder.KEY_FRAME_INTERVAL_S,
+        keyFrameIntervalS = FilmEncoder.KEY_FRAME_INTERVAL_S,
         chunkS = film.chunkS,
         sensorOrientation = info.sensorOrientation,
         exposureNs = film.exposureNs?.let { controls.clampExposure(it) } ?: p.exposureNs,
@@ -1157,14 +1157,14 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
 
     override fun onSensorChanged(event: SensorEvent) {
         // the event's own time is CLOCK_BOOTTIME, the IMU files' clock; when it arrived, on the same clock
-        val reading = NodeTilt.Reading(event.values.clone(), event.timestamp, SystemClock.elapsedRealtimeNanos())
+        val reading = HostedTilt.Reading(event.values.clone(), event.timestamp, SystemClock.elapsedRealtimeNanos())
         if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) rotation = reading
         else if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) accel = reading
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-    override fun tilt(): JSONObject = NodeTilt.json(rotation, accel, SystemClock.elapsedRealtimeNanos())
+    override fun tilt(): JSONObject = HostedTilt.json(rotation, accel, SystemClock.elapsedRealtimeNanos())
 
     /**
      * The camera model the app holds for this camera: `live_intrinsics.json`
@@ -1175,7 +1175,7 @@ class Camera2Node(private val context: Context, private val cameraId: String) : 
         val file = File(context.filesDir, INTRINSICS_FILE)
         if (!file.isFile) return null
         return try {
-            NodeCalibration.block(file.readText(), cameraId)
+            HostedCalibration.block(file.readText(), cameraId)
         } catch (e: java.io.IOException) {
             null
         }

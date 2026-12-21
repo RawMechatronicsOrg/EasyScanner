@@ -16,24 +16,24 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.preference.PreferenceManager
-import com.rawmechatronics.easyscanner.databinding.ActivityCaptureNodeBinding
+import com.rawmechatronics.easyscanner.databinding.ActivityHostedBinding
 import org.json.JSONObject
 
 /**
- * The switch and the status of the hosted mode ([CaptureNodeService]), where
+ * The switch and the status of the hosted mode ([HostedService]), where
  * a PC controls the phone: the address to enter on the PC, what the camera is
  * doing, the preview as the PC sees it, Lock and Unlock (a scan needs a locked
  * camera), which of the phone's cameras the PC gets, and Stop. The mode is
  * switched here and nowhere else; while it is on, the scan screen sends the
  * user back here.
  */
-class CaptureNodeActivity : AppCompatActivity() {
-    private lateinit var b: ActivityCaptureNodeBinding
+class HostedActivity : AppCompatActivity() {
+    private lateinit var b: ActivityHostedBinding
     private val main = Handler(Looper.getMainLooper())
     private var lastPreview = -1L
     private var working = false
     /** The phone's back cameras, read when the screen comes up. */
-    private var lenses: List<NodeLens> = emptyList()
+    private var lenses: List<HostedLens> = emptyList()
 
     private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) askNotifications() else b.nodeMessage.text = getString(R.string.need_camera)
@@ -44,13 +44,13 @@ class CaptureNodeActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        b = ActivityCaptureNodeBinding.inflate(layoutInflater)
+        b = ActivityHostedBinding.inflate(layoutInflater)
         setContentView(b.root)
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         padBelowBars(b.root)
         b.nodeToggle.setOnClickListener {
-            if (CaptureNodeService.active) {
-                CaptureNodeService.stop(this)
+            if (HostedService.active) {
+                HostedService.stop(this)
                 b.nodeMessage.text = ""
             } else if (OpenSessions.anyOpen()) {
                 // one master at a time: a scan of the app's own is still open
@@ -78,11 +78,11 @@ class CaptureNodeActivity : AppCompatActivity() {
 
     private fun start() {
         b.nodeMessage.text = ""
-        CaptureNodeService.start(this)
+        HostedService.start(this)
     }
 
     /** Which lens, in words; the id the PC shows; the still's size; whether there is a focus to lock. */
-    private fun label(l: NodeLens): String {
+    private fun label(l: HostedLens): String {
         val name = when (l.kind) {
             "main" -> getString(R.string.node_lens_main)
             "ultra_wide" -> getString(R.string.node_lens_ultra_wide)
@@ -97,17 +97,17 @@ class CaptureNodeActivity : AppCompatActivity() {
         ).joinToString(" · ")
     }
 
-    private fun chosen(): NodeLens? =
-        NodeLens.choose(PreferenceManager.getDefaultSharedPreferences(this).getString(NodeCameras.PREF, null), lenses)
+    private fun chosen(): HostedLens? =
+        HostedLens.choose(PreferenceManager.getDefaultSharedPreferences(this).getString(HostedCameras.PREF, null), lenses)
 
     /** The camera is chosen while the mode is off: the PC is told of one camera for as long as it is on. */
     private fun chooseCamera() {
-        if (CaptureNodeService.active || lenses.isEmpty()) return
+        if (HostedService.active || lenses.isEmpty()) return
         val at = lenses.indexOf(chosen())
         AlertDialog.Builder(this)
             .setTitle(R.string.node_choose_camera)
             .setSingleChoiceItems(lenses.map { label(it) }.toTypedArray(), at) { dialog, which ->
-                PreferenceManager.getDefaultSharedPreferences(this).edit { putString(NodeCameras.PREF, lenses[which].id) }
+                PreferenceManager.getDefaultSharedPreferences(this).edit { putString(HostedCameras.PREF, lenses[which].id) }
                 dialog.dismiss()
                 render()
             }
@@ -116,8 +116,8 @@ class CaptureNodeActivity : AppCompatActivity() {
     }
 
     /** Lock or unlock from the phone, off the main thread: the camera takes seconds to meter and settle. */
-    private fun control(what: String, op: (Camera2Node) -> Unit) {
-        val camera = CaptureNodeService.instance?.camera
+    private fun control(what: String, op: (HostedCamera2) -> Unit) {
+        val camera = HostedService.instance?.camera
         if (camera == null || working) return
         working = true
         b.nodeMessage.text = what
@@ -125,7 +125,7 @@ class CaptureNodeActivity : AppCompatActivity() {
             val failed = try {
                 op(camera)
                 null
-            } catch (e: NodeCameraException) {
+            } catch (e: HostedCameraException) {
                 e.message
             }
             main.post {
@@ -138,7 +138,7 @@ class CaptureNodeActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         lenses = try {
-            NodeCameras.lenses(getSystemService(CameraManager::class.java))
+            HostedCameras.lenses(getSystemService(CameraManager::class.java))
         } catch (e: Exception) {
             emptyList()
         }
@@ -163,7 +163,7 @@ class CaptureNodeActivity : AppCompatActivity() {
     }
 
     private fun render() {
-        val service = CaptureNodeService.instance
+        val service = HostedService.instance
         val on = service != null
         b.nodeToggle.setText(if (on) R.string.node_stop else R.string.node_start)
         // the screen stays on while the phone is the camera: it sits on the arm, out of reach

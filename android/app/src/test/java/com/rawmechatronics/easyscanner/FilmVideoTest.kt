@@ -11,7 +11,7 @@ import java.io.File
 import java.nio.file.Files
 
 /** The arithmetic of filming — size, cut, sidecar join — and the documents a recording writes. */
-class SweepVideoTest {
+class FilmVideoTest {
     private val dir: File = Files.createTempDirectory("easyscanner-sweep").toFile()
 
     @After
@@ -27,19 +27,19 @@ class SweepVideoTest {
             8160 to 6120, 4624 to 3468, 4080 to 3060, 4000 to 3000, 3840 to 2160, 2560 to 1920, 1920 to 1440, 1920 to 1080, 640 to 480, 4000 to 3000,
         )
         // the camera delivers 4080x3060 at the rate; the encoder does not take it
-        val sizes = SweepVideo.sizes(
+        val sizes = FilmVideo.sizes(
             4080, 3060, offered,
             streams = { w, _ -> w <= 4080 },
             encodes = { w, h -> !(w == 4080 && h == 3060) },
         )
         assertEquals(listOf(4000 to 3000, 2560 to 1920, 1920 to 1440, 640 to 480), sizes)
         // nothing above 4096 on the long side, whatever both would take
-        val all = SweepVideo.sizes(4080, 3060, offered, { _, _ -> true }, { _, _ -> true })
+        val all = FilmVideo.sizes(4080, 3060, offered, { _, _ -> true }, { _, _ -> true })
         assertEquals(4080 to 3060, all.first())
         assertTrue(all.all { maxOf(it.first, it.second) <= 4096 })
         // a 16:9 sensor keeps 16:9
-        assertEquals(listOf(3840 to 2160, 1920 to 1080), SweepVideo.sizes(4000, 2250, offered, { _, _ -> true }, { _, _ -> true }))
-        assertTrue(SweepVideo.sizes(4080, 3060, offered, { _, _ -> false }, { _, _ -> true }).isEmpty())
+        assertEquals(listOf(3840 to 2160, 1920 to 1080), FilmVideo.sizes(4000, 2250, offered, { _, _ -> true }, { _, _ -> true }))
+        assertTrue(FilmVideo.sizes(4080, 3060, offered, { _, _ -> false }, { _, _ -> true }).isEmpty())
     }
 
     // ── the cut ─────────────────────────────────────────────────────────────
@@ -105,11 +105,11 @@ class SweepVideoTest {
 
     // ── the sidecar ─────────────────────────────────────────────────────────
 
-    private fun result(tsNs: Long, frame: Long) = SweepFrame(tsNs, frame, 4_000_000, 200, 18_400_000, 33_333_333, 2.22f)
+    private fun result(tsNs: Long, frame: Long) = FilmFrame(tsNs, frame, 4_000_000, 200, 18_400_000, 33_333_333, 2.22f)
 
     @Test
     fun framesAreJoinedToTheirResultsByTheSensorTimestamp() {
-        val join = SweepSidecars()
+        val join = FilmSidecars()
         val ts = (0 until 6).map { 218_388_468_934_294L + it * 33_333_333L }
         // the results of frames 0..5; the encoder dropped frame 3
         ts.forEachIndexed { i, t -> join.result(result(t, 4711L + i)) }
@@ -131,7 +131,7 @@ class SweepVideoTest {
 
     @Test
     fun aResultThatComesAfterItsFrameIsWaitedForAndOneThatNeverComesIsListedBare() {
-        val join = SweepSidecars(waitUs = 1_000_000)
+        val join = FilmSidecars(waitUs = 1_000_000)
         val ts = (0 until 4).map { 1_000_000_000_000L + it * 33_333_333L }
         for (t in ts) join.frame(1, t / 1000)
         join.closed(1)
@@ -154,7 +154,7 @@ class SweepVideoTest {
 
     @Test
     fun theEndFlushesWhatIsMissingAndListsFramesInPresentationOrder() {
-        val join = SweepSidecars()
+        val join = FilmSidecars()
         join.frame(1, 3000)
         join.frame(1, 1000)
         join.frame(1, 2000)
@@ -168,9 +168,9 @@ class SweepVideoTest {
 
     @Test
     fun theSidecarIsTheContractsDocument() {
-        val text = SweepFiles.sidecarJson(
+        val text = FilmFiles.sidecarJson(
             7, "video_0007.mp4", "video/hevc", 4000 to 3000,
-            listOf(result(218_388_468_934_294L, 4711).copy(physicalId = "5"), SweepFrame(218_388_502_267_000L, null, null, null, null, null, null)),
+            listOf(result(218_388_468_934_294L, 4711).copy(physicalId = "5"), FilmFrame(218_388_502_267_000L, null, null, null, null, null, null)),
         )
         val o = JSONObject(text)
         assertEquals(7, o.getInt("chunk"))
@@ -198,11 +198,11 @@ class SweepVideoTest {
 
     @Test
     fun eachFrameSaysItsFocalLengthLensStateAndIntrinsics() {
-        val text = SweepFiles.sidecarJson(
+        val text = FilmFiles.sidecarJson(
             1, "video_0001.mp4", "video/hevc", 4000 to 3000,
             listOf(
-                result(1_000, 1).copy(focalLengthMm = 5.4f, lensState = SweepFiles.lensState(0), intrinsic = listOf(3000.5f, 3001f, 2040f, 1530.25f, 0f)),
-                result(2_000, 2).copy(lensState = SweepFiles.lensState(1), intrinsic = listOf(Float.NaN, 1f, 1f, 1f, 0f)),
+                result(1_000, 1).copy(focalLengthMm = 5.4f, lensState = FilmFiles.lensState(0), intrinsic = listOf(3000.5f, 3001f, 2040f, 1530.25f, 0f)),
+                result(2_000, 2).copy(lensState = FilmFiles.lensState(1), intrinsic = listOf(Float.NaN, 1f, 1f, 1f, 0f)),
             ),
         )
         val f = JSONObject(text).getJSONArray("frames")
@@ -214,45 +214,45 @@ class SweepVideoTest {
         assertEquals("moving", b.getString("lens_state"))
         // a value that is not a number would not be JSON: the frame says nothing instead
         assertTrue(b.isNull("intrinsic"))
-        val odd = JSONObject(SweepFiles.sidecarJson(
+        val odd = JSONObject(FilmFiles.sidecarJson(
             2, "video_0002.mp4", "video/hevc", 4000 to 3000,
             listOf(result(3_000, 3).copy(focusDiopters = Float.NaN, focalLengthMm = Float.POSITIVE_INFINITY)),
         )).getJSONArray("frames").getJSONObject(0)
         assertTrue(odd.isNull("focus_diopters"))
         assertTrue(odd.isNull("focal_length_mm"))
-        assertEquals(null, SweepFiles.lensState(null))
-        assertEquals(null, SweepFiles.lensState(7))
+        assertEquals(null, FilmFiles.lensState(null))
+        assertEquals(null, FilmFiles.lensState(7))
     }
 
     @Test
     fun aModeIsOffWithoutTheControlTheResultsWithItAndUnknownWithoutAResult() {
-        val dc = SweepFiles.DISTORTION_CORRECTION_MODES
-        val vs = SweepFiles.VIDEO_STABILIZATION_MODES
+        val dc = FilmFiles.DISTORTION_CORRECTION_MODES
+        val vs = FilmFiles.VIDEO_STABILIZATION_MODES
         // no such control: nothing can be on, result or not
         for (available in listOf(null, intArrayOf(), intArrayOf(0))) {
-            assertEquals("off", SweepFiles.modeInForce(available, null, dc))
-            assertEquals("off", SweepFiles.modeInForce(available, 1, dc))
-            assertEquals("off", SweepFiles.modeInForce(available, null, vs))
+            assertEquals("off", FilmFiles.modeInForce(available, null, dc))
+            assertEquals("off", FilmFiles.modeInForce(available, 1, dc))
+            assertEquals("off", FilmFiles.modeInForce(available, null, vs))
         }
         // the control is there: the film result's mode
-        assertEquals("off", SweepFiles.modeInForce(intArrayOf(0, 1, 2), 0, dc))
-        assertEquals("fast", SweepFiles.modeInForce(intArrayOf(0, 1, 2), 1, dc))
-        assertEquals("high_quality", SweepFiles.modeInForce(intArrayOf(0, 1, 2), 2, dc))
-        assertEquals("off", SweepFiles.modeInForce(intArrayOf(0, 1), 0, vs))
-        assertEquals("on", SweepFiles.modeInForce(intArrayOf(0, 1), 1, vs))
-        assertEquals("preview_stabilization", SweepFiles.modeInForce(intArrayOf(0, 1, 2), 2, vs))
+        assertEquals("off", FilmFiles.modeInForce(intArrayOf(0, 1, 2), 0, dc))
+        assertEquals("fast", FilmFiles.modeInForce(intArrayOf(0, 1, 2), 1, dc))
+        assertEquals("high_quality", FilmFiles.modeInForce(intArrayOf(0, 1, 2), 2, dc))
+        assertEquals("off", FilmFiles.modeInForce(intArrayOf(0, 1), 0, vs))
+        assertEquals("on", FilmFiles.modeInForce(intArrayOf(0, 1), 1, vs))
+        assertEquals("preview_stabilization", FilmFiles.modeInForce(intArrayOf(0, 1, 2), 2, vs))
         // a camera that offers it only on is still read from its result
-        assertEquals("on", SweepFiles.modeInForce(intArrayOf(1), 1, vs))
+        assertEquals("on", FilmFiles.modeInForce(intArrayOf(1), 1, vs))
         // the control is there but no result came, or one Android does not define: unknown
-        assertNull(SweepFiles.modeInForce(intArrayOf(0, 1, 2), null, dc))
-        assertNull(SweepFiles.modeInForce(intArrayOf(0, 1), null, vs))
-        assertNull(SweepFiles.modeInForce(intArrayOf(0, 1, 2), 3, dc))
+        assertNull(FilmFiles.modeInForce(intArrayOf(0, 1, 2), null, dc))
+        assertNull(FilmFiles.modeInForce(intArrayOf(0, 1), null, vs))
+        assertNull(FilmFiles.modeInForce(intArrayOf(0, 1, 2), 3, dc))
     }
 
     @Test
     fun theCameraBlockCarriesTheGeometryWithNullForWhatThePhoneDoesNotReport() {
-        assertTrue(SweepFiles.cameraJson(video).isNull("geometry"))
-        val k = SweepFiles.cameraJson(video.copy(geometry = CameraGeometry(
+        assertTrue(FilmFiles.cameraJson(video).isNull("geometry"))
+        val k = FilmFiles.cameraJson(video.copy(geometry = CameraGeometry(
             calibration = listOf(3000f, 3000f, 2000f, 1500f, 0f), distortion = listOf(0.1f, -0.2f, 0.05f, 0.001f, -0.002f),
             poseRotation = null, poseTranslation = null, poseReference = null,
             pixelArray = 4080 to 3072, preCorrectionActiveArray = listOf(0, 0, 4080, 3072), activeArrayRect = listOf(8, 6, 4072, 3066),
@@ -276,26 +276,26 @@ class SweepVideoTest {
 
     @Test
     fun namesAreNumberedFromOneWithFourToSixDigits() {
-        assertEquals("video_0001.mp4", SweepFiles.name("video", 1, "mp4"))
-        assertEquals("clock_0132.jsonl", SweepFiles.name("clock", 132, "jsonl"))
-        assertEquals("video_12345.json", SweepFiles.name("video", 12345, "json"))
-        assertEquals(".video_0001.mp4.part", SweepFiles.partName("video_0001.mp4"))
+        assertEquals("video_0001.mp4", FilmFiles.name("video", 1, "mp4"))
+        assertEquals("clock_0132.jsonl", FilmFiles.name("clock", 132, "jsonl"))
+        assertEquals("video_12345.json", FilmFiles.name("video", 12345, "json"))
+        assertEquals(".video_0001.mp4.part", FilmFiles.partName("video_0001.mp4"))
         // rig_NNNN.jsonl: a clock log an earlier version left, still served
-        for (n in listOf("video_0001.mp4", "video_123456.json", "clock_0001.jsonl", "rig_0001.jsonl", "run.json")) assertTrue(n, SweepFiles.FINAL_NAME.matches(n))
+        for (n in listOf("video_0001.mp4", "video_123456.json", "clock_0001.jsonl", "rig_0001.jsonl", "run.json")) assertTrue(n, FilmFiles.FINAL_NAME.matches(n))
         for (n in listOf(".video_0001.mp4.part", "video_001.mp4", "clock_0001.json", ".clock_0001.jsonl.part", "notes.txt")) {
-            assertFalse(n, SweepFiles.FINAL_NAME.matches(n))
+            assertFalse(n, FilmFiles.FINAL_NAME.matches(n))
         }
     }
 
     @Test
     fun aFileGetsItsNameOnlyWhenComplete() {
-        val f = SweepFiles.writeAtomically(dir, "run.json", "{}")
+        val f = FilmFiles.writeAtomically(dir, "run.json", "{}")
         assertEquals(File(dir, "run.json"), f)
         assertEquals("{}", f.readText())
         assertEquals(listOf("run.json"), dir.list()!!.toList())
     }
 
-    private val video = SweepVideoSpec(
+    private val video = FilmSpec(
         cameraId = "0", timestampSource = "realtime", activeArray = 4080 to 3060, size = 4000 to 3000, fps = 30, codec = "video/hevc",
         encoder = "c2.qti.hevc.encoder", bitrate = 80_000_000, bitrateMode = "vbr", quality = null, keyFrameIntervalS = 1, chunkS = 5.0,
         sensorOrientation = 90, exposureNs = 4_000_000, iso = 200, focusDiopters = 2.22, ois = false,
@@ -303,7 +303,7 @@ class SweepVideoTest {
 
     @Test
     fun theCameraBlockSaysHowTheFilmIsMade() {
-        val c = SweepFiles.cameraJson(video)
+        val c = FilmFiles.cameraJson(video)
         assertEquals("0", c.getString("camera_id"))
         assertEquals("realtime", c.getString("timestamp_source"))
         assertEquals(4080, c.getJSONArray("active_array").getInt(0))
@@ -325,21 +325,21 @@ class SweepVideoTest {
         // no calibration that holds at the film's focus: null, and with one, the block as it is
         assertTrue(c.isNull("intrinsics"))
         val k = JSONObject().put("fx", 3125.0).put("focus_diopters", 2.2)
-        assertEquals(3125.0, SweepFiles.cameraJson(video, k).getJSONObject("intrinsics").getDouble("fx"), 0.0)
+        assertEquals(3125.0, FilmFiles.cameraJson(video, k).getJSONObject("intrinsics").getDouble("fx"), 0.0)
 
-        val cq = SweepFiles.cameraJson(video.copy(bitrateMode = "cq", quality = 100))
+        val cq = FilmFiles.cameraJson(video.copy(bitrateMode = "cq", quality = 100))
         assertEquals("cq", cq.getString("bitrate_mode"))
         assertEquals(100, cq.getInt("quality"))
     }
 
     @Test
     fun runJsonSaysWhatHappened() {
-        val o = JSONObject(SweepFiles.runJson("2026-11-18T17:31:02Z", "failed", "the camera: lost", 132, 133, listOf("5", "2")))
+        val o = JSONObject(FilmFiles.runJson("2026-11-18T17:31:02Z", "failed", "the camera: lost", 132, 133, listOf("5", "2")))
         assertEquals(listOf("5", "2"), (0 until 2).map { o.getJSONArray("physical_ids").getString(it) })
-        assertEquals(0, JSONObject(SweepFiles.runJson("t", "done", "", 0, 0)).getJSONArray("physical_ids").length())
+        assertEquals(0, JSONObject(FilmFiles.runJson("t", "done", "", 0, 0)).getJSONArray("physical_ids").length())
         // a recording that is not filmed in stretches has no film list
-        assertFalse(JSONObject(SweepFiles.runJson("t", "done", "", 0, 0)).has("film"))
-        val film = JSONObject(SweepFiles.runJson("t", "done", "", 2, 1, film = listOf(10L to 20L, 30L to 45L))).getJSONArray("film")
+        assertFalse(JSONObject(FilmFiles.runJson("t", "done", "", 0, 0)).has("film"))
+        val film = JSONObject(FilmFiles.runJson("t", "done", "", 2, 1, film = listOf(10L to 20L, 30L to 45L))).getJSONArray("film")
         assertEquals(listOf(10L to 20L, 30L to 45L), (0 until 2).map { film.getJSONObject(it).let { f -> f.getLong("t_start_ns") to f.getLong("t_end_ns") } })
         assertEquals("failed", o.getString("outcome"))
         assertEquals("the camera: lost", o.getString("reason"))

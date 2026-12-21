@@ -73,7 +73,7 @@
             android:widgetLayout="@layout/pref_widget_chevron">
             <intent
                 android:targetPackage="com.rawmechatronics.easyscanner"
-                android:targetClass="com.rawmechatronics.easyscanner.CaptureNodeActivity" />
+                android:targetClass="com.rawmechatronics.easyscanner.HostedActivity" />
         </Preference>
         <Preference
             android:key="screen_hosted"

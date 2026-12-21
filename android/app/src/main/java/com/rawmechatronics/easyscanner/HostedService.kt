@@ -29,7 +29,7 @@ import java.net.InetAddress
 
 /**
  * The hosted mode: while this service runs, a PC controls the phone as a
- * capture node ([CaptureNode]) — it locks the camera and asks for stills,
+ * capture node ([HostedApi]) — it locks the camera and asks for stills,
  * film and the motion sensors. A foreground service with a visible
  * notification, because it holds the camera and listens on the network for
  * as long as it is on, also with the screen elsewhere.
@@ -39,20 +39,20 @@ import java.net.InetAddress
  * no token: who can reach the phone on that network can use its camera. The
  * app's own scan stands still while it runs ([active]).
  */
-class CaptureNodeService : Service() {
+class HostedService : Service() {
     /** What the screen shows; read on the main thread. */
     @Volatile var address: String? = null
         private set
-    @Volatile var port = CaptureNode.DEFAULT_PORT
+    @Volatile var port = HostedApi.DEFAULT_PORT
         private set
     /** Why the node is not listening, when it is not. */
     @Volatile var problem: String? = null
         private set
-    @Volatile var camera: Camera2Node? = null
+    @Volatile var camera: HostedCamera2? = null
         private set
 
-    private var node: CaptureNode? = null
-    private var server: NodeHttpServer? = null
+    private var node: HostedApi? = null
+    private var server: HostedHttpServer? = null
     private var wake: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private val main = Handler(Looper.getMainLooper())
@@ -116,10 +116,10 @@ class CaptureNodeService : Service() {
         instance = this
 
         val prefs = PreferenceManager.getDefaultSharedPreferences(this)
-        port = prefs.getString("node_port", null)?.trim()?.toIntOrNull()?.takeIf { it in 1024..65535 } ?: CaptureNode.DEFAULT_PORT
+        port = prefs.getString("node_port", null)?.trim()?.toIntOrNull()?.takeIf { it in 1024..65535 } ?: HostedApi.DEFAULT_PORT
         // the camera chosen on the mode's screen, else the main rear one — not the one the app's own scans use
         val id = try {
-            NodeCameras.chosen(this)?.id
+            HostedCameras.chosen(this)?.id
         } catch (e: Exception) {
             null
         }
@@ -128,7 +128,7 @@ class CaptureNodeService : Service() {
         } else {
             // a camera the system will not describe (switched off by a policy) is said, not crashed on
             val cam = try {
-                Camera2Node(this, id)
+                HostedCamera2(this, id)
             } catch (e: Exception) {
                 problem = getString(R.string.node_camera_failed, e.message ?: e.javaClass.simpleName)
                 null
@@ -146,7 +146,7 @@ class CaptureNodeService : Service() {
                 } catch (e: Exception) {
                     "?"
                 }
-                node = CaptureNode(
+                node = HostedApi(
                     cam, File(cacheDir, "node-shots"), version,
                     // the recordings are large, and kept until the PC has fetched them: not in the cache
                     recordings = File(getExternalFilesDir(null) ?: filesDir, "node-recordings"),
@@ -182,7 +182,7 @@ class CaptureNodeService : Service() {
             problem = getString(R.string.node_no_wifi)
         } else {
             try {
-                server = NodeHttpServer(ip, port) { n.handle(it) }
+                server = HostedHttpServer(ip, port) { n.handle(it) }
                 address = ip.hostAddress
                 problem = null
             } catch (e: IOException) {
@@ -201,10 +201,10 @@ class CaptureNodeService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.node_title), NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(
-            this, 0, Intent(this, CaptureNodeActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            this, 0, Intent(this, HostedActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val stop = PendingIntent.getService(
-            this, 1, Intent(this, CaptureNodeService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            this, 1, Intent(this, HostedService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
@@ -239,22 +239,23 @@ class CaptureNodeService : Service() {
     }
 
     companion object {
+        /** The notification channel's id; the phone keeps a channel by its id, so it stays as earlier versions made it. */
         private const val CHANNEL = "capture_node"
         private const val NOTIFICATION_ID = 7201
         private const val ACTION_STOP = "com.rawmechatronics.easyscanner.NODE_STOP"
         private const val WAKE_LIMIT_MS = 12 * 60 * 60 * 1000L
 
         /** The running service, or null: the mode is on exactly while this is set. */
-        @Volatile var instance: CaptureNodeService? = null
+        @Volatile var instance: HostedService? = null
             private set
 
         /** A PC controls the phone right now: the app's own camera use stands still. */
         val active get() = instance != null
 
-        fun start(context: Context) = ContextCompat.startForegroundService(context, Intent(context, CaptureNodeService::class.java))
+        fun start(context: Context) = ContextCompat.startForegroundService(context, Intent(context, HostedService::class.java))
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, CaptureNodeService::class.java))
+            context.stopService(Intent(context, HostedService::class.java))
         }
     }
 }

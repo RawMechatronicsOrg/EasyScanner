@@ -98,8 +98,8 @@ from a `TextAppearance.RWM.*` style: the theme sets no global
 ```
 android/
   app/                    Android app (Kotlin): Camera2, resolution governor, overlay, UI,
-                          the hosted mode (CaptureNode.kt, NodeHttp.kt, NodeRecording.kt,
-                          StillPairing.kt, Camera2Node.kt, CaptureNodeService.kt; the film:
+                          the hosted mode (HostedApi.kt, HostedHttp.kt, HostedRecording.kt,
+                          StillPairing.kt, HostedCamera2.kt, HostedService.kt; the film:
                           Sweep*.kt) and the rig clock its recordings log (Rig*.kt, PoseLog.kt)
   core/                   Rust workspace
     algo/                 pure Rust, host-testable: laser detector, geometry, plane fit,
@@ -515,7 +515,7 @@ phone with neither a gyroscope nor an accelerometer).
   sidecar gains `focal_length_mm`, `lens_state` (`stationary`, `moving`) and
   `intrinsic` (that frame's `[fx, fy, cx, cy, s]`, or `null`).
 
-- **A foreground service** (`CaptureNodeService`) with a notification that
+- **A foreground service** (`HostedService`) with a notification that
   shows the address and has a Stop action. It holds the camera, a wake lock
   and the Wi-Fi lock; the screen stays on while the mode's screen is shown.
   Leave that screen in front for a scan: with the screen off Android puts
@@ -583,7 +583,7 @@ phone with neither a gyroscope nor an accelerometer).
   to a shot that gave up; otherwise the shot fails (`500`, `failed`), which
   the server sees. A still the camera says nothing more about fails after
   10 s.
-- **The code.** `CaptureNode.kt` (the contract), `NodeHttp.kt` (a small
+- **The code.** `HostedApi.kt` (the contract), `HostedHttp.kt` (a small
   HTTP/1.1 server with keep-alive; the platform has none) and
   `StillPairing.kt` have no Android classes and are tested on the JVM, the
   first two over real HTTP with the request sequences the server sends: a
@@ -593,8 +593,8 @@ phone with neither a gyroscope nor an accelerometer).
   retried id, a camera that settles a moment late, a preview that has no
   new frames, `HEAD`, a malformed length, one connection too many, a request
   sent a byte at a time, a preview nobody reads; and the pairing of JPEGs
-  to shots on its own. `Camera2Node.kt` is the camera,
-  `CaptureNodeService.kt` the service; neither runs in a JVM test.
+  to shots on its own. `HostedCamera2.kt` is the camera,
+  `HostedService.kt` the service; neither runs in a JVM test.
 
 Where this differs from CameraStreamer: routes the server does not use are
 not there (`/photo.jpg`, `/preview.jpg`, `/cameras`, `/settings`,

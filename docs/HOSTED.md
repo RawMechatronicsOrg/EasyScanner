@@ -48,8 +48,8 @@ format: [SCAN_SESSION.md](SCAN_SESSION.md).
 
 `GET /healthz` answers `ok` (`text/plain`).
 
-Code: `app/NodeHttp.kt` (`NodeHttpServer`), `app/CaptureNodeService.kt`
-(address, port, wake lock, Wi-Fi lock), `app/CaptureNode.kt` (`handle`).
+Code: `app/HostedHttp.kt` (`HostedHttpServer`), `app/HostedService.kt`
+(address, port, wake lock, Wi-Fi lock), `app/HostedApi.kt` (`handle`).
 
 ## Identity: `GET /status`
 
@@ -99,8 +99,8 @@ A host recognises the phone by `/status` and polls it every few seconds.
 | `storage_free_bytes` | Free bytes on the phone's storage |
 | `device` | `battery_pct` (0–100), `charging`, `battery_temp_c`, `thermal` (Android's thermal status: `none`, `light`, `moderate`, `severe`, `critical`, `emergency`, `shutdown`). A value the phone does not give is left out |
 
-Code: `CaptureNode.status()`, `Camera2Node.state()`, `Camera2Node.device()`;
-the version string in `CaptureNodeService.onStartCommand`.
+Code: `HostedApi.status()`, `HostedCamera2.state()`, `HostedCamera2.device()`;
+the version string in `HostedService.onStartCommand`.
 
 Today: `app` is `camerastreamer` with `vendor: "easyscanner"`, the version is
 `version`, `shots` also counts `exposing` (always 0), there is a `running`
@@ -159,8 +159,8 @@ What the open camera is and can do.
 | `record.files` | The file names a recording has |
 | `record.imu` | The inertial sensors the [IMU files](#imu-files-easyscannerimuv1) can hold: `kinds`, and `max_hz`, the fastest rate all of them claim (at most 1000). Android may give less (200 Hz while the phone's microphone access is switched off): the rate that counts is the one in the timestamps. `null`: no gyroscope and no accelerometer |
 
-Code: `Camera2Node.capabilities()`, `NodeCameras.lens()`, `NodeLens`,
-`CaptureNode.capabilities()`, `Camera2Node.videoRefusal()`, `NodeRecorder`
+Code: `HostedCamera2.capabilities()`, `HostedCameras.lens()`, `HostedLens`,
+`HostedApi.capabilities()`, `HostedCamera2.videoRefusal()`, `HostedRecorder`
 (`VERSION`, `IDLE_MS`, `ROUTES`), `ImuSource.maxHz`.
 
 Today: there is a `vendor` key; the still sizes are `jpeg_sizes` as strings
@@ -200,7 +200,7 @@ the focus the still or the film was shot at.
 
 Code: `core/algo/src/config.rs` (`IntrinsicsFile`, `INTRINSICS_FILE`),
 `core/algo/src/geom.rs` (`Intrinsics`, `Intrinsics::for_frame`),
-`Camera2Node.extras()`.
+`HostedCamera2.extras()`.
 
 ## Profile
 
@@ -284,8 +284,8 @@ balance that was only frozen (`auto_locked`) cannot be put back without
 metering: such a camera comes back `metering`, shots answer `409`, and the
 host must lock again.
 
-Code: `NodeProfile`, `NodeControls` (`refusal`, `metered`, `patched`),
-`Camera2Node.lock`, `profile`, `unlock`, `apply`, `lost`, `settleIssues`.
+Code: `HostedProfile`, `HostedControls` (`refusal`, `metered`, `patched`),
+`HostedCamera2.lock`, `profile`, `unlock`, `apply`, `lost`, `settleIssues`.
 
 ## Stills
 
@@ -380,8 +380,8 @@ Stills are kept until the host deletes them. All of them are dropped when the
 mode stops and when it starts: a record does not outlive the mode, and a
 `404` after a restart is final.
 
-Code: `CaptureNode.shoot`, `start`, `shot`, `record`, `list`,
-`CaptureNode.deviations`, `app/StillPairing.kt`, `Camera2Node.shoot`,
+Code: `HostedApi.shoot`, `start`, `shot`, `record`, `list`,
+`HostedApi.deviations`, `app/StillPairing.kt`, `HostedCamera2.shoot`,
 `onStillImage`.
 
 Today: the checksum header is `X-Shot-Sha256` (with `X-Shot-Width` and
@@ -402,7 +402,7 @@ somebody new connects.
 The preview is for a person framing and focusing. Its frames carry no
 timestamp; measure on stills and film.
 
-Code: `CaptureNode.video()`, `Camera2Node.onPreviewImage`.
+Code: `HostedApi.video()`, `HostedCamera2.onPreviewImage`.
 
 Today: the route is `GET /video`.
 
@@ -439,8 +439,8 @@ How the phone lies, from its latest sensor readings.
 - A block is `null` when the phone has no such sensor or no reading yet.
 - Readings come at Android's UI rate (about 15 a second); poll at a few Hz.
 
-Code: `Camera2Node.open` (the listeners), `Camera2Node.onSensorChanged`,
-`Camera2Node.sensors()`.
+Code: `HostedCamera2.open` (the listeners), `HostedCamera2.onSensorChanged`,
+`HostedCamera2.sensors()`.
 
 Today: the route is `GET /sensors.json` with IP Webcam's layout,
 `{"rot_vector": {"unit": "", "data": [[t_ms, [qx, qy, qz, qw, accuracy]]]},
@@ -460,8 +460,8 @@ States: `open`, then `filming` (start), back to `open` (stop), and so on;
 stopped). While filming, a new still, a lock, a profile change and an unlock
 are `409`; a shot id already known is still answered.
 
-Code: `app/NodeRecording.kt` (`NodeRecorder`), `CaptureNode.record()`,
-`Camera2Node.videoSide`, `Camera2Node.attach`, `app/SweepEncoder.kt`.
+Code: `app/HostedRecording.kt` (`HostedRecorder`), `HostedApi.record()`,
+`HostedCamera2.videoSide`, `HostedCamera2.attach`, `app/FilmEncoder.kt`.
 
 ### `POST /record/open`
 
@@ -596,7 +596,7 @@ without the figures (`run.json` has them) and with an empty `reason`; its
 `outcome` is empty too when the app died before closing it, and then it has
 no `run.json`.
 
-Code: `NodeRecorder.tick`, `touch`, `shutdown`, `init`, `writeMeta`
+Code: `HostedRecorder.tick`, `touch`, `shutdown`, `init`, `writeMeta`
 (`.recording.json`, the phone's own note of a recording, never served).
 
 ## Clock
@@ -743,9 +743,9 @@ off where the camera offers the control; a camera without the control says
 `off`. `null` means no capture result came within 1 s to read the mode from.
 A pose from the film needs both off.
 
-Code: `SweepFiles.cameraJson`, `SweepFiles.intrinsicsJson` (today's name for
-`geometry`), `SweepVideoSpec`, `CameraIntrinsics`, `Camera2Node.spec`,
-`Camera2Node.intrinsics`, `SweepEncoder.choose`, `SweepVideo.sizes`.
+Code: `FilmFiles.cameraJson`, `FilmFiles.intrinsicsJson` (today's name for
+`geometry`), `FilmSpec`, `CameraIntrinsics`, `HostedCamera2.spec`,
+`HostedCamera2.intrinsics`, `FilmEncoder.choose`, `FilmVideo.sizes`.
 
 Today: `geometry` is called `intrinsics`, and there is no app calibration in
 the block and no `video_pts`.
@@ -794,8 +794,8 @@ A frame whose result never came is listed with its time from the MP4 and
 every frame has its result, or once results 1 s later have come without it,
 or at the close.
 
-Code: `SweepFiles.sidecarJson`, `SweepFrame`, `SweepSidecars`, `ChunkCutter`,
-`SweepEncoder`, `Camera2Node.onRepeating`.
+Code: `FilmFiles.sidecarJson`, `FilmFrame`, `FilmSidecars`, `ChunkCutter`,
+`FilmEncoder`, `HostedCamera2.onRepeating`.
 
 ### IMU files: `easyscanner.imu.v1`
 
@@ -850,7 +850,7 @@ written as `.imu_NNNN.bin.part` and renamed when complete. `run.json` has the
 true totals: a loss after the last file began is in no header.
 
 Code: `app/ImuFiles.kt` (`ImuFiles.header`, `preamble`, `ImuChunks`),
-`app/ImuSource.kt`, `NodeRecorder.listen`, `drainImu`, `closeImu`;
+`app/ImuSource.kt`, `HostedRecorder.listen`, `drainImu`, `closeImu`;
 `core/algo/src/imu_record.rs` (`header`, `ImuRecorder`, `read`),
 `core/algo/src/imu.rs` (`start_recording`).
 
@@ -882,7 +882,7 @@ Written at the close: the last file of a recording.
 | `film` | Each stretch filmed, from start to stop on the camera clock; a stretch still running at the close ends there |
 | `imu_chunks`, `imu_samples`, `imu_dropped` | With `imu_hz` above 0: the totals |
 
-Code: `SweepFiles.runJson`, `NodeRecorder.close`.
+Code: `FilmFiles.runJson`, `HostedRecorder.close`.
 
 Today: `rig_segments` takes the place of `clock_chunks`, and `rings` (always
 empty for a recording) is there.
@@ -958,14 +958,15 @@ Orbiter first.
 
 | Part | Where |
 |---|---|
-| HTTP server | `app/NodeHttp.kt` |
-| Routes, status, shots, preview | `app/CaptureNode.kt` |
-| Profile rules | `app/CaptureNode.kt` (`NodeProfile`, `NodeControls`) |
-| Camera, stills, preview, tilt, device | `app/Camera2Node.kt` |
+| HTTP server | `app/HostedHttp.kt` |
+| Routes, status, shots, preview | `app/HostedApi.kt` |
+| Profile rules | `app/HostedApi.kt` (`HostedProfile`, `HostedControls`) |
+| Tilt, the app's calibration in the answers | `app/HostedApi.kt` (`HostedTilt`, `HostedCalibration`) |
+| Camera, stills, preview, tilt, device | `app/HostedCamera2.kt` |
 | JPEG pairing | `app/StillPairing.kt` |
-| Recording | `app/NodeRecording.kt` |
-| Encoder, chunks, sidecars | `app/SweepEncoder.kt`, `app/SweepVideo.kt`, `app/SweepFiles.kt` |
+| Recording | `app/HostedRecording.kt` |
+| Encoder, chunks, sidecars | `app/FilmEncoder.kt`, `app/FilmVideo.kt`, `app/FilmFiles.kt` |
 | IMU files | `app/ImuFiles.kt`, `app/ImuSource.kt`, `core/algo/src/imu_record.rs` |
-| Clock exchanges | today `app/PoseLog.kt`, `app/RigClient.kt`, `app/RigProtocol.kt` |
-| The mode's service | `app/CaptureNodeService.kt` |
+| Clock exchanges | `app/ClockClient.kt` (`ClockClient`, `ClockExchange`, `LocalAddress`), `app/ClockLog.kt` (`ClockLog`, `ClockLogger`) |
+| The mode's service and screen | `app/HostedService.kt`, `app/HostedActivity.kt` |
 | The app's calibration | `core/algo/src/config.rs`, `core/algo/src/geom.rs` |

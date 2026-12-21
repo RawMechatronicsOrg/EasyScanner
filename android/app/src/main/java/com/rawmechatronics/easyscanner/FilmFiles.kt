@@ -16,10 +16,10 @@ import java.util.TimeZone
  * Nothing here touches Android, so it runs in JVM tests.
  */
 
-/** The film as the camera and the encoder were set up for it: the `camera` block of a recording ([SweepFiles.cameraJson]). */
-data class SweepVideoSpec(
+/** The film as the camera and the encoder were set up for it: the `camera` block of a recording ([FilmFiles.cameraJson]). */
+data class FilmSpec(
     val cameraId: String,
-    /** `realtime` or `unknown`: what the camera stamps its frames with ([SweepFiles.timestampSource]). */
+    /** `realtime` or `unknown`: what the camera stamps its frames with ([FilmFiles.timestampSource]). */
     val timestampSource: String,
     val activeArray: Pair<Int, Int>,
     val size: Pair<Int, Int>,
@@ -42,7 +42,7 @@ data class SweepVideoSpec(
     /** Optical stabilisation stays on: the camera cannot switch it off. */
     val ois: Boolean,
     val zoom: Double = 1.0,
-    /** The camera's geometry as the phone reports it ([SweepFiles.geometryJson]). */
+    /** The camera's geometry as the phone reports it ([FilmFiles.geometryJson]). */
     val geometry: CameraGeometry? = null,
 )
 
@@ -71,14 +71,14 @@ data class CameraGeometry(
     val physicalSizeMm: Pair<Float, Float>?,
     /** `SCALER_CROP_REGION` of the video stream's requests. */
     val cropRegion: List<Int>?,
-    /** `DISTORTION_CORRECTION_MODE` in force: `off`, `fast` or `high_quality` ([SweepFiles.modeInForce]). */
+    /** `DISTORTION_CORRECTION_MODE` in force: `off`, `fast` or `high_quality` ([FilmFiles.modeInForce]). */
     val distortionCorrection: String?,
-    /** `CONTROL_VIDEO_STABILIZATION_MODE` in force: `off`, `on` or `preview_stabilization` ([SweepFiles.modeInForce]). */
+    /** `CONTROL_VIDEO_STABILIZATION_MODE` in force: `off`, `on` or `preview_stabilization` ([FilmFiles.modeInForce]). */
     val videoStabilization: String?,
 )
 
 /** One frame's record in a chunk's sidecar; null where the camera reported nothing. */
-data class SweepFrame(
+data class FilmFrame(
     val tsNs: Long,
     val frameNumber: Long?,
     val exposureNs: Long?,
@@ -100,7 +100,7 @@ data class SweepFrame(
     val intrinsic: List<Float>? = null,
 )
 
-object SweepFiles {
+object FilmFiles {
     const val RUN_JSON = "run.json"
     /** `bitrate_mode`: variable bitrate, or constant quality where the encoder has it. */
     const val MODE_VBR = "vbr"
@@ -146,9 +146,9 @@ object SweepFiles {
     /**
      * The `camera` block: how the film is made, as a recording answers it.
      * [intrinsics] is the app's calibration where it holds at the film's
-     * focus ([NodeCalibration.at]), else null.
+     * focus ([HostedCalibration.at]), else null.
      */
-    fun cameraJson(video: SweepVideoSpec, intrinsics: JSONObject? = null): JSONObject {
+    fun cameraJson(video: FilmSpec, intrinsics: JSONObject? = null): JSONObject {
         val camera = JSONObject()
             .put("camera_id", video.cameraId)
             .put("timestamp_source", video.timestampSource)
@@ -254,7 +254,7 @@ object SweepFiles {
      * `video_NNNN.json`: the frames of one chunk in the MP4's order, one
      * record each, one per line.
      */
-    fun sidecarJson(chunk: Int, file: String, codec: String, size: Pair<Int, Int>, frames: List<SweepFrame>): String {
+    fun sidecarJson(chunk: Int, file: String, codec: String, size: Pair<Int, Int>, frames: List<FilmFrame>): String {
         // a float that is not a number would not be JSON: it is written as nothing reported
         fun v(x: Any?) = when {
             x == null -> "null"

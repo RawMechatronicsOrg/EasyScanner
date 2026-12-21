@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Settings → Hosted mode → Connection: what the hosted mode, where a PC
-  controls the phone (CaptureNodeService), reads. HostedScreen checks the port.
+  controls the phone (HostedService), reads. HostedScreen checks the port.
 -->
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
 

@@ -6,9 +6,9 @@ import kotlin.math.abs
 /*
  * The parts of filming a sweep that are arithmetic, not Camera2 or
  * MediaCodec: which video size, where a chunk ends, and which capture result
- * belongs to which frame of the MP4. [SweepEncoder] does the rest.
+ * belongs to which frame of the MP4. [FilmEncoder] does the rest.
  */
-object SweepVideo {
+object FilmVideo {
     /** The longest side a sweep is filmed at. */
     const val MAX_LONG_SIDE = 4096
 
@@ -93,7 +93,7 @@ class ChunkCutter(private val chunkUs: Long) {
 
 /**
  * Joins the frames that went into the MP4 to the capture results that
- * describe them, chunk by chunk, for the sidecars ([SweepFiles.sidecarJson]).
+ * describe them, chunk by chunk, for the sidecars ([FilmFiles.sidecarJson]).
  *
  * The camera gives each frame's buffer its sensor timestamp, and the encoder
  * keeps it in microseconds: a frame's presentation time is its
@@ -107,14 +107,14 @@ class ChunkCutter(private val chunkUs: Long) {
  *
  * Every method may be called from any thread.
  */
-class SweepSidecars(private val waitUs: Long = 1_000_000L) {
+class FilmSidecars(private val waitUs: Long = 1_000_000L) {
     private class Chunk(val n: Int) {
         val pts = ArrayList<Long>()
         var closed = false
     }
 
     /** By `SENSOR_TIMESTAMP / 1000`. */
-    private val results = TreeMap<Long, SweepFrame>()
+    private val results = TreeMap<Long, FilmFrame>()
     private val chunks = ArrayList<Chunk>()
     private var newestResultUs = Long.MIN_VALUE
 
@@ -123,7 +123,7 @@ class SweepSidecars(private val waitUs: Long = 1_000_000L) {
         private set
 
     @Synchronized
-    fun result(f: SweepFrame) {
+    fun result(f: FilmFrame) {
         val us = f.tsNs / 1000
         results[us] = f
         if (us > newestResultUs) newestResultUs = us
@@ -148,8 +148,8 @@ class SweepSidecars(private val waitUs: Long = 1_000_000L) {
 
     /** The sidecars that can be written now, in chunk order: the chunk's number and its records. [flush]: everything closed, whatever is missing. */
     @Synchronized
-    fun ready(flush: Boolean = false): List<Pair<Int, List<SweepFrame>>> {
-        val out = ArrayList<Pair<Int, List<SweepFrame>>>()
+    fun ready(flush: Boolean = false): List<Pair<Int, List<FilmFrame>>> {
+        val out = ArrayList<Pair<Int, List<FilmFrame>>>()
         while (chunks.isNotEmpty()) {
             val c = chunks.first()
             if (!c.closed) break
@@ -161,7 +161,7 @@ class SweepSidecars(private val waitUs: Long = 1_000_000L) {
             chunks.removeAt(0)
             // the MP4's order is the order of presentation: no B-frames, so also the order they came in
             out += c.n to c.pts.sorted().map { pts ->
-                find(pts) ?: SweepFrame(pts * 1000, null, null, null, null, null, null).also { unmatched++ }
+                find(pts) ?: FilmFrame(pts * 1000, null, null, null, null, null, null).also { unmatched++ }
             }
             // the results of frames before this chunk's last are not needed any more
             if (last != null) results.headMap(last - waitUs).clear()
@@ -170,5 +170,5 @@ class SweepSidecars(private val waitUs: Long = 1_000_000L) {
     }
 
     /** The result for a frame at [ptsUs]: its timestamp, or one microsecond off for a rounding on the way. */
-    private fun find(ptsUs: Long): SweepFrame? = results[ptsUs] ?: results[ptsUs - 1] ?: results[ptsUs + 1]
+    private fun find(ptsUs: Long): FilmFrame? = results[ptsUs] ?: results[ptsUs - 1] ?: results[ptsUs + 1]
 }

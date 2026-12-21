@@ -59,7 +59,7 @@ class ClockLog(private val dir: File, private val fileNs: Long) {
 
     private fun open(nowNs: Long): Writer {
         number++
-        val f = File(dir, SweepFiles.partName(SweepFiles.name(PREFIX, number, EXT)))
+        val f = File(dir, FilmFiles.partName(FilmFiles.name(PREFIX, number, EXT)))
         val w = f.bufferedWriter(Charsets.UTF_8)
         part = f
         out = w
@@ -73,7 +73,7 @@ class ClockLog(private val dir: File, private val fileNs: Long) {
         out = null
         part = null
         w.close()
-        SweepFiles.publish(f, SweepFiles.name(PREFIX, number, EXT))
+        FilmFiles.publish(f, FilmFiles.name(PREFIX, number, EXT))
         files++
     }
 

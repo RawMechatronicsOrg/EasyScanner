@@ -19,12 +19,12 @@ import kotlin.concurrent.withLock
  * stretches between `start` and `stop`, closed at the end; its files — the
  * chunks and their sidecars, the IMU files, the clock log, `run.json` — are
  * kept until the host has fetched and deleted them. No Android classes: the
- * camera is behind [NodeVideo], the sensors behind [NodeImu], and all of this
+ * camera is behind [HostedVideo], the sensors behind [HostedImu], and all of this
  * runs in JVM tests.
  */
 
 /** What a recording is filmed with: `POST /record/open` less its id and the clock. */
-data class NodeFilm(
+data class HostedFilm(
     val fps: Int,
     val bitrate: Int,
     val bitrateMode: String,
@@ -36,10 +36,10 @@ data class NodeFilm(
 
 /**
  * The video side of the node's camera: the encoder next to the stills, on
- * the locked profile. Camera2 in the app ([Camera2Node]), a fake in the tests.
- * Every call blocks until done; [NodeCameraException] when the camera cannot.
+ * the locked profile. Camera2 in the app ([HostedCamera2]), a fake in the tests.
+ * Every call blocks until done; [HostedCameraException] when the camera cannot.
  */
-interface NodeVideo {
+interface HostedVideo {
     /** The clock of the camera's timestamps, the stills' as the frames'. */
     val clock: () -> Long
     /** Why the film broke off; null while it can go on. */
@@ -49,7 +49,7 @@ interface NodeVideo {
     val physicalIds: List<String>
 
     /** Sets the encoder up next to the full-size stills; the chunks go into [dir], and [closed] hears each file that got its final name. */
-    fun open(film: NodeFilm, dir: File, closed: (File) -> Unit): SweepVideoSpec
+    fun open(film: HostedFilm, dir: File, closed: (File) -> Unit): FilmSpec
 
     /** Films from now on, in a new chunk that begins with a key frame; returns once the first frame is in. */
     fun start()
@@ -80,9 +80,9 @@ class RecordException(val status: Int, message: String) : Exception(message)
  * node before this one left behind are served as closed, without what it was
  * still writing.
  */
-class NodeRecorder(
+class HostedRecorder(
     private val root: File,
-    private val camera: NodeCamera,
+    private val camera: HostedCamera,
     /** The clock reference at a URL, over the network the node listens on. */
     private val clockClient: (String) -> ClockClient,
     private val nowMs: () -> Long = System::currentTimeMillis,
@@ -105,7 +105,7 @@ class NodeRecorder(
         var final: JSONObject? = null
         /** `imu_hz` as asked; 0: no IMU files. */
         var imuHz = 0
-        var imu: NodeImu? = null
+        var imu: HostedImu? = null
         /** The IMU files: written by [imuDrain] while open, by the close after it. */
         var imuFiles: ImuChunks? = null
         var imuDrain: ScheduledExecutorService? = null
@@ -166,7 +166,7 @@ class NodeRecorder(
         }
     }
 
-    private fun video(): NodeVideo = camera.video() ?: throw RecordException(501, "this camera cannot record")
+    private fun video(): HostedVideo = camera.video() ?: throw RecordException(501, "this camera cannot record")
 
     // ── open ────────────────────────────────────────────────────────────────
 
@@ -217,17 +217,17 @@ class NodeRecorder(
         if (!dir.mkdirs()) throw RecordException(507, "cannot make ${dir.path}")
         val spec = try {
             video.open(film, dir) {}
-        } catch (e: NodeCameraException) {
+        } catch (e: HostedCameraException) {
             dir.deleteRecursively()
             throw RecordException(503, e.message ?: "the camera cannot record")
         }
         // the app's calibration, where it holds at the film's focus
         val intrinsics = try {
-            NodeCalibration.at(camera.calibration(), spec.focusDiopters)
+            HostedCalibration.at(camera.calibration(), spec.focusDiopters)
         } catch (e: RuntimeException) {
             null
         }
-        val r = Recording(id, dir, SweepFiles.cameraJson(spec, intrinsics), clockUrl)
+        val r = Recording(id, dir, FilmFiles.cameraJson(spec, intrinsics), clockUrl)
         val log = if (clock != null) ClockLog(dir, (film.chunkS * 1e9).toLong()) else null
         try {
             writeMeta(r)
@@ -253,7 +253,7 @@ class NodeRecorder(
      * the next start, and every [imuDrainMs] what they gave goes into the
      * recording's `imu_NNNN.bin` files.
      */
-    private fun listen(r: Recording, imu: NodeImu, hz: Int, chunkS: Double, timestampSource: String) {
+    private fun listen(r: Recording, imu: HostedImu, hz: Int, chunkS: Double, timestampSource: String) {
         // read once, at the open: from the camera's monotonic timestamps to the sensors' boot time
         val bootMinusMono = imu.bootMinusMonoNs()
         r.imuHz = hz
@@ -332,7 +332,7 @@ class NodeRecorder(
         return v.toInt()
     }
 
-    private fun film(b: JSONObject): NodeFilm {
+    private fun film(b: JSONObject): HostedFilm {
         fun need(key: String) = if (b.has(key) && !b.isNull(key)) b.get(key) else throw RecordException(400, "$key is needed")
         fun number(key: String): Double = (need(key) as? Number)?.toDouble()?.takeIf { !it.isNaN() && !it.isInfinite() }
             ?: throw RecordException(400, "$key must be a number")
@@ -345,11 +345,11 @@ class NodeRecorder(
         if (fps != Math.floor(fps) || fps < 1 || fps > 120) throw RecordException(400, "fps must be a whole number 1..120")
         val bitrate = number("bitrate")
         if (bitrate < 1e6 || bitrate > 1e9) throw RecordException(400, "bitrate must be 1000000..1000000000")
-        val mode = if (b.has("bitrate_mode") && !b.isNull("bitrate_mode")) b.optString("bitrate_mode") else SweepFiles.MODE_VBR
-        if (mode != SweepFiles.MODE_VBR && mode != SweepFiles.MODE_CQ) throw RecordException(400, "bitrate_mode must be vbr or cq")
+        val mode = if (b.has("bitrate_mode") && !b.isNull("bitrate_mode")) b.optString("bitrate_mode") else FilmFiles.MODE_VBR
+        if (mode != FilmFiles.MODE_VBR && mode != FilmFiles.MODE_CQ) throw RecordException(400, "bitrate_mode must be vbr or cq")
         val exposure = optional("exposure_ns")
         if (exposure != null && exposure > 1_000_000_000L / fps.toLong()) throw RecordException(400, "an exposure of $exposure ns does not fit a frame at ${fps.toInt()} fps")
-        return NodeFilm(fps.toInt(), bitrate.toInt(), mode, chunk, exposure, optional("iso")?.toInt())
+        return HostedFilm(fps.toInt(), bitrate.toInt(), mode, chunk, exposure, optional("iso")?.toInt())
     }
 
     // ── start, stop, close ──────────────────────────────────────────────────
@@ -370,7 +370,7 @@ class NodeRecorder(
         val at = video.clock()
         try {
             video.start()
-        } catch (e: NodeCameraException) {
+        } catch (e: HostedCameraException) {
             throw RecordException(503, e.message ?: "the camera cannot film")
         }
         r.film += at to null
@@ -417,12 +417,12 @@ class NodeRecorder(
         }
         try {
             if (r.state == FILMING) end(r)
-        } catch (e: NodeCameraException) {
+        } catch (e: HostedCameraException) {
             failed("the film did not stop: ${e.message}")
         }
         try {
             video.close()
-        } catch (e: NodeCameraException) {
+        } catch (e: HostedCameraException) {
             failed("the film could not be closed: ${e.message}")
         }
         video.failure?.let { failed("the film broke off: $it") }
@@ -437,10 +437,10 @@ class NodeRecorder(
         }
         val film = r.film.map { (a, b) -> a to (b ?: video.clock()) }
         try {
-            SweepFiles.writeAtomically(
-                r.dir, SweepFiles.RUN_JSON,
-                SweepFiles.runJson(
-                    SweepFiles.utc(Date(nowMs())), result, why, video.chunks, r.log?.files ?: 0, video.physicalIds, film,
+            FilmFiles.writeAtomically(
+                r.dir, FilmFiles.RUN_JSON,
+                FilmFiles.runJson(
+                    FilmFiles.utc(Date(nowMs())), result, why, video.chunks, r.log?.files ?: 0, video.physicalIds, film,
                     imu = r.imuFiles?.let { Triple(it.chunks, it.samples, r.imu?.dropped ?: 0L) },
                 ),
             )
@@ -535,7 +535,7 @@ class NodeRecorder(
         (dir.listFiles() ?: emptyArray()).filter { it.isFile && isFinal(it.name) }.sortedBy { it.name }
 
     /** A recording's file by its final name: the film's, the clock log's, `run.json`, the IMU's. */
-    private fun isFinal(name: String) = SweepFiles.FINAL_NAME.matches(name) || IMU_NAME.matches(name)
+    private fun isFinal(name: String) = FilmFiles.FINAL_NAME.matches(name) || IMU_NAME.matches(name)
 
     /** A file's SHA-256, worked out once: a file with its final name does not change. */
     private fun sha(r: Recording, f: File): String {

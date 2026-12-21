@@ -26,7 +26,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 
 /** One request as the handler sees it. */
-class NodeRequest(
+class HostedRequest(
     val method: String,
     /** The path without the query, percent-decoded. */
     val path: String,
@@ -39,21 +39,21 @@ class NodeRequest(
 }
 
 /** What a handler answers. */
-sealed class NodeResponse {
+sealed class HostedResponse {
     /** A whole answer with a known length. */
     class Bytes(
         val status: Int,
         val contentType: String,
         val body: ByteArray,
         val headers: Map<String, String> = emptyMap(),
-    ) : NodeResponse()
+    ) : HostedResponse()
 
     /**
      * An answer without an end (the preview): [write] is handed the raw
      * stream after the header and runs until the client goes away, which it
      * learns by an [IOException] from the stream, or until [open] says no.
      */
-    class Stream(val contentType: String, val write: (out: OutputStream, open: () -> Boolean) -> Unit) : NodeResponse()
+    class Stream(val contentType: String, val write: (out: OutputStream, open: () -> Boolean) -> Unit) : HostedResponse()
 
     /** A file, sent from the disk as it is read, with its length: a chunk of film is too large to be held in memory. */
     class FileBody(
@@ -61,7 +61,7 @@ sealed class NodeResponse {
         val contentType: String,
         val file: java.io.File,
         val headers: Map<String, String> = emptyMap(),
-    ) : NodeResponse()
+    ) : HostedResponse()
 
     companion object {
         fun json(status: Int, json: String, headers: Map<String, String> = emptyMap()) =
@@ -80,14 +80,14 @@ sealed class NodeResponse {
  * closed), a request that has begun must be whole within
  * [requestTimeoutMs], and a body takes memory only as it arrives.
  */
-class NodeHttpServer(
+class HostedHttpServer(
     address: InetAddress,
     port: Int,
     private val maxConnections: Int = MAX_CONNECTIONS,
     private val requestTimeoutMs: Int = REQUEST_TIMEOUT_MS,
     /** A preview whose viewer has taken nothing for this long is dropped when somebody new connects. */
     private val streamWriteTimeoutMs: Int = STREAM_WRITE_TIMEOUT_MS,
-    private val handler: (NodeRequest) -> NodeResponse,
+    private val handler: (HostedRequest) -> HostedResponse,
 ) : Closeable {
     private val server = ServerSocket(port, 16, address)
     private val connections = ConcurrentHashMap.newKeySet<Socket>()
@@ -151,7 +151,7 @@ class NodeHttpServer(
      */
     private fun refuse(socket: Socket) {
         try {
-            writeBytes(socket.getOutputStream(), NodeResponse.json(503, errorJson("too many connections")), keepAlive = false, body = true)
+            writeBytes(socket.getOutputStream(), HostedResponse.json(503, errorJson("too many connections")), keepAlive = false, body = true)
             socket.shutdownOutput()
             socket.soTimeout = REFUSE_DRAIN_MS
             val input = socket.getInputStream()
@@ -213,29 +213,29 @@ class NodeHttpServer(
                 val request = try {
                     read(socket, input) ?: break
                 } catch (e: BadRequest) {
-                    writeBytes(output, NodeResponse.json(400, errorJson(e.message ?: "bad request")), keepAlive = false, body = true)
+                    writeBytes(output, HostedResponse.json(400, errorJson(e.message ?: "bad request")), keepAlive = false, body = true)
                     break
                 }
                 // a HEAD is its GET without the body
                 val head = request.method == "HEAD"
                 val response = try {
-                    handler(if (head) NodeRequest("GET", request.path, request.query, request.headers, request.body) else request)
+                    handler(if (head) HostedRequest("GET", request.path, request.query, request.headers, request.body) else request)
                 } catch (e: Exception) {
-                    NodeResponse.json(500, errorJson(e.message ?: e.javaClass.simpleName))
+                    HostedResponse.json(500, errorJson(e.message ?: e.javaClass.simpleName))
                 }
                 val keepAlive = request.headers["connection"]?.lowercase(Locale.ROOT) != "close"
                 when (response) {
-                    is NodeResponse.Bytes -> writeBytes(output, response, keepAlive, body = !head)
-                    is NodeResponse.FileBody -> {
+                    is HostedResponse.Bytes -> writeBytes(output, response, keepAlive, body = !head)
+                    is HostedResponse.FileBody -> {
                         val sent = try {
                             writeFile(socket, output, response, keepAlive, body = !head)
                         } catch (e: java.io.FileNotFoundException) {
-                            writeBytes(output, NodeResponse.json(404, errorJson("${response.file.name} is gone")), keepAlive, body = !head)
+                            writeBytes(output, HostedResponse.json(404, errorJson("${response.file.name} is gone")), keepAlive, body = !head)
                             true
                         }
                         if (!sent) break
                     }
-                    is NodeResponse.Stream -> {
+                    is HostedResponse.Stream -> {
                         output.write(
                             ("HTTP/1.1 200 OK\r\nContent-Type: ${response.contentType}\r\nCache-Control: no-store\r\n" +
                                 "Connection: close\r\n\r\n").toByteArray(Charsets.US_ASCII)
@@ -275,7 +275,7 @@ class NodeHttpServer(
      * [requestTimeoutMs] — a client that sends a byte now and then holds a
      * thread no longer than that and one more wait for a byte, twice it at most.
      */
-    private fun read(socket: Socket, input: InputStream): NodeRequest? {
+    private fun read(socket: Socket, input: InputStream): HostedRequest? {
         socket.soTimeout = IDLE_TIMEOUT_MS
         input.mark(1)
         if (input.read() < 0) return null
@@ -314,7 +314,7 @@ class NodeHttpServer(
                 query[decode(pair.substringBefore('='))] = decode(pair.substringAfter('=', ""))
             }
         }
-        return NodeRequest(first[0].uppercase(Locale.ROOT), decode(rawPath), query, headers, body)
+        return HostedRequest(first[0].uppercase(Locale.ROOT), decode(rawPath), query, headers, body)
     }
 
     private fun decode(s: String): String = try {
@@ -343,7 +343,7 @@ class NodeHttpServer(
      * or shrank while it was sent: the connection must go, the client sees a
      * body shorter than announced.
      */
-    private fun writeFile(socket: Socket, output: OutputStream, r: NodeResponse.FileBody, keepAlive: Boolean, body: Boolean): Boolean {
+    private fun writeFile(socket: Socket, output: OutputStream, r: HostedResponse.FileBody, keepAlive: Boolean, body: Boolean): Boolean {
         r.file.inputStream().use { input ->
             val length = r.file.length()
             val head = StringBuilder("HTTP/1.1 ${r.status} ${reason(r.status)}\r\n")
@@ -370,7 +370,7 @@ class NodeHttpServer(
         }
     }
 
-    private fun writeBytes(output: OutputStream, r: NodeResponse.Bytes, keepAlive: Boolean, body: Boolean) {
+    private fun writeBytes(output: OutputStream, r: HostedResponse.Bytes, keepAlive: Boolean, body: Boolean) {
         val head = StringBuilder("HTTP/1.1 ${r.status} ${reason(r.status)}\r\n")
         head.append("Content-Type: ${r.contentType}\r\nContent-Length: ${r.body.size}\r\n")
         for ((k, v) in r.headers) head.append("$k: $v\r\n")

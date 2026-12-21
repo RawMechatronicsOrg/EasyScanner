@@ -13,7 +13,7 @@ import org.json.JSONObject
 /**
  * The gyroscope and the accelerometer for the core (`core/algo/src/imu.rs`;
  * plain SensorManager, not ARCore), and for a capture node's recording
- * ([NodeImu]). Events arrive on their own thread and are appended to a batch
+ * ([HostedImu]). Events arrive on their own thread and are appended to a batch
  * per sensor; the consumer takes the batches with [drain] (the processing
  * thread right before each frame, or the recording's IMU writer), so the
  * engine is only ever touched on its own thread and neither thread waits for
@@ -30,7 +30,7 @@ import org.json.JSONObject
  * values, without the system's bias correction); the app's own scan leaves
  * them out and gets kinds 1 and 2 as before.
  */
-class ImuSource(private val mgr: SensorManager, uncalibrated: Boolean = false) : SensorEventListener, NodeImu {
+class ImuSource(private val mgr: SensorManager, uncalibrated: Boolean = false) : SensorEventListener, HostedImu {
 
     private val thread = HandlerThread("es-imu", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
     private val handler = Handler(thread.looper)
@@ -97,13 +97,13 @@ class ImuSource(private val mgr: SensorManager, uncalibrated: Boolean = false) :
     /**
      * Stop delivering, for a recording's close: returns once the listener is
      * off — events are delivered on this source's own thread, so none comes
-     * after the unregister has run there — or after [NodeImu.STOP_WAIT_MS].
+     * after the unregister has run there — or after [HostedImu.STOP_WAIT_MS].
      */
     override fun stopListening() {
         val off = java.util.concurrent.CountDownLatch(1)
         stop()
         if (!handler.post { off.countDown() }) return
-        off.await(NodeImu.STOP_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+        off.await(HostedImu.STOP_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 
     /**

@@ -14,16 +14,16 @@ import org.junit.Test
  * `GET /capabilities` gave it (manual exposure, a lens that does not move),
  * and a main camera with a lens to focus.
  */
-class NodeControlsTest {
+class HostedControlsTest {
     /** `{"camera_id":"2","manual_sensor":true,"iso_range":[48,3200],"exposure_range_ns":[60000,100000000],"focus_min_diopters":0}` */
-    private val wide = NodeControls("2", manualSensor = true, focusMinDiopters = 0f, isoRange = 48..3200, exposureRangeNs = 60_000L..100_000_000L)
-    private val main = NodeControls("0", manualSensor = true, focusMinDiopters = 10f, isoRange = 50..3200, exposureRangeNs = 100_000L..30_000_000_000L)
+    private val wide = HostedControls("2", manualSensor = true, focusMinDiopters = 0f, isoRange = 48..3200, exposureRangeNs = 60_000L..100_000_000L)
+    private val main = HostedControls("0", manualSensor = true, focusMinDiopters = 10f, isoRange = 50..3200, exposureRangeNs = 100_000L..30_000_000_000L)
 
     private fun refused(block: () -> Unit): String = try {
         block()
         fail("not refused")
         ""
-    } catch (e: NodeCameraException) {
+    } catch (e: HostedCameraException) {
         e.message.orEmpty()
     }
 
@@ -32,7 +32,7 @@ class NodeControlsTest {
         block()
         fail("not refused")
         ""
-    } catch (e: NodeRequestException) {
+    } catch (e: HostedRequestException) {
         e.message.orEmpty()
     }
 
@@ -59,13 +59,13 @@ class NodeControlsTest {
 
     @Test
     fun onlyACameraWhoseExposureCannotBeSetIsRefused() {
-        assertEquals("camera 3 has no manual exposure control", NodeControls("3", manualSensor = false, focusMinDiopters = 10f).refusal())
-        assertEquals("camera 3 has no manual exposure control", NodeControls("3", manualSensor = false, focusMinDiopters = 0f).refusal())
+        assertEquals("camera 3 has no manual exposure control", HostedControls("3", manualSensor = false, focusMinDiopters = 10f).refusal())
+        assertEquals("camera 3 has no manual exposure control", HostedControls("3", manualSensor = false, focusMinDiopters = 0f).refusal())
         assertNull(main.refusal())
         // a camera that focuses by itself and takes no distance by hand: nothing would hold its lens
         assertEquals(
             "camera 4 has autofocus but no manual focus control",
-            NodeControls("4", manualSensor = true, focusMinDiopters = 0f, focusFixed = false).refusal(),
+            HostedControls("4", manualSensor = true, focusMinDiopters = 0f, focusFixed = false).refusal(),
         )
     }
 
@@ -101,7 +101,7 @@ class NodeControlsTest {
             badRequest { wide.metered(10_000_000, 400, null, JSONObject().put("iso", 100).put("exposure_ns", 1), "manual", false) },
         )
         // a camera that gives no ranges clamps nothing: a hint of nothing is still refused, not divided by
-        val open = NodeControls("0", manualSensor = true, focusMinDiopters = 0f)
+        val open = HostedControls("0", manualSensor = true, focusMinDiopters = 0f)
         assertEquals("iso must be a positive number", badRequest { open.metered(10_000_000, 400, null, JSONObject().put("iso", 0), "manual", false) })
         assertEquals(
             "exposure_ns must be a positive number",
@@ -109,9 +109,9 @@ class NodeControlsTest {
         )
         assertEquals("iso must be a positive number", badRequest { open.metered(10_000_000, 400, null, JSONObject().put("iso", "high"), "manual", false) })
         // the same check, before the camera meters at all
-        assertEquals("iso must be a positive number", badRequest { NodeControls.checkHint(JSONObject().put("iso", "100")) })
-        NodeControls.checkHint(JSONObject())
-        NodeControls.checkHint(JSONObject().put("exposure_ns", 4_000_000))
+        assertEquals("iso must be a positive number", badRequest { HostedControls.checkHint(JSONObject().put("iso", "100")) })
+        HostedControls.checkHint(JSONObject())
+        HostedControls.checkHint(JSONObject().put("exposure_ns", 4_000_000))
     }
 
     @Test
@@ -169,9 +169,9 @@ class NodeControlsTest {
     // ── which camera ────────────────────────────────────────────────────────
 
     /** A phone with three back cameras, the way a Galaxy S24 lists them: main, ultra-wide (a lens that does not move), tele. */
-    private val wideLens = NodeLens("2", NodeLens.equivalentFocalMm(2.2f, 4.6f, 3.45f), 4000 to 3000, focusFixed = true, manualSensor = true)
-    private val mainLens = NodeLens("0", NodeLens.equivalentFocalMm(6.3f, 8.16f, 6.12f), 4080 to 3060, focusFixed = false, manualSensor = true)
-    private val teleLens = NodeLens("3", NodeLens.equivalentFocalMm(7.0f, 3.7f, 2.77f), 3648 to 2736, focusFixed = false, manualSensor = true)
+    private val wideLens = HostedLens("2", HostedLens.equivalentFocalMm(2.2f, 4.6f, 3.45f), 4000 to 3000, focusFixed = true, manualSensor = true)
+    private val mainLens = HostedLens("0", HostedLens.equivalentFocalMm(6.3f, 8.16f, 6.12f), 4080 to 3060, focusFixed = false, manualSensor = true)
+    private val teleLens = HostedLens("3", HostedLens.equivalentFocalMm(7.0f, 3.7f, 2.77f), 3648 to 2736, focusFixed = false, manualSensor = true)
 
     @Test
     fun aCameraIsNamedByItsAngleOfView() {
@@ -180,56 +180,56 @@ class NodeControlsTest {
         assertEquals("ultra_wide", wideLens.kind)
         assertEquals("tele", teleLens.kind)
         // the edges: 20 mm and 40 mm are still the main camera
-        assertEquals("main", NodeLens("0", 20.0, null, false, true).kind)
-        assertEquals("ultra_wide", NodeLens("0", 19.9, null, false, true).kind)
-        assertEquals("main", NodeLens("0", 40.0, null, false, true).kind)
-        assertEquals("tele", NodeLens("0", 40.1, null, false, true).kind)
+        assertEquals("main", HostedLens("0", 20.0, null, false, true).kind)
+        assertEquals("ultra_wide", HostedLens("0", 19.9, null, false, true).kind)
+        assertEquals("main", HostedLens("0", 40.0, null, false, true).kind)
+        assertEquals("tele", HostedLens("0", 40.1, null, false, true).kind)
         // a camera that does not say its lens or its sensor is not guessed at
-        assertNull(NodeLens.equivalentFocalMm(null, 8f, 6f))
-        assertNull(NodeLens.equivalentFocalMm(6.3f, null, 6f))
-        assertNull(NodeLens.equivalentFocalMm(6.3f, 0f, 0f))
-        assertEquals("unknown", NodeLens("5", null, null, false, true).kind)
+        assertNull(HostedLens.equivalentFocalMm(null, 8f, 6f))
+        assertNull(HostedLens.equivalentFocalMm(6.3f, null, 6f))
+        assertNull(HostedLens.equivalentFocalMm(6.3f, 0f, 0f))
+        assertEquals("unknown", HostedLens("5", null, null, false, true).kind)
         // several lenses behind one camera: it opens on its main one, whatever focal lengths it lists
-        assertEquals("main", NodeLens("0", null, null, false, true, logical = true).kind)
-        assertEquals("main", NodeLens("0", 13.0, null, false, true, logical = true).kind)
+        assertEquals("main", HostedLens("0", null, null, false, true, logical = true).kind)
+        assertEquals("main", HostedLens("0", 13.0, null, false, true, logical = true).kind)
     }
 
     @Test
     fun theMainRearCameraIsUsedUnlessAnotherWasChosen() {
         // whatever the order the phone lists them in
         for (lenses in listOf(listOf(mainLens, wideLens, teleLens), listOf(wideLens, teleLens, mainLens))) {
-            assertEquals(mainLens, NodeLens.choose(null, lenses))
+            assertEquals(mainLens, HostedLens.choose(null, lenses))
             // a choice made on the mode's screen holds
-            assertEquals(wideLens, NodeLens.choose("2", lenses))
-            assertEquals(teleLens, NodeLens.choose("3", lenses))
+            assertEquals(wideLens, HostedLens.choose("2", lenses))
+            assertEquals(teleLens, HostedLens.choose("3", lenses))
             // a camera the phone no longer has is not one
-            assertEquals(mainLens, NodeLens.choose("7", lenses))
+            assertEquals(mainLens, HostedLens.choose("7", lenses))
         }
-        assertNull(NodeLens.choose(null, emptyList()))
-        assertNull(NodeLens.choose("0", emptyList()))
+        assertNull(HostedLens.choose(null, emptyList()))
+        assertNull(HostedLens.choose("0", emptyList()))
     }
 
     @Test
     fun aMainCameraThatCannotBeLockedGivesWayToOneThatCan() {
         val plain = mainLens.copy(manualSensor = false)
-        assertEquals(wideLens, NodeLens.default(listOf(plain, wideLens)))
+        assertEquals(wideLens, HostedLens.default(listOf(plain, wideLens)))
         // with none that can be locked it is the main one all the same, and the screen says what it lacks
-        assertEquals(plain, NodeLens.default(listOf(wideLens.copy(manualSensor = false), plain)))
+        assertEquals(plain, HostedLens.default(listOf(wideLens.copy(manualSensor = false), plain)))
         // cameras that do not say what they are: the first that can be locked, else the first
-        val a = NodeLens("0", null, null, false, false)
-        val b = NodeLens("1", null, null, false, true)
-        assertEquals(b, NodeLens.default(listOf(a, b)))
-        assertEquals(a, NodeLens.default(listOf(a)))
+        val a = HostedLens("0", null, null, false, false)
+        val b = HostedLens("1", null, null, false, true)
+        assertEquals(b, HostedLens.default(listOf(a, b)))
+        assertEquals(a, HostedLens.default(listOf(a)))
     }
 
     @Test
     fun noStillOfALensThatDoesNotMoveIsHeldAgainstItsFocus() {
         val fixed = wide.metered(8_000_000, 200, null, JSONObject(), "manual", false)
-        assertEquals(emptyList<String>(), CaptureNode.deviations(fixed, NodeFrame(1, 8_000_000, 200, 0.37f)))
-        assertEquals(emptyList<String>(), CaptureNode.deviations(fixed, NodeFrame(1, 8_000_000, 200, null)))
+        assertEquals(emptyList<String>(), HostedApi.deviations(fixed, HostedFrame(1, 8_000_000, 200, 0.37f)))
+        assertEquals(emptyList<String>(), HostedApi.deviations(fixed, HostedFrame(1, 8_000_000, 200, null)))
         // its exposure is held against it like any other
-        assertEquals(listOf("exposure_ns 8000000 -> 9000000"), CaptureNode.deviations(fixed, NodeFrame(1, 9_000_000, 200, 0f)))
+        assertEquals(listOf("exposure_ns 8000000 -> 9000000"), HostedApi.deviations(fixed, HostedFrame(1, 9_000_000, 200, 0f)))
         val moving = main.metered(8_000_000, 200, 2.5f, JSONObject(), "manual", false)
-        assertEquals(listOf("focus_diopters 2.500 -> 3.500"), CaptureNode.deviations(moving, NodeFrame(1, 8_000_000, 200, 3.5f)))
+        assertEquals(listOf("focus_diopters 2.500 -> 3.500"), HostedApi.deviations(moving, HostedFrame(1, 8_000_000, 200, 3.5f)))
     }
 }

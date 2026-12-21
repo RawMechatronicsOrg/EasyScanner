@@ -198,9 +198,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         super.onResume()
         hideSystemBars()
         // a PC controls the phone right now (hosted mode): the camera is not this screen's to open
-        if (CaptureNodeService.active) {
+        if (HostedService.active) {
             Toast.makeText(this, R.string.node_active, Toast.LENGTH_LONG).show()
-            startActivity(Intent(this, CaptureNodeActivity::class.java))
+            startActivity(Intent(this, HostedActivity::class.java))
             return
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -234,7 +234,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     /** (Re)read the settings and (re)open the camera with them. */
     private fun startCamera() {
-        if (cameraStarted || !b.texture.isAvailable || !hasCameraPermission() || CaptureNodeService.active) return
+        if (cameraStarted || !b.texture.isAvailable || !hasCameraPermission() || HostedService.active) return
         cameraStarted = true
         val st = AppSettings.load(this)
         settings = st

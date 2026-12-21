@@ -13,7 +13,7 @@ import java.nio.ByteOrder
  * the node adds (record version 2)"): `imu_NNNN.bin` files in the Easy
  * Scanner `easyscanner.imu.v1` layout of `core/algo/src/imu_record.rs`, byte
  * for byte, cut about every `chunk_s` like the film. No Android classes: the
- * sensors are behind [NodeImu], and all of this runs in JVM tests.
+ * sensors are behind [HostedImu], and all of this runs in JVM tests.
  */
 
 /** One inertial sensor of the phone, as the IMU files' header lists it. */
@@ -28,7 +28,7 @@ data class ImuSensor(
 )
 
 /** The phone's inertial sensors, for a recording: [ImuSource] in the app, a fake in the tests. */
-interface NodeImu {
+interface HostedImu {
     /** The sensors there are, by kind; empty on a phone without any. */
     val sensors: List<ImuSensor>
     /** The fastest rate all of them can stream at, Hz. */
@@ -146,7 +146,7 @@ class ImuChunks(
     var samples = 0L
         private set
 
-    /** One sensor's batch, as [NodeImu.drain] hands it. */
+    /** One sensor's batch, as [HostedImu.drain] hands it. */
     fun add(kind: Int, count: Int, ts: LongArray, xyz: FloatArray) {
         for (i in 0 until count) {
             val o = out ?: begin(ts[i])
@@ -182,7 +182,7 @@ class ImuChunks(
 
     private fun begin(t: Long): BufferedOutputStream {
         val number = chunks + 1
-        val f = File(dir, SweepFiles.partName(SweepFiles.name("imu", number, "bin")))
+        val f = File(dir, FilmFiles.partName(FilmFiles.name("imu", number, "bin")))
         val stream = FileOutputStream(f)
         val o = BufferedOutputStream(stream, 64 * 1024)
         try {
@@ -217,7 +217,7 @@ class ImuChunks(
             o.flush()
             fd?.fd?.sync()
             o.close()
-            SweepFiles.publish(f, SweepFiles.name("imu", n, "bin"))
+            FilmFiles.publish(f, FilmFiles.name("imu", n, "bin"))
         } catch (e: Exception) {
             abandon()
             throw e
