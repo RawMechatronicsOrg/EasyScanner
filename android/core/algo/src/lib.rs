@@ -1,7 +1,8 @@
 //! EasyScanner's pure-Rust core: the laser stripe detector, camera geometry,
 //! laser-plane fit, the gates on what enters the point cloud, point cloud,
 //! overlay geometry, the ring markers and the pose from them, the gyroscope (camera↔IMU calibration, rotation check,
-//! IMU recording), and the config and calibration file formats.
+//! IMU recording), the rolling shutter and motion blur from a frame's capture metadata, and the config and
+//! calibration file formats.
 //!
 //! Everything here is independent of OpenCV and of Android so it can be unit
 //! tested on the host. The OpenCV-backed parts (ChArUco detection, PnP,
@@ -28,6 +29,7 @@ pub mod photo_session;
 pub mod plane;
 pub mod precision;
 pub mod ring;
+pub mod rolling;
 pub mod stripe;
 pub mod volume;
 pub mod voxel;

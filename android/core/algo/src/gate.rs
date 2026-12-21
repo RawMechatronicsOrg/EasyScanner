@@ -118,6 +118,15 @@ pub struct GateCfg {
     /// the desktop prototype's laser plane (165 mm off the camera) it is also
     /// where the incidence angle falls to ~16°.
     pub max_range_mm: f64,
+    /// Most motion blur (px of the frame processed): the longest path a
+    /// point of the working volume draws on the image while the shutter is
+    /// open, from the camera's motion (the gyroscope's turn, the pose track's
+    /// speed) and the frame's exposure ([`FrameInput::blur_px`],
+    /// [`crate::rolling::blur_px`]). Blur drags the board's corners and
+    /// widens the stripe; within the speed limits above a 5–10 ms exposure
+    /// blurs 1–2 px, a dim scene's 30 ms three times that. Judged only where
+    /// the exposure is known.
+    pub max_blur_px: f64,
 }
 
 impl Default for GateCfg {
@@ -138,6 +147,7 @@ impl Default for GateCfg {
             min_mass: 100.0,
             min_range_mm: 120.0,
             max_range_mm: 600.0,
+            max_blur_px: 3.0,
         }
     }
 }
@@ -176,6 +186,8 @@ pub enum Reject {
     Imprecise = 12,
     /// The pose does not hold the board the way gravity says it lies.
     Tilted = 13,
+    /// The camera moved too far while the shutter was open.
+    Blurred = 14,
 }
 
 impl Reject {
@@ -194,6 +206,7 @@ impl Reject {
             Reject::Recovering => "recovering",
             Reject::Imprecise => "imprecise",
             Reject::Tilted => "tilted",
+            Reject::Blurred => "blurred",
         }
     }
 }
@@ -257,6 +270,9 @@ pub struct FrameInput {
     pub rotation_disagreement_deg: Option<f64>,
     /// The pose's tilt against gravity (deg), `None` when not known.
     pub tilt_error_deg: Option<f64>,
+    /// Motion blur over the exposure (px, [`GateCfg::max_blur_px`]), `None`
+    /// when the exposure or the motion is not known.
+    pub blur_px: Option<f64>,
 }
 
 /// What the IMU says about a frame's pose ([`crate::imu::Inertial`]); nothing without one.
@@ -305,6 +321,7 @@ impl FrameInput {
             jump,
             rotation_disagreement_deg: imu.rotation_disagreement_deg,
             tilt_error_deg: imu.tilt_error_deg,
+            blur_px: None,
         })
     }
 }
@@ -405,7 +422,7 @@ impl FrameGate {
 }
 
 /// The first check a frame fails, in order: pose quality, gyro, a jump
-/// against the prediction, motion, and last that there was no prediction.
+/// against the prediction, blur, motion, and last that there was no prediction.
 /// A jump is reported before the motion because one flipped frame also
 /// reads as fast motion (it is the speed window's newest end): the HUD then
 /// says what happened, not what it looked like.
@@ -420,6 +437,9 @@ fn raw_verdict(cfg: &GateCfg, input: Option<&FrameInput>) -> Result<(), Reject> 
     }
     if f.jump.is_some_and(|j| !at_most(j.mm, cfg.max_jump_mm)) {
         return Err(Reject::Jump);
+    }
+    if f.blur_px.is_some_and(|b| !at_most(b, cfg.max_blur_px)) {
+        return Err(Reject::Blurred);
     }
     let (v, w) = f.motion.ok_or(Reject::Settling)?;
     if !at_most(v, cfg.max_speed_mm_s) {
@@ -580,6 +600,9 @@ pub struct FrameRow {
     pub jump_deg: Option<f64>,
     pub imu_disagree_deg: Option<f64>,
     pub tilt_error_deg: Option<f64>,
+    /// Motion blur over the exposure (px); absent where the exposure was not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blur_px: Option<f64>,
     /// `accept` or the [`Reject`] name.
     pub verdict: &'static str,
     /// Frames in a row that passed every check, this one included.
@@ -609,6 +632,7 @@ impl FrameRow {
             jump_deg: input.jump.map(|j| j.deg),
             imu_disagree_deg: input.rotation_disagreement_deg,
             tilt_error_deg: input.tilt_error_deg,
+            blur_px: input.blur_px,
             verdict: verdict.name(),
             good_run,
             stripe_px: 0,
@@ -683,6 +707,7 @@ mod tests {
             jump: Some(Jump { mm: 0.5, deg: 0.05 }),
             rotation_disagreement_deg: None,
             tilt_error_deg: None,
+            blur_px: None,
         }
     }
 
@@ -799,6 +824,12 @@ mod tests {
         assert_eq!(v(FrameInput { rotation_disagreement_deg: Some(2.0), ..good() }), Err(Reject::ImuDisagree));
         assert_eq!(v(FrameInput { tilt_error_deg: Some(2.0), ..good() }), Ok(()));
         assert_eq!(v(FrameInput { tilt_error_deg: Some(12.0), ..good() }), Err(Reject::Tilted));
+        assert_eq!(v(FrameInput { blur_px: Some(2.5), ..good() }), Ok(()));
+        assert_eq!(v(FrameInput { blur_px: Some(4.0), ..good() }), Err(Reject::Blurred));
+        assert_eq!(v(FrameInput { blur_px: Some(f64::NAN), ..good() }), Err(Reject::Blurred));
+        // a fast frame is told by its blur before its speed, a flip by its jump before its blur
+        assert_eq!(v(FrameInput { blur_px: Some(9.0), motion: Some((80.0, 20.0)), ..good() }), Err(Reject::Blurred));
+        assert_eq!(v(FrameInput { blur_px: Some(9.0), jump: Some(Jump { mm: 80.0, deg: 25.0 }), ..good() }), Err(Reject::Jump));
         assert_eq!(v(FrameInput { motion: None, ..good() }), Err(Reject::Settling));
         assert_eq!(v(FrameInput { motion: Some((60.0, 2.0)), ..good() }), Err(Reject::Moving));
         assert_eq!(v(FrameInput { motion: Some((20.0, 12.0)), ..good() }), Err(Reject::Turning));
@@ -911,6 +942,11 @@ mod tests {
         let row = FrameRow::new(7, &FrameInput { margin: None, ..good() }, Verdict::Reject(Reject::Jump), 0);
         let v: serde_json::Value = serde_json::to_value(&row).unwrap();
         assert_eq!((v["verdict"].as_str(), v["margin"].is_null()), (Some("jump"), true));
+        assert!(v.get("blur_px").is_none(), "no exposure, no blur key");
+        let row = FrameRow::new(7, &FrameInput { blur_px: Some(1.25), ..good() }, Verdict::Reject(Reject::Blurred), 0);
+        let v: serde_json::Value = serde_json::to_value(&row).unwrap();
+        assert_eq!((v["verdict"].as_str(), v["blur_px"].as_f64()), (Some("blurred"), Some(1.25)));
+        assert_eq!(Verdict::Reject(Reject::Blurred).code(), 14.0);
         assert_eq!(v["points"]["kept"], 0);
         assert_eq!(Verdict::Reject(Reject::Recovering).code(), 11.0);
     }

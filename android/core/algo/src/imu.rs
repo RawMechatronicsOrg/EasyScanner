@@ -32,8 +32,16 @@
 //! - clocks: `t_imu = t_cam + base + offset`. `base` relates the two clocks
 //!   (0 when the camera's timestamps are REALTIME, which is the sensors' own
 //!   CLOCK_BOOTTIME); `offset` is the small remainder the calibration finds
-//!   (the timestamp marks the start of the exposure, the board is seen around
-//!   mid-exposure and mid-readout, sensor pipelines add their delay).
+//!   (sensor pipelines add their delay);
+//! - a frame's time `t_cam` is what the engine gives ([`FrameTime`]): the
+//!   sensor timestamp, which marks the start of the first row's exposure,
+//!   or — when the frame's exposure and readout skew are known — the middle
+//!   of the exposure of the rows the board lies on ([`crate::rolling`]), the
+//!   moment the board's pose belongs to. With the sensor timestamp the
+//!   offset also holds the half exposure and the readout down to the board,
+//!   which change from frame to frame; with the board's own time it is left
+//!   with the pipeline's delay alone. A calibration holds for the kind of
+//!   time it was solved on.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -60,6 +68,26 @@ pub const KIND_ACCEL: i32 = 2;
 pub const SOURCE_REALTIME: &str = "realtime";
 
 pub const IMU_CALIB_FILE: &str = "imu_calib.json";
+
+/// What the frame times given to [`Inertial`] mark.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameTime {
+    /// The sensor timestamp: the start of the first row's exposure.
+    #[default]
+    Sensor,
+    /// The middle of the exposure of the rows the board lies on.
+    MidExposure,
+}
+
+impl FrameTime {
+    pub fn name(self) -> &'static str {
+        match self {
+            FrameTime::Sensor => "sensor timestamps",
+            FrameTime::MidExposure => "mid-exposure times",
+        }
+    }
+}
 
 // ── configuration ───────────────────────────────────────────────────────────
 
@@ -712,7 +740,17 @@ pub struct ImuCalib {
 #[derive(Serialize, Deserialize, Default)]
 struct ImuCalibFile {
     /// Keyed by camera id: each back camera is mounted on its own.
-    cameras: BTreeMap<String, ImuCalib>,
+    cameras: BTreeMap<String, CalibEntry>,
+}
+
+/// One camera's entry: the calibration and the frame times it was solved on
+/// (absent in files from before there was a choice: the sensor's).
+#[derive(Serialize, Deserialize)]
+struct CalibEntry {
+    #[serde(flatten)]
+    calib: ImuCalib,
+    #[serde(default)]
+    frame_time: FrameTime,
 }
 
 impl ImuCalib {
@@ -739,7 +777,12 @@ fn read_calib_file(dir: &Path) -> Option<ImuCalibFile> {
 /// This camera's saved calibration, when it is plausible and was solved with
 /// the camera's current timestamp source.
 pub fn load_imu_calib(dir: &Path, camera_id: &str, source: &str) -> Option<ImuCalib> {
-    let c = read_calib_file(dir)?.cameras.remove(camera_id)?;
+    load_imu_calib_timed(dir, camera_id, source).map(|(c, _)| c)
+}
+
+/// [`load_imu_calib`], and the frame times the calibration was solved on.
+pub fn load_imu_calib_timed(dir: &Path, camera_id: &str, source: &str) -> Option<(ImuCalib, FrameTime)> {
+    let CalibEntry { calib: c, frame_time } = read_calib_file(dir)?.cameras.remove(camera_id)?;
     if c.timestamp_source != source {
         log::warn!("{IMU_CALIB_FILE}: camera {camera_id} was calibrated with timestamps {:?}, not {source:?}", c.timestamp_source);
         return None;
@@ -748,14 +791,19 @@ pub fn load_imu_calib(dir: &Path, camera_id: &str, source: &str) -> Option<ImuCa
         log::warn!("{IMU_CALIB_FILE}: camera {camera_id} holds an implausible calibration — ignoring");
         return None;
     }
-    Some(c)
+    Some((c, frame_time))
 }
 
-/// Save this camera's calibration, keeping the other cameras' (through a
-/// temporary file: a reader never finds half of one).
+/// Save this camera's calibration, solved on sensor timestamps, keeping the
+/// other cameras' (through a temporary file: a reader never finds half of one).
 pub fn save_imu_calib(dir: &Path, camera_id: &str, c: &ImuCalib) -> io::Result<()> {
+    save_imu_calib_timed(dir, camera_id, c, FrameTime::Sensor)
+}
+
+/// [`save_imu_calib`] for a calibration solved on `frame_time`.
+pub fn save_imu_calib_timed(dir: &Path, camera_id: &str, c: &ImuCalib, frame_time: FrameTime) -> io::Result<()> {
     let mut f = read_calib_file(dir).unwrap_or_default();
-    f.cameras.insert(camera_id.to_string(), c.clone());
+    f.cameras.insert(camera_id.to_string(), CalibEntry { calib: c.clone(), frame_time });
     let tmp = dir.join(format!("{IMU_CALIB_FILE}.tmp"));
     fs::write(&tmp, serde_json::to_string_pretty(&f)?)?;
     fs::rename(&tmp, dir.join(IMU_CALIB_FILE))
@@ -1070,6 +1118,10 @@ pub struct Inertial {
     /// decided between two close guesses.
     extra_range_ns: f64,
     calib: Option<ImuCalib>,
+    /// The frame times `calib` was solved on …
+    calib_time: FrameTime,
+    /// … and those of the frames now.
+    frame_time: FrameTime,
     active: Option<Active>,
     loaded: bool,
     calibrator: Calibrator,
@@ -1127,6 +1179,8 @@ impl Inertial {
             base: None,
             extra_range_ns: 0.0,
             calib: None,
+            calib_time: FrameTime::Sensor,
+            frame_time: FrameTime::Sensor,
             active: None,
             loaded: false,
             calibrator: Calibrator::default(),
@@ -1167,13 +1221,41 @@ impl Inertial {
             self.dir = dir.to_path_buf();
             self.camera_id = camera_id.to_string();
             self.source = timestamp_source.to_string();
-            self.calib = load_imu_calib(dir, camera_id, timestamp_source);
+            let loaded = load_imu_calib_timed(dir, camera_id, timestamp_source);
+            self.calib_time = loaded.as_ref().map_or(FrameTime::Sensor, |l| l.1);
+            self.calib = loaded.map(|l| l.0);
             self.loaded = self.calib.is_some();
             self.active = self.calib.as_ref().map(|c| Active { r_ci: c.r_ci(), offset_ns: c.offset_ms * 1e6, bias: c.gyro_bias_rad_s });
             self.rms_deg = self.calib.as_ref().map_or(f64::NAN, |c| c.rms_deg);
             self.note.clear();
         }
         self.events.message = true;
+    }
+
+    /// The kind of time the frames from now on are given at (before
+    /// [`Inertial::hints`] and [`Inertial::observe`], every frame). Pairs of
+    /// the other kind are forgotten; a calibration solved on the other kind
+    /// is put aside, and one is solved anew on this kind.
+    pub fn set_frame_time(&mut self, t: FrameTime) {
+        if t != self.frame_time {
+            self.frame_time = t;
+            self.forget_pairs();
+            self.events.message = true;
+        }
+        if self.calib.is_some() && self.calib_time != t {
+            self.note = format!("the calibration was solved on {}, the frames come with {}: calibrating again", self.calib_time.name(), t.name());
+            self.active = None;
+            self.calib = None;
+            self.loaded = false;
+            self.state = ImuState::Collecting;
+            self.progress = 0.0;
+            self.events.message = true;
+        }
+    }
+
+    /// The kind of time the frames are given at.
+    pub fn frame_time(&self) -> FrameTime {
+        self.frame_time
     }
 
     fn forget_pairs(&mut self) {
@@ -1268,6 +1350,19 @@ impl Inertial {
     /// uncalibrated, not learned yet, or while the phone is being pushed.
     pub fn tilt_error_deg(&self) -> Option<f64> {
         self.tilt_error
+    }
+
+    /// The camera's mean angular velocity (rad/s, in its own frame) over
+    /// `ts ± half_ns` (camera clock), by the gyro; `None` uncalibrated or
+    /// without samples around it. The rate a frame's rows turned at.
+    pub fn angular_velocity(&self, ts: i64, half_ns: i64) -> Option<V3> {
+        let (a, base) = (self.active?, self.base?);
+        if !self.gyro_live() {
+            return None;
+        }
+        let h = half_ns.max(1_000_000);
+        let turn = cam_turn(self.gyro.samples(), &a, base, ts - h, ts + h)?;
+        Some(scale(q_log(quat_from_mat(&turn)), 1e9 / (2 * h) as f64))
     }
 
     /// The board→camera rotation the gyro predicts for the frame at `ts`
@@ -1415,7 +1510,7 @@ impl Inertial {
                     timestamp_source: self.source.clone(),
                     saved_unix_s: SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs_f64()),
                 };
-                let saved = save_imu_calib(&self.dir, &self.camera_id, &calib);
+                let saved = save_imu_calib_timed(&self.dir, &self.camera_id, &calib, self.frame_time);
                 self.note = match saved {
                     Ok(()) => "SAVED".to_string(),
                     Err(e) => format!("solved but NOT saved: {e}"),
@@ -1423,6 +1518,7 @@ impl Inertial {
                 self.active = Some(Active { r_ci: s.r_ci, offset_ns: s.offset_ns, bias: s.bias });
                 self.rms_deg = s.rms_deg;
                 self.calib = Some(calib);
+                self.calib_time = self.frame_time;
                 self.loaded = false;
                 self.progress = 1.0;
                 self.check.reset();
@@ -1551,6 +1647,7 @@ impl Inertial {
             "camera_to_imu_base_ns": self.base,
             "boot_minus_mono_ns": self.cfg.boot_minus_mono_ns,
             "calibration": self.calib,
+            "calibration_frame_time": self.calib.as_ref().map(|_| self.calib_time),
             "requested_hz": self.cfg.requested_hz,
             "sensors": self.cfg.sensors,
         });
@@ -1586,7 +1683,7 @@ impl Inertial {
             (true, Err(e)) => self.record_note = format!("imu.bin: {e}"),
             (true, Ok(_)) => {
                 if let Some(c) = &self.calib
-                    && let Err(e) = save_imu_calib(&dir, &self.camera_id, c)
+                    && let Err(e) = save_imu_calib_timed(&dir, &self.camera_id, c, self.calib_time)
                 {
                     self.record_note = format!("{IMU_CALIB_FILE} NOT written: {e}");
                 }
@@ -2201,6 +2298,108 @@ mod tests {
         assert!(load_imu_calib(&dir, "2", SOURCE_REALTIME).is_some());
         assert!(!dir.join(format!("{IMU_CALIB_FILE}.tmp")).exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The board is seen in the middle of the exposure of the rows it lies
+    /// on, not at the sensor timestamp (the start of the first row's). Given
+    /// those times the calibration finds no offset where the pipeline adds
+    /// none; given the sensor timestamps it finds the half exposure and the
+    /// readout down to the board, on average, and fits worse for the board's
+    /// wandering up and down the image.
+    #[test]
+    fn mid_exposure_times_leave_no_offset_to_find() {
+        let (exposure, skew) = (12_000_000i64, 30_000_000i64);
+        let solve_with = |time: FrameTime| -> (ImuCalib, f64) {
+            let mut run = Run::new(&format!("{time:?}"));
+            run.sim.offset_ns = 0.0;
+            run.imu.set_frame_time(time);
+            let mut fracs = Vec::new();
+            for _ in 0..2400 {
+                let t = run.advance();
+                // the board's rows, as a fraction of the frame's height
+                let frac = 0.5 + 0.3 * (Sim::secs(t) * 0.7).sin();
+                fracs.push(frac);
+                let seen = t + exposure / 2 + (skew as f64 * frac) as i64;
+                let r = run.sim.board(seen);
+                run.imu.set_frame_time(time);
+                run.imu.observe(if time == FrameTime::MidExposure { seen } else { t }, Some(&Run::good(r)));
+                if run.imu.status().state == ImuState::Calibrated {
+                    break;
+                }
+            }
+            let c = run.imu.calibration().unwrap_or_else(|| panic!("{time:?}: {}", run.imu.message())).clone();
+            let (_, saved) = load_imu_calib_timed(&run.dir, "0", SOURCE_REALTIME).unwrap();
+            assert_eq!(saved, time, "saved with the frame times it was solved on");
+            (c, fracs.iter().sum::<f64>() / fracs.len() as f64)
+        };
+        let (mid, _) = solve_with(FrameTime::MidExposure);
+        let (sensor, frac) = solve_with(FrameTime::Sensor);
+        let expect_ms = (exposure / 2) as f64 * 1e-6 + skew as f64 * 1e-6 * frac;
+        eprintln!(
+            "offset on mid-exposure times {:.2} ms (rms {:.3}°), on sensor timestamps {:.2} ms (rms {:.3}°; half exposure + readout to the board {expect_ms:.2} ms)",
+            mid.offset_ms, mid.rms_deg, sensor.offset_ms, sensor.rms_deg
+        );
+        assert!(mid.offset_ms.abs() < 1.0, "{} ms left on mid-exposure times", mid.offset_ms);
+        assert!((sensor.offset_ms - expect_ms).abs() < 3.0, "{} ms on sensor timestamps", sensor.offset_ms);
+        assert!(mid.rms_deg <= sensor.rms_deg);
+    }
+
+    #[test]
+    fn a_calibration_holds_for_the_frame_times_it_was_solved_on() {
+        let dir = std::env::temp_dir().join(format!("es-imu-frame-time-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let c = ImuCalib {
+            q_ci_wxyz: quat_from_mat(&[[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]),
+            offset_ms: 21.0,
+            gyro_bias_rad_s: [0.0; 3],
+            rms_deg: 0.3,
+            pairs: 80,
+            spread_deg: [6.0, 4.0, 2.0],
+            timestamp_source: SOURCE_REALTIME.into(),
+            saved_unix_s: None,
+        };
+        // a file from before the choice: no key, the sensor's
+        fs::write(dir.join(IMU_CALIB_FILE), serde_json::to_string(&json!({"cameras": {"0": c}})).unwrap()).unwrap();
+        assert_eq!(load_imu_calib_timed(&dir, "0", SOURCE_REALTIME).unwrap().1, FrameTime::Sensor);
+        let mut imu = Inertial::new();
+        imu.configure(&dir, "0", SOURCE_REALTIME, &ImuCfg::default());
+        imu.set_frame_time(FrameTime::Sensor);
+        assert!(imu.calibration().is_some());
+        // frames with their exposure known: the offset no longer holds
+        imu.set_frame_time(FrameTime::MidExposure);
+        assert!(imu.calibration().is_none() && imu.angular_velocity(0, 5_000_000).is_none());
+        assert!(imu.message().contains("calibrating again"), "{}", imu.message());
+        // one solved on mid-exposure times is kept for them
+        save_imu_calib_timed(&dir, "0", &ImuCalib { offset_ms: 0.4, ..c.clone() }, FrameTime::MidExposure).unwrap();
+        let text = fs::read_to_string(dir.join(IMU_CALIB_FILE)).unwrap();
+        assert!(text.contains(r#""frame_time": "mid_exposure""#), "{text}");
+        let mut imu = Inertial::new();
+        imu.configure(&dir, "0", SOURCE_REALTIME, &ImuCfg::default());
+        imu.set_frame_time(FrameTime::MidExposure);
+        assert_eq!(imu.calibration().map(|c| c.offset_ms), Some(0.4));
+        assert_eq!(load_imu_calib(&dir, "0", SOURCE_REALTIME).map(|c| c.offset_ms), Some(0.4));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_gyro_gives_the_cameras_angular_velocity() {
+        let mut run = Run::new("omega");
+        assert!(run.calibrate(1800), "{}", run.imu.message());
+        for _ in 0..30 {
+            let t = run.advance();
+            let r = run.sim.board(t);
+            run.imu.observe(t, Some(&Run::good(r)));
+        }
+        let t = run.advance();
+        // the camera's own rate: R_wc(s)ᵀ·dR_wc/ds
+        let s = Sim::secs(t);
+        let h = 1e-5;
+        let truth = scale(q_log(quat_from_mat(&mat_mul(&transpose(&run.sim.r_wc(s - h)), &run.sim.r_wc(s + h)))), 0.5 / h);
+        let got = run.imu.angular_velocity(t, 5_000_000).unwrap();
+        let err = norm(sub(got, truth)).to_degrees();
+        eprintln!("ω {:.1}°/s, off by {err:.3}°/s", norm(truth).to_degrees());
+        assert!(err < 0.5, "{err}°/s off");
     }
 
     #[test]
