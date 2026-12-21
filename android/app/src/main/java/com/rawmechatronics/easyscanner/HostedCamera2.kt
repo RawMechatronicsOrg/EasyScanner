@@ -63,6 +63,15 @@ import java.util.concurrent.TimeUnit
  * sensitivity may be the recording's own). A camera that cannot take the
  * encoder next to full-size stills does not record: the stills are not made
  * smaller for it.
+ *
+ * A live stream ([stream], [HostedStreamer], `docs/STREAM.md`) adds the
+ * encoder the same way, set up for a stream, and the camera feeds it only
+ * while a host is connected; each frame's capture result and each encoder
+ * output go to the stream, and a still the host asks for is taken in one
+ * request with the next frame that goes to the encoder. Unlike a recording,
+ * a stream runs on Android 12 with a camera that stamps `REALTIME`: the
+ * encoder's frames are then on the monotonic clock (`video_timebase`
+ * `monotonic`), and the stream pairs them by the offset.
  */
 /** The phone's back cameras, for the choice of the one the host gets. */
 object HostedCameras {
@@ -143,7 +152,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
 
-    private class Pending(val onJpeg: (ByteArray, Int, Int) -> Unit, val onFailed: (String) -> Unit) {
+    private class Pending(val onJpeg: (ByteArray, Int, Int, String) -> Unit, val onFailed: (String) -> Unit) {
         /** It has its photograph or its failure: nothing more is said of it. */
         var done = false
     }
@@ -189,6 +198,12 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     @Volatile private var film: HostedFilm? = null
     /** Why the film can no longer go on, the camera's side of it. */
     @Volatile private var videoLost: String? = null
+
+    // ── a stream ───────────────────────────────────────────────────────────
+    /** The open stream's: the film's capture results go to it, and the encoder's outputs. */
+    @Volatile private var streamSink: StreamVideoSink? = null
+    /** Android 12 and a camera that stamps REALTIME: an encoder's frames come on the monotonic clock. */
+    private val monotonicFilm = Build.VERSION.SDK_INT < 33 && realtime
 
     @Volatile private var previewJpeg: Pair<Long, ByteArray>? = null
     private var previewSeq = 0L
@@ -500,7 +515,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             synchronized(results) { results.notifyAll() }
             if (request.tag !== FILM) return
             val f = filmFrame(result, logical, controls::focus) ?: return
-            encoder?.result(f)
+            val stream = streamSink
+            if (stream != null) stream.result(f) else encoder?.result(f)
         }
     }
 
@@ -630,7 +646,13 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         }
     }
 
+    /** The phone's own screen does not change the profile under a stream either ([HostedApi] refuses the host). */
+    private fun notStreaming() {
+        if (streamSink != null) throw HostedCameraException("a stream is open: the profile cannot change until it is closed")
+    }
+
     override fun lock(hint: JSONObject): HostedProfile = control("lock") {
+        notStreaming()
         requireManual()
         val before = profile to mode
         val lossesBefore = losses
@@ -704,6 +726,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     }
 
     override fun profile(patch: JSONObject): HostedProfile = control("profile change") {
+        notStreaming()
         requireManual()
         val next = controls.patched(profile, patch)
         val before = profile to mode
@@ -742,17 +765,34 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     }
 
     override fun unlock() = control("unlock") {
+        notStreaming()
         mode = "metering"
         if (state == "ready") onCamera { repeat() }
         Unit
     }
 
-    override fun shoot(onExposed: (HostedFrame) -> Unit, onJpeg: (ByteArray, Int, Int) -> Unit, onFailed: (String) -> Unit) {
+    override fun shoot(onExposed: (HostedFrame) -> Unit, onJpeg: (ByteArray, Int, Int) -> Unit, onFailed: (String) -> Unit) =
+        still(forStream = false, onExposed, { bytes, w, h, _ -> onJpeg(bytes, w, h) }, onFailed)
+
+    /**
+     * One still on the locked profile: a hosted shot on its own, or
+     * ([forStream]) a stream's, in one request with the next frame that goes
+     * to the encoder, so the still and that frame have the same time; that
+     * frame's result goes to the stream like every film frame's.
+     */
+    private fun still(
+        forStream: Boolean, onExposed: (HostedFrame) -> Unit, onJpeg: (ByteArray, Int, Int, String) -> Unit, onFailed: (String) -> Unit,
+    ) {
         val posted = handler.post {
             val d = device
             val s = session
             if (d == null || s == null || state != "ready") {
                 onFailed("camera is $state")
+                return@post
+            }
+            val enc = encoderSurface?.takeIf { forStream && filming }
+            if (forStream && enc == null) {
+                onFailed(videoLost ?: "the camera does not feed the stream")
                 return@post
             }
             val shot = Pending(onJpeg, onFailed)
@@ -761,14 +801,22 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             val waitMs = JPEG_WAIT_MS + 2 * (profile?.exposureNs ?: 0L) / 1_000_000L
             handler.postDelayed({ end(shot, "the camera delivered no photograph within $waitMs ms", imageMayCome = true) }, waitMs)
             try {
-                val b = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+                val b = d.createCaptureRequest(if (enc != null) CameraDevice.TEMPLATE_VIDEO_SNAPSHOT else CameraDevice.TEMPLATE_STILL_CAPTURE)
+                if (enc != null) {
+                    // the frame the encoder gets with it, as the repeating request's: the preview's too
+                    b.addTarget(yuv.surface)
+                    b.addTarget(enc)
+                    b.setTag(FILM)
+                }
                 b.addTarget(jpeg!!.surface)
-                configure(b)
+                configure(b, forFilm = enc != null)
                 // sensor-native pixels, no rotation tag: the host turns them by sensor_orientation
                 b.set(CaptureRequest.JPEG_ORIENTATION, 0)
                 b.set(CaptureRequest.JPEG_QUALITY, JPEG_QUALITY.toByte())
                 s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
                     override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                        // the frame's result, for the stream's pairing, whatever became of the still
+                        if (enc != null) filmFrame(result, logical, controls::focus)?.let { streamSink?.result(it) }
                         // a result that comes after the shot ended (the camera was lost, the node closed) says nothing
                         if (shot.done) return
                         val timestampNs = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L
@@ -829,7 +877,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         for ((shot, j) in pairs) {
             if (!shot.done) {
                 shot.done = true
-                shot.onJpeg(j.bytes, j.width, j.height)
+                // a camera that stamps its JPEGs is paired by time from the first one on; else only by order
+                shot.onJpeg(j.bytes, j.width, j.height, if (pairing.sameClock) "timestamp" else "order")
             }
         }
     }
@@ -907,6 +956,22 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     override fun videoRefusal(): String? = if (filmable) null else TIMEBASE_REFUSAL
 
     override fun imu(): HostedImu? = imuSource.takeIf { it.sensors.isNotEmpty() }
+
+    /**
+     * Why this camera cannot stream: it cannot be locked, or no encoder takes
+     * a video of the sensor's aspect. Worked out once.
+     */
+    private val streamRefusalText: String? by lazy {
+        controls.refusal() ?: try {
+            if (FilmEncoder.choose(chars, 30) == null) "no encoder on this phone takes a video of the sensor's aspect" else null
+        } catch (e: Exception) {
+            "the phone's encoders cannot be listed: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    override fun stream(): HostedStreamVideo? = if (streamRefusalText == null) streamSide else null
+
+    override fun streamRefusal(): String? = streamRefusalText
 
     private val videoSide = object : HostedVideo {
         override val clock: () -> Long = this@HostedCamera2.clock
@@ -1009,6 +1074,127 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
                 encoder?.release()
             }
         }
+    }
+
+    private val streamSide = object : HostedStreamVideo {
+        override val clock: () -> Long = this@HostedCamera2.clock
+        override val videoTimebase: String = if (monotonicFilm) HostedStreamer.MONOTONIC else HostedStreamer.SENSOR
+        override val failure: String? get() = videoLost ?: encoder?.failure
+        override val device = CaptureDevice(Build.MANUFACTURER, Build.MODEL, Build.VERSION.SDK_INT, null)
+
+        override fun bootMinusMonoNs(): Long = CaptureFiles.bootMinusMono({ SystemClock.elapsedRealtimeNanos() }, { System.nanoTime() })
+
+        override fun open(film: StreamFilm, sink: StreamVideoSink): StreamVideoSpec = control("stream") {
+            requireManual()
+            val p = profile?.takeIf { mode == "locked" } ?: throw HostedCameraException("no locked profile")
+            val still = stillSize ?: throw HostedCameraException("no still size")
+            val choice = try {
+                FilmEncoder.choose(chars, film.fps, maxLongSide = film.maxLongSide)
+            } catch (e: Exception) {
+                null
+            } ?: throw HostedCameraException("no encoder on this phone takes a video of the sensor's aspect at ${film.fps} fps and at most ${film.maxLongSide} px long")
+            val enc = encoder ?: FilmEncoder().also { encoder = it }
+            videoLost = null
+            var why = "it refused every video size"
+            for (size in choice.sizes) {
+                val setup = try {
+                    enc.start(choice, size, film.fps, film.bitrate, film.bitrateMode, FilmEncoder.Live(film.keyFrameS, film.lowLatency))
+                } catch (e: Exception) {
+                    why = "the encoder cannot be set up for ${size.first}x${size.second}: ${e.message}"
+                    continue
+                }
+                if (attach(setup.surface)) {
+                    val asFilm = HostedFilm(film.fps, film.bitrate, film.bitrateMode, 0.0, film.exposureNs, film.iso)
+                    this@HostedCamera2.film = asFilm
+                    streamSink = sink
+                    try {
+                        enc.stream(sink)
+                    } catch (e: FilmException) {
+                        streamSink = null
+                        detach()
+                        enc.release()
+                        throw HostedCameraException(e.message ?: "the encoder cannot stream")
+                    }
+                    val spec = spec(setup, asFilm, p, geometry()).copy(keyFrameIntervalS = film.keyFrameS)
+                    return@control StreamVideoSpec(spec, setup.prependHeader, setup.lowLatency, engineCamera(p))
+                }
+                why = "it refused a ${size.first}x${size.second} video next to them"
+                enc.release()
+            }
+            throw HostedCameraException("the camera cannot stream next to full-size ${still.width}x${still.height} stills: $why")
+        }
+
+        override fun feed(on: Boolean) {
+            if (on && encoderSurface == null) throw HostedCameraException(failure ?: "the video is not part of the camera's session")
+            val fed = onCamera {
+                filming = on
+                repeat()
+            }
+            if (on && !fed) {
+                filming = false
+                throw HostedCameraException("camera is $state" + (lastError?.let { ": $it" } ?: ""))
+            }
+        }
+
+        override fun keyFrame() {
+            encoder?.requestSyncFrame()
+        }
+
+        override fun still(onExposed: (HostedFrame) -> Unit, onJpeg: (ByteArray, Int, Int, String) -> Unit, onFailed: (String) -> Unit) {
+            this@HostedCamera2.still(forStream = true, onExposed, onJpeg, onFailed)
+        }
+
+        override fun close() {
+            try {
+                feed(false)
+            } catch (_: HostedCameraException) {
+                // the camera is gone: nothing feeds the encoder
+            }
+            streamSink = null
+            try {
+                encoder?.unstream()
+            } catch (_: FilmException) {
+            } finally {
+                detach()
+                film = null
+                encoder?.release()
+            }
+        }
+
+        override fun calibrationFiles(): JSONObject {
+            val o = JSONObject()
+            for (name in CaptureFiles.CALIBRATION_FILES) {
+                val f = File(context.filesDir, name)
+                if (!f.isFile) continue
+                try {
+                    o.put(name, JSONObject(f.readText()))
+                } catch (e: Exception) {
+                    // a file that is not a JSON object is not sent
+                }
+            }
+            return o
+        }
+
+        override fun keepCalibration(name: String, content: JSONObject?) {
+            if (name !in CaptureFiles.CALIBRATION_FILES) return
+            if (content == null) File(context.filesDir, name).delete()
+            else FilmFiles.writeAtomically(context.filesDir, name, content.toString())
+        }
+    }
+
+    /** The `camera` section of the engine configuration the app's own engine would get for this camera ([AppSettings.nativeConfig]), on [p]. */
+    private fun engineCamera(p: HostedProfile): JSONObject = JSONObject().apply {
+        put("id", cameraId)
+        info.guess?.let { g ->
+            put("guess", JSONObject().apply {
+                put("fx", g.fx); put("fy", g.fy); put("cx", g.cx); put("cy", g.cy)
+                put("dist", JSONArray(g.dist.toList()))
+                put("width", g.width); put("height", g.height)
+            })
+        }
+        // locked: the lens stands where the profile has it
+        put("focus_diopters", p.focusDiopters.toDouble())
+        put("timestamp_source", FilmFiles.timestampSource(realtime))
     }
 
     /**

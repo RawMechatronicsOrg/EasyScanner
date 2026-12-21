@@ -263,11 +263,13 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
 
     class PerformanceScreen : Screen(R.xml.prefs_performance)
 
-    /** Hosted mode → Connection: the port is checked before it is stored. */
+    /** Hosted mode → Connection: the ports are checked before they are stored. */
     class HostedScreen : Screen(R.xml.prefs_hosted) {
         override fun onScreenCreated() {
-            findPreference<EditTextPreference>("node_port")?.setOnPreferenceChangeListener { _, value ->
-                value.toString().trim().toIntOrNull()?.let { it in 1024..65535 } == true
+            for (key in listOf("node_port", "node_stream_port")) {
+                findPreference<EditTextPreference>(key)?.setOnPreferenceChangeListener { _, value ->
+                    value.toString().trim().toIntOrNull()?.let { it in 1024..65535 } == true
+                }
             }
         }
     }

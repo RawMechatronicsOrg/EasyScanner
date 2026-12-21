@@ -81,6 +81,7 @@ internal val MEASURES: Map<String, Measure> = mapOf(
     "gate_min_incidence_deg" to Measure(R.string.unit_deg, MIN),
     "gate_min_mass" to Measure(bound = MIN),
     "node_port" to Measure(integer = true),
+    "node_stream_port" to Measure(integer = true),
 )
 
 /**

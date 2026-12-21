@@ -11,5 +11,10 @@
             android:title="@string/pref_node_port"
             android:dialogMessage="@string/pref_node_port_message"
             android:defaultValue="8080" />
+        <EditTextPreference
+            android:key="node_stream_port"
+            android:title="@string/pref_node_stream_port"
+            android:dialogMessage="@string/pref_node_stream_port_message"
+            android:defaultValue="8081" />
     </PreferenceCategory>
 </PreferenceScreen>

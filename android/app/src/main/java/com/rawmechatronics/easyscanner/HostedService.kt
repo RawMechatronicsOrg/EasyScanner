@@ -45,6 +45,9 @@ class HostedService : Service() {
         private set
     @Volatile var port = HostedApi.DEFAULT_PORT
         private set
+    /** The port a stream's host connects to: never [port]. */
+    @Volatile var streamPort = HostedApi.DEFAULT_STREAM_PORT
+        private set
     /** Why the node is not listening, when it is not. */
     @Volatile var problem: String? = null
         private set
@@ -117,6 +120,9 @@ class HostedService : Service() {
 
         val prefs = PreferenceManager.getDefaultSharedPreferences(this)
         port = prefs.getString("node_port", null)?.trim()?.toIntOrNull()?.takeIf { it in 1024..65535 } ?: HostedApi.DEFAULT_PORT
+        streamPort = (prefs.getString("node_stream_port", null)?.trim()?.toIntOrNull()?.takeIf { it in 1024..65535 } ?: HostedApi.DEFAULT_STREAM_PORT)
+            // never the hosted port: the next one when it is
+            .let { if (it != port) it else if (it < 65535) it + 1 else it - 1 }
         // the camera chosen on the mode's screen, else the main rear one — not the one the app's own scans use
         val id = try {
             HostedCameras.chosen(this)?.id
@@ -143,6 +149,13 @@ class HostedService : Service() {
                     recordings = File(getExternalFilesDir(null) ?: filesDir, "node-recordings"),
                     // the clock reference is on the Wi-Fi, which may have no internet: the exchanges go there, not to mobile data
                     clockClient = { url -> ClockClient(url, open = { u -> bound?.openConnection(u) ?: u.openConnection() }, resolve = { h -> bound?.getAllByName(h) ?: java.net.InetAddress.getAllByName(h) }) },
+                    streamPort = streamPort,
+                    // a stream's host connects where the node's requests come in: the Wi-Fi address and nowhere else
+                    streamSocket = { p ->
+                        val at = address ?: throw IOException("the phone has no Wi-Fi address")
+                        java.net.ServerSocket(p, 1, InetAddress.getByName(at))
+                    },
+                    appScanOpen = OpenSessions::anyOpen,
                 )
                 cam.open()
             }

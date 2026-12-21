@@ -257,4 +257,6 @@
     <string name="pref_sec_hosted_port">Listening</string>
     <string name="pref_node_port">Port</string>
     <string name="pref_node_port_message">The port the phone listens on while a PC controls it, 1024 to 65535. The PC reaches the phone at http://, the phone\'s address, a colon and this port.</string>
+    <string name="pref_node_stream_port">Stream port</string>
+    <string name="pref_node_stream_port_message">The port a PC connects to for a live stream of the camera, 1024 to 65535. Never the port above: when they are the same, the next one is used.</string>
 </resources>
