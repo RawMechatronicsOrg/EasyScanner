@@ -1,0 +1,37 @@
+{
+  "schema": "easyscanner.capture.v1",
+  "capture_id": "20261221-130500",
+  "started_utc": "2026-12-21T12:05:00Z",
+  "record": {
+    "mode": "device",
+    "writer": {"app": "easyscanner", "version": "0.7.0+installed.20261221T1200Z"},
+    "chunk_s": 5, "fps": 30, "imu_hz": 400,
+    "film": true, "stills": true, "engine_log": true, "yuv": false,
+    "analysis_size": [1280, 960],
+    "rec_id": null, "stream_id": null, "address": null,
+    "session_id": "20261221-130500",
+    "notes": ["no raw frames"],
+    "a_key_from_a_later_writer": {"ignored": true}
+  },
+  "device": {"platform": "android", "manufacturer": "samsung", "model": "SM-A236B", "sdk": 34,
+             "app_version": "0.7.0+installed.20261221T1200Z"},
+  "clocks": {"timestamp_source": "unknown", "video_timebase": "monotonic",
+             "boot_minus_mono_ns": 1234567890123, "reference": {"kind": "http", "url": "http://192.168.0.10:8000/clock"}},
+  "camera": {
+    "camera_id": "0", "timestamp_source": "unknown", "video_pts": "monotonic_us",
+    "active_array": [4080, 3060], "video_size": [1280, 960],
+    "fps": 30, "codec": "video/hevc", "bitrate": 40000000, "bitrate_mode": "cq", "quality": 90,
+    "key_frame_interval_s": 1, "chunk_s": 5, "sensor_orientation": 90,
+    "exposure_ns": null, "iso": null, "focus_diopters": 2.22,
+    "ois": false, "zoom": 1.0,
+    "intrinsics": {"fx": 1001.2, "fy": 1000.8, "cx": 639.1, "cy": 480.3, "width": 1280, "height": 960,
+                   "dist": [0.0812, -0.2141, 0.0003, -0.0001, 0.1520], "rms_px": 0.31, "focus_diopters": 2.22,
+                   "calibrated": true, "camera_id": "0"},
+    "geometry": {"calibration": [3125.0, 3125.0, 2040.0, 1530.0, 0.0]},
+    "video_color": {"range": "limited", "standard": "bt709"}
+  },
+  "imu": {"requested_hz": 400, "sensors": [{"kind": 1, "name": "Gyro", "vendor": "x", "resolution": 0.0011,
+                                            "max_range": 34.9, "min_delay_us": 2500}]},
+  "calibration": {"files": ["live_intrinsics.json", "laser_plane.json", "imu_calib.json"], "complete": true},
+  "depth": "reserved for a later version"
+}

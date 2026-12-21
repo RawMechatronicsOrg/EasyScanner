@@ -138,6 +138,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "easyscanner-host"
+version = "0.1.0"
+dependencies = [
+ "easyscanner-engine",
+ "log",
+ "scan-algo",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "easyscanner-jni"
 version = "0.1.0"
 dependencies = [
