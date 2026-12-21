@@ -43,7 +43,10 @@ jobs:
       - name: Build OpenCV
         if: steps.opencv-cache.outputs.cache-hit != 'true'
         run: |
-          curl -fsSL "https://github.com/opencv/opencv/archive/refs/tags/${OPENCV_VERSION}.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          # GitHub answers 429 when several runs fetch the archive at once: retry with pauses
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 20 -o "$RUNNER_TEMP/opencv.tar.gz" \
+            "https://github.com/opencv/opencv/archive/refs/tags/${OPENCV_VERSION}.tar.gz"
+          tar xzf "$RUNNER_TEMP/opencv.tar.gz" -C "$RUNNER_TEMP"
           cmake -S "$RUNNER_TEMP/opencv-${OPENCV_VERSION}" -B "$RUNNER_TEMP/ocv-build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$OPENCV_PREFIX" \
             -DBUILD_LIST=core,imgproc,calib3d,features2d,flann,objdetect \
