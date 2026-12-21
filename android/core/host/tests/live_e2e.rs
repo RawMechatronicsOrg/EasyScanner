@@ -1,0 +1,921 @@
+//! The live host end to end: a synthetic phone made here, in Rust, streams
+//! over real TCP connections (`easyscanner.stream.v1`) to the
+//! `easyscanner-host` binary, both ways of connecting:
+//!
+//! - phone-led: `easyscanner-host serve`; the phone connects, speaks first,
+//!   leads the engine with `CONFIG` and `COMMAND` (the laser plane, then a
+//!   scan with photos), loses its connection once and comes back;
+//! - hosted: `easyscanner-host live` drives a fake phone over HTTP (its
+//!   identity, the lock, `GET /calibration`, `/stream/open`, `/stream/close`)
+//!   and connects to it; the host leads with its script (the camera
+//!   calibration checked, the plane, the scan with photos).
+//!
+//! The phone's film is the engine's synthetic camera (the ChArUco board from
+//! known poses with a known laser plane, then a block on it, 1280 x 960)
+//! encoded by FFmpeg's libx264 into access units, sent at 30 frames a
+//! second on the camera's clock with their records, the IMU at 200 Hz, the
+//! clock pings, `STATUS`; it answers every pong, every `STILL_REQUEST`.
+//! Checked: what came back (`RESULT`s with the poses of the truth, `CLOUD`,
+//! `MESSAGES`, `CALIBRATION`, `COMMAND_ANSWER`, `HOST_STATUS`), the capture
+//! the host wrote, the laser plane and the cloud against the truth, and that
+//! `easyscanner-host replay` of the capture reproduces the live run: every
+//! frame's events and check as logged, the same plane, the same cloud.
+//!
+//! Needs `ffmpeg` and `ffprobe` with libx264 on the PATH, and says so and
+//! passes without them.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use easyscanner_engine::synth::{Block, FRAME_NS, H, Renderer, W, pose, truth_k, truth_plane, viewpoints};
+use easyscanner_engine::{cmd, h};
+use easyscanner_host::annexb::{self, Codec};
+use easyscanner_host::capture::Capture;
+use easyscanner_host::http::{Answer, Request, Server};
+use easyscanner_host::sha256;
+use easyscanner_stream::clock::done;
+use easyscanner_stream::framing::{Reader, Writer};
+use easyscanner_stream::hello::{self, Expect, Hello};
+use easyscanner_stream::message::{ClockPing, Frame, ImuSample, Json, Message, Side, Still};
+use scan_algo::config::{self, IntrinsicsFile};
+use scan_algo::geom::{Pose, V3, dot, mat_vec, norm, sub};
+use serde_json::{Map, Value, json};
+
+const BLOCK: Block = Block { x: [117.0, 171.0], y: [117.0, 171.0], height_mm: 40.0 };
+const CAM0: i64 = 218_388_400_000_000;
+const BOOT_MINUS_MONO: i64 = 1_234_567_890_123;
+/// From a frame's exposure to its `FRAME` on the wire: the camera and the encoder.
+const PIPELINE_NS: i64 = 40_000_000;
+
+fn root(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("easyscanner-live-e2e-{}", std::process::id())).join(name);
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// FFmpeg is there, and the film is made (before any phone answers a host).
+fn ready() -> bool {
+    let ok = easyscanner_host::film::ffmpeg_available()
+        && Command::new("ffmpeg").args(["-hide_banner", "-encoders"]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("libx264"));
+    if !ok {
+        eprintln!("SKIPPED: needs ffmpeg and ffprobe with libx264 on the PATH");
+        return false;
+    }
+    film();
+    true
+}
+
+// ── the film ────────────────────────────────────────────────────────────────
+
+struct Shot {
+    pose: Pose,
+    /// The access unit, Annex B, its parameter sets in front on a key frame.
+    au: Vec<u8>,
+    key: bool,
+}
+
+struct Film {
+    shots: Vec<Shot>,
+    /// SPS and PPS: the `CODEC_CONFIG`.
+    config: Vec<u8>,
+    /// The first frame of the scan (the block on the board).
+    scan_from: usize,
+}
+
+/// The board while the camera calibration is checked and the laser plane
+/// calibrated, then the block swept by the stripe from four directions
+/// (as `replay_e2e.rs`).
+fn views() -> (Vec<(bool, Pose)>, usize) {
+    let mut v: Vec<(bool, Pose)> = viewpoints(56).into_iter().chain(viewpoints(56)).map(|p| (false, p)).collect();
+    let scan_from = v.len();
+    let (n, d) = truth_plane();
+    for ay in [-0.24, -0.08, 0.08, 0.24] {
+        let r = pose(440.0, 0.42, ay, 0.1, [0.0, 0.0]).r;
+        let top = mat_vec(&r, [0.0, 0.0, -BLOCK.height_mm]);
+        let x = (d - n[2] * 440.0 - dot(n, top)) / n[0];
+        for k in 0..76 {
+            v.push((true, pose(440.0, 0.42, ay, 0.1, [x - 45.0 + 1.2 * k as f64, 0.0])));
+        }
+    }
+    (v, scan_from)
+}
+
+/// Rendered and encoded once: libx264 as a phone's encoder writes it (no
+/// B-frames, a key frame a second, limited-range BT.709), cut into access
+/// units without delimiters.
+fn film() -> &'static Film {
+    static FILM: OnceLock<Film> = OnceLock::new();
+    FILM.get_or_init(|| {
+        let (views, scan_from) = views();
+        let mut c = Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{W}x{H}"), "-r", "30", "-i", "-"])
+            .args(["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"])
+            .args(["-c:v", "libx264", "-preset", "fast", "-b:v", "18M", "-maxrate", "24M", "-bufsize", "36M", "-bf", "0", "-g", "30"])
+            .args(["-x264-params", "aud=1:scenecut=0"])
+            .args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"])
+            .args(["-f", "h264", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = c.stdin.take().unwrap();
+        let v = views.clone();
+        let feeder = thread::spawn(move || {
+            let (plain, blocked, k, laser) = (Renderer::new(), Renderer::with_block(BLOCK), truth_k(), Some(truth_plane()));
+            for (scan, p) in &v {
+                let rgb = if *scan { blocked.render_rgb(&k, p, laser) } else { plain.render_rgb(&k, p, laser) };
+                stdin.write_all(&rgb).unwrap();
+            }
+        });
+        let mut es = Vec::new();
+        std::io::Read::read_to_end(c.stdout.as_mut().unwrap(), &mut es).unwrap();
+        feeder.join().unwrap();
+        assert!(c.wait().unwrap().success());
+        let mut units: Vec<Vec<u8>> = Vec::new();
+        let mut config = Vec::new();
+        for nal in annexb::nals(&es) {
+            let t = Codec::Avc.nal_type(nal);
+            if t == 9 {
+                units.push(Vec::new());
+                continue;
+            }
+            if (t == 7 || t == 8) && units.len() == 1 {
+                config.extend_from_slice(&[0, 0, 0, 1]);
+                config.extend_from_slice(nal);
+            }
+            let u = units.last_mut().unwrap();
+            u.extend_from_slice(&[0, 0, 0, 1]);
+            u.extend_from_slice(nal);
+        }
+        assert_eq!(units.len(), views.len());
+        let shots = units
+            .into_iter()
+            .zip(&views)
+            .map(|(au, (_, p))| {
+                let key = annexb::nals(&au).iter().any(|n| Codec::Avc.nal_type(n) == 5);
+                Shot { pose: *p, au, key }
+            })
+            .collect();
+        Film { shots, config, scan_from }
+    })
+}
+
+// ── the phone ───────────────────────────────────────────────────────────────
+
+/// The camera clock: `CLOCK_BOOTTIME` of a phone up for a few days.
+#[derive(Clone, Copy)]
+struct CamClock(Instant);
+
+impl CamClock {
+    fn now(&self) -> i64 {
+        CAM0 + self.0.elapsed().as_nanos() as i64
+    }
+}
+
+#[derive(Default)]
+struct Got {
+    results: Vec<(i64, Vec<f32>)>,
+    header_lens: Vec<u32>,
+    /// Each `CLOUD`: its frame, dots, the highest level.
+    clouds: Vec<(i64, usize, u8)>,
+    still_requests: Vec<String>,
+    key_frames: u64,
+    messages: u64,
+    answers: Vec<Value>,
+    calibrations: Vec<(String, bool)>,
+    host_status: Vec<Value>,
+    host_end: Option<String>,
+    pongs: u64,
+    /// `ts_ns` of each frame sent.
+    sent: Vec<i64>,
+    stills_sent: Vec<i64>,
+    imu_sent: usize,
+    clock_done: usize,
+}
+
+/// One connection of the phone's: its writer (pings, frames and answers all
+/// go through it), and its reading thread.
+struct Conn {
+    stream: TcpStream,
+    w: Arc<Mutex<Writer<TcpStream>>>,
+    reader: Option<thread::JoinHandle<()>>,
+    pinger: Option<thread::JoinHandle<()>>,
+    over: Arc<AtomicBool>,
+}
+
+fn send(w: &Mutex<Writer<TcpStream>>, m: &Message) -> bool {
+    let mut w = w.lock().unwrap();
+    w.send(m).is_ok() && w.flush().is_ok()
+}
+
+impl Conn {
+    /// After both `HELLO`s: the reading thread (pongs answered with
+    /// `CLOCK_DONE`, everything else noted) and the pings.
+    fn start(stream: TcpStream, mut r: Reader<BufReader<TcpStream>>, w: Writer<TcpStream>, cam: CamClock, got: Arc<Mutex<Got>>, stills: Arc<Mutex<Vec<String>>>) -> Conn {
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let w = Arc::new(Mutex::new(w));
+        let over = Arc::new(AtomicBool::new(false));
+        let reader = {
+            let (w, got, over) = (w.clone(), got.clone(), over.clone());
+            thread::spawn(move || {
+                while let Ok(Some(m)) = r.read() {
+                    let mut g = got.lock().unwrap();
+                    match m {
+                        Message::ClockPong(p) => {
+                            g.pongs += 1;
+                            if send(&w, &Message::ClockDone(done(&p, cam.now()))) {
+                                g.clock_done += 1;
+                            }
+                        }
+                        Message::Result(r) => {
+                            g.header_lens.push(r.header_len);
+                            g.results.push((r.ts_ns, r.floats));
+                        }
+                        Message::Cloud(c) => {
+                            let top = c.dots.iter().map(|d| d.level).max().unwrap_or(0);
+                            g.clouds.push((c.ts_ns, c.dots.len(), top));
+                        }
+                        Message::StillRequest(s) => {
+                            let id = s.str("id").unwrap().to_string();
+                            g.still_requests.push(id.clone());
+                            stills.lock().unwrap().push(id);
+                        }
+                        Message::KeyFrame => g.key_frames += 1,
+                        Message::Messages(_) => g.messages += 1,
+                        Message::CommandAnswer(a) => g.answers.push(Value::Object(a.object().clone())),
+                        Message::Calibration(c) => g.calibrations.push((c.str("name").unwrap_or("").into(), c.get("content").is_some_and(|v| !v.is_null()))),
+                        Message::HostStatus(s) => g.host_status.push(Value::Object(s.object().clone())),
+                        Message::HostEnd(e) => g.host_end = Some(e.str("reason").unwrap_or("").into()),
+                        _ => {}
+                    }
+                }
+                over.store(true, Ordering::SeqCst);
+            })
+        };
+        let pinger = {
+            let (w, over) = (w.clone(), over.clone());
+            thread::spawn(move || {
+                for seq in 0u32.. {
+                    if over.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let ok = {
+                        let mut w = w.lock().unwrap();
+                        // stamped just before it is written
+                        let p = Message::ClockPing(ClockPing { seq, t1_ns: cam.now() });
+                        w.send(&p).is_ok() && w.flush().is_ok()
+                    };
+                    if !ok {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(if seq < 19 { 25 } else { 100 }));
+                }
+            })
+        };
+        Conn { stream, w, reader: Some(reader), pinger: Some(pinger), over }
+    }
+
+    fn send(&self, m: &Message) -> bool {
+        send(&self.w, m)
+    }
+
+    /// Gone without `END`, as a Wi-Fi drop leaves it.
+    fn drop_now(mut self) {
+        self.over.store(true, Ordering::SeqCst);
+        let _ = self.stream.shutdown(Shutdown::Both);
+        self.join();
+    }
+
+    /// `END`, the phone's side shut, the host's read to its end.
+    fn end(mut self, reason: &str) {
+        self.send(&Message::End(Json::from_value(json!({"reason": reason})).unwrap()));
+        let _ = self.stream.shutdown(Shutdown::Write);
+        self.join();
+    }
+
+    fn join(&mut self) {
+        if let Some(r) = self.reader.take() {
+            let _ = r.join();
+        }
+        self.over.store(true, Ordering::SeqCst);
+        if let Some(p) = self.pinger.take() {
+            let _ = p.join();
+        }
+    }
+}
+
+const STREAM_ID: &str = "5f1c2a9e0b7d";
+
+fn intrinsics(camera_id: &str) -> Value {
+    let k = truth_k();
+    serde_json::to_value(IntrinsicsFile {
+        fx: k.fx,
+        fy: k.fy,
+        cx: k.cx,
+        cy: k.cy,
+        dist: k.dist.to_vec(),
+        calibrated: true,
+        width: W as u32,
+        height: H as u32,
+        camera_id: Some(camera_id.into()),
+        focus_diopters: None,
+        rms_px: Some(0.1),
+    })
+    .unwrap()
+}
+
+fn camera_block(camera_id: &str) -> Value {
+    json!({"camera_id": camera_id, "timestamp_source": "realtime", "video_pts": "sensor_timestamp_us",
+           "active_array": [W, H], "video_size": [W, H], "fps": 30, "codec": "video/avc", "bitrate": 18000000,
+           "bitrate_mode": "vbr", "key_frame_interval_s": 1, "chunk_s": null, "sensor_orientation": 90,
+           "exposure_ns": 4000000, "iso": 200, "focus_diopters": null, "ois": false, "zoom": 1.0, "intrinsics": null,
+           "boot_minus_mono_ns": BOOT_MINUS_MONO, "video_color": {"range": "limited", "standard": "bt709"}})
+}
+
+fn imu_header() -> Value {
+    json!({"schema": "easyscanner.imu.v1", "clock": "boottime", "requested_hz": 200, "camera_timestamp_source": "realtime",
+           "boot_minus_mono_ns": BOOT_MINUS_MONO, "sensors": [{"kind": 1, "name": "gyro"}, {"kind": 2, "name": "accel"}]})
+}
+
+fn phone_hello(camera_id: &str, calibration: bool) -> Json {
+    // the phone takes the host's calibrations when it leads, or when a hosted open asks for them
+    let accepts: &[u8] = if calibration { &[64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74] } else { &[64, 65, 66, 67, 68, 69, 70, 71, 73, 74] };
+    let mut extra = Map::new();
+    extra.insert("device".into(), json!({"platform": "android", "manufacturer": "synth", "model": "streamer", "sdk": 34}));
+    extra.insert("video".into(), json!({"encoder": "libx264", "prepend_header_requested": true, "low_latency": false}));
+    extra.insert("clocks".into(), json!({"timestamp_source": "realtime", "video_timebase": "sensor", "boot_minus_mono_ns": BOOT_MINUS_MONO}));
+    extra.insert("camera".into(), camera_block(camera_id));
+    extra.insert("imu".into(), imu_header());
+    extra.insert("engine_camera".into(), json!({"id": camera_id, "timestamp_source": "realtime"}));
+    if calibration {
+        extra.insert("calibration".into(), json!({"live_intrinsics.json": intrinsics(camera_id)}));
+    }
+    hello::phone_hello(STREAM_ID, "0.7.0+test", accepts, extra)
+}
+
+/// What the phone does besides filming.
+#[derive(Clone, Default)]
+struct Plan {
+    /// Phone-led: `CONFIG` and the commands of the app's scan screen.
+    leads: bool,
+    /// The connection drops after this frame; the phone comes back.
+    drop_after: Option<usize>,
+    /// Frames to send: all when `None`.
+    frames: Option<usize>,
+    /// Key frames go without their parameter sets (the `CODEC_CONFIG` has them).
+    bare_keys: bool,
+    /// `END` after the last frame; else the phone streams until the host's `END`.
+    end: bool,
+}
+
+/// The phone streams the film: frames at 30 a second on its camera clock,
+/// the IMU, the status, its stills; leading the engine when the plan says.
+/// `connect` makes a connection whose `HELLO`s are done; it is called again
+/// after a drop.
+fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<BufReader<TcpStream>>, Writer<TcpStream>)) -> Got {
+    let film = film();
+    let cam = CamClock(Instant::now());
+    let got = Arc::new(Mutex::new(Got::default()));
+    let stills: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let open = |connect: &mut dyn FnMut() -> (TcpStream, Reader<BufReader<TcpStream>>, Writer<TcpStream>)| {
+        let (s, r, w) = connect();
+        let c = Conn::start(s, r, w, cam, got.clone(), stills.clone());
+        c.send(&Message::CodecConfig(film.config.clone()));
+        if plan.leads {
+            c.send(&Message::Config(Json::from_value(json!({"camera": {"id": "test", "timestamp_source": "realtime"}})).unwrap()));
+        }
+        c
+    };
+    let mut seq = 0;
+    let command = |c: &Conn, seq: &mut i64, code: i32, arg: Option<String>| {
+        c.send(&Message::Command(Json::from_value(json!({"seq": *seq, "code": code, "arg": arg})).unwrap()));
+        *seq += 1;
+    };
+    let mut conn = open(&mut connect);
+    let t0 = cam.now() + 200_000_000;
+    let mut imu_t = t0 - 500_000_000;
+    let mut last_status = Instant::now();
+    let mut started = false;
+    let n = plan.frames.unwrap_or(film.shots.len()).min(film.shots.len());
+    if plan.leads {
+        command(&conn, &mut seq, cmd::PLANE_START, None);
+    }
+    let session = "/storage/emulated/0/Android/data/com.rawmechatronics.easyscanner/files/sessions/s1";
+    for (i, shot) in film.shots.iter().enumerate().take(n) {
+        let ts = t0 + i as i64 * FRAME_NS;
+        if got.lock().unwrap().host_end.is_some() {
+            break;
+        }
+        // the IMU, drained every 20 ms until the frame is out of the encoder
+        loop {
+            let now = cam.now();
+            let mut batch = Vec::new();
+            while imu_t <= now {
+                batch.push(ImuSample { t_ns: imu_t, kind: 1, v: [0.001, -0.002, 0.0005] });
+                batch.push(ImuSample { t_ns: imu_t + 1_000_000, kind: 2, v: [0.0, 9.81, 0.3] });
+                imu_t += 5_000_000;
+            }
+            if !batch.is_empty() {
+                got.lock().unwrap().imu_sent += batch.len();
+                conn.send(&Message::Imu(batch));
+            }
+            if now >= ts + PIPELINE_NS {
+                break;
+            }
+            thread::sleep(Duration::from_nanos(((ts + PIPELINE_NS - now) as u64).min(20_000_000)));
+        }
+        if last_status.elapsed() >= Duration::from_secs(1) {
+            last_status = Instant::now();
+            let st = json!({"frames_encoded": i, "frames_sent": got.lock().unwrap().sent.len(), "frames_dropped": 0, "key_frames_asked": 0,
+                            "queue_ms": 0, "bytes_sent": 0, "imu_dropped": 0, "prepend_header_seen": !plan.bare_keys,
+                            "boot_minus_mono_ns": BOOT_MINUS_MONO, "stills_sent": got.lock().unwrap().stills_sent.len(),
+                            "results": 0, "result_latency_ms": null, "encoder_failure": null, "device": {"battery_pct": 80}});
+            conn.send(&Message::Status(Json::from_value(st).unwrap()));
+        }
+        if plan.leads && i == film.scan_from {
+            // the board moved off the plane's calibration, the block set on it: a scan with photos
+            command(&conn, &mut seq, cmd::PLANE_STOP, None);
+            let s = json!({"dir": session, "session_id": "s1", "started_utc": "2026-12-21T12:05:00Z", "photos": true, "fresh": true});
+            command(&conn, &mut seq, cmd::PHOTOS_START, Some(s.to_string()));
+            command(&conn, &mut seq, cmd::SCAN_START, None);
+        }
+        // after a connection began, the video starts at a key frame
+        started |= shot.key;
+        if started {
+            let mut au = shot.au.clone();
+            if plan.bare_keys && shot.key {
+                au = annexb::nals(&shot.au)
+                    .into_iter()
+                    .filter(|n| !matches!(Codec::Avc.nal_type(n), 7 | 8))
+                    .flat_map(|n| [&[0, 0, 0, 1][..], n].concat())
+                    .collect();
+            }
+            let record = json!({"ts_ns": ts, "frame_number": 4000 + i, "exposure_ns": 4000000, "iso": 200, "skew_ns": 16500000,
+                                "duration_ns": FRAME_NS, "focus_diopters": null, "physical_id": null, "focal_length_mm": 5.43,
+                                "lens_state": "stationary", "intrinsic": null});
+            let f = Frame { pts_us: ts / 1000, flags: u32::from(shot.key), record: Json::from_value(record).unwrap(), access_unit: au };
+            if conn.send(&Message::Frame(f)) {
+                got.lock().unwrap().sent.push(ts);
+            }
+            // a still asked for is taken with the next frame that goes to the encoder: this one
+            for id in std::mem::take(&mut *stills.lock().unwrap()) {
+                let jpeg: Vec<u8> = [&[0xff, 0xd8, 0xff, 0xe0][..], format!("still {id} at {ts}").as_bytes(), &[0xff, 0xd9]].concat();
+                let meta = json!({"id": id, "ts_ns": ts, "w": 4080, "h": 3060, "bytes": jpeg.len(), "sha256": sha256::hex(&jpeg),
+                                  "exposure_ns": 4000000, "iso": 200, "focus_diopters": null, "physical_id": null,
+                                  "paired": "timestamp", "same_request": true, "error": null});
+                if conn.send(&Message::Still(Still { meta: Json::from_value(meta).unwrap(), jpeg })) {
+                    got.lock().unwrap().stills_sent.push(ts);
+                }
+            }
+        }
+        if plan.drop_after == Some(i) {
+            conn.drop_now();
+            thread::sleep(Duration::from_millis(300));
+            conn = open(&mut connect);
+            started = false;
+        }
+    }
+    if plan.leads {
+        command(&conn, &mut seq, cmd::SCAN_STOP, None);
+        command(&conn, &mut seq, cmd::PHOTOS_STOP, None);
+        command(&conn, &mut seq, cmd::EXPORT_PLY, Some("/storage/emulated/0/Download/export.ply".into()));
+        command(&conn, &mut seq, cmd::LOG_OPEN, Some(json!({"path": "/sdcard/x.jsonl"}).to_string()));
+        // the answers, before the phone stops
+        let t = Instant::now();
+        while got.lock().unwrap().answers.len() < seq as usize && t.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    if plan.end {
+        conn.end("the user stopped");
+    } else {
+        // until the host's END
+        let t = Instant::now();
+        while got.lock().unwrap().host_end.is_none() && t.elapsed() < Duration::from_secs(20) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        conn.end("close");
+    }
+    let g = std::mem::take(&mut *got.lock().unwrap());
+    g
+}
+
+// ── the host ────────────────────────────────────────────────────────────────
+
+fn host(args: &[&str]) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_easyscanner-host"))
+        .args(args)
+        .env("EASYSCANNER_LOG", "warn")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn finish(c: Child) -> String {
+    let out = c.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    eprintln!("{text}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "easyscanner-host failed");
+    text
+}
+
+fn lines(path: &Path) -> Vec<Value> {
+    fs::read_to_string(path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+/// The summary's "as logged" counts: (equal, of) for events, check and answers.
+fn as_logged(summary: &str) -> ((usize, usize), (usize, usize), (usize, usize)) {
+    let l = summary.lines().find(|l| l.trim_start().starts_with("as logged:")).expect("an as-logged line");
+    let nums: Vec<usize> = l.split(|c: char| !c.is_ascii_digit()).filter(|t| !t.is_empty()).map(|t| t.parse().unwrap()).collect();
+    ((nums[0], nums[1]), (nums[2], nums[3]), (nums[4], nums[5]))
+}
+
+/// The plane an engine saved, against the truth: degrees, mm.
+fn plane_error(dir: &Path, camera: &str) -> (f64, f64) {
+    let p = config::load_plane(dir, camera).expect("a laser plane");
+    let (n, d) = truth_plane();
+    (dot(p.n, n).abs().min(1.0).acos().to_degrees(), (p.d - d).abs())
+}
+
+/// `laser.ply`'s points against the block's top: count, height worst, share off the top.
+fn cloud_error(ply: &Path) -> (usize, f64, f64) {
+    let b = fs::read(ply).unwrap();
+    let end = b.windows(11).position(|w| w == b"end_header\n").unwrap() + 11;
+    let n: usize = String::from_utf8_lossy(&b[..end]).lines().find_map(|l| l.strip_prefix("element vertex ")).unwrap().parse().unwrap();
+    let (mut worst, mut outside) = (0.0f64, 0);
+    for i in 0..n {
+        let r = &b[end + 15 * i..end + 15 * i + 12];
+        let f = |j: usize| f32::from_le_bytes(r[4 * j..4 * j + 4].try_into().unwrap()) as f64;
+        let (x, y, z) = (f(0) + 144.0, 144.0 - f(1), f(2));
+        worst = worst.max((z - BLOCK.height_mm).abs());
+        let off = (BLOCK.x[0] - x).max(x - BLOCK.x[1]).max(BLOCK.y[0] - y).max(y - BLOCK.y[1]);
+        outside += (off > 1.5) as usize;
+    }
+    (n, worst, outside as f64 / n.max(1) as f64)
+}
+
+/// The poses of the `RESULT`s the phone got, against the truth: frames with
+/// the board, share within 1.5 mm and 0.5 px, rms mm.
+fn result_poses(got: &Got) -> (usize, f64, f64) {
+    let film = film();
+    let (mut n, mut ok, mut sum2) = (0, 0, 0.0);
+    for (ts, o) in &got.results {
+        if o[h::DETECTED] != 1.0 {
+            continue;
+        }
+        let Some(i) = frame_index(got, *ts) else { continue };
+        let cam: V3 = [o[h::CAM_X] as f64, o[h::CAM_Y] as f64, o[h::CAM_Z] as f64];
+        let err = norm(sub(cam, film.shots[i].pose.camera_position()));
+        n += 1;
+        ok += (err < 1.5 && (o[h::REPROJ_RMS] as f64) < 0.5) as usize;
+        sum2 += err * err;
+    }
+    (n, ok as f64 / n.max(1) as f64, (sum2 / n.max(1) as f64).sqrt())
+}
+
+/// The film's frame of a `ts_ns`: frames are 33.3 ms apart from the first sent's time.
+fn frame_index(got: &Got, ts: i64) -> Option<usize> {
+    // the first frame sent may be after the film's start (a drop): count from the stream's t0
+    let first = *got.sent.first()?;
+    let film = film();
+    // the frames sent are a run of the film's from some index: find t0 from the first key frame sent
+    let i0 = film.shots.iter().position(|s| s.key)?;
+    let t0 = first - i0 as i64 * FRAME_NS;
+    let i = (ts - t0 + FRAME_NS / 2).div_euclid(FRAME_NS);
+    (0..film.shots.len() as i64).contains(&i).then_some(i as usize)
+}
+
+/// The capture against what the phone sent, then its replay against the live run.
+fn check_capture_and_replay(capture: &Path, engine: &Path, got: &Got, camera: &str, out: &Path) {
+    let cap = Capture::open(capture).unwrap();
+    assert!(cap.complete(), "{:?}", cap.notes);
+    assert_eq!(cap.meta.record.mode, "stream");
+    assert_eq!(cap.meta.record.stream_id.as_deref(), Some(STREAM_ID));
+    assert_eq!(cap.meta.clocks.video_timebase.as_deref(), Some("sensor"));
+    assert_eq!(cap.meta.clocks.reference.as_ref().unwrap()["kind"], "stream");
+    assert_eq!(cap.meta.clocks.boot_minus_mono_ns, Some(BOOT_MINUS_MONO));
+    let run = cap.run.as_ref().unwrap();
+    assert_eq!(run.outcome.as_deref(), Some("done"), "{:?}", run.reason);
+    // every frame sent is in the film from its connection's first key frame on, each with its record
+    let records: Vec<i64> = cap.film.iter().flat_map(|c| c.records().iter().map(|r| r.ts_ns)).collect();
+    assert_eq!(records, got.sent, "the film's records are the frames sent");
+    assert_eq!(cap.imu.records.len(), got.imu_sent, "every IMU sample");
+    assert_eq!(cap.clock.len(), got.clock_done, "every clock exchange");
+    assert_eq!(cap.stills.len(), got.stills_sent.len(), "every still");
+    assert_eq!(cap.stills.iter().map(|s| s.ts_ns).collect::<Vec<_>>(), got.stills_sent);
+    let fits = easyscanner_host::capture::fit_clock(&cap.clock);
+    assert_eq!(fits.len(), 1);
+    let log = cap.engine_log.as_ref().expect("engine.jsonl");
+    let frames_logged = log.iter().filter(|l| matches!(l, easyscanner_host::capture::LogLine::Frame(_))).count();
+    assert!(frames_logged >= got.sent.len() / 2, "the engine processed {frames_logged} of {} frames", got.sent.len());
+
+    // the replay: every frame as logged, the same plane, the same cloud
+    let summary = finish(host(&["replay", capture.to_str().unwrap(), "--out", out.to_str().unwrap()]));
+    assert!(summary.contains(&format!("fresh, {frames_logged} frames logged): {frames_logged} processed (0 raw, {frames_logged} film), 0 in no file")), "{summary}");
+    let (evs, check, answers) = as_logged(&summary);
+    assert_eq!((evs, check), ((frames_logged, frames_logged), (frames_logged, frames_logged)), "{summary}");
+    assert_eq!(answers.0, answers.1, "{summary}");
+    assert_eq!(fs::read(out.join("engine").join(config::PLANE_FILE)).unwrap(), fs::read(engine.join(config::PLANE_FILE)).unwrap());
+    let live_ply = fs::read_dir(engine.join("sessions")).unwrap().flatten().next().unwrap().path().join("laser.ply");
+    let replay_ply = fs::read_dir(out.join("sessions")).unwrap().flatten().next().unwrap().path().join("laser.ply");
+    assert_eq!(fs::read(&replay_ply).unwrap(), fs::read(&live_ply).unwrap(), "the same cloud");
+    // and the poses the phone was sent are the replay's
+    let replayed: BTreeMap<i64, Value> = lines(&out.join("results.jsonl")).into_iter().map(|r| (r["ts_ns"].as_i64().unwrap(), r)).collect();
+    let mut compared = 0;
+    for (ts, o) in &got.results {
+        let r = &replayed[ts];
+        if let Some(c) = r["cam_mm"].as_array() {
+            for (k, slot) in [h::CAM_X, h::CAM_Y, h::CAM_Z].into_iter().enumerate() {
+                assert!((c[k].as_f64().unwrap() - o[slot] as f64).abs() < 0.0015, "frame {ts}: {c:?} replayed, {} live", o[slot]);
+            }
+            compared += 1;
+        }
+    }
+    assert!(compared > 100, "{compared} poses compared");
+
+    // the truth
+    let (ang, dd) = plane_error(engine, camera);
+    let (pts, z_worst, outside) = cloud_error(&live_ply);
+    let (n, within, rms) = result_poses(got);
+    eprintln!(
+        "live: {} frames sent, {frames_logged} processed, {} results back; board found in {n}, camera rms {rms:.2} mm, {:.1} % within 1.5 mm and 0.5 px; \
+         plane {ang:.3}° / {dd:.2} mm; cloud {pts} points, height worst {z_worst:.2} mm, {:.2} % off the top",
+        got.sent.len(),
+        got.results.len(),
+        within * 100.0,
+        outside * 100.0
+    );
+    assert!(within >= 0.95 && rms < 0.75, "camera rms {rms:.2} mm, {:.1} % within", within * 100.0);
+    assert!(ang < 0.5 && dd < 1.5, "plane {ang}° {dd} mm");
+    assert!(pts >= 1000 && z_worst < 1.5 && outside < 0.01, "{pts} points, height worst {z_worst:.2} mm, {outside} off the top");
+}
+
+/// The latency the host measured, from its `run.json`.
+fn report_latency(capture: &Path) -> Value {
+    let run: Value = serde_json::from_str(&fs::read_to_string(capture.join("run.json")).unwrap()).unwrap();
+    let s = &run["stream"];
+    eprintln!(
+        "latency ms: exposure to arrival {}, arrival to decoded {}, engine {}, exposure to result sent {}; clock {}",
+        s["latency_ms"], s["decode_ms"], s["engine_ms"], s["result_latency_ms"], s["clock"]
+    );
+    s.clone()
+}
+
+// ── phone-led ───────────────────────────────────────────────────────────────
+
+#[test]
+fn phone_led_the_phone_connects_leads_drops_and_comes_back() {
+    if !ready() {
+        return;
+    }
+    let out = root("phone-led");
+    let mut child = host(&["serve", "--out", out.to_str().unwrap(), "--bind", "127.0.0.1", "--port", "0", "--once", "--no-stdin"]);
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    stdout.read_line(&mut first).unwrap();
+    let port: u16 = first.trim().strip_prefix("listening ").expect("the port first").parse().unwrap();
+    let rest = thread::spawn(move || {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut stdout, &mut s).unwrap();
+        s
+    });
+    let mut hosts: Vec<Hello> = Vec::new();
+    let plan = Plan { leads: true, drop_after: Some(70), bare_keys: true, end: true, ..Plan::default() };
+    let got = stream_phone(&plan, || {
+        let s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_nodelay(true).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut r = Reader::new(BufReader::new(s.try_clone().unwrap()), Side::Host);
+        let mut w = Writer::new(s.try_clone().unwrap());
+        let host = hello::open(&mut r, &mut w, &phone_hello("test", true), &Expect { from: Side::Host, stream_id: Some(STREAM_ID) }).unwrap();
+        hosts.push(host);
+        (s, r, w)
+    });
+    let out_text = finish_with(child, rest);
+    assert!(out_text.contains("ended: end (the user stopped); outcome done; 2 connection(s)"), "{out_text}");
+
+    // the host's HELLO: its engine, the capture, the same capture after the reconnection
+    assert_eq!(hosts.len(), 2);
+    let capture_id = hosts[0].json.str("capture_id").unwrap().to_string();
+    assert_eq!(hosts[1].json.str("capture_id"), Some(capture_id.as_str()));
+    assert_eq!(hosts[0].json.get("engine").unwrap()["frame_out_header"], h::LEN);
+    assert!(hosts[0].accepts.contains(9) && hosts[0].accepts.contains(10), "it runs an engine");
+
+    // what came back
+    assert!(got.header_lens.iter().all(|&l| l == h::LEN as u32));
+    assert!(got.results.len() > got.sent.len() / 2, "{} results for {} frames", got.results.len(), got.sent.len());
+    assert!(got.pongs > 50 && got.host_status.len() >= 8, "{} pongs, {} statuses", got.pongs, got.host_status.len());
+    let clouds: Vec<_> = got.clouds.iter().filter(|c| c.1 > 0).collect();
+    assert!(!clouds.is_empty() && clouds.iter().all(|c| c.1 <= 4000), "{:?}", &got.clouds[..got.clouds.len().min(5)]);
+    assert!(got.messages > 0);
+    assert!(got.calibrations.iter().any(|(n, has)| n == "laser_plane.json" && *has), "{:?}", got.calibrations);
+    assert!(!got.still_requests.is_empty() && got.stills_sent.len() == got.still_requests.len(), "{:?}", got.still_requests);
+    // the commands answered in order, the phone's paths in the answers; LOG_OPEN refused
+    let seqs: Vec<i64> = got.answers.iter().map(|a| a["seq"].as_i64().unwrap()).collect();
+    assert_eq!(seqs, (0..seqs.len() as i64).collect::<Vec<_>>());
+    let answer = |code: i32| got.answers.iter().find(|a| a["code"] == code).map(|a| a["answer"].as_str().unwrap().to_string()).unwrap();
+    assert!(answer(cmd::PHOTOS_START).starts_with("photos on"), "{}", answer(cmd::PHOTOS_START));
+    assert!(answer(cmd::EXPORT_PLY).contains("/storage/emulated/0/Download/export.ply"), "{}", answer(cmd::EXPORT_PLY));
+    assert!(answer(cmd::LOG_OPEN).starts_with("refused"), "{}", answer(cmd::LOG_OPEN));
+    let status = got.host_status.last().unwrap();
+    assert_eq!(status["capture_id"], capture_id);
+    assert!(status["latency_ms"]["arrival"]["median"].is_number(), "{status}");
+
+    let capture = out.join(&capture_id);
+    let engine = out.join(format!("{capture_id}.engine"));
+    let run = report_latency(&capture);
+    assert_eq!((run["connections"].as_u64(), run["end"].as_str()), (Some(2), Some("end")));
+    let lines = lines(&capture.join("stream.jsonl"));
+    assert!(lines.iter().any(|l| l["k"] == "reconnected") && lines.iter().any(|l| l["k"] == "lost"));
+    assert!(engine.join("exports/export.ply").is_file(), "EXPORT_PLY wrote into the engine's folder");
+    check_capture_and_replay(&capture, &engine, &got, "test", &out.join("replay"));
+}
+
+fn finish_with(child: Child, rest: thread::JoinHandle<String>) -> String {
+    let out = child.wait_with_output().unwrap();
+    let text = rest.join().unwrap();
+    eprintln!("{text}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "easyscanner-host failed");
+    text
+}
+
+// ── hosted ──────────────────────────────────────────────────────────────────
+
+/// A phone in hosted mode for the stream: `/status`, `/capabilities`,
+/// `/lock`, `GET /calibration`, and `/stream/open`, which starts the
+/// synthetic phone listening on its stream port, `/stream/close`.
+struct FakeHosted {
+    server: Server,
+    url: String,
+    state: Arc<Mutex<HostedState>>,
+}
+
+#[derive(Default)]
+struct HostedState {
+    locked: bool,
+    open: Option<Value>,
+    phone: Option<thread::JoinHandle<Got>>,
+    got: Option<Got>,
+    closes: u32,
+}
+
+impl FakeHosted {
+    fn start(plan: Plan) -> FakeHosted {
+        let state = Arc::new(Mutex::new(HostedState::default()));
+        let st = state.clone();
+        let cal = {
+            let mut t = serde_json::to_string_pretty(&intrinsics("0")).unwrap();
+            t.push('\n');
+            t.into_bytes()
+        };
+        let handler = move |r: &Request| -> Answer {
+            let mut s = st.lock().unwrap();
+            match (r.method.as_str(), r.path.as_str()) {
+                ("GET", "/status") => Answer::json(
+                    200,
+                    &json!({"app": "easyscanner", "protocol": "easyscanner.hosted", "protocol_version": 1, "app_version": "0.7.0+test",
+                            "state": "ready", "mode": if s.locked { "locked" } else { "metering" }, "camera_id": "0",
+                            "device": {"battery_pct": 80, "manufacturer": "synth", "model": "streamer", "sdk_int": 34}}),
+                ),
+                ("GET", "/capabilities") => Answer::json(
+                    200,
+                    &json!({"camera_id": "0", "record": null, "record_refusal": "a stream only",
+                            "stream": {"version": 1, "schema": "easyscanner.stream.v1", "routes": ["POST /stream/open", "POST /stream/close"],
+                                       "port": 8081, "video_timebase": "sensor", "imu": {"kinds": [1, 2], "max_hz": 500}},
+                            "stream_refusal": null,
+                            "calibration": {"routes": ["GET /calibration", "GET /calibration/{name}"], "names": ["live_intrinsics.json"]}}),
+                ),
+                ("POST", "/lock") => {
+                    s.locked = true;
+                    Answer::json(200, &json!({"mode": "locked", "settled": true, "profile": {}, "profile_fingerprint": "f"}))
+                }
+                ("GET", "/calibration") => Answer::json(200, &json!([{"name": "live_intrinsics.json", "size": cal.len(), "sha256": sha256::hex(&cal)}])),
+                ("GET", "/calibration/live_intrinsics.json") => {
+                    Answer::bytes(200, "application/json", cal.clone()).with_header("X-Sha256", &sha256::hex(&cal))
+                }
+                ("POST", "/stream/open") => {
+                    if !s.locked {
+                        return Answer::error(409, "no locked profile");
+                    }
+                    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let port = listener.local_addr().unwrap().port();
+                    let plan = plan.clone();
+                    let listener = Arc::new(listener);
+                    s.phone = Some(thread::spawn(move || {
+                        stream_phone(&plan, || {
+                            let (c, _) = listener.accept().unwrap();
+                            c.set_nodelay(true).unwrap();
+                            c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                            let mut r = Reader::new(BufReader::new(c.try_clone().unwrap()), Side::Host);
+                            let mut w = Writer::new(c.try_clone().unwrap());
+                            hello::answer(&mut r, &mut w, &Expect { from: Side::Host, stream_id: Some(STREAM_ID) }, |_| Ok(phone_hello("0", false))).unwrap();
+                            (c, r, w)
+                        })
+                    }));
+                    let a = json!({"stream_id": STREAM_ID, "port": port, "state": "listening",
+                                   "video": {"encoder": "libx264", "prepend_header_requested": true, "low_latency": false},
+                                   "clocks": {"timestamp_source": "realtime", "video_timebase": "sensor", "boot_minus_mono_ns": BOOT_MINUS_MONO},
+                                   "camera": camera_block("0"), "imu": imu_header(), "body": r.json().unwrap_or(Value::Null)});
+                    s.open = Some(a.clone());
+                    Answer::json(200, &a)
+                }
+                ("POST", "/stream/close") => {
+                    s.closes += 1;
+                    if let Some(p) = s.phone.take() {
+                        drop(s);
+                        let got = p.join().unwrap();
+                        let mut s = st.lock().unwrap();
+                        let a = json!({"stream_id": STREAM_ID, "state": "closed", "reason": "close", "frames_sent": got.sent.len()});
+                        s.got = Some(got);
+                        return Answer::json(200, &a);
+                    }
+                    Answer::json(200, &json!({"stream_id": STREAM_ID, "state": "closed", "reason": "close"}))
+                }
+                _ => Answer::error(404, "no route"),
+            }
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Server::start(listener, Arc::new(handler)).unwrap();
+        FakeHosted { url: format!("http://127.0.0.1:{}", server.addr().port()), server, state }
+    }
+}
+
+impl Drop for FakeHosted {
+    fn drop(&mut self) {
+        self.server.stop();
+    }
+}
+
+/// The capture a run of `live` wrote: the one folder with a `capture.json`.
+fn the_capture(out: &Path) -> (PathBuf, PathBuf) {
+    let cap = fs::read_dir(out).unwrap().flatten().map(|e| e.path()).find(|p| p.join("capture.json").is_file()).expect("a capture");
+    let engine = cap.with_file_name(format!("{}.engine", cap.file_name().unwrap().to_string_lossy()));
+    (cap, engine)
+}
+
+#[test]
+fn hosted_the_host_drives_the_phone_and_leads_with_its_script() {
+    if !ready() {
+        return;
+    }
+    let fake = FakeHosted::start(Plan { end: true, ..Plan::default() });
+    let out = root("hosted");
+    let text = finish(host(&["live", &fake.url, "--out", out.to_str().unwrap(), "--lock", "--photos", "--seconds", "60", "--no-stdin"]));
+    assert!(text.contains("ended: end (the user stopped); outcome done; 1 connection(s)"), "{text}");
+    let script = text.lines().find(|l| l.trim_start().starts_with("script:")).expect("the script's line");
+    assert!(script.contains("calib done at frame") && script.contains("plane done at frame") && script.contains("scan from frame"), "{text}");
+    assert!(text.contains("/stream/close: {"), "{text}");
+    let s = fake.state.lock().unwrap();
+    assert_eq!(s.closes, 1);
+    let got = s.got.as_ref().expect("the phone streamed");
+    assert!(got.results.len() > got.sent.len() / 2);
+    assert!(!got.still_requests.is_empty(), "the script's scan takes photos");
+    assert!(got.calibrations.is_empty(), "the open did not ask for the host's calibrations");
+
+    let (capture, engine) = the_capture(&out);
+    let cap = Capture::open(&capture).unwrap();
+    // calibration/ as the phone holds it (GET /calibration), byte for byte
+    assert!(cap.meta.calibration.complete);
+    let mut t = serde_json::to_string_pretty(&intrinsics("0")).unwrap();
+    t.push('\n');
+    assert_eq!(fs::read(capture.join("calibration/live_intrinsics.json")).unwrap(), t.into_bytes());
+    assert_eq!(cap.meta.device.model.as_deref(), Some("streamer"));
+    assert_eq!(cap.meta.record.address.as_deref(), Some(fake.url.as_str()));
+    report_latency(&capture);
+    check_capture_and_replay(&capture, &engine, got, "0", &out.join("replay"));
+}
+
+#[test]
+fn hosted_the_host_connects_again_and_ends_the_stream() {
+    if !ready() {
+        return;
+    }
+    let fake = FakeHosted::start(Plan { drop_after: Some(40), frames: Some(150), ..Plan::default() });
+    let out = root("host-ends");
+    let text = finish(host(&["live", &fake.url, "--out", out.to_str().unwrap(), "--lock", "--script", "none", "--seconds", "4", "--no-stdin"]));
+    assert!(text.contains("ended: host (done); outcome done; 2 connection(s)"), "{text}");
+    let s = fake.state.lock().unwrap();
+    let got = s.got.as_ref().expect("the phone streamed");
+    assert_eq!(got.host_end.as_deref(), Some("done"), "the host's END");
+    let (capture, _) = the_capture(&out);
+    let cap = Capture::open(&capture).unwrap();
+    assert!(cap.complete(), "{:?}", cap.notes);
+    let run = cap.run.as_ref().unwrap();
+    assert_eq!(run.stream.as_ref().unwrap()["end"], "host");
+    assert_eq!(run.film.len(), 2, "a stretch for each connection: {:?}", run.film);
+    let records: Vec<i64> = cap.film.iter().flat_map(|c| c.records().iter().map(|r| r.ts_ns)).collect();
+    assert_eq!(records, got.sent);
+    // the lost connection ended its chunk
+    assert!(cap.film.len() >= 2);
+}

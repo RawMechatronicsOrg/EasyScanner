@@ -1,7 +1,8 @@
 //! EasyScanner on a PC (`easyscanner-host`): reading captures
 //! (`docs/CAPTURE.md`) and replaying them through the engine the phone runs
 //! (`easyscanner-engine`, over the PC's OpenCV), the film decoded by FFmpeg;
-//! and driving a phone in hosted mode (`docs/HOSTED.md`) to record a capture.
+//! driving a phone in hosted mode (`docs/HOSTED.md`) to record a capture; and
+//! the host of a phone's live stream (`docs/STREAM.md`).
 //!
 //! - [`capture`]: a capture's files, read by the format's rules;
 //! - [`yuv`]: frames as the engine takes them, the colour conversion a
@@ -18,7 +19,9 @@
 //! - [`annexb`], [`mp4`]: a stream's H.264 and HEVC access units, and the
 //!   MP4 a host writes them into without re-encoding;
 //! - [`decode`]: the live decoder, FFmpeg fed the access units as they come;
-//!   (the host of a live stream, `docs/STREAM.md`, is to come).
+//! - [`stream_capture`]: the capture a host writes of a stream;
+//! - [`live`]: `easyscanner-host live` and `serve`, the host of a live
+//!   stream (`docs/STREAM.md`).
 
 pub mod annexb;
 pub mod capture;
@@ -27,9 +30,11 @@ pub mod decode;
 pub mod film;
 pub mod hosted;
 pub mod http;
+pub mod live;
 pub mod mp4;
 pub mod record;
 pub mod replay;
 pub mod sha256;
+pub mod stream_capture;
 pub mod writer;
 pub mod yuv;
