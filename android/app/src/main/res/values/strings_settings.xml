@@ -58,7 +58,7 @@
     <string name="pref_expert_mode">Expert mode</string>
     <string name="pref_expert_mode_note">The four tool modes (View, Camera, Laser, Scan) instead of the guided steps; unlocks the scan gates</string>
     <string name="pref_keep_raw">Keep raw data</string>
-    <string name="pref_keep_raw_note">Every scan also keeps what the sensors gave (film, motion sensors, photos, the engine\'s inputs) in a capture beside it, to replay it on a computer. About 150 MB a minute</string>
+    <string name="pref_keep_raw_note">Every scan also keeps what the sensors gave (film, motion sensors, photos, the engine\'s inputs) in a capture beside it (files/captures), to replay it on a computer. A few hundred MB a minute</string>
 
     <string name="pref_screen_camera">Camera &amp; exposure</string>
     <string name="pref_screen_camera_note">Back camera, focus lock, exposure</string>
