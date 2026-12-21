@@ -1,6 +1,7 @@
 # Easy Scanner
 
 ![Status: under active development](https://img.shields.io/badge/status-under%20active%20development-orange)
+[![android](https://github.com/RawMechatronicsOrg/EasyScanner/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/RawMechatronicsOrg/EasyScanner/actions/workflows/android.yml)
 
 > **Under active development.** Things change from one release to the next,
 > and the newest parts have not all run on a real phone yet — see the

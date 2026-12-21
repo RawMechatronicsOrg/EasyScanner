@@ -651,6 +651,21 @@ the system include order, so it must be the NDK's `<triple>29-clang++` wrapper
 `OPENCV_CLANG_ARGS` is shell-split, so Windows paths are passed with forward
 slashes.
 
+## Continuous integration
+
+GitHub Actions (`.github/workflows/`) runs on pushes to `main`, `feat/**` and
+`ci/**` and on pull requests to `main`; a newer push to a branch cancels its
+older runs. `android` runs `testDebugUnitTest assembleDebug` on Ubuntu (JDK 17,
+SDK platform 36, NDK 28.2.13676358, apt `libclang-18-dev` via `LIBCLANG_PATH`)
+and uploads the debug APK and the JVM test reports. `rust` runs `cargo test`
+and `cargo clippy` for the pure-Rust packages (`scan-algo`, and
+`easyscanner-stream` where it exists). `host` builds OpenCV 4.14.0 from source
+(core, imgproc, calib3d, features2d, flann, objdetect only) and runs the engine
+tests on the desktop: `easyscanner-engine` (and `easyscanner-host`) where they
+exist, otherwise `easyscanner-core`'s end-to-end tests. Caches: Gradle, the NDK,
+`core/target` (Swatinem/rust-cache) and the OpenCV prefix. Nothing is signed or
+published.
+
 ## Status
 
 - Ported: board detection + pose, live intrinsics calibration, laser detection,
