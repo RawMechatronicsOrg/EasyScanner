@@ -202,6 +202,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     // ── a stream ───────────────────────────────────────────────────────────
     /** The open stream's: the film's capture results go to it, and the encoder's outputs. */
     @Volatile private var streamSink: StreamVideoSink? = null
+    /** The stream asked to be fed (a host is connected): a camera that comes back feeds it again. */
+    @Volatile private var streamFed = false
     /** Android 12 and a camera that stamps REALTIME: an encoder's frames come on the monotonic clock. */
     private val monotonicFilm = Build.VERSION.SDK_INT < 33 && realtime
 
@@ -416,10 +418,18 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
                     override fun onConfigured(s: CameraCaptureSession) {
                         if (device !== d) return
                         session = s
+                        // a stream whose host is still connected is fed again by the camera that came back
+                        val refeed = streamSink != null && streamFed && encoderSurface != null
+                        if (refeed) filming = true
                         if (repeat()) {
                             lastError = null
                             state = "ready"
                             reopenDelayMs = REOPEN_DELAY_MS
+                            if (refeed) {
+                                videoLost = null
+                                // the host decodes again from a key frame
+                                encoder?.requestSyncFrame()
+                            }
                         }
                     }
 
@@ -1137,6 +1147,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         }
 
         override fun feed(on: Boolean) {
+            streamFed = on
             if (on && encoderSurface == null) throw HostedCameraException(failure ?: "the video is not part of the camera's session")
             val fed = onCamera {
                 filming = on
@@ -1146,6 +1157,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
                 filming = false
                 throw HostedCameraException("camera is $state" + (lastError?.let { ": $it" } ?: ""))
             }
+            // fed again: a camera lost before is not why the video stops any more
+            if (on) videoLost = null
         }
 
         override fun keyFrame() {
