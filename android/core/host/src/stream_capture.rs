@@ -30,6 +30,53 @@ use crate::writer::{CaptureWriter, NewCapture, numbered_name};
 
 pub const STREAM_LOG: &str = "stream.jsonl";
 
+/// Notes for `run.json`, each said once: a note of a kind said before (the
+/// same but for its numbers: another frame's time) is counted, and the
+/// count said with the first.
+#[derive(Clone, Debug, Default)]
+pub struct Notes {
+    list: Vec<(String, u64)>,
+    kinds: std::collections::BTreeMap<String, usize>,
+}
+
+impl Notes {
+    /// True the first time a note of its kind is given.
+    pub fn push(&mut self, n: String) -> bool {
+        let kind: String = n.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect();
+        match self.kinds.get(&kind) {
+            Some(&i) => {
+                self.list[i].1 += 1;
+                false
+            }
+            None => {
+                self.kinds.insert(kind, self.list.len());
+                self.list.push((n, 1));
+                true
+            }
+        }
+    }
+
+    pub fn extend(&mut self, notes: impl IntoIterator<Item = String>) {
+        for n in notes {
+            self.push(n);
+        }
+    }
+
+    /// The kinds of notes given.
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Each note, and how often it came when more than once.
+    pub fn to_vec(&self) -> Vec<String> {
+        self.list.iter().map(|(n, k)| if *k > 1 { format!("{n} ({k} times)") } else { n.clone() }).collect()
+    }
+}
+
 struct FilmChunk {
     n: u32,
     mp4: Mp4Writer,
@@ -46,6 +93,8 @@ pub enum Filed {
     BeforeKey,
     /// No parameter sets to write the chunk's sample entry with.
     NoParams,
+    /// The disk has not the room the capture keeps free: why in [`StreamCapture::no_room`].
+    NoRoom,
 }
 
 pub struct StreamCapture {
@@ -70,7 +119,12 @@ pub struct StreamCapture {
     pub clock_chunks: u32,
     last_cut: Instant,
     log: BufWriter<File>,
-    pub notes: Vec<String>,
+    pub notes: Notes,
+    /// The disk keeps this much free: a chunk or a still that would begin
+    /// with less is not written.
+    pub min_free: u64,
+    /// Why the last chunk or still found no room.
+    pub no_room: Option<String>,
 }
 
 impl StreamCapture {
@@ -88,6 +142,11 @@ impl StreamCapture {
         key_interval_s: f64,
         imu_head: Value,
     ) -> Result<StreamCapture, String> {
+        if !(chunk_s.is_finite() && chunk_s > 0.0) {
+            return Err(format!("chunk_s {chunk_s}: a time above 0 is needed"));
+        }
+        // no interval to count with (a phone's encoder may be told to make key frames at the start only): 1 s
+        let key_interval_s = if key_interval_s.is_finite() && key_interval_s > 0.0 { key_interval_s } else { 1.0 };
         for (name, bytes) in calibration {
             w.calibration(name, bytes)?;
         }
@@ -115,14 +174,16 @@ impl StreamCapture {
             clock_chunks: 0,
             last_cut: Instant::now(),
             log: BufWriter::new(log),
-            notes: Vec::new(),
+            notes: Notes::default(),
+            min_free: 0,
+            no_room: None,
         })
     }
 
     /// A `CODEC_CONFIG`: the parameter sets of the key frames to come.
     pub fn codec_config(&mut self, data: &[u8]) {
         if let Some(p) = ParamSets::from_annexb(self.codec, data) {
-            self.params = Some(p);
+            ParamSets::merge_into(&mut self.params, p);
         }
     }
 
@@ -134,8 +195,9 @@ impl StreamCapture {
     /// One `FRAME`, its record's `ts_ns` given.
     pub fn frame(&mut self, f: &Frame, ts_ns: i64) -> Result<Filed, String> {
         if f.is_key() {
-            if let Some(p) = ParamSets::from_annexb(self.codec, &f.access_unit).filter(|p| p.complete(self.codec)) {
-                self.params = Some(p);
+            // the newest of each kind of parameter set: a key frame's own, whole or not
+            if let Some(p) = ParamSets::from_annexb(self.codec, &f.access_unit) {
+                ParamSets::merge_into(&mut self.params, p);
             }
             // a chunk begins with a key frame and ends at the first at or after chunk_s of film
             if self.chunk.as_ref().is_none_or(|c| (ts_ns - c.first_ts) as f64 >= self.chunk_s * 1e9) {
@@ -143,6 +205,9 @@ impl StreamCapture {
                 let Some(config) = self.params.as_ref().and_then(|p| p.config_record(self.codec)) else {
                     return Ok(Filed::NoParams);
                 };
+                if !self.room() {
+                    return Ok(Filed::NoRoom);
+                }
                 let n = self.video_chunks + 1;
                 let part = self.w.part(&numbered_name("video", n, "mp4"))?;
                 let _ = std::fs::remove_file(&part);
@@ -274,7 +339,7 @@ impl StreamCapture {
 
     /// The video stalled: the IMU and clock files are cut on their own.
     pub fn tick(&mut self) -> Result<(), String> {
-        let stall = Duration::from_secs_f64(self.chunk_s + self.key_interval_s);
+        let stall = Duration::try_from_secs_f64(self.chunk_s + self.key_interval_s).unwrap_or(Duration::MAX);
         if self.last_cut.elapsed() >= stall && (self.imu.is_some() || self.clock.is_some()) {
             self.cut_series()?;
         }
@@ -284,6 +349,9 @@ impl StreamCapture {
     /// A still with its JPEG: the file, then its line. `meta` is the
     /// `STILL`'s object (a `stills.jsonl` line without `n` and `file`).
     pub fn still(&mut self, meta: &Json, jpeg: &[u8]) -> Result<Still, String> {
+        if !self.room() {
+            return Err(self.no_room.clone().unwrap_or_default());
+        }
         let text = |k: &str| meta.str(k).map(str::to_string);
         let num = |k: &str| meta.get(k).and_then(Value::as_f64);
         let st = Still {
@@ -301,6 +369,17 @@ impl StreamCapture {
             ..Still::default()
         };
         self.w.add_still(jpeg, st)
+    }
+
+    /// The disk has the room the capture keeps free; else why not is in `no_room`.
+    fn room(&mut self) -> bool {
+        match crate::writer::free_bytes(self.w.dir()) {
+            Some(free) if free < self.min_free => {
+                self.no_room = Some(format!("the disk holding the capture has {} MiB free, less than the {} MiB it keeps", free >> 20, self.min_free >> 20));
+                false
+            }
+            _ => true,
+        }
     }
 
     /// A line of `stream.jsonl`, at once on the disk.
@@ -331,7 +410,7 @@ impl StreamCapture {
         if !self.notes.is_empty() {
             let notes = run.entry("notes").or_insert(json!([]));
             if let Some(a) = notes.as_array_mut() {
-                a.extend(self.notes.iter().map(|n| json!(n)));
+                a.extend(self.notes.to_vec().into_iter().map(|n| json!(n)));
             }
         }
         self.w.finish(&Value::Object(run)).map(|_| ())

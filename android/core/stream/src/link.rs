@@ -3,6 +3,10 @@
 //! answers every ping at once and hands every other message on, and a
 //! writing thread that writes the [`HostQueue`], stamping each pong's
 //! `t3_us` just before it is written. Over `std::net`, blocking threads.
+//!
+//! A phone that does not read what it is sent loses its connection: when
+//! nothing could be written to it for [`life::SILENCE`], or when more waits
+//! for it than the queue holds ([`crate::queue::MAX_WAITING`]).
 
 use std::io::{self, BufWriter, Read};
 use std::net::{Shutdown, TcpStream};
@@ -22,8 +26,9 @@ use crate::queue::HostQueue;
 /// What the reading thread hands on.
 #[derive(Debug)]
 pub enum Event {
-    /// A message from the phone (never a `CLOCK_PING`: those are answered
-    /// here), with the reference time at which it had been read whole, µs.
+    /// A message from the phone, with the reference time at which it had
+    /// been read whole, µs. A `CLOCK_PING` comes once its pong is queued:
+    /// it is answered here, and says only that the connection is alive.
     Message(Message, i64),
     /// The connection is over: `None` when it ended on purpose (an `END`
     /// came, or this side sent its own), else why it was lost. The last event.
@@ -38,6 +43,8 @@ struct State {
     over: bool,
     /// An `END` went either way: the end of the connection is not a loss.
     ended: bool,
+    /// Why this side ended the connection as lost, when it did.
+    lost: Option<String>,
     pings: u64,
 }
 
@@ -46,11 +53,23 @@ struct Shared {
     cv: Condvar,
     clock: RefClock,
     peer: Accepts,
+    /// The connection, to cut it.
+    stream: TcpStream,
 }
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The connection is lost, for this reason: nothing more goes, and the
+    /// reading thread ends with [`Event::Closed`] saying why.
+    fn cut(&self, s: &mut State, why: String) {
+        s.over = true;
+        s.lost.get_or_insert(why);
+        s.queue.clear();
+        self.cv.notify_all();
+        let _ = self.stream.shutdown(Shutdown::Both);
     }
 }
 
@@ -70,7 +89,11 @@ impl Sender {
         if s.sealed || s.over {
             return false;
         }
-        s.queue.push(m);
+        if !s.queue.push(m) {
+            let why = format!("the phone does not read what it is sent: more than {} messages or {} MiB wait", crate::queue::MAX_WAITING, crate::queue::MAX_WAITING_BYTES >> 20);
+            self.0.cut(&mut s, why);
+            return false;
+        }
         self.0.cv.notify_all();
         true
     }
@@ -97,8 +120,9 @@ impl HostLink {
     /// Starts the threads on a connection whose `HELLO`s are done: `reader`
     /// is the one the handshake read with (it reads the phone's messages,
     /// and may hold what came after the `HELLO`), `stream` the connection,
-    /// `peer` what the phone's `HELLO` accepts. Its read timeout is set to
-    /// [`life::SILENCE`]: a connection that brings nothing that long is lost.
+    /// `peer` what the phone's `HELLO` accepts. Its read and write timeouts
+    /// are set to [`life::SILENCE`]: a connection that brings nothing that
+    /// long is lost, and so is one that takes nothing that long.
     /// `on` is called on the reading thread for every event and must not
     /// wait; it gets a [`Sender`] to answer with.
     pub fn start<R, F>(reader: Reader<R>, stream: &TcpStream, peer: Accepts, clock: RefClock, mut on: F) -> io::Result<HostLink>
@@ -109,11 +133,13 @@ impl HostLink {
         assert_eq!(reader.from(), Side::Phone, "a host reads the phone's messages");
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(life::SILENCE))?;
+        stream.set_write_timeout(Some(life::SILENCE))?;
         let shared = Arc::new(Shared {
-            state: Mutex::new(State { queue: HostQueue::new(), sealed: false, over: false, ended: false, pings: 0 }),
+            state: Mutex::new(State { queue: HostQueue::new(), sealed: false, over: false, ended: false, lost: None, pings: 0 }),
             cv: Condvar::new(),
             clock,
             peer,
+            stream: stream.try_clone()?,
         });
         let out = stream.try_clone()?;
         let mut threads = Vec::new();
@@ -127,13 +153,16 @@ impl HostLink {
                 match reader.read() {
                     Ok(Some(Message::ClockPing(p))) => {
                         let t2 = sh.clock.now_us();
-                        let mut s = sh.lock();
-                        s.pings += 1;
-                        // nothing goes after the host's END
-                        if !s.over && !s.sealed {
-                            s.queue.push(Message::ClockPong(pong(&p, t2, sh.clock.boot)));
-                            sh.cv.notify_all();
+                        {
+                            let mut s = sh.lock();
+                            s.pings += 1;
+                            // nothing goes after the host's END; a pong always finds room
+                            if !s.over && !s.sealed {
+                                let _ = s.queue.push(Message::ClockPong(pong(&p, t2, sh.clock.boot)));
+                                sh.cv.notify_all();
+                            }
                         }
+                        on(Event::Message(Message::ClockPing(p), t2), &tx);
                     }
                     Ok(Some(m)) => {
                         let t = sh.clock.now_us();
@@ -157,12 +186,17 @@ impl HostLink {
                     }
                 }
             };
-            {
+            let why = {
                 let mut s = sh.lock();
                 s.over = true;
                 s.queue.clear();
                 sh.cv.notify_all();
-            }
+                // this side's own reason, when it cut the connection
+                match s.lost.clone() {
+                    Some(l) => Some(l),
+                    None => why,
+                }
+            };
             let _ = read_stream.shutdown(Shutdown::Both);
             on(Event::Closed(why), &tx);
         })?);
@@ -198,8 +232,12 @@ impl HostLink {
                     m => m,
                 };
                 let pong = matches!(m, Message::ClockPong(_));
-                if w.send(&m).is_err() || ((pong || last) && w.flush().is_err()) {
+                let sent = w.send(&m).map_err(|e| e.is_timeout()).and_then(|_| if pong || last { w.flush().map_err(|e| matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)) } else { Ok(()) });
+                if let Err(timeout) = sent {
                     let mut s = sh.lock();
+                    if timeout && !s.ended {
+                        sh.cut(&mut s, format!("nothing could be written to the phone for {} s", life::SILENCE.as_secs()));
+                    }
                     s.over = true;
                     sh.cv.notify_all();
                     drop(s);
@@ -252,10 +290,12 @@ impl HostLink {
         {
             let mut s = self.shared.lock();
             if !s.over && !s.sealed {
-                s.queue.push(Message::HostEnd(Json::from_value(json!({"reason": reason})).expect("an object")));
-                s.sealed = true;
-                s.ended = true;
-                self.shared.cv.notify_all();
+                // a phone that read nothing until now gets no END either: the connection ends now
+                if s.queue.push(Message::HostEnd(Json::from_value(json!({"reason": reason})).expect("an object"))) {
+                    s.sealed = true;
+                    s.ended = true;
+                    self.shared.cv.notify_all();
+                }
             }
         }
         self.wait_over(life::CLOSE_WAIT);

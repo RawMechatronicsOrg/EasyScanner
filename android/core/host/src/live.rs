@@ -33,12 +33,14 @@
 //! its first command or frame (`fresh`), so `easyscanner-host replay` gives
 //! a new engine the same inputs: a replay of the capture is the live run.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -49,15 +51,15 @@ use easyscanner_stream::framing::{Reader, Writer};
 use easyscanner_stream::hello::{self, Expect, HandshakeError, Hello};
 use easyscanner_stream::life::{self, KeyFrameGate, Liveness};
 use easyscanner_stream::link::{self, Event, HostLink};
-use easyscanner_stream::message::{CALIBRATION_FILES, Cloud, Dot, Frame, FrameOut, ImuSample, Json, Message, Side, ty};
+use easyscanner_stream::message::{CALIBRATION_FILES, Cloud, Dot, Frame, FrameOut, ImuSample, Json, Message, Side, ty, valid_stream_id};
 use serde_json::{Map, Value, json};
 
-use crate::annexb::{self, Codec, ParamSets};
+use crate::annexb::{self, Codec, ParamSets, Picture};
 use crate::capture::{CalibrationInfo, Clocks, Device, ImuInfo, RecordInfo, Writer as CaptureApp};
-use crate::decode::{self, Decoded, LiveDecoder};
+use crate::decode::{self, Decoded, Feed, LiveDecoder};
 use crate::hosted::Phone;
 use crate::replay::{Step, base_name, object, unused};
-use crate::stream_capture::{Filed, StreamCapture};
+use crate::stream_capture::{Filed, Notes, StreamCapture};
 use crate::writer::{CaptureWriter, NewCapture, utc};
 use crate::yuv::Colour;
 
@@ -66,6 +68,17 @@ pub const ACCEPTS: [u8; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The clock fit holds once it has this many exchanges.
 const FIT_EXCHANGES: usize = 10;
+/// The engine gets at most the IMU samples of this long before its next
+/// frame (a stream whose frames stopped keeps no more), and at most this many.
+const IMU_KEEP_NS: i64 = 10_000_000_000;
+const IMU_KEEP: usize = 16_384;
+/// At most this many commands and configurations wait for the engine: one
+/// more `COMMAND` is answered `refused` at once.
+const MAX_CONTROLS: usize = 256;
+/// A phone's commands make at most this many exports and photo sessions in
+/// a stream's engine folder.
+const MAX_EXPORTS: usize = 64;
+const MAX_SESSIONS: usize = 64;
 
 #[derive(Clone, Debug)]
 pub struct LiveOptions {
@@ -85,6 +98,17 @@ pub struct LiveOptions {
     pub photos: bool,
     /// A line a second on the standard output.
     pub print: bool,
+    /// A stream with no connection this long ends ([`life::GIVE_UP`]).
+    pub give_up: Duration,
+    /// At most this many `FRAME`s wait for the ingest thread: past them,
+    /// video is dropped down to the next key frame, which is asked for.
+    pub max_queued_frames: usize,
+    /// At most this many bytes of messages wait for the ingest thread: past
+    /// them the connection ends, as the phone's messages but video are never dropped.
+    pub max_queued_bytes: usize,
+    /// The disk that holds the captures keeps this much free: a chunk that
+    /// would begin with less ends the stream, a still is not written.
+    pub min_free_bytes: u64,
 }
 
 impl LiveOptions {
@@ -97,6 +121,10 @@ impl LiveOptions {
             script: vec![Step::Calib, Step::Plane, Step::Scan],
             photos: false,
             print: true,
+            give_up: life::GIVE_UP,
+            max_queued_frames: 30,
+            max_queued_bytes: 512 << 20,
+            min_free_bytes: 512 << 20,
         }
     }
 }
@@ -176,6 +204,8 @@ pub struct StreamSummary {
     pub outcome: String,
     pub connections: u32,
     pub frames_received: u64,
+    /// `FRAME`s dropped because the host was behind.
+    pub frames_dropped: u64,
     pub frames_written: u64,
     pub frames_decoded: u64,
     pub frames_processed: u64,
@@ -226,8 +256,14 @@ impl fmt::Display for StreamSummary {
         )?;
         writeln!(
             f,
-            "  frames: {} received, {} written, {} decoded, {} processed ({} skipped by the engine), {} key frames asked",
-            self.frames_received, self.frames_written, self.frames_decoded, self.frames_processed, self.frames_skipped, self.key_frames_asked
+            "  frames: {} received ({} dropped, the host behind), {} written, {} decoded, {} processed ({} skipped by the engine), {} key frames asked",
+            self.frames_received,
+            self.frames_dropped,
+            self.frames_written,
+            self.frames_decoded,
+            self.frames_processed,
+            self.frames_skipped,
+            self.key_frames_asked
         )?;
         writeln!(
             f,
@@ -276,13 +312,14 @@ enum Input {
     Link(u32, HostLink, String),
     Msg(u32, Message, i64),
     Closed(u32, Option<String>),
-    Decoder(u32, decode::Event),
     /// The host ends the stream.
     End(End),
     /// A command typed on the host.
     Command(i32, String),
     /// A line for `stream.jsonl`.
     Log(Value),
+    /// The host cannot go on with the stream, for this reason: it ends, failed.
+    Failed(String),
 }
 
 /// A frame fed to the decoder, by its unit number.
@@ -319,6 +356,8 @@ struct EngineIn {
 #[derive(Default)]
 struct Stats {
     received: u64,
+    /// `FRAME`s dropped because the ingest thread was behind.
+    dropped: u64,
     bytes: u64,
     written: u64,
     decoded: u64,
@@ -359,6 +398,15 @@ struct Shared {
     engine_cv: Condvar,
     fit: Mutex<Option<Fit>>,
     liveness: Mutex<Liveness>,
+    /// The newest connection attached, set under `liveness`'s lock.
+    latest: AtomicU32,
+    /// What waits for the ingest thread: `FRAME`s, and the bytes of every message.
+    queued_frames: AtomicUsize,
+    queued_bytes: AtomicUsize,
+    /// A connection was cut because more waited for the ingest than it may.
+    behind: AtomicBool,
+    /// The ids of the `STILL_REQUEST`s whose `STILL` has not come.
+    asked_stills: Mutex<BTreeSet<String>>,
     done: Mutex<Option<StreamSummary>>,
     done_cv: Condvar,
 }
@@ -380,6 +428,60 @@ impl Shared {
         let _ = lock(&self.input).send(i);
     }
 
+    /// A decoder's event, on its thread: a frame to the engine, matched to
+    /// its unit, the newest replacing one the engine has not taken.
+    fn decoded(&self, session: u32, e: decode::Event) {
+        match e {
+            decode::Event::Frame(d) => {
+                let (fed, undecoded) = {
+                    let mut fed = lock(&self.fed);
+                    if fed.0 != session {
+                        return;
+                    }
+                    // units before this one that gave no frame did not decode
+                    let undecoded = fed.1.range(..d.k).count();
+                    let f = fed.1.remove(&d.k);
+                    fed.1 = fed.1.split_off(&d.k);
+                    (f, undecoded)
+                };
+                if undecoded > 0 {
+                    self.ask_key_frame("a frame did not decode");
+                }
+                let Some(fed) = fed else { return };
+                let now_us = self.clock.now_us();
+                {
+                    let mut st = lock(&self.stats);
+                    st.decoded += 1;
+                    let ms = (now_us - fed.arrival_us) as f64 / 1000.0;
+                    st.w_decode.push(ms);
+                    st.all_decode.push(ms);
+                }
+                let mut ein = lock(&self.engine_in);
+                if ein.frame.replace(Ready { f: d, ts_ns: fed.ts_ns, meta: fed.meta }).is_some() {
+                    lock(&self.stats).skipped += 1;
+                }
+                drop(ein);
+                self.engine_cv.notify_all();
+            }
+            decode::Event::Error(line) => {
+                if lock(&self.fed).0 == session {
+                    lock(&self.stats).decoder_errors += 1;
+                    log::info!("decoder: {line}");
+                    self.ask_key_frame("the decoder reported an error");
+                }
+            }
+            decode::Event::Ended(_) => {}
+        }
+    }
+
+    /// A message the ingest thread took: no longer waiting.
+    fn taken(&self, m: &Message) {
+        if matches!(m, Message::Frame(_)) {
+            self.queued_frames.fetch_sub(1, Ordering::SeqCst);
+        }
+        self.queued_bytes.fetch_sub(m.weight(), Ordering::SeqCst);
+    }
+
     /// `KEY_FRAME`, at most once a second, and a line in `stream.jsonl`.
     fn ask_key_frame(&self, why: &str) {
         let now = Instant::now();
@@ -391,6 +493,11 @@ impl Shared {
             self.input(Input::Log(Value::Object(log_line("key_frame", &self.clock, json!({"why": why})))));
         }
     }
+}
+
+/// What a panic said.
+fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "a panic".into())
 }
 
 fn log_line(k: &str, clock: &RefClock, rest: Value) -> Map<String, Value> {
@@ -408,6 +515,8 @@ pub struct Stream {
     sh: Arc<Shared>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     next_connection: Mutex<u32>,
+    max_queued_frames: usize,
+    max_queued_bytes: usize,
 }
 
 /// What the stream begins with: the phone's `HELLO` and, hosted, what the
@@ -427,7 +536,8 @@ pub struct Opening {
 /// A capture's name: `yyyyMMdd-HHmmss-<6 hex of the stream>`, UTC; `-2`, `-3`, … where taken.
 pub fn new_capture_id(out: &Path, stream_id: &str) -> String {
     let t: String = utc(SystemTime::now()).chars().filter(char::is_ascii_digit).collect();
-    let base = format!("{}-{}-{}", &t[..8], &t[8..14], &stream_id[..stream_id.len().min(6)]);
+    let short: String = stream_id.chars().filter(char::is_ascii_alphanumeric).take(6).collect();
+    let base = format!("{}-{}-{short}", &t[..8], &t[8..14]);
     let mut id = base.clone();
     let mut i = 2;
     while out.join(&id).exists() || out.join(format!("{id}.engine")).exists() {
@@ -531,6 +641,9 @@ impl Stream {
     /// starts its threads; its connections are given with
     /// [`Stream::attach`].
     pub fn create(o: &LiveOptions, role: Role, capture_id: &str, clock: &RefClock, opening: Opening) -> Result<Arc<Stream>, String> {
+        if !(o.chunk_s.is_finite() && o.chunk_s > 0.0) {
+            return Err(format!("chunk_s {}: a time above 0 is needed", o.chunk_s));
+        }
         let hj = opening.hello.json.clone();
         let capture_dir = o.out.join(capture_id);
         let engine_dir = o.out.join(format!("{capture_id}.engine"));
@@ -572,12 +685,23 @@ impl Stream {
             notes.push("the HELLO's camera has no video_size".into());
             [0, 0]
         });
-        let key_s = camera.get("key_frame_interval_s").and_then(Value::as_f64).unwrap_or(1.0);
+        // Android's encoder takes a negative interval for key frames at the start only: the stall's cut counts 1 s
+        let key_s = match camera.get("key_frame_interval_s").filter(|v| !v.is_null()) {
+            Some(v) => match v.as_f64().filter(|k| k.is_finite() && *k > 0.0 && *k <= 3600.0) {
+                Some(k) => k,
+                None => {
+                    notes.push(format!("the HELLO's key_frame_interval_s {v} is no interval to wait for: taken as 1 s"));
+                    1.0
+                }
+            },
+            None => 1.0,
+        };
         let stills = opening.hello.accepts.contains(ty::STILL_REQUEST);
         let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
         let meta = stream_meta(&opening, o.chunk_s, clock.boot, &names, complete, stills);
         let imu_head = hj.get("imu").cloned().unwrap_or(Value::Null);
         let mut cap = StreamCapture::open(w, &meta, &files, codec, size, o.chunk_s, key_s, imu_head)?;
+        cap.min_free = o.min_free_bytes;
         cap.notes.extend(notes);
 
         // the engine: new, its log open before anything else
@@ -612,6 +736,11 @@ impl Stream {
             engine_cv: Condvar::new(),
             fit: Mutex::new(None),
             liveness: Mutex::new(Liveness::new(now)),
+            latest: AtomicU32::new(0),
+            queued_frames: AtomicUsize::new(0),
+            queued_bytes: AtomicUsize::new(0),
+            behind: AtomicBool::new(false),
+            asked_stills: Mutex::new(BTreeSet::new()),
             done: Mutex::new(None),
             done_cv: Condvar::new(),
         });
@@ -642,12 +771,16 @@ impl Stream {
         let engine_thread = std::thread::Builder::new()
             .name("stream-engine".into())
             .spawn(move || {
-                let r = run_engine(&eng_sh, engine, plan);
+                // a panic of the engine's ends the stream, failed, its capture written
+                let r = panic::catch_unwind(AssertUnwindSafe(|| run_engine(&eng_sh, engine, plan))).unwrap_or_else(|p| {
+                    eng_sh.input(Input::Failed(format!("the engine failed: {}", panic_text(&*p))));
+                    EngineReport::default()
+                });
                 // the ingest thread's summary takes these up
                 let mut d = lock(&eng_sh.done);
                 let s = d.get_or_insert_with(StreamSummary::default);
                 s.steps = r.steps;
-                s.notes.extend(r.notes);
+                s.notes.extend(r.notes.to_vec());
                 s.frames_processed = r.processed;
             })
             .map_err(|e| e.to_string())?;
@@ -657,6 +790,7 @@ impl Stream {
             sh: ing_sh.clone(),
             cap,
             codec,
+            size: (size[0], size[1]),
             scale,
             fallback,
             params: None,
@@ -675,6 +809,8 @@ impl Stream {
             hello_at: None,
             key_seen: false,
             print,
+            give_up: o.give_up,
+            failed: None,
             engine_thread: Some(engine_thread),
             started: Instant::now(),
             ticks: 0,
@@ -683,7 +819,13 @@ impl Stream {
             .name("stream-ingest".into())
             .spawn(move || ingest.run(rx))
             .map_err(|e| e.to_string())?;
-        Ok(Arc::new(Stream { sh, threads: Mutex::new(vec![ingest_thread]), next_connection: Mutex::new(1) }))
+        Ok(Arc::new(Stream {
+            sh,
+            threads: Mutex::new(vec![ingest_thread]),
+            next_connection: Mutex::new(1),
+            max_queued_frames: o.max_queued_frames,
+            max_queued_bytes: o.max_queued_bytes,
+        }))
     }
 
     pub fn stream_id(&self) -> &str {
@@ -708,6 +850,18 @@ impl Stream {
         lock(&self.sh.liveness).is_connected()
     }
 
+    /// A connection for the stream has passed its `HELLO`: until it is
+    /// attached, or for [`life::SILENCE`] if it never is, no other
+    /// connection takes the stream.
+    pub fn reserve(&self) {
+        lock(&self.sh.liveness).connected(Instant::now());
+    }
+
+    /// The stream ends as lost, for this reason: its connection never came.
+    pub fn give_up(&self, why: &str) {
+        self.sh.input(Input::End(End::Lost(why.to_string())));
+    }
+
     /// A connection whose `HELLO`s are done: its reading and writing
     /// threads start, and its messages go to the stream.
     pub fn attach<R: std::io::Read + Send + 'static>(&self, reader: Reader<R>, stream: &TcpStream, peer: &Hello, address: String) -> Result<(), String> {
@@ -717,17 +871,46 @@ impl Stream {
             *c += 1;
             n
         };
-        lock(&self.sh.liveness).connected(Instant::now());
         let sh = self.sh.clone();
+        let cut = stream.try_clone().map_err(|e| format!("the connection: {e}"))?;
+        let (max_frames, max_bytes) = (self.max_queued_frames, self.max_queued_bytes);
+        // the ingest is behind: video goes again from a key frame
+        let mut dropping = false;
         let link = HostLink::start(reader, stream, peer.accepts, self.sh.clock.clone(), move |ev, _tx| {
+            lock(&sh.liveness).heard(Instant::now());
             let i = match ev {
-                Event::Message(m, t) => Input::Msg(n, m, t),
+                // answered by the link already: it says the connection is alive, and no more
+                Event::Message(Message::ClockPing(_), _) => return,
+                Event::Message(m, t) => {
+                    if let Message::Frame(f) = &m {
+                        if sh.queued_frames.load(Ordering::SeqCst) >= max_frames || (dropping && !f.is_key()) {
+                            dropping = true;
+                            lock(&sh.stats).dropped += 1;
+                            sh.ask_key_frame("the host fell behind");
+                            return;
+                        }
+                        dropping = false;
+                        sh.queued_frames.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let w = m.weight();
+                    if sh.queued_bytes.fetch_add(w, Ordering::SeqCst) + w > max_bytes {
+                        // what is never dropped does not fit: the connection ends, lost
+                        sh.behind.store(true, Ordering::SeqCst);
+                        let _ = cut.shutdown(std::net::Shutdown::Both);
+                    }
+                    Input::Msg(n, m, t)
+                }
                 Event::Closed(why) => Input::Closed(n, why),
             };
-            lock(&sh.liveness).heard(Instant::now());
             sh.input(i);
         })
         .map_err(|e| format!("the connection's threads: {e}"))?;
+        // connected under the lock a loss is judged under: an older connection's loss, read after this, does not undo it
+        {
+            let mut live = lock(&self.sh.liveness);
+            live.connected(Instant::now());
+            self.sh.latest.store(n, Ordering::SeqCst);
+        }
         self.sh.input(Input::Link(n, link, address));
         Ok(())
     }
@@ -773,6 +956,8 @@ struct Ingest {
     sh: Arc<Shared>,
     cap: StreamCapture,
     codec: Codec,
+    /// The film's size, as the `HELLO` says it.
+    size: (u32, u32),
     scale: Option<(usize, usize)>,
     fallback: Colour,
     params: Option<ParamSets>,
@@ -794,6 +979,9 @@ struct Ingest {
     hello_at: Option<Instant>,
     key_seen: bool,
     print: bool,
+    give_up: Duration,
+    /// Why the host could not go on with the stream.
+    failed: Option<String>,
     engine_thread: Option<JoinHandle<()>>,
     started: Instant,
     ticks: u64,
@@ -804,28 +992,68 @@ impl Ingest {
         let mut next_tick = Instant::now() + Duration::from_secs(1);
         loop {
             let wait = next_tick.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(wait) {
-                Ok(i) => {
-                    if self.input(i) {
-                        break;
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            let over = match rx.recv_timeout(wait) {
+                Ok(i) => self.guarded(|me| me.input(i)),
+                Err(mpsc::RecvTimeoutError::Timeout) => false,
+                Err(mpsc::RecvTimeoutError::Disconnected) => true,
+            };
+            // a failure on the way (the disk full) ends the stream too
+            if over || self.failed.is_some() {
+                break;
             }
             if Instant::now() >= next_tick {
                 next_tick += Duration::from_secs(1);
-                if self.tick() {
+                if self.guarded(Ingest::tick) {
                     break;
                 }
             }
         }
-        self.finish(rx);
+        let sh = self.sh.clone();
+        if let Err(p) = panic::catch_unwind(AssertUnwindSafe(move || self.finish(rx))) {
+            // whoever waits for the stream learns it is over
+            let mut d = lock(&sh.done);
+            let s = d.get_or_insert_with(StreamSummary::default);
+            s.stream_id = sh.stream_id.clone();
+            s.capture = sh.capture_dir.clone();
+            s.engine_dir = sh.engine_dir.clone();
+            s.role = Some(sh.role);
+            s.outcome = "failed".into();
+            s.notes.push(format!("the host failed as it finished the capture: {}", panic_text(&*p)));
+            drop(d);
+            sh.done_cv.notify_all();
+        }
     }
 
+    /// `f`, a panic in it the stream's failure; true when the stream is over.
+    fn guarded(&mut self, f: impl FnOnce(&mut Ingest) -> bool) -> bool {
+        match panic::catch_unwind(AssertUnwindSafe(|| f(self))) {
+            Ok(over) => over,
+            Err(p) => {
+                self.fail(format!("the host failed: {}", panic_text(&*p)));
+                true
+            }
+        }
+    }
+
+    /// The host cannot go on: the phone is told why in the host's `END`,
+    /// and the stream ends, failed.
+    fn fail(&mut self, why: String) {
+        self.note(why.clone());
+        if self.end.is_none() {
+            self.end = Some(End::Host(why.clone()));
+        }
+        if let Some(l) = self.link.take() {
+            *lock(&self.sh.sender) = None;
+            l.end(&why);
+        }
+        self.failed.get_or_insert(why);
+    }
+
+    /// A note for `run.json`: said once, the next of its kind counted.
     fn note(&mut self, n: String) {
-        log::warn!("stream {}: {n}", self.sh.stream_id);
-        self.cap.notes.push(n);
+        if self.cap.notes.push(n.clone()) {
+            log::warn!("stream {}: {n}", self.sh.stream_id);
+        }
     }
 
     fn log(&mut self, k: &str, rest: Value) {
@@ -838,12 +1066,10 @@ impl Ingest {
         if n <= self.current {
             return;
         }
-        if self.current > 0 {
-            // taken over: the old connection is gone
-            if let Some(l) = self.link.take() {
-                l.abort();
-            }
-            self.lose("another connection took the stream over".into());
+        // taken over: the connection still up is gone (one lost was counted when it was)
+        if let Some(l) = self.link.take() {
+            l.abort();
+            self.closed("another connection took the stream over".into());
         }
         self.current = n;
         self.connections += 1;
@@ -856,10 +1082,21 @@ impl Ingest {
         self.log(if c == 1 { "connected" } else { "reconnected" }, json!({"connection": c}));
     }
 
-    /// The connection is lost: its chunk ends, its decoder finishes.
+    /// The connection is lost: the stream's 60 s begin, unless a newer
+    /// connection is attached already.
     fn lose(&mut self, why: String) {
+        {
+            let mut live = lock(&self.sh.liveness);
+            if self.sh.latest.load(Ordering::SeqCst) <= self.current {
+                live.lost(Instant::now());
+            }
+        }
+        self.closed(why);
+    }
+
+    /// The connection is over: its chunk ends, its decoder finishes.
+    fn closed(&mut self, why: String) {
         *lock(&self.sh.sender) = None;
-        lock(&self.sh.liveness).lost(Instant::now());
         if let Err(e) = self.cap.lost() {
             self.note(e);
         }
@@ -900,12 +1137,18 @@ impl Ingest {
             }
             Input::Log(line) => self.cap.log(&line),
             Input::Msg(n, m, t) => {
+                self.sh.taken(&m);
                 self.begin(n);
                 if n == self.current {
                     return self.message(m, t);
                 }
             }
             Input::Closed(n, why) => {
+                let why = if self.sh.behind.swap(false, Ordering::SeqCst) {
+                    Some("the host fell behind: more of the phone's messages waited for it than it keeps".to_string())
+                } else {
+                    why
+                };
                 if n == self.current && self.link.is_some() {
                     self.link = None;
                     match (why, &self.end) {
@@ -918,7 +1161,6 @@ impl Ingest {
                     }
                 }
             }
-            Input::Decoder(session, e) => self.decoder_event(session, e),
             Input::End(end) => {
                 if self.end.is_none() {
                     self.end = Some(end.clone());
@@ -930,12 +1172,27 @@ impl Ingest {
                 return true;
             }
             Input::Command(code, arg) => self.control(Control::Host(code, arg)),
+            Input::Failed(why) => {
+                self.fail(why);
+                return true;
+            }
         }
         false
     }
 
     fn control(&mut self, c: Control) {
-        lock(&self.sh.engine_in).controls.push_back(c);
+        let mut ein = lock(&self.sh.engine_in);
+        if ein.controls.len() >= MAX_CONTROLS {
+            drop(ein);
+            if let Control::Command(j) = &c {
+                let a = json!({"seq": j.get("seq"), "code": j.get("code"), "answer": format!("refused: {MAX_CONTROLS} commands wait for the engine")});
+                self.sh.send(Message::CommandAnswer(Json::from_value(a).expect("an object")));
+            }
+            self.note(format!("{MAX_CONTROLS} commands and configurations waited for the engine: one more was not given to it"));
+            return;
+        }
+        ein.controls.push_back(c);
+        drop(ein);
         self.sh.engine_cv.notify_all();
     }
 
@@ -945,7 +1202,7 @@ impl Ingest {
             Message::CodecConfig(b) => {
                 self.cap.codec_config(&b);
                 if let Some(p) = ParamSets::from_annexb(self.codec, &b) {
-                    self.params = Some(p);
+                    ParamSets::merge_into(&mut self.params, p);
                 }
             }
             Message::Imu(samples) => {
@@ -954,6 +1211,7 @@ impl Ingest {
                 }
                 let mut ein = lock(&self.sh.engine_in);
                 ein.imu.extend(samples.iter().filter(|s| s.kind as i32 == KIND_GYRO || s.kind as i32 == KIND_ACCEL));
+                trim_imu(&mut ein.imu);
             }
             Message::ClockDone(d) => {
                 if let Err(e) = self.cap.clock_done(&d) {
@@ -972,9 +1230,15 @@ impl Ingest {
                 self.last_status = Some(s);
             }
             Message::Still(st) => {
+                // only a still the host asked for is written and given to the engine
+                let id = st.meta.str("id").unwrap_or("").to_string();
+                if !lock(&self.sh.asked_stills).remove(&id) {
+                    self.note(format!("a STILL {id:?} no request of this host's asked for: not written"));
+                    return false;
+                }
                 if st.error().is_none() && !st.jpeg.is_empty() {
                     if let Err(e) = self.cap.still(&st.meta, &st.jpeg) {
-                        self.note(format!("still {}: {e}", st.meta.str("id").unwrap_or("?")));
+                        self.note(format!("still {id}: {e}"));
                     }
                 }
                 self.control(Control::Still(st.meta, st.jpeg));
@@ -1025,8 +1289,30 @@ impl Ingest {
         if let Some(fnum) = f.record.i64("frame_number") {
             self.last_frame_number = Some(fnum);
         }
+        // a unit that starts no picture is neither written nor decoded: a decoder makes no frame of it, or half of one
+        match annexb::picture(self.codec, &f.access_unit) {
+            Picture::Starts => {}
+            Picture::None => {
+                // parameter sets alone are a CODEC_CONFIG
+                if ParamSets::from_annexb(self.codec, &f.access_unit).is_some() {
+                    self.message(Message::CodecConfig(f.access_unit), t_us);
+                }
+                self.note(format!("frame {ts}: its access unit holds no slice: left out of the film and the decoder"));
+                return;
+            }
+            Picture::Continues => {
+                self.note(format!("frame {ts}: its access unit is the rest of a picture begun in the one before: left out of the film and the decoder"));
+                self.sh.ask_key_frame("a picture came in two units");
+                return;
+            }
+        }
         match self.cap.frame(&f, ts) {
             Ok(Filed::Written) => lock(&self.sh.stats).written += 1,
+            Ok(Filed::NoRoom) => {
+                let why = self.cap.no_room.clone().unwrap_or_else(|| "the disk is full".into());
+                self.fail(why);
+                return;
+            }
             Ok(Filed::NoParams) => {
                 self.note(format!("frame {ts}: a key frame without parameter sets, and no CODEC_CONFIG before it: not written"));
             }
@@ -1035,8 +1321,9 @@ impl Ingest {
         }
         if f.is_key() {
             self.key_seen = true;
-            if let Some(p) = ParamSets::from_annexb(self.codec, &f.access_unit).filter(|p| p.complete(self.codec)) {
-                self.params = Some(p);
+            // the newest of each kind of parameter set: a key frame's own, whole or not
+            if let Some(p) = ParamSets::from_annexb(self.codec, &f.access_unit) {
+                ParamSets::merge_into(&mut self.params, p);
             }
         }
         // the decoder: from a key frame on, with its parameter sets
@@ -1055,7 +1342,8 @@ impl Ingest {
             }
             self.need_key = false;
         }
-        let au: Vec<u8> = if f.is_key() && !annexb::has_parameter_sets(self.codec, &f.access_unit) {
+        let key = f.is_key();
+        let au: Vec<u8> = if key && !annexb::has_parameter_sets(self.codec, &f.access_unit) {
             let mut b = self.params.as_ref().map(ParamSets::annexb).unwrap_or_default();
             b.extend_from_slice(&f.access_unit);
             b
@@ -1070,17 +1358,38 @@ impl Ingest {
             let meta = FrameMeta { exposure_ns: rec.i64("exposure_ns"), skew_ns: rec.i64("skew_ns"), duration_ns: rec.i64("duration_ns") };
             fed.1.insert(k, Fed { ts_ns: ts, arrival_us: t_us, meta });
         }
-        if !d.feed(&au) {
-            lock(&self.sh.fed).1.remove(&k);
+        match d.feed(&au, key) {
+            Feed::Fed(_) => {}
+            Feed::Full => {
+                // the decoder is behind: it goes on from the next key frame
+                lock(&self.sh.fed).1.remove(&k);
+                self.need_key = true;
+                self.note(format!("frame {ts}: the decoder was behind: units left out until the next key frame"));
+                self.sh.ask_key_frame("the decoder fell behind");
+            }
+            Feed::NoPicture(_) | Feed::Gone => {
+                lock(&self.sh.fed).1.remove(&k);
+            }
         }
     }
 
     fn start_decoder(&mut self) -> bool {
+        let Some(config) = self.params.as_ref().and_then(|p| p.config_record(self.codec)) else {
+            self.note("a key frame, and no parameter sets to decode it with: decoding starts at a key frame that has them".into());
+            return false;
+        };
+        let size = self.params.as_ref().and_then(|p| p.sps.last()).and_then(|s| annexb::sps_info(self.codec, s)).map_or(self.size, |i| (i.width, i.height));
+        // the SPS's size, before FFmpeg makes room for it
+        if !decode::fits(size.0, size.1) {
+            self.note(format!("the SPS says pictures of {}x{}: too large to decode, not decoded", size.0, size.1));
+            return false;
+        }
         self.session += 1;
         let session = self.session;
         *lock(&self.sh.fed) = (session, BTreeMap::new());
         let sh = self.sh.clone();
-        match LiveDecoder::start(self.codec, self.scale, self.fallback, move |e| sh.input(Input::Decoder(session, e))) {
+        // each decoded frame goes to the engine from the decoder's own thread: none waits in a queue
+        match LiveDecoder::start(self.codec, &config, size, self.scale, self.fallback, move |e| sh.decoded(session, e)) {
             Ok(d) => {
                 self.decoder = Some(d);
                 true
@@ -1089,50 +1398,6 @@ impl Ingest {
                 self.note(format!("the decoder: {e}"));
                 false
             }
-        }
-    }
-
-    fn decoder_event(&mut self, session: u32, e: decode::Event) {
-        match e {
-            decode::Event::Frame(d) => {
-                let (fed, undecoded) = {
-                    let mut fed = lock(&self.sh.fed);
-                    if fed.0 != session {
-                        return;
-                    }
-                    // units before this one that gave no frame did not decode
-                    let undecoded = fed.1.range(..d.k).count();
-                    let f = fed.1.remove(&d.k);
-                    fed.1 = fed.1.split_off(&d.k);
-                    (f, undecoded)
-                };
-                if undecoded > 0 {
-                    self.sh.ask_key_frame("a frame did not decode");
-                }
-                let Some(fed) = fed else { return };
-                let now_us = self.sh.clock.now_us();
-                {
-                    let mut st = lock(&self.sh.stats);
-                    st.decoded += 1;
-                    let ms = (now_us - fed.arrival_us) as f64 / 1000.0;
-                    st.w_decode.push(ms);
-                    st.all_decode.push(ms);
-                }
-                let mut ein = lock(&self.sh.engine_in);
-                if ein.frame.replace(Ready { f: d, ts_ns: fed.ts_ns, meta: fed.meta }).is_some() {
-                    lock(&self.sh.stats).skipped += 1;
-                }
-                drop(ein);
-                self.sh.engine_cv.notify_all();
-            }
-            decode::Event::Error(line) => {
-                if lock(&self.sh.fed).0 == session {
-                    lock(&self.sh.stats).decoder_errors += 1;
-                    log::info!("decoder: {line}");
-                    self.sh.ask_key_frame("the decoder reported an error");
-                }
-            }
-            decode::Event::Ended(_) => {}
         }
     }
 
@@ -1148,6 +1413,22 @@ impl Ingest {
         *lock(&self.sh.fit) = fit;
         if self.link.is_some() && !self.key_seen && self.hello_at.is_some_and(|t| now.duration_since(t) >= life::FIRST_KEY_FRAME_WAIT) {
             self.sh.ask_key_frame("no key frame within 2 s of the HELLOs");
+        }
+        // the decoder's watchdog: a unit fed over 1 s ago without its frame, though one was fed after it 0.5 s ago
+        if self.decoder.is_some() {
+            let now_us = self.sh.clock.now_us();
+            let stuck = {
+                let fed = lock(&self.sh.fed);
+                let mut units = fed.1.values();
+                matches!((units.next(), units.next()), (Some(a), Some(b)) if now_us - a.arrival_us > 1_000_000 && now_us - b.arrival_us > 500_000)
+            };
+            if stuck {
+                self.note("the decoder gave no frame for 1 s: started again at the next key frame".into());
+                // killed, not waited for
+                drop(self.decoder.take());
+                self.need_key = true;
+                self.sh.ask_key_frame("the decoder gave no frame for 1 s");
+            }
         }
         let lat = |v: &[(i64, i64)]| -> Option<Spread> {
             let f = fit?;
@@ -1204,10 +1485,19 @@ impl Ingest {
         if self.link.is_some() {
             self.sh.send(Message::HostStatus(Json::from_value(status).expect("an object")));
         }
-        let live = lock(&self.sh.liveness);
-        if live.gave_up(now) {
+        // the link decides: a stream whose connection is up is connected, and is not given up
+        let up = self.link.as_ref().is_some_and(|l| !l.is_over());
+        let mut live = lock(&self.sh.liveness);
+        if up && !live.is_connected() {
+            live.connected(now);
+        }
+        // a connection reserved that never came
+        if !up && live.is_silent(now) {
+            live.lost(now);
+        }
+        if !up && live.gave_up_after(now, self.give_up) {
             drop(live);
-            self.end = Some(End::Lost(format!("no connection for {} s", life::GIVE_UP.as_secs())));
+            self.end = Some(End::Lost(format!("no connection for {} s", self.give_up.as_secs_f64())));
             return true;
         }
         false
@@ -1226,7 +1516,6 @@ impl Ingest {
                 Input::Msg(n, m, t) if n == self.current => {
                     self.message(m, t);
                 }
-                Input::Decoder(s, e) => self.decoder_event(s, e),
                 Input::Log(line) => self.cap.log(&line),
                 _ => {}
             }
@@ -1236,17 +1525,9 @@ impl Ingest {
         if let Err(e) = self.cap.lost() {
             self.note(e);
         }
+        // its last frames go to the engine as it finishes
         if let Some(d) = self.decoder.take() {
-            let session = self.session;
             let _ = d.finish(|_| {});
-            // its last frames are queued as inputs: hand them on
-            while let Ok(i) = rx.try_recv() {
-                if let Input::Decoder(s, e) = i
-                    && s == session
-                {
-                    self.decoder_event(s, e);
-                }
-            }
         }
         {
             lock(&self.sh.engine_in).stop = true;
@@ -1275,7 +1556,7 @@ impl Ingest {
         };
         let arrival = to_ms(&st.all_arrival);
         let result = to_ms(&st.all_result);
-        let mut notes = std::mem::take(&mut self.cap.notes);
+        let mut notes = std::mem::take(&mut self.cap.notes).to_vec();
         notes.append(&mut done.notes);
         if let Some((lo, hi)) = self.boot_mm
             && hi - lo > 1_000_000
@@ -1287,7 +1568,7 @@ impl Ingest {
         }
         let complete = matches!(end, End::Phone(_) | End::Host(_));
         let stream = json!({
-            "connections": self.connections, "frames_received": st.received, "frames_written": st.written,
+            "connections": self.connections, "frames_received": st.received, "frames_dropped": st.dropped, "frames_written": st.written,
             "frames_undecodable": st.received.saturating_sub(st.decoded), "frames_decoded": st.decoded,
             "frames_processed": done.frames_processed, "frames_skipped": st.skipped, "frames_missing": st.missing,
             "key_frames_asked": st.key_frames_asked,
@@ -1300,7 +1581,7 @@ impl Ingest {
         });
         let mut run = Map::new();
         run.insert("ended_utc".into(), json!(utc(SystemTime::now())));
-        let ok = complete && notes.iter().all(|n| !n.contains("not written"));
+        let ok = complete && self.failed.is_none() && notes.iter().all(|n| !n.contains("not written"));
         run.insert("outcome".into(), json!(if ok { "done" } else { "failed" }));
         run.insert("reason".into(), json!(if ok { String::new() } else { format!("{}: {}", end.word(), end.reason()) }));
         run.insert("engine_frames".into(), json!(done.frames_processed));
@@ -1322,6 +1603,7 @@ impl Ingest {
             end: Some(end),
             connections: self.connections,
             frames_received: st.received,
+            frames_dropped: st.dropped,
             frames_written: st.written,
             frames_decoded: st.decoded,
             frames_processed: done.frames_processed,
@@ -1351,6 +1633,20 @@ impl Ingest {
 
 // ── the engine thread ───────────────────────────────────────────────────────
 
+/// The IMU samples waiting for the engine, without those more than
+/// [`IMU_KEEP_NS`] older than the newest, and at most [`IMU_KEEP`] of them.
+fn trim_imu(imu: &mut Vec<ImuSample>) {
+    if imu.len() <= IMU_KEEP / 2 {
+        return;
+    }
+    if let Some(newest) = imu.iter().map(|s| s.t_ns).max() {
+        imu.retain(|s| s.t_ns >= newest.saturating_sub(IMU_KEEP_NS));
+    }
+    if imu.len() > IMU_KEEP {
+        imu.drain(..imu.len() - IMU_KEEP);
+    }
+}
+
 struct Plan {
     script: Vec<Step>,
     photos: bool,
@@ -1363,7 +1659,7 @@ struct Plan {
 struct EngineReport {
     processed: u64,
     steps: Vec<(Step, Option<u64>)>,
-    notes: Vec<String>,
+    notes: Notes,
 }
 
 struct Driver<'a> {
@@ -1448,7 +1744,8 @@ impl Driver<'_> {
             Ok(o) => o.to_vec(),
             Err(err) => {
                 self.e.clear_events();
-                if self.r.notes.len() < 20 {
+                // errors of every kind are counted, up to so many kinds
+                if self.r.notes.len() < 64 {
                     self.r.notes.push(format!("frame {}: the engine failed: {err}", r.ts_ns));
                 }
                 return;
@@ -1554,12 +1851,25 @@ impl Driver<'_> {
         self.e.command_from(code, arg, from)
     }
 
+    /// `MESSAGES`, the engine's paths in them the phone's, as in a `COMMAND_ANSWER`.
     fn messages(&mut self) {
         if self.sh.accepts(ty::MESSAGES)
-            && let Ok(j) = Json::parse(self.e.messages().as_bytes())
+            && let Ok(mut v) = serde_json::from_str::<Value>(&self.e.messages())
         {
-            self.sh.send(Message::Messages(j));
+            to_phone(&mut v, &self.phone_paths());
+            if let Some(j) = Json::from_value(v) {
+                self.sh.send(Message::Messages(j));
+            }
         }
+    }
+
+    /// The engine's paths of the phone's sessions and exports, and the
+    /// phone's, the longest first.
+    fn phone_paths(&self) -> Vec<(String, String)> {
+        let mut paths: Vec<(String, String)> =
+            self.sessions.iter().chain(&self.exports).map(|(orig, new)| (new.display().to_string(), orig.clone())).collect();
+        paths.sort_by_key(|(new, _)| std::cmp::Reverse(new.len()));
+        paths
     }
 
     /// `CALIBRATION` of a file the engine saved, or deleted (`content` null).
@@ -1584,9 +1894,12 @@ impl Driver<'_> {
         self.stills_asked += 1;
         let id = format!("p{:04}", self.stills_asked);
         let req = json!({"id": id, "meta": {"ts_ns": ts_ns}});
+        // asked before it goes: its STILL may come back at once
+        lock(&self.sh.asked_stills).insert(id.clone());
         if self.sh.send(Message::StillRequest(Json::from_value(req).expect("an object"))) {
             self.pending.insert(id, self.session.clone());
         } else {
+            lock(&self.sh.asked_stills).remove(&id);
             self.run(cmd::PHOTO_FAILED, "the still could not be asked for: no connection", "host");
         }
     }
@@ -1622,8 +1935,11 @@ impl Driver<'_> {
     fn control(&mut self, c: Control) {
         match c {
             Control::Config(j) => {
-                let r = self.e.configure(j.text());
-                if let Err(e) = r {
+                let mut cfg = Value::Object(j.object().clone());
+                for n in clamp_config(&mut cfg) {
+                    self.r.notes.push(format!("the phone's configuration: {n}"));
+                }
+                if let Err(e) = self.e.configure(&cfg.to_string()) {
                     self.r.notes.push(format!("the phone's configuration: {e}"));
                 }
                 self.messages();
@@ -1661,12 +1977,9 @@ impl Driver<'_> {
         };
         let answer = self.run(code, &a, "phone");
         self.after(code, &answer);
-        // the engine's paths back to the phone's, the longest first
-        let mut paths: Vec<(String, String)> =
-            self.sessions.iter().chain(&self.exports).map(|(orig, new)| (new.display().to_string(), orig.clone())).collect();
-        paths.sort_by_key(|(new, _)| std::cmp::Reverse(new.len()));
+        // the engine's paths back to the phone's
         let mut said = answer;
-        for (new, orig) in &paths {
+        for (new, orig) in &self.phone_paths() {
             said = said.replace(new, orig);
         }
         said
@@ -1696,6 +2009,9 @@ impl Driver<'_> {
                 let new = match self.sessions.iter().find(|(o, _)| *o == orig) {
                     Some((_, n)) => n.clone(),
                     None => {
+                        if self.sessions.len() >= MAX_SESSIONS {
+                            return Err(format!("this stream has made {MAX_SESSIONS} photo sessions"));
+                        }
                         let n = unused(self.sh.engine_dir.join("sessions").join(base_name(&orig)));
                         self.sessions.push((orig, n.clone()));
                         n
@@ -1712,6 +2028,9 @@ impl Driver<'_> {
             cmd::EXPORT_PLY => {
                 if arg.trim().is_empty() {
                     return Err("no file".into());
+                }
+                if self.exports.len() >= MAX_EXPORTS {
+                    return Err(format!("this stream has made {MAX_EXPORTS} exports"));
                 }
                 let dir = self.sh.engine_dir.join("exports");
                 fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -1735,6 +2054,45 @@ impl Driver<'_> {
             self.r.notes.push(format!("the engine's log: {a}"));
         }
     }
+}
+
+/// The engine's paths in a JSON value the phone's: every string, each
+/// path of `paths` (the engine's, the phone's; the longest first) replaced.
+fn to_phone(v: &mut Value, paths: &[(String, String)]) {
+    match v {
+        Value::String(s) => {
+            for (new, orig) in paths {
+                if s.contains(new.as_str()) {
+                    *s = s.replace(new.as_str(), orig);
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| to_phone(x, paths)),
+        Value::Object(o) => o.values_mut().for_each(|x| to_phone(x, paths)),
+        _ => {}
+    }
+}
+
+/// A phone's `CONFIG` with the values that size the engine's memory held
+/// to ranges a phone's settings stay in; what was changed.
+fn clamp_config(cfg: &mut Value) -> Vec<String> {
+    let mut said = Vec::new();
+    for (path, lo, hi) in [
+        (&["max_cloud_points"][..], 1, 20_000_000),
+        (&["calib_views"], 4, 1000),
+        (&["plane_views"], 3, 1000),
+        (&["board", "squares_x"], 2, 64),
+        (&["board", "squares_y"], 2, 64),
+    ] {
+        let Some(v) = path.iter().try_fold(&mut *cfg, |v, k| v.get_mut(*k)) else { continue };
+        let Some(n) = v.as_f64() else { continue };
+        let c = (n.round() as i64).clamp(lo, hi);
+        if c as f64 != n {
+            said.push(format!("{} {n} taken as {c}", path.join(".")));
+            *v = json!(c);
+        }
+    }
+    said
 }
 
 // ── hosted: the host connects to the phone ──────────────────────────────────
@@ -1782,6 +2140,10 @@ pub fn live(url: &str, o: &LiveOptions, ho: &HostedOptions) -> Result<StreamSumm
     let calibration = if caps.serves_calibration() { Some(phone.calibration_files(&mut notes)?) } else { None };
     let opened = phone.stream_open(&ho.open)?;
     let stream_id = opened.get("stream_id").and_then(Value::as_str).unwrap_or("").to_string();
+    if !valid_stream_id(&stream_id) {
+        let _ = phone.stream_close(None);
+        return Err(format!("/stream/open answered stream_id {:?}, not 12 lower-case hex digits: the stream is closed", opened.get("stream_id")));
+    }
     let port = opened.get("port").and_then(Value::as_u64).map(|p| p as u16).or(port).unwrap_or(life::STREAM_PORT);
     eprintln!("stream {stream_id} open on {}, port {port}", phone.address());
     let addr = SocketAddr::new(phone.socket_addr().ip(), port);
@@ -1796,6 +2158,9 @@ pub fn live(url: &str, o: &LiveOptions, ho: &HostedOptions) -> Result<StreamSumm
     s.notes.extend(notes);
     Ok(s)
 }
+
+/// Hosted, the first connection is tried for this long.
+const FIRST_CONNECT: Duration = Duration::from_secs(10);
 
 /// One attempt at a hosted connection: the host's `HELLO` first.
 fn connect(addr: SocketAddr, stream_id: &str, clock: &RefClock, capture_id: &str) -> Result<(TcpStream, Reader<BufReader<TcpStream>>, Hello), String> {
@@ -1857,7 +2222,18 @@ fn run_hosted(
 ) -> Result<StreamSummary, String> {
     let clock = RefClock::new();
     let capture_id = new_capture_id(&o.out, stream_id);
-    let (s, r, hello) = connect(addr, stream_id, &clock, &capture_id)?;
+    // the phone has just begun to listen: its port is tried for a while
+    let t = Instant::now();
+    let (s, r, hello) = loop {
+        match connect(addr, stream_id, &clock, &capture_id) {
+            Ok(c) => break c,
+            Err(e) if t.elapsed() < FIRST_CONNECT => {
+                log::info!("stream {stream_id}: connecting: {e}");
+                std::thread::sleep(life::RECONNECT);
+            }
+            Err(e) => return Err(e),
+        }
+    };
     let opening = Opening {
         hello: hello.clone(),
         address: phone.address().to_string(),
@@ -1866,7 +2242,11 @@ fn run_hosted(
         status_device: Some(status_device.clone()),
     };
     let stream = Stream::create(o, Role::Hosted, &capture_id, &clock, opening)?;
-    stream.attach(r, &s, &hello, format!("{addr}"))?;
+    if let Err(e) = stream.attach(r, &s, &hello, format!("{addr}")) {
+        stream.give_up(&format!("its first connection: {e}"));
+        stream.wait(Duration::from_secs(60));
+        return Err(e);
+    }
     eprintln!("capture {}", stream.capture_dir().display());
     let input = ho.stdin.then(stdin_lines);
     if ho.stdin {
@@ -1895,10 +2275,10 @@ fn run_hosted(
         if !ended && !stream.is_connected() && last_try.elapsed() >= life::RECONNECT {
             last_try = Instant::now();
             match connect(addr, stream_id, &clock, stream.capture_id()) {
-                Ok((s, r, hello)) => {
-                    eprintln!("stream {stream_id}: connected again");
-                    stream.attach(r, &s, &hello, format!("{addr}"))?;
-                }
+                Ok((s, r, hello)) => match stream.attach(r, &s, &hello, format!("{addr}")) {
+                    Ok(()) => eprintln!("stream {stream_id}: connected again"),
+                    Err(e) => eprintln!("stream {stream_id}: connected again, but {e}"),
+                },
                 Err(e) => log::info!("stream {stream_id}: connecting again: {e}"),
             }
         }
@@ -1908,7 +2288,7 @@ fn run_hosted(
 // ── phone-led: the phone connects ───────────────────────────────────────────
 
 /// What `serve` does beyond listening.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ServeOptions {
     /// Stop once the first stream is over.
     pub once: bool,
@@ -1916,30 +2296,77 @@ pub struct ServeOptions {
     pub seconds: Option<f64>,
     /// `q` (or `quit`) on the standard input ends every stream and stops.
     pub stdin: bool,
+    /// At most this many streams at once, and this many from one address:
+    /// a phone's `HELLO` past them is refused.
+    pub max_streams: usize,
+    pub max_streams_per_peer: usize,
+    /// At most this many connections whose `HELLO` has not come: one more
+    /// is closed at once.
+    pub max_handshakes: usize,
+    /// A phone's whole `HELLO` must come within this of its connection.
+    pub hello_wait: Duration,
+    /// Who may connect: a connection from elsewhere is closed at once.
+    /// Empty: anyone (`easyscanner-host serve` always gives some, the
+    /// network it listens on by default).
+    pub allow: Vec<crate::net::Net>,
+}
+
+impl Default for ServeOptions {
+    fn default() -> ServeOptions {
+        ServeOptions {
+            once: false,
+            seconds: None,
+            stdin: false,
+            max_streams: 8,
+            max_streams_per_peer: 3,
+            max_handshakes: 16,
+            hello_wait: life::HELLO_WAIT,
+            allow: Vec::new(),
+        }
+    }
 }
 
 /// `easyscanner-host serve`: listens for phones (phone-led, STREAM.md); one
 /// stream per phone, each its own capture. Returns each stream's summary.
 pub fn serve(listener: TcpListener, o: &LiveOptions, so: &ServeOptions) -> Result<Vec<StreamSummary>, String> {
-    let clock = RefClock::new();
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-    let streams: Arc<Mutex<BTreeMap<String, Arc<Stream>>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    serve_from(|| listener.accept(), o, so)
+}
+
+/// [`serve`] with its connections from `incoming`, which must not wait for
+/// one (`WouldBlock` when none is there). An error of `incoming` (no file
+/// descriptor left, a connection reset before it was taken) is said and
+/// waited out: `serve` goes on, and every stream is ended and written when
+/// it stops.
+pub fn serve_from(mut incoming: impl FnMut() -> std::io::Result<(TcpStream, SocketAddr)>, o: &LiveOptions, so: &ServeOptions) -> Result<Vec<StreamSummary>, String> {
+    let clock = RefClock::new();
+    let served = Arc::new(Served::default());
     let mut summaries = Vec::new();
     let input = so.stdin.then(stdin_lines);
     let t0 = Instant::now();
     let mut stopping = false;
+    let mut handshakes = 0u64;
+    let mut backoff = Duration::ZERO;
     loop {
-        match listener.accept() {
+        match incoming() {
             Ok((s, peer)) => {
-                let (streams, clock, o) = (streams.clone(), clock.clone(), o.clone());
-                std::thread::spawn(move || {
-                    if let Err(e) = accept(s, peer, &streams, &clock, &o) {
-                        eprintln!("phone {peer}: {e}");
-                    }
-                });
+                backoff = Duration::ZERO;
+                handshakes += 1;
+                take(s, peer, handshakes, &served, &clock, o, so);
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return Err(format!("accept: {e}")),
+            Err(e) => {
+                backoff = (backoff * 2).clamp(Duration::from_millis(50), Duration::from_secs(1));
+                eprintln!("accept: {e}; again in {} ms", backoff.as_millis());
+                std::thread::sleep(backoff);
+            }
+        }
+        // a HELLO not whole by its deadline: its connection is cut
+        let now = Instant::now();
+        for (deadline, cut) in lock(&served.handshakes).values() {
+            if now >= *deadline {
+                let _ = cut.shutdown(std::net::Shutdown::Both);
+            }
         }
         if let Some(rx) = &input {
             while let Ok(line) = rx.try_recv() {
@@ -1953,9 +2380,9 @@ pub fn serve(listener: TcpListener, o: &LiveOptions, so: &ServeOptions) -> Resul
             stopping = true;
         }
         // the streams that are over
-        let over: Vec<String> = lock(&streams).iter().filter(|(_, s)| s.is_done()).map(|(k, _)| k.clone()).collect();
+        let over: Vec<String> = lock(&served.streams).iter().filter(|(_, (_, s))| s.is_done()).map(|(k, _)| k.clone()).collect();
         for k in over {
-            if let Some(s) = lock(&streams).remove(&k)
+            if let Some((_, s)) = lock(&served.streams).remove(&k)
                 && let Some(sum) = s.wait(Duration::from_secs(60))
             {
                 println!("{sum}");
@@ -1966,7 +2393,10 @@ pub fn serve(listener: TcpListener, o: &LiveOptions, so: &ServeOptions) -> Resul
             stopping = true;
         }
         if stopping {
-            let all: Vec<Arc<Stream>> = std::mem::take(&mut *lock(&streams)).into_values().collect();
+            for (_, cut) in lock(&served.handshakes).values() {
+                let _ = cut.shutdown(std::net::Shutdown::Both);
+            }
+            let all: Vec<Arc<Stream>> = std::mem::take(&mut *lock(&served.streams)).into_values().map(|(_, s)| s).collect();
             for s in &all {
                 s.end("the host stopped");
             }
@@ -1981,49 +2411,109 @@ pub fn serve(listener: TcpListener, o: &LiveOptions, so: &ServeOptions) -> Resul
     }
 }
 
+/// What `serve` shares with its connections' threads.
+#[derive(Default)]
+struct Served {
+    /// By capture id, with the address of the phone that opened it: a
+    /// stream that is over keeps its place until its summary is taken.
+    streams: Mutex<BTreeMap<String, (std::net::IpAddr, Arc<Stream>)>>,
+    /// The connections whose `HELLO` has not come, by number: its deadline,
+    /// and the connection, to cut it then.
+    handshakes: Mutex<BTreeMap<u64, (Instant, TcpStream)>>,
+}
+
+/// A new connection: closed at once when it comes from outside the
+/// networks allowed, or when too many wait for their `HELLO`; else
+/// answered on a thread of its own.
+fn take(s: TcpStream, peer: SocketAddr, n: u64, served: &Arc<Served>, clock: &RefClock, o: &LiveOptions, so: &ServeOptions) {
+    if !so.allow.is_empty() && !so.allow.iter().any(|net| net.contains(peer.ip())) {
+        log::warn!("{peer}: not of a network allowed to connect: closed");
+        return;
+    }
+    {
+        let mut waiting = lock(&served.handshakes);
+        if waiting.len() >= so.max_handshakes {
+            log::warn!("phone {peer}: {} connections wait for their HELLO: closed", waiting.len());
+            return;
+        }
+        let Ok(cut) = s.try_clone() else { return };
+        waiting.insert(n, (Instant::now() + so.hello_wait, cut));
+    }
+    let (sv, clock, o, so) = (served.clone(), clock.clone(), o.clone(), so.clone());
+    let spawned = std::thread::Builder::new().name("stream-accept".into()).spawn(move || {
+        let r = accept(s, peer, n, &sv, &clock, &o, &so);
+        lock(&sv.handshakes).remove(&n);
+        if let Err(e) = r {
+            eprintln!("phone {peer}: {e}");
+        }
+    });
+    // without its thread the connection is dropped, and closed, with the closure
+    if let Err(e) = spawned {
+        lock(&served.handshakes).remove(&n);
+        eprintln!("phone {peer}: no thread for its connection: {e}");
+    }
+}
+
 /// A phone's connection: its `HELLO` first, the host's answer; a new
 /// stream, or one it reconnects to (taking over a connection silent for 2 s).
-fn accept(s: TcpStream, peer: SocketAddr, streams: &Mutex<BTreeMap<String, Arc<Stream>>>, clock: &RefClock, o: &LiveOptions) -> Result<(), String> {
+/// A new stream is made while its `HELLO` is answered, under the lock of the
+/// streams, so a second `HELLO` for it finds it; a stream that cannot be made,
+/// or one past the limits of [`ServeOptions`], is refused in the host's `HELLO`.
+fn accept(s: TcpStream, peer: SocketAddr, n: u64, served: &Served, clock: &RefClock, o: &LiveOptions, so: &ServeOptions) -> Result<(), String> {
     s.set_nonblocking(false).map_err(|e| e.to_string())?;
     s.set_nodelay(true).map_err(|e| e.to_string())?;
-    s.set_read_timeout(Some(life::HELLO_WAIT)).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(so.hello_wait)).map_err(|e| e.to_string())?;
     let mut r = Reader::new(BufReader::new(s.try_clone().map_err(|e| e.to_string())?), Side::Phone);
     let mut w = Writer::new(s.try_clone().map_err(|e| e.to_string())?);
-    // the stream it is for: an existing one, or a new capture's name
-    let mut known: Option<Arc<Stream>> = None;
-    let mut new_id: Option<String> = None;
-    let hello = hello::answer(&mut r, &mut w, &Expect { from: Side::Phone, stream_id: None }, |p| {
-        let map = lock(streams);
-        match map.get(&p.stream_id) {
-            Some(st) if !st.is_done() => {
-                if !st.may_take_over() {
-                    return Err(format!("stream {} has a connection that is not silent", p.stream_id));
-                }
-                known = Some(st.clone());
-                Ok(host_hello(&p.stream_id, clock, st.capture_id()))
+    let address = format!("tcp://{peer}");
+    // the stream, and whether it is new
+    let mut taken: Option<(Arc<Stream>, bool)> = None;
+    let answered = hello::answer(&mut r, &mut w, &Expect { from: Side::Phone, stream_id: None }, |p| {
+        // the HELLO came in time: its connection is no longer cut at the deadline
+        if lock(&served.handshakes).remove(&n).is_none() {
+            return Err("the HELLO came too late".into());
+        }
+        let mut map = lock(&served.streams);
+        if let Some((_, st)) = map.values().find(|(_, st)| st.stream_id() == p.stream_id && !st.is_done()) {
+            if !st.may_take_over() {
+                return Err(format!("stream {} has a connection that is not silent", p.stream_id));
             }
-            _ => {
-                let id = new_capture_id(&o.out, &p.stream_id);
-                let h = host_hello(&p.stream_id, clock, &id);
-                new_id = Some(id);
-                Ok(h)
-            }
+            st.reserve();
+            taken = Some((st.clone(), false));
+            return Ok(host_hello(&p.stream_id, clock, st.capture_id()));
+        }
+        let open: Vec<std::net::IpAddr> = map.values().filter(|(_, st)| !st.is_done()).map(|(ip, _)| *ip).collect();
+        if open.len() >= so.max_streams {
+            return Err(format!("this host takes {} streams at once", so.max_streams));
+        }
+        if open.iter().filter(|ip| **ip == peer.ip()).count() >= so.max_streams_per_peer {
+            return Err(format!("this host takes {} streams at once from one address", so.max_streams_per_peer));
+        }
+        let id = new_capture_id(&o.out, &p.stream_id);
+        let opening = Opening { hello: p.clone(), address: address.clone(), open: None, calibration: None, status_device: None };
+        let st = Stream::create(o, Role::PhoneLed, &id, clock, opening).map_err(|e| format!("the host cannot take the stream: {e}"))?;
+        st.reserve();
+        map.insert(id.clone(), (peer.ip(), st.clone()));
+        taken = Some((st, true));
+        Ok(host_hello(&p.stream_id, clock, &id))
+    });
+    let (hello, stream, new) = match (answered, taken) {
+        (Ok(h), Some((st, new))) => (h, st, new),
+        (Err(e), Some((st, true))) => {
+            st.give_up(&format!("the host's HELLO did not go: {e}"));
+            return Err(e.to_string());
+        }
+        (Err(e), _) => return Err(e.to_string()),
+        (Ok(_), None) => return Err("no stream".into()),
+    };
+    if new {
+        eprintln!("phone {peer}: stream {} into {}", stream.stream_id(), stream.capture_dir().display());
+    }
+    stream.attach(r, &s, &hello, address).inspect_err(|e| {
+        if new {
+            stream.give_up(&format!("its first connection: {e}"));
         }
     })
-    .map_err(|e| e.to_string())?;
-    let address = format!("tcp://{peer}");
-    let stream = match (known, new_id) {
-        (Some(st), _) => st,
-        (None, Some(id)) => {
-            let opening = Opening { hello: hello.clone(), address: address.clone(), open: None, calibration: None, status_device: None };
-            let st = Stream::create(o, Role::PhoneLed, &id, clock, opening)?;
-            eprintln!("phone {peer}: stream {} into {}", st.stream_id(), st.capture_dir().display());
-            lock(streams).insert(hello.stream_id.clone(), st.clone());
-            st
-        }
-        (None, None) => return Err("no stream".into()),
-    };
-    stream.attach(r, &s, &hello, address)
 }
 
 #[cfg(test)]
@@ -2039,6 +2529,40 @@ mod tests {
         assert_eq!(parse_command("export_ply  out.ply "), Some((cmd::EXPORT_PLY, "out.ply".into())));
         assert_eq!(parse_command("8"), Some((8, String::new())));
         assert_eq!(parse_command("SCAN"), None);
+    }
+
+    #[test]
+    fn the_phones_paths_in_messages_and_its_configuration_held_in_range() {
+        let paths = vec![("/host/c.engine/exports/x.ply".to_string(), "/sdcard/x.ply".to_string())];
+        let mut m = json!({"lines": ["saved /host/c.engine/exports/x.ply", 3], "last": {"file": "/host/c.engine/exports/x.ply"}});
+        to_phone(&mut m, &paths);
+        assert_eq!(m, json!({"lines": ["saved /sdcard/x.ply", 3], "last": {"file": "/sdcard/x.ply"}}));
+        let mut cfg = json!({"max_cloud_points": 1e12, "board": {"squares_x": 100000, "squares_y": 8}, "calib_views": -5, "laser": {"thresh": 12}});
+        let said = clamp_config(&mut cfg);
+        assert_eq!(cfg["max_cloud_points"], 20_000_000);
+        assert_eq!((cfg["board"]["squares_x"].as_i64(), cfg["board"]["squares_y"].as_i64(), cfg["calib_views"].as_i64()), (Some(64), Some(8), Some(4)));
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!(cfg["laser"]["thresh"], 12, "the rest as it was");
+    }
+
+    #[test]
+    fn a_capture_is_named_by_its_streams_first_letters_and_digits() {
+        let out = std::env::temp_dir().join("easyscanner-capture-id");
+        assert!(new_capture_id(&out, "5f1c2a9e0b7d").ends_with("-5f1c2a"));
+        // no panic on letters of more than a byte, nothing but letters and digits
+        assert!(new_capture_id(&out, "ü/../ab").ends_with("-ab"));
+    }
+
+    #[test]
+    fn the_imu_waiting_for_the_engine_is_its_last_ten_seconds() {
+        // 30 s at 1 kHz, no frame taken: the last 10 s stay
+        let mut imu: Vec<ImuSample> = (0..30_000).map(|i| ImuSample { t_ns: i * 1_000_000, kind: 1, v: [0.0; 3] }).collect();
+        trim_imu(&mut imu);
+        assert_eq!((imu.len(), imu[0].t_ns), (10_001, 29_999_000_000 - IMU_KEEP_NS));
+        // times that do not move: the count is bounded all the same
+        let mut same: Vec<ImuSample> = (0..40_000).map(|_| ImuSample { t_ns: 5, kind: 2, v: [0.0; 3] }).collect();
+        trim_imu(&mut same);
+        assert_eq!(same.len(), IMU_KEEP);
     }
 
     #[test]

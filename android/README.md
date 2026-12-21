@@ -1153,7 +1153,12 @@ engine on the PC): one stream per phone, a reconnection taking over a
 connection silent for 2 s; each phone's `CONFIG` and `COMMAND`s drive its
 engine (`LOG_OPEN`, `LOG_CLOSE`, `PHOTO_ADD` and `PHOTO_FAILED` refused,
 every path moved into the engine's folder). `q` on the standard input ends
-every stream and stops; `--once` stops after the first stream.
+every stream and stops; `--once` stops after the first stream. It takes at
+most 8 streams at once, 3 from one address, and 16 connections whose
+`HELLO` has not come; a phone's whole `HELLO` must come within 2 s. It
+asks no phone who it is, so it listens on the address the PC reaches its
+LAN from (`--bind <ip>` for another) and takes connections of that
+interface's network alone (`--allow <ip>[/<n>]`, again for more).
 
 Both write each stream as a capture (`record.mode` `stream`): the film
 remuxed into MP4 chunks without re-encoding (presentation times the
@@ -1212,6 +1217,16 @@ leading with `CONFIG` and `COMMAND`s and dropping its connection once; and
 with a dropped connection and the host ending the stream. It checks what
 came back, the capture, the plane and the cloud against the truth, and that
 the replay of the capture is the live run.
+`host/tests/live_faults.rs` is the live host when things go wrong: a
+stream that reconnects or is taken over stays connected past the give-up
+time, a hosted host connects again only while it has no connection, a
+key frame interval or a chunk length that is no time, two `HELLO`s of one
+new stream at once, `accept` failing, connections past the caps, a
+`HELLO` that trickles in, a phone outside the networks allowed, 36
+connections at once, what may wait for the ingest, a still nobody asked
+for, the exports and sessions a phone makes, a full disk, an SPS of
+pictures too large, a `CODEC_CONFIG` of one kind of set, a note of every
+frame.
 
 ## Continuous integration
 

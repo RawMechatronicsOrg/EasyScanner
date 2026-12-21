@@ -98,7 +98,13 @@ impl Liveness {
 
     /// No connection for [`GIVE_UP`]: the stream ends.
     pub fn gave_up(&self, now: Instant) -> bool {
-        self.heard.is_none() && now.saturating_duration_since(self.down_since) >= GIVE_UP
+        self.gave_up_after(now, GIVE_UP)
+    }
+
+    /// No connection for `after`: [`Liveness::gave_up`] with another time
+    /// (a host's tests wait less than a minute).
+    pub fn gave_up_after(&self, now: Instant, after: Duration) -> bool {
+        self.heard.is_none() && now.saturating_duration_since(self.down_since) >= after
     }
 }
 

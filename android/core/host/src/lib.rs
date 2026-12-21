@@ -21,7 +21,8 @@
 //! - [`decode`]: the live decoder, FFmpeg fed the access units as they come;
 //! - [`stream_capture`]: the capture a host writes of a stream;
 //! - [`live`]: `easyscanner-host live` and `serve`, the host of a live
-//!   stream (`docs/STREAM.md`).
+//!   stream (`docs/STREAM.md`);
+//! - [`net`]: who may connect to `serve`.
 
 pub mod annexb;
 pub mod capture;
@@ -32,6 +33,7 @@ pub mod hosted;
 pub mod http;
 pub mod live;
 pub mod mp4;
+pub mod net;
 pub mod record;
 pub mod replay;
 pub mod sha256;

@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use easyscanner_engine::synth::{FRAME_NS, H, Renderer, W, truth_k, viewpoints};
 use easyscanner_host::annexb::{self, Codec, ParamSets};
 use easyscanner_host::capture::Capture;
-use easyscanner_host::decode::{Event, LiveDecoder};
+use easyscanner_host::decode::{Event, Feed, LiveDecoder};
 use easyscanner_host::film::{Film, ffmpeg_available, probe};
 use easyscanner_host::mp4::Mp4Writer;
 use easyscanner_host::yuv::{Colour, I420};
@@ -43,13 +43,18 @@ fn encoder_available(name: &str) -> bool {
 /// `n` synthetic frames encoded as a phone's encoder would: access units
 /// in Annex B, without delimiters, each with its key flag.
 fn encode(codec: Codec, n: usize) -> Vec<(Vec<u8>, bool)> {
+    encode_with(codec, n, "")
+}
+
+/// [`encode`] with more of libx264's parameters (`:`-separated, after the others).
+fn encode_with(codec: Codec, n: usize, x264: &str) -> Vec<(Vec<u8>, bool)> {
     let r = Renderer::new();
     let views = viewpoints(n);
     let mut c = Command::new("ffmpeg");
     c.args(["-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{W}x{H}"), "-r", "30", "-i", "-"]);
     c.args(["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"]);
     match codec {
-        Codec::Avc => c.args(["-c:v", "libx264", "-preset", "fast", "-b:v", "12M", "-bf", "0", "-g", "10", "-x264-params", "aud=1:scenecut=0"]),
+        Codec::Avc => c.args(["-c:v", "libx264", "-preset", "fast", "-b:v", "12M", "-bf", "0", "-g", "10", "-x264-params", &format!("aud=1:scenecut=0{x264}")]),
         Codec::Hevc => c.args(["-c:v", "libx265", "-preset", "fast", "-b:v", "12M", "-x265-params", "aud=1:bframes=0:keyint=10:min-keyint=10:scenecut=0:open-gop=0:log-level=error"]),
     };
     c.args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]);
@@ -120,20 +125,38 @@ fn capture(dir: &Path, codec: Codec, units: &[(Vec<u8>, bool)], ts: &[i64]) -> P
 }
 
 /// Every unit fed live, `gap` apart; the frames in camera colours by unit,
-/// and how long each took from its unit fed to its frame out.
+/// and how long each took from its unit fed to its frame out. The first
+/// unit carries the parameter sets.
 fn decode_live(codec: Codec, units: &[(Vec<u8>, bool)], scale: Option<(usize, usize)>, gap: Duration) -> (Vec<Option<I420>>, Vec<f64>) {
     let got: Arc<Mutex<Vec<(u64, I420, Instant)>>> = Arc::new(Mutex::new(Vec::new()));
     let g = got.clone();
-    let mut d = LiveDecoder::start(codec, scale, Colour::FILM_DEFAULT, move |e| {
+    let config = ParamSets::from_annexb(codec, &units[0].0).unwrap().config_record(codec).unwrap();
+    let mut d = LiveDecoder::start(codec, &config, (W as u32, H as u32), scale, Colour::FILM_DEFAULT, move |e| {
         if let Event::Frame(f) = e {
             g.lock().unwrap().push((f.k, f.to_camera().unwrap(), f.at));
         }
     })
     .unwrap();
+    // by unit number: the unit, when it was fed
     let mut fed = Vec::new();
-    for (u, _) in units {
-        fed.push(Instant::now());
-        assert!(d.feed(u));
+    for (i, (u, key)) in units.iter().enumerate() {
+        let t = Instant::now();
+        loop {
+            match d.feed(u, *key) {
+                Feed::Fed(k) => {
+                    assert_eq!(k as usize, fed.len());
+                    fed.push((i, t));
+                }
+                Feed::NoPicture(_) => {}
+                // every unit goes in here: the test waits for the decoder
+                Feed::Full => {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+                Feed::Gone => panic!("the decoder is gone"),
+            }
+            break;
+        }
         std::thread::sleep(gap);
     }
     let how = d.finish(|_| {});
@@ -141,8 +164,9 @@ fn decode_live(codec: Codec, units: &[(Vec<u8>, bool)], scale: Option<(usize, us
     let mut frames: Vec<Option<I420>> = vec![None; units.len()];
     let mut lat = Vec::new();
     for (k, f, at) in got.lock().unwrap().drain(..) {
-        lat.push(at.duration_since(fed[k as usize]).as_secs_f64() * 1000.0);
-        frames[k as usize] = Some(f);
+        let (i, t) = fed[k as usize];
+        lat.push(at.duration_since(t).as_secs_f64() * 1000.0);
+        frames[i] = Some(f);
     }
     (frames, lat)
 }
@@ -155,6 +179,9 @@ fn round_trip(codec: Codec, name: &str) {
     assert_eq!(keys, [0, 10, 20], "a key frame every 10");
     let ts = times(units.len());
     let cap = capture(&dir, codec, &units, &ts);
+    let sps = ParamSets::from_annexb(codec, &units[0].0).unwrap().sps.pop().unwrap();
+    let info = annexb::sps_info(codec, &sps).expect("the SPS is read");
+    assert_eq!((info.width, info.height, info.chroma_format_idc, info.bit_depth_luma), (W as u32, H as u32, 1, 8), "{info:?}");
 
     // the MP4's own times are the phone's: ts_ns / 1000, absolute
     let p = probe(&cap.join("video_0001.mp4")).unwrap();
@@ -235,4 +262,89 @@ fn a_unit_that_does_not_decode_stops_nothing() {
     assert!(frames[..5] == clean[..5], "the frames before it are untouched");
     let after = frames[6..].iter().filter(|f| f.is_some()).count();
     assert!(after >= 12, "the decoder went on: {after} frames of the 14 units after");
+    assert!(frames[10..] == clean[10..], "from the next key frame on, each frame is its own unit's, as it should be");
+}
+
+/// Units that start no picture (one empty, an SEI alone, the second half
+/// of a unit split in two) move no frame to another unit: the frames
+/// before them and from the next key frame on are each their own unit's.
+#[test]
+fn units_that_start_no_picture_move_no_frame() {
+    if !encoder_available("libx264") {
+        eprintln!("SKIPPED: needs ffmpeg with libx264 on the PATH");
+        return;
+    }
+    // two slices a picture, so a unit can be cut between them
+    let units = encode_with(Codec::Avc, 20, ":slices=2");
+    let (clean, _) = decode_live(Codec::Avc, &units, None, Duration::ZERO);
+    assert!(clean.iter().all(Option::is_some));
+    let sei = annexb::nals(&units[0].0).into_iter().find(|n| Codec::Avc.nal_type(n) == 6).expect("x264's SEI").to_vec();
+    let with_start = |nals: &[&[u8]]| -> Vec<u8> { nals.iter().flat_map(|n| [&[0, 0, 0, 1][..], n].concat()).collect() };
+    // the units sent, and the clean unit each is
+    let mut sent: Vec<(Vec<u8>, bool)> = Vec::new();
+    let mut of: Vec<Option<usize>> = Vec::new();
+    for (i, u) in units.iter().enumerate() {
+        if i == 5 {
+            let nals = annexb::nals(&u.0);
+            let second = nals.iter().rposition(|n| matches!(Codec::Avc.nal_type(n), 1 | 5)).unwrap();
+            sent.push((with_start(&nals[..second]), u.1));
+            of.push(None);
+            sent.push((with_start(&nals[second..]), false));
+            of.push(None);
+        } else {
+            sent.push(u.clone());
+            of.push(Some(i));
+        }
+        if i == 3 {
+            sent.push((Vec::new(), false));
+            of.push(None);
+        }
+        if i == 4 {
+            sent.push((with_start(&[&sei]), false));
+            of.push(None);
+        }
+    }
+    let (frames, _) = decode_live(Codec::Avc, &sent, None, Duration::ZERO);
+    for (k, i) in of.iter().enumerate() {
+        match i {
+            Some(i) if *i < 5 || *i >= 10 => assert!(frames[k] == clean[*i], "unit {i}: another unit's frame, or none"),
+            Some(i) => assert!(frames[k].is_some(), "unit {i} gave no frame"),
+            None => {}
+        }
+    }
+}
+
+/// A decoder behind the units takes no more until it has caught up, and
+/// says so: what waits for it is bounded, and it goes on.
+#[test]
+fn a_decoder_behind_takes_no_more_and_goes_on() {
+    if !encoder_available("libx264") {
+        eprintln!("SKIPPED: needs ffmpeg with libx264 on the PATH");
+        return;
+    }
+    let units = encode(Codec::Avc, 30);
+    let config = ParamSets::from_annexb(Codec::Avc, &units[0].0).unwrap().config_record(Codec::Avc).unwrap();
+    let frames = Arc::new(Mutex::new(0usize));
+    let f = frames.clone();
+    let mut d = LiveDecoder::start(Codec::Avc, &config, (W as u32, H as u32), None, Colour::FILM_DEFAULT, move |e| {
+        if let Event::Frame(_) = e {
+            *f.lock().unwrap() += 1;
+        }
+    })
+    .unwrap();
+    // ten times the film at once, no unit waited for
+    let mut full = 0;
+    let mut fed = 0;
+    for _ in 0..10 {
+        for (u, key) in &units {
+            match d.feed(u, *key) {
+                Feed::Fed(_) => fed += 1,
+                Feed::Full => full += 1,
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+    assert!(full > 0, "the decoder was never behind: {fed} fed");
+    assert_eq!(d.finish(|_| {}), "ffmpeg ended");
+    assert_eq!(*frames.lock().unwrap(), fed, "a frame for every unit fed");
 }

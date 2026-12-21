@@ -88,6 +88,12 @@ impl Mp4Writer {
         if self.pts_us.last().is_some_and(|&p| pts_us <= p) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("a sample at {pts_us} µs after one at {:?}", self.pts_us.last())));
         }
+        // a sample lasts until the next, a 32-bit count of µs: at most 71 minutes
+        if let Some(&p) = self.pts_us.last()
+            && pts_us.checked_sub(p).is_none_or(|d| d > u32::MAX as i64)
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("a sample at {pts_us} µs, more than an MP4's 32-bit duration after the one at {p}")));
+        }
         self.out.write_all(sample)?;
         self.data += sample.len() as u64;
         self.sizes.push(sample.len() as u32);
@@ -228,5 +234,23 @@ impl Mp4Writer {
         let mdia = boxed(b"mdia", &[full(b"mdhd", 1, 0, &mdhd), full(b"hdlr", 0, 0, &hdlr), minf].concat());
         let trak = boxed(b"trak", &[full(b"tkhd", 1, 3, &tkhd), edts, mdia].concat());
         boxed(b"moov", &[full(b"mvhd", 1, 0, &mvhd), trak].concat())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sample_too_long_after_the_one_before_is_refused() {
+        let p = std::env::temp_dir().join(format!("easyscanner-mp4-{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let mut m = Mp4Writer::create(&p, Codec::Avc, 16, 16, vec![1, 0x42, 0, 0x1e, 0xff, 0xe0, 0]).unwrap();
+        m.add(&[0, 0, 0, 1, 0x65], 1_000, true).unwrap();
+        assert!(m.add(&[0, 0, 0, 1, 0x41], 1_000 + u32::MAX as i64 + 1, false).is_err());
+        assert!(m.add(&[0, 0, 0, 1, 0x41], i64::MIN, false).is_err());
+        m.add(&[0, 0, 0, 1, 0x41], 1_000 + u32::MAX as i64, false).unwrap();
+        m.finish().unwrap();
+        let _ = std::fs::remove_file(&p);
     }
 }

@@ -223,3 +223,48 @@ fn a_hosted_phone_refuses_a_host_of_another_stream() {
         other => panic!("{other:?}"),
     }
 }
+
+/// A phone that sends but never reads what it is sent: what waits for it
+/// is bounded, and the connection ends as lost.
+#[test]
+fn a_phone_that_reads_nothing_is_lost() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let phone = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    let (host, _) = l.accept().unwrap();
+    let r = Reader::new(BufReader::new(host.try_clone().unwrap()), Side::Phone);
+    let closed: Arc<Mutex<Option<Option<String>>>> = Arc::new(Mutex::new(None));
+    let c = closed.clone();
+    let accepts = easyscanner_stream::hello::Accepts::of(&[71]);
+    let link = easyscanner_stream::link::HostLink::start(r, &host, accepts, RefClock::new(), move |ev, _| {
+        if let easyscanner_stream::link::Event::Closed(why) = ev {
+            *c.lock().unwrap() = Some(why);
+        }
+    })
+    .unwrap();
+    // the phone keeps its connection busy with pings, so it is never silent
+    let pinging = {
+        let phone = phone.try_clone().unwrap();
+        thread::spawn(move || {
+            let mut w = Writer::new(phone);
+            for seq in 0..400 {
+                if w.send(&Message::ClockPing(ClockPing { seq, t1_ns: 0 })).and_then(|_| w.flush().map_err(Into::into)).is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        })
+    };
+    let big = Json::from_value(json!({"text": "x".repeat(1 << 20)})).unwrap();
+    let tx = link.sender();
+    let t = Instant::now();
+    while closed.lock().unwrap().is_none() && t.elapsed() < Duration::from_secs(8) {
+        tx.send(Message::Messages(big.clone()));
+        thread::sleep(Duration::from_millis(5));
+    }
+    let why = closed.lock().unwrap().clone().expect("the connection ends");
+    assert!(why.is_some(), "lost, not ended");
+    assert!(t.elapsed() < Duration::from_secs(7), "{:?}: {why:?}", t.elapsed());
+    drop(link);
+    drop(phone);
+    pinging.join().unwrap();
+}

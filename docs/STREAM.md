@@ -663,7 +663,9 @@ reconnection goes on in the same capture.
   their numbers stay in step. When no chunk has been cut for `chunk_s` plus
   `key_frame_interval_s` of host time (the video stalled), the IMU and clock
   files are cut on their own.
-- **`stills.jsonl`**, **`still_NNNN.jpg`**: each `STILL` that has a JPEG.
+- **`stills.jsonl`**, **`still_NNNN.jpg`**: each `STILL` that has a JPEG,
+  of a `STILL_REQUEST` of the host's (one no request asked for is noted,
+  and neither written nor given to the engine).
 - **`calibration/`**: the `HELLO`'s files; **`calibration/close/`** the files
   the host's engine saved since, at the end.
 - **`engine.jsonl`**: the host's engine's log (`src: "film"`), opened when
@@ -835,10 +837,39 @@ complete.
   stream on a directory of its own, its log opened with `LOG_OPEN` before
   anything else, driven as [above](#the-engine-on-the-host). Every path a
   phone's command carries is rewritten into that directory, and back in
-  its `COMMAND_ANSWER`.
+  its `COMMAND_ANSWER` and in `MESSAGES`.
 - Where this text leaves room, the host does this:
   - Phone-led, `record.address` is `tcp://<ip>:<port>`, the phone's end of
     its first connection: a phone-led phone serves no HTTP.
+  - `serve` asks no phone who it is: anyone who can connect can stream
+    to the PC and drive an engine on it. So it listens on the LAN address
+    the PC reaches its network from (`--bind`, not every interface) and
+    takes connections of the networks it is told (`--allow <ip>[/<n>]`,
+    again for more; by default the network of the interface it listens
+    on, every interface's when it listens on all), closing any other at
+    once. FFmpeg reads the phone's bytes through its pipe alone
+    (`-protocol_whitelist pipe`), one thread, no block of memory over
+    256 MiB, and is not started for pictures an SPS says are larger than
+    8192 on a side or 8K UHD's area.
+  - Proposed, not in version 1: a pairing token in the phone-led `HELLO`.
+    The host would print a short code when `serve` starts (or show it as
+    a QR code); the user types or scans it into the app with the host's
+    address; the phone's `HELLO` carries it as `pairing`, and a host that
+    was given one refuses a `HELLO` without it. A key the phone does not
+    send is ignored by a host that knows none, so it can be added within
+    version 1 as `HELLO` keys are.
+  - `serve` takes at most 8 streams at once and 3 from one address: a
+    `HELLO` for one more is refused, the host's `HELLO` saying why. At most
+    16 connections wait for their `HELLO`: one more is closed at once. A
+    phone's whole `HELLO` must come within 2 s of its connection, however
+    its bytes trickle in. An error of the listener (no file descriptor
+    left) is waited out, and every stream is ended and written when
+    `serve` stops.
+  - Phone-led, a new stream is made while the phone's `HELLO` is answered:
+    the capture and the engine exist before the host's `HELLO` names the
+    capture, a stream that cannot be made is refused in that `HELLO`, and
+    a second `HELLO` for the stream finds it (and is refused while the
+    first connection is not silent, as any second connection is).
   - A hosted host takes the phone's calibration files from `GET
     /calibration`, byte for byte, where the phone serves them, else from
     the `HELLO`'s objects written as pretty JSON; the engine's folder
@@ -852,9 +883,17 @@ complete.
   - The engine gets a stream's commands, its configurations and the
     stills' `PHOTO_ADD` between frames, before the IMU samples and the next
     frame: what came while it worked on a frame goes before the next.
-  - A frame is matched to its access unit by the time FFmpeg's raw demuxer
-    gives the `k`-th unit; each unit fed is followed by an access unit
-    delimiter so that FFmpeg's parser hands it on at once. FFmpeg 6's own
+  - The units go to FFmpeg as a Matroska stream: the `avcC` or `hvcC` of
+    the parameter sets as the track's `CodecPrivate`, then each unit as a
+    block whose time is the unit's number. The demuxer hands each block to
+    the decoder whole, as soon as its bytes are in, and no parser cuts the
+    units anew; each decoded frame comes out with its unit's number, so a
+    unit that gives no frame, or two, moves no other frame to another unit.
+    A `FRAME` whose access unit starts no picture (no slice: nothing, or
+    parameter sets or SEI alone; or slices of a picture begun in the unit
+    before) is neither written into the film nor decoded, and noted;
+    parameter sets alone are taken as a `CODEC_CONFIG`, and the rest of a
+    picture asks for a `KEY_FRAME`. FFmpeg 6's own
     loop still hands a decoded frame on only when it reads the next unit:
     decoding takes about one frame interval more than the decoder needs
     (38 ms median at 30 frames a second, 1280 x 960, on the dev box). A
@@ -863,7 +902,8 @@ complete.
   - `KEY_FRAME` is asked (at most once a second) when no key frame came
     within 2 s of the `HELLO`s, when a frame came before the connection's
     first key frame, when a unit fed gave no frame or the decoder logged an
-    error, and when the decoder died (it starts again at the next key
+    error, when the decoder gave no frame for 1 s though units came after
+    (it is killed and starts again), and when the decoder died (it starts again at the next key
     frame).
   - `HOST_STATUS` adds `decode_ms` (median and p95 from a `FRAME`'s
     arrival to its frame decoded), `frames_skipped` (decoded frames a newer
@@ -877,6 +917,41 @@ complete.
     `result_latency_ms`, `decode_ms`, `engine_ms`.
   - Frames the phone sent after the host's `END` and before its side
     closed are written into the capture and given to the engine.
+  - A phone's `CONFIG` is applied with the values that size the engine's
+    memory held to ranges the app's settings stay in (`max_cloud_points`
+    1 to 20 000 000, `calib_views` 4 to 1000, `plane_views` 3 to 1000,
+    `board.squares_x` and `squares_y` 2 to 64), each change noted.
+  - A connection is alive while anything comes on it, its pings
+    included: one that only pings (the camera paused) is not taken over.
+    Hosted, the first connection to the phone's stream port is tried for
+    10 s, and a `stream_id` of `/stream/open` that is not 12 lower-case
+    hex digits closes the stream at once. `serve` takes no `--config`: a
+    phone-led engine's configuration is its phone's `CONFIG`.
+  - What waits is bounded. For the phone: at most 64 pongs (the oldest
+    gives way to a newer one) and 4096 other messages or 64 MiB; past
+    them, or when nothing could be written to the phone for 5 s, it is
+    taken not to read and its connection is lost. For the host's ingest:
+    at most 30 `FRAME`s (more are dropped down to the next key frame,
+    which is asked for; `run.json`'s `stream.frames_dropped`) and 512 MiB
+    of messages in all (past it the connection is lost: what is not video
+    is never dropped). For the decoder: 30 units (more, and it goes on
+    from the next key frame). For the engine: the IMU samples of the last
+    10 s, and 256 commands and configurations (one more `COMMAND` is
+    answered `refused`). A decoded frame goes to the engine from the
+    decoder's own thread, never through a queue.
+  - What a phone's commands make in the engine's folder is counted: at
+    most 64 exports (`EXPORT_PLY`) and 64 photo sessions (`PHOTOS_START`
+    of a new `dir`) a stream; one more is answered `refused`. The disk
+    that holds the captures keeps 512 MiB free: a chunk that would begin
+    with less ends the stream (the host's `END` says why, `outcome`
+    `failed`), a still is not written.
+  - A `HELLO`'s `key_frame_interval_s` that is no time to wait for (a
+    negative one, Android's "a key frame at the start only", or none) is
+    taken as 1 s where the capture cuts the IMU and clock files of a
+    stalled video. `--chunk-s` must be above 0.
+  - When a thread of the host's own fails (its ingest or its engine
+    panics), the stream ends: the host's `END` says why, and `run.json`'s
+    `outcome` is `failed`.
 
 ### Engine (Rust)
 
