@@ -345,6 +345,38 @@ fn a_clean_stream_reports_no_error() {
     assert!(errors.is_empty(), "{} errors reported for a clean stream, the first: {:?}", errors.len(), errors.first());
 }
 
+/// A warning is no error: a NAL unit with its forbidden bit set, which
+/// FFmpeg skips with a warning ("Invalid NAL unit 0, skipping."), behind the
+/// picture of a unit that decodes, is reported as nothing, so the host asks
+/// for no key frame for it.
+#[test]
+fn a_warning_is_no_error() {
+    if !encoder_available("libx264") {
+        eprintln!("SKIPPED: needs ffmpeg with libx264 on the PATH");
+        return;
+    }
+    let mut units = encode(Codec::Avc, 20);
+    for i in [3, 13] {
+        units[i].0.extend_from_slice(&[0, 0, 0, 1, 0xff, 0xff, 0xff, 0xff]);
+    }
+    let config = ParamSets::from_annexb(Codec::Avc, &units[0].0).unwrap().config_record(Codec::Avc).unwrap();
+    let (frames, errors) = (Arc::new(Mutex::new(0usize)), Arc::new(Mutex::new(Vec::new())));
+    let (f, e) = (frames.clone(), errors.clone());
+    let mut d = LiveDecoder::start(Codec::Avc, &config, (W as u32, H as u32), None, Colour::FILM_DEFAULT, move |ev| match ev {
+        Event::Frame(_) => *f.lock().unwrap() += 1,
+        Event::Error(line) => e.lock().unwrap().push(line),
+        Event::Ended(_) => {}
+    })
+    .unwrap();
+    for (i, (u, key)) in units.iter().enumerate() {
+        assert_eq!(d.feed(u, *key), Feed::Fed(i as u64));
+    }
+    assert_eq!(d.finish(|_| {}), "ffmpeg ended");
+    assert_eq!(*frames.lock().unwrap(), units.len(), "a frame for every unit");
+    let errors = errors.lock().unwrap();
+    assert!(errors.is_empty(), "{} errors reported for two NAL units skipped, the first: {:?}", errors.len(), errors.first());
+}
+
 /// A decoder behind the units takes no more until it has caught up, and
 /// says so: what waits for it is bounded, and it goes on.
 #[test]

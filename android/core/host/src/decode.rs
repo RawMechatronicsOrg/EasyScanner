@@ -58,7 +58,8 @@ impl Decoded {
 #[derive(Debug)]
 pub enum Event {
     Frame(Decoded),
-    /// A line FFmpeg logged at its error level.
+    /// A line FFmpeg logged at its error level (`error`, `fatal` or
+    /// `panic`); its warnings are logged here, not sent.
     Error(String),
     /// The decoder ended: how, and its errors.
     Ended(String),
@@ -88,6 +89,42 @@ pub(crate) fn token<'a>(info: &'a str, key: &str) -> Option<&'a str> {
         {
             return Some(v);
         }
+    }
+    None
+}
+
+/// The level a line of FFmpeg's log was written at, as far as the decoder
+/// cares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Level {
+    /// `error`, `fatal` or `panic`.
+    Error,
+    Warning,
+    /// `info` and below.
+    Info,
+}
+
+/// A line FFmpeg logged under `-loglevel level+…`: its level and the
+/// message after it. The level comes in brackets after those of what logged
+/// the line, if anything did (a parent's, then its own):
+/// `[h264 @ 0x55ec69386980] [error] decode_slice_header error`,
+/// `[fatal] Error opening input files: …`. `None` for a line without one
+/// (`    Last message repeated 3 times`, the rest of a message run on).
+pub(crate) fn logged(line: &str) -> Option<(Level, &str)> {
+    let mut rest = line;
+    for _ in 0..3 {
+        let (tag, after) = rest.strip_prefix('[')?.split_once("] ")?;
+        let level = match tag {
+            "panic" | "fatal" | "error" => Level::Error,
+            "warning" => Level::Warning,
+            "info" | "verbose" | "debug" | "trace" => Level::Info,
+            _ if tag.contains(" @ ") => {
+                rest = after;
+                continue;
+            }
+            _ => return None,
+        };
+        return Some((level, after));
     }
     None
 }
@@ -228,8 +265,9 @@ impl LiveDecoder {
         F: FnMut(Event) + Send + 'static,
     {
         let mut cmd = Command::new("ffmpeg");
-        // the times as they are: each a unit's number; no block of memory larger than a picture of the largest size needs
-        cmd.args(["-nostdin", "-hide_banner", "-nostats", "-loglevel", "info", "-copyts", "-max_alloc", "268435456"]);
+        // each line of the log with its level (`[error]`, `[warning]`, `[info]`); the times as they are: each a unit's
+        // number; no block of memory larger than a picture of the largest size needs
+        cmd.args(["-nostdin", "-hide_banner", "-nostats", "-loglevel", "level+info", "-copyts", "-max_alloc", "268435456"]);
         // decode at once: no probing, no frame or filter threads, no reordering delay
         cmd.args(["-flags", "low_delay", "-threads", "1", "-filter_threads", "1", "-probesize", "32", "-analyzeduration", "1", "-fpsprobesize", "0"]);
         // the phone's bytes reach FFmpeg's demuxer through the pipe and nothing else
@@ -239,6 +277,7 @@ impl LiveDecoder {
         cmd.args(["-vf", &format!("{scale}format=pix_fmts=yuv420p|yuvj420p,showinfo")]);
         // the frames out on the units' own time base: on the frame rate FFmpeg guesses, units 1 ms apart
         // would share times, and its muxer would log each as invalid, which is no error of the decoder's
+        // (FFmpeg 6.1 warns that `-1` is deprecated for `demux`, which 6.0 and older do not take: logged only)
         cmd.args(["-enc_time_base:v", "-1"]);
         cmd.args(["-f", "rawvideo", "-flush_packets", "1", "pipe:1"]);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -267,7 +306,7 @@ impl LiveDecoder {
                 .map_err(|e| e.to_string())?,
         );
 
-        // the log: what showinfo says of each frame, and the errors
+        // the log: what showinfo says of each frame, the errors, the warnings
         let (shown_tx, shown_rx) = mpsc::channel::<Shown>();
         let (on_err, errs) = (on.clone(), errors.clone());
         threads.push(
@@ -276,14 +315,20 @@ impl LiveDecoder {
                 .spawn(move || {
                     let mut pending: Option<Shown> = None;
                     for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                        let Some(at) = line.find("[Parsed_showinfo") else {
-                            if line.contains("rror") || line.contains("nvalid") {
-                                errs.lock().unwrap_or_else(|e| e.into_inner()).push(line.trim().to_string());
-                                (on_err.lock().unwrap_or_else(|e| e.into_inner()))(Event::Error(line.trim().to_string()));
+                        let Some((level, text)) = logged(&line) else { continue };
+                        if level != Level::Info || !line.contains("[Parsed_showinfo") {
+                            match level {
+                                Level::Error => {
+                                    errs.lock().unwrap_or_else(|e| e.into_inner()).push(line.trim().to_string());
+                                    (on_err.lock().unwrap_or_else(|e| e.into_inner()))(Event::Error(line.trim().to_string()));
+                                }
+                                // a NAL unit skipped, a frame concealed: the decoder goes on, and so does the stream
+                                Level::Warning => log::info!("decoder: {}", line.trim()),
+                                Level::Info => {}
                             }
                             continue;
-                        };
-                        let info = line[at..].split_once("] ").map_or("", |(_, r)| r).trim_start();
+                        }
+                        let info = text.trim_start();
                         if info.starts_with("n:") {
                             if let Some(p) = pending.take()
                                 && shown_tx.send(p).is_err()
@@ -431,5 +476,39 @@ mod tests {
         let s = Shown::parse("n:   4 pts:      6 pts_time:0.006 duration:  1 fmt:yuv420p s:320x240");
         assert_eq!(s.unit(), Some(6));
         assert_eq!(Shown::parse("n:   0 pts:NOPTS s:320x240").unit(), None);
+    }
+
+    /// Lines FFmpeg 6.1 logged under `-loglevel level+info`.
+    #[test]
+    fn log_lines_are_read_by_their_level() {
+        let (level, text) = logged(
+            "[Parsed_showinfo_0 @ 0x55ee7440f740] [info] n:   0 pts:      0 pts_time:0       duration:  40000 duration_time:0.0333333 fmt:yuv444p cl:left sar:1/1 s:320x240 i:P iskey:1 type:I",
+        )
+        .expect("a level");
+        assert_eq!(level, Level::Info);
+        assert_eq!(Shown::parse(text).unit(), Some(0));
+        assert_eq!(logged("[info] Input #0, matroska,webm, from 'pipe:0':").map(|l| l.0), Some(Level::Info));
+        // a slice that does not decode, and what ffmpeg made of it
+        for line in [
+            "[h264 @ 0x55ec69386980] [error] decode_slice_header error",
+            "[h264 @ 0x55ec69386980] [error] no frame!",
+            "[vist#0:0/h264 @ 0x55ec69384d00] [error] Error submitting packet to decoder: Invalid data found when processing input",
+            "[fatal] Error opening input files: Invalid data found when processing input",
+        ] {
+            assert_eq!(logged(line).map(|l| l.0), Some(Level::Error), "{line}");
+        }
+        // warnings, though some say "Invalid" or "error": the decoder goes on
+        for line in [
+            "[h264 @ 0x55dcd31bc8c0] [warning] Invalid NAL unit 0, skipping.",
+            "[vist#0:0/h264 @ 0x55ad4a2da280] [warning] corrupt decoded frame",
+            "[vost#0:0/rawvideo @ 0x56240141b480] [warning] -enc_time_base -1 is deprecated, use -enc_timebase demux",
+        ] {
+            assert_eq!(logged(line).map(|l| l.0), Some(Level::Warning), "{line}");
+        }
+        assert_eq!(logged("[h264 @ 0x55ec69386980] [error] no frame!").map(|l| l.1), Some("no frame!"));
+        // no level of its own
+        assert_eq!(logged("    Last message repeated 3 times"), None);
+        assert_eq!(logged("decode_slice_header error"), None);
+        assert_eq!(logged("[h264 @ 0x55ec69386980] decode_slice_header error"), None);
     }
 }

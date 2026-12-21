@@ -913,7 +913,10 @@ complete.
     first key frame, when a unit fed gave no frame or the decoder logged an
     error, when the decoder gave no frame for 1 s though units came after
     (it is killed and starts again), and when the decoder died (it starts again at the next key
-    frame).
+    frame). FFmpeg runs with `-loglevel level+info`, so each line of its
+    log names its level: a line at `error`, `fatal` or `panic` is an
+    error; a `warning` (a NAL unit skipped, a frame concealed) is logged
+    and asks for nothing.
   - `HOST_STATUS` adds `decode_ms` (median and p95 from a `FRAME`'s
     arrival to its frame decoded), `frames_skipped` (decoded frames a newer
     one replaced before the engine took them), `frames_written`,
