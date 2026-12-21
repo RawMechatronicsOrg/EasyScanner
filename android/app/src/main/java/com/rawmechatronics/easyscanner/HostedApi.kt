@@ -464,6 +464,8 @@ class HostedApi(
     private val recorder = recordings?.takeIf { camera.video() != null }?.let { HostedRecorder(it, camera, clockClient, nowMs, recordIdleMs, clockPeriodMs) }
     /** The live streams. */
     private val streamer = HostedStreamer(camera, appVersion, streamPort, streamSocket, streamTiming)
+    /** What the hosted screen shows of the stream that is open. */
+    val streamScreen: StreamScreen get() = streamer.screen
     /** Looks now and then for a recording whose host has gone quiet. */
     private val watchdog = recorder?.let { r ->
         java.util.concurrent.Executors.newSingleThreadScheduledExecutor { t -> Thread(t, "node-record-watchdog").apply { isDaemon = true } }.also {

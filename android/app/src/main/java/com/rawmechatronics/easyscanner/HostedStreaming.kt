@@ -150,6 +150,9 @@ class HostedStreamer(
     /** The stream closed last and its close's answer: a close sent again is answered with it. */
     @Volatile private var last: Pair<String, JSONObject>? = null
 
+    /** What the phone's screen shows of the stream that is open: the host's results, cloud and status ([StreamScreen]). */
+    val screen = StreamScreen()
+
     /** A stream is open: the profile, the stills and recordings wait for its close. */
     val isOpen: Boolean get() = current != null
 
@@ -298,8 +301,6 @@ class HostedStreamer(
         @Volatile private var prependSeen = false
         @Volatile private var feedFailure: String? = null
         private var config: ByteArray? = null
-        /** When each `RESULT` of the last second came, and how old its frame was then, ms. */
-        private val latencies = ArrayDeque<Pair<Long, Double>>()
         /** `STILL`s that wait for the `FRAME` of their exposure. */
         private val stills = ArrayList<Waiting>()
         private val over = AtomicBoolean(false)
@@ -320,6 +321,7 @@ class HostedStreamer(
                     .put("device", deviceJson()).put("video", videoJson()).put("clocks", clocksJson())
                     .put("camera", cameraJson()).put("imu", imuJson() ?: JSONObject.NULL)
                     .put("engine_camera", spec.engineCamera).put("calibration", video.calibrationFiles())
+                screen.begin(video.clock)
                 val s = StreamSession(id, StreamProtocol.phoneHello(id, appVersion, accepts, extra), video.clock, this, timing)
                 session = s
                 ticker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "stream-tick").apply { isDaemon = true } }.also {
@@ -333,6 +335,7 @@ class HostedStreamer(
                 over.set(true)
                 ticker?.shutdownNow()
                 session?.abandon("the stream could not be set up")
+                screen.end()
                 quietly { imu?.stopListening() }
                 quietly { video.close() }
                 throw e
@@ -372,6 +375,7 @@ class HostedStreamer(
         // ── the session's listener ──────────────────────────────────────────
 
         override fun connected(host: StreamHello) {
+            screen.connected = true
             try {
                 video.feed(true)
                 feedFailure = null
@@ -381,6 +385,7 @@ class HostedStreamer(
         }
 
         override fun lost(why: String) {
+            screen.connected = false
             quietly { video.feed(false) }
         }
 
@@ -389,14 +394,14 @@ class HostedStreamer(
         }
 
         override fun message(m: StreamMessage) {
+            // the results and the cloud to the screen, which draws them over its picture; how old they were then is in STATUS
             when {
-                m is StreamMessage.Result -> synchronized(latencies) {
-                    val now = System.nanoTime()
-                    latencies.addLast(now to (video.clock() - m.tsNs) / 1e6)
-                    while (latencies.isNotEmpty() && now - latencies.first().first > 1_000_000_000L) latencies.removeFirst()
-                }
+                m is StreamMessage.Result -> screen.result(m)
+                m is StreamMessage.Cloud -> screen.cloud(m)
                 m is StreamMessage.Json && m.type == StreamProtocol.STILL_REQUEST -> still(m)
                 m is StreamMessage.Json && m.type == StreamProtocol.CALIBRATION -> calibration(m)
+                m is StreamMessage.Json && m.type == StreamProtocol.MESSAGES -> screen.messages(m.text)
+                m is StreamMessage.Json && m.type == StreamProtocol.HOST_STATUS -> screen.hostStatus(m.text)
             }
         }
 
@@ -404,17 +409,13 @@ class HostedStreamer(
             val b = video.bootMinusMonoNs()
             // the phone slept: the encoder's monotonic times moved against the results' boot time
             if (monotonic && Math.abs(b - pairing.offsetNs) > SLEPT_NS) pairing.offsetNs = b
-            val latency = synchronized(latencies) {
-                val now = System.nanoTime()
-                latencies.filter { now - it.first <= 1_000_000_000L }.map { it.second }.sorted()
-            }
             val device = camera.device()
             device.remove("storage_free_bytes")
             return counters
                 .put("imu_dropped", imu?.dropped ?: 0L)
                 .put("prepend_header_seen", prependSeen)
                 .put("boot_minus_mono_ns", b)
-                .put("result_latency_ms", if (latency.isEmpty()) JSONObject.NULL else latency[latency.size / 2])
+                .put("result_latency_ms", screen.latencyMs() ?: JSONObject.NULL)
                 .put("encoder_failure", feedFailure ?: video.failure ?: JSONObject.NULL)
                 .put("device", device)
         }
@@ -423,6 +424,7 @@ class HostedStreamer(
             if (!over.compareAndSet(false, true)) return
             try {
                 ticker?.shutdownNow()
+                screen.end()
                 quietly { video.feed(false) }
                 quietly { video.close() }
                 quietly { imu?.stopListening() }

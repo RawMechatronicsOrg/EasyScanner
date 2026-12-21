@@ -454,9 +454,14 @@ class HostedStreamTest {
         assertTrue(f.isNull("ts_ns"))
         assertEquals(0, failed.jpeg.size)
 
-        // the host's results: counted, and how old they were on arrival
+        // the host's results: counted, on the screen, and how old they were when the overlay drew them
         host.send(StreamMessage.Result(made[5], 2, floatArrayOf(1f, 2f)))
         host.send(StreamMessage.Cloud(made[5], floatArrayOf(1f, 2f, 3f), byteArrayOf(1)))
+        val screen = node.streamScreen
+        until("the result and the cloud are on the screen") { screen.resultCount == 1L && screen.cloudCount == 1L }
+        assertEquals(made[5], screen.results.latest()!!.timestampNs)
+        assertTrue(screen.connected)
+        screen.drawn(screen.results.latest()!!)
         var status: JSONObject
         do {
             status = host.next<StreamMessage.Json>(StreamProtocol.STATUS).obj()

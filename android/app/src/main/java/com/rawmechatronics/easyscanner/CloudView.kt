@@ -45,11 +45,16 @@ class CloudView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         renderMode = RENDERMODE_WHEN_DIRTY
     }
 
-    /** [heights]: [HeightRamp.colours] of the cloud, made by the caller off the main thread like the cloud itself. */
-    fun show(cloud: PlyCloud, heights: ByteArray) {
+    /**
+     * [heights]: [HeightRamp.colours] of the cloud, made by the caller off the
+     * main thread like the cloud itself. [reframe] false: a cloud that
+     * replaces the one shown (a stream's live cloud) keeps the view as the
+     * user turned it.
+     */
+    fun show(cloud: PlyCloud, heights: ByteArray, reframe: Boolean = true) {
         val (centre, radius) = cloud.bounds()
         queueEvent {
-            renderer.upload(cloud, heights, centre, radius)
+            renderer.upload(cloud, heights, centre, radius, reframe)
             requestRender()
         }
     }
@@ -117,12 +122,12 @@ class CloudView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         private val view = FloatArray(16)
         private val mvp = FloatArray(16)
 
-        fun upload(cloud: PlyCloud, heights: ByteArray, c: FloatArray, r: Float) {
+        fun upload(cloud: PlyCloud, heights: ByteArray, c: FloatArray, r: Float, reframe: Boolean = true) {
             this.cloud = cloud
             this.heights = heights
             centre.indices.forEach { centre[it] = c[it] }
             radius = r
-            reset()
+            if (reframe) reset()
             push(cloud, heights)
         }
 

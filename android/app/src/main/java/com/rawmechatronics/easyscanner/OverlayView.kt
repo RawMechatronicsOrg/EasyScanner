@@ -22,6 +22,8 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
     var source: TripleBuffer<FrameResult>? = null
     /** Degrees clockwise from the analysis frame to the display (see [PreviewGeometry.frameRotation]). */
     var frameRotation = 0
+    /** After each draw, the result drawn: a host's results are timed to here (`docs/STREAM.md`, `result_latency_ms`). */
+    var onDrawn: ((FrameResult) -> Unit)? = null
 
     private val m = Matrix()
     private val dp = resources.displayMetrics.density
@@ -95,6 +97,7 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
             draw(canvas, r, stride, count, offset, paint, s)
         }
         canvas.restore()
+        onDrawn?.invoke(r)
     }
 
     private fun draw(canvas: Canvas, r: FrameResult, stride: Int, count: Int, offset: Int, paint: Paint, s: Float) {

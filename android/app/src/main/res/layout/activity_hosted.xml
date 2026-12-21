@@ -48,14 +48,53 @@
         android:textColor="#FDE68A"
         android:textSize="14sp" />
 
-    <ImageView
-        android:id="@+id/nodePreview"
+    <!-- a live stream's results: the PC's engine, and its cloud beside them; gone without a stream -->
+    <LinearLayout
+        android:id="@+id/nodeStreamRow"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/nodeStream"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:fontFamily="monospace"
+            android:textColor="#B0FAFAFA"
+            android:textSize="12sp" />
+
+        <com.rawmechatronics.easyscanner.CloudView
+            android:id="@+id/nodeCloud"
+            android:layout_width="120dp"
+            android:layout_height="120dp"
+            android:layout_marginStart="8dp"
+            android:contentDescription="@string/node_cloud"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <!-- the preview as the PC sees it; a stream's results drawn over it as the scan screen draws its own -->
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_marginTop="8dp"
-        android:layout_weight="1"
-        android:contentDescription="@string/node_preview"
-        android:scaleType="fitCenter" />
+        android:layout_weight="1">
+
+        <ImageView
+            android:id="@+id/nodePreview"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="@string/node_preview"
+            android:scaleType="fitCenter" />
+
+        <com.rawmechatronics.easyscanner.OverlayView
+            android:id="@+id/nodeOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+    </FrameLayout>
 
     <LinearLayout
         android:layout_width="match_parent"

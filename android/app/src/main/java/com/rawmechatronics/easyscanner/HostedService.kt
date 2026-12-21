@@ -55,6 +55,9 @@ class HostedService : Service() {
         private set
 
     private var node: HostedApi? = null
+
+    /** What the screen shows of a live stream while one is open ([HostedStreamer]); null while the node is not up. */
+    val streamScreen: StreamScreen? get() = node?.streamScreen
     private var server: HostedHttpServer? = null
     private var wake: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null

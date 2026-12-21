@@ -236,6 +236,7 @@
     <string name="node_preview">The camera preview, as the PC sees it</string>
     <string name="node_camera_failed">The camera cannot be used: %1$s</string>
     <string name="node_active">A PC is controlling this phone (hosted mode). Stop that first.</string>
+    <string name="node_cloud">The PC\'s live cloud: drag to turn it, pinch to zoom, double-tap to frame it</string>
 
     <!-- hosted mode: the torch's state -->
     <string name="torch_on">on</string>
