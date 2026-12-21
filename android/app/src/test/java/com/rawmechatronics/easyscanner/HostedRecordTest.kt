@@ -95,7 +95,10 @@ class HostedRecordTest {
         @Volatile var entered: java.util.concurrent.CountDownLatch? = null
 
         override fun bootMinusMonoNs() = 1_234_567L
+        /** The next listen throws this. */
+        @Volatile var listenFault: RuntimeException? = null
         override fun listen(hz: Int) {
+            listenFault?.let { throw it }
             this.hz = hz
             listening = true
         }
@@ -415,6 +418,41 @@ class HostedRecordTest {
         // a closed one is not opened again
         assertEquals(409, open().code)
         assertEquals(200, open("scan-2").code)
+    }
+
+    @Test
+    fun aSetupThatFailsAfterTheClockProbeLeavesNothingRunning() {
+        imu.listenFault = IllegalStateException("no sensors today")
+        val r = open(extra = ""","imu_hz":200""")
+        assertEquals(500, r.code)
+        assertTrue(r.error, r.error.contains("no sensors today"))
+        assertTrue(call("GET", "/status").json.isNull("recording"))
+        assertFalse(File(recordings, "scan-1").exists())
+        assertEquals(1, video.closes)
+        // the exchanges are not going on: the reference sees no more requests
+        Thread.sleep(100)
+        val seen = ref.requests.size
+        Thread.sleep(200)
+        assertEquals(seen, ref.requests.size)
+        imu.listenFault = null
+        assertEquals(200, open(extra = ""","imu_hz":200""").code)
+    }
+
+    @Test
+    fun aClockThatStreamsEndlesslyIsABadGatewayInTimeAndBlocksNothing() {
+        ref.intercept = { _, _ -> FakeClock.Response(200, "", endless = true) }
+        val began = System.nanoTime()
+        val r = open()
+        val tookMs = (System.nanoTime() - began) / 1_000_000
+        assertEquals(502, r.code)
+        assertTrue(r.error, r.error.contains("too large") || r.error.contains("within"))
+        assertTrue("took $tookMs ms", tookMs < 6000)
+        // nothing is kept, and the lock is free: another call answers at once
+        val t = System.nanoTime()
+        assertTrue(call("GET", "/status").json.isNull("recording"))
+        assertTrue((System.nanoTime() - t) / 1_000_000 < 1000)
+        ref.intercept = null
+        assertEquals(200, open().code)
     }
 
     @Test

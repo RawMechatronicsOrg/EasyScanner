@@ -114,7 +114,10 @@ class HostedRecorder(
 
     /** One state change at a time: an open or a close takes seconds, and nothing may come between. */
     private val ops = ReentrantLock()
-    private val recordings = LinkedHashMap<String, Recording>()
+    // read by status, file and delete without [ops], while an open writes it under [ops]
+    private val recordings = java.util.concurrent.ConcurrentHashMap<String, Recording>()
+    /** The recording made last, for a close that names none. */
+    @Volatile private var latest: Recording? = null
     @Volatile private var current: Recording? = null
     @Volatile private var lastCallMs = nowMs()
 
@@ -134,6 +137,7 @@ class HostedRecorder(
             r.state = CLOSED
             r.outcome = o.optString("outcome", "")
             recordings[d.name] = r
+            latest = r
             // what a node that was stopped in the middle was still writing will never be finished
             for (f in d.listFiles() ?: emptyArray()) if (f.isFile && f.name.startsWith(".") && f.name.endsWith(".part")) f.delete()
             // fetched and freed to the last file: nothing of it is kept any more
@@ -238,12 +242,29 @@ class HostedRecorder(
             dir.deleteRecursively()
             throw RecordException(507, "the recording cannot be written: ${e.message}")
         }
-        if (clock != null && log != null) {
-            r.log = log
-            r.logger = ClockLogger(log, { clock.exchange(video.clock) }, video.clock, clockPeriodMs).also { it.start(ClockLogger.BURST) }
+        try {
+            if (imu != null) listen(r, imu, imuHz, film.chunkS, spec.timestampSource)
+            // last: nothing after this can fail and leave the exchanges running
+            if (clock != null && log != null) {
+                r.log = log
+                r.logger = ClockLogger(log, { clock.exchange(video.clock) }, video.clock, clockPeriodMs).also { it.start(ClockLogger.BURST) }
+            }
+        } catch (e: Exception) {
+            r.imuDrain?.shutdownNow()
+            try {
+                r.imu?.stopListening()
+            } catch (_: Exception) {
+            }
+            try {
+                log?.close()
+                video.close()
+            } catch (_: Exception) {
+            }
+            dir.deleteRecursively()
+            throw RecordException(500, "the recording cannot be set up: ${e.message ?: e.javaClass.simpleName}")
         }
-        if (imu != null) listen(r, imu, imuHz, film.chunkS, spec.timestampSource)
         recordings[id] = r
+        latest = r
         current = r
         answer(r)
     }
@@ -399,7 +420,7 @@ class HostedRecorder(
     fun close(body: JSONObject): JSONObject = ops.withLock {
         val id = body.optString("rec_id", "")
         val r = if (id.isNotEmpty()) recordings[id] ?: throw RecordException(404, "no recording $id")
-        else current ?: recordings.values.lastOrNull() ?: throw RecordException(409, "no recording")
+        else current ?: latest ?: throw RecordException(409, "no recording")
         if (r.state != CLOSED) close(r, "done", "")
         answer(r)
     }
