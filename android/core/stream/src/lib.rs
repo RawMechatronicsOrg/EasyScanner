@@ -17,13 +17,17 @@
 //!   `CLOUD` waiting at most.
 //! - [`life`]: the times (silence, takeover, giving up, the pings) and the
 //!   rules made with them.
+//! - [`link`]: the host's reading and writing threads of one connection.
+//! - [`echo`]: a host without an engine, to check a phone's side.
 //!
 //! No camera, no decoder and no engine here: the host program joins them.
 
 pub mod clock;
+pub mod echo;
 pub mod framing;
 pub mod hello;
 pub mod life;
+pub mod link;
 pub mod message;
 pub mod queue;
 
