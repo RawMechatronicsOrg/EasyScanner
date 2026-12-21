@@ -130,7 +130,7 @@ class HostedRecorder(
                 continue
             }
             val clock = o.optJSONObject("clock")?.optString("url", "")?.ifEmpty { null }
-            val r = Recording(d.name, d, o.optJSONObject("camera") ?: JSONObject(), clock)
+            val r = Recording(d.name, d, v1Camera(o.optJSONObject("camera") ?: JSONObject()), clock)
             r.state = CLOSED
             r.outcome = o.optString("outcome", "")
             recordings[d.name] = r
@@ -583,6 +583,19 @@ class HostedRecorder(
         const val META = ".recording.json"
         private val ID = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
         private val RESERVED = listOf("open", "start", "stop", "close")
+        /**
+         * The camera block as a version 1 host reads it. A block an app up to 0.5 wrote has no `geometry`:
+         * its `intrinsics` was the phone's lens data, which is `geometry` now, and it knew no calibration
+         * of the app's and no `video_pts`, so `intrinsics` is null and `video_pts` is left out.
+         */
+        fun v1Camera(c: JSONObject): JSONObject {
+            if (c.has("geometry")) return c
+            val o = JSONObject(c.toString())
+            o.put("geometry", o.opt("intrinsics") ?: JSONObject.NULL)
+            o.put("intrinsics", JSONObject.NULL)
+            o.remove("video_pts")
+            return o
+        }
         val ROUTES = listOf(
             "POST /record/open", "POST /record/start", "POST /record/stop", "POST /record/close",
             "GET /record/{rec_id}", "GET /record/{rec_id}/files/{name}", "DELETE /record/{rec_id}/files/{name}",

@@ -174,8 +174,8 @@ The camera model the app holds for this camera: its own calibration
 | `fx`, `fy`, `cx`, `cy` | Pixels, at `width` × `height` |
 | `width`, `height` | The image size the values are for. It has the stills' aspect, not their size |
 | `dist` | `[k1, k2, p1, p2, k3]`: OpenCV's order and model. Not Android's order (that one is in [`geometry.distortion`](#camera-block)) |
-| `rms_px` | The calibration's reprojection error; may be absent |
-| `focus_diopters` | The focus it was solved at; may be absent. The focal length moves with the focus: the values hold within 0.1 dpt of it |
+| `rms_px` | The calibration's reprojection error; absent when unknown |
+| `focus_diopters` | The focus it was solved at; absent when unknown. The focal length moves with the focus: the values hold within 0.1 dpt of it |
 | `calibrated` | `true`: solved by the app's calibration |
 | `camera_id` | The camera it belongs to |
 
@@ -562,7 +562,11 @@ closed, and what was half written (`.part`) is deleted. Such a recording
 answers with `files`, `camera`, `clock` as at the open, and `outcome`, but
 without the figures (`run.json` has them) and with an empty `reason`; its
 `outcome` is empty too when the app died before closing it, and then it has
-no `run.json`.
+no `run.json`. A recording an app up to 0.5 left answers a `camera` in the
+version 1 meaning: its old `intrinsics` (the phone's lens data) as `geometry`,
+`intrinsics` `null` (those versions kept no calibration of the app's) and no
+`video_pts` (it cannot be known); `clock` is `null` for one that has a `rig`.
+Its `rig_NNNN.jsonl` files are served as before.
 
 Code: `HostedRecorder.tick`, `touch`, `shutdown`, `init`, `writeMeta`
 (`.recording.json`, the phone's own note of a recording, never served).

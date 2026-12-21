@@ -639,6 +639,26 @@ class HostedRecordTest {
     }
 
     @Test
+    fun anOldRecordingsCameraBlockIsAnsweredInTheMeaningOfVersion1() {
+        node.close()
+        val dir = File(recordings, "old-2").apply { mkdirs() }
+        File(dir, HostedRecorder.META).writeText(
+            """{"rec_id":"old-2","camera":{"camera_id":"0","fps":30,"intrinsics":{"calibration":[1.0,2.0,3.0,4.0,0.0],"distortion":null}},"rig":{"address":"192.168.0.20"},"outcome":"done"}""",
+        )
+        File(dir, "rig_0001.jsonl").writeText("{}\n")
+        node = node(camera)
+        base = serve(node)
+        val s = call("GET", "/record/old-2").json
+        val c = s.getJSONObject("camera")
+        assertEquals(30, c.getInt("fps"))
+        assertEquals(1.0, c.getJSONObject("geometry").getJSONArray("calibration").getDouble(0), 0.0)
+        assertTrue(c.has("intrinsics") && c.isNull("intrinsics"))
+        assertFalse(c.has("video_pts"))
+        assertTrue(s.isNull("clock"))
+        assertEquals(200, call("GET", "/record/old-2/files/rig_0001.jsonl").code)
+    }
+
+    @Test
     fun aFileBeingWrittenIsNotListedAndUnknownNamesAreNotServed() {
         assertEquals(200, open().code)
         File(recordings, "scan-1/.video_0002.mp4.part").writeText("half")
