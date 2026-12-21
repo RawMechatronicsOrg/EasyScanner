@@ -1,0 +1,155 @@
+name: live-e2e
+
+# LiveHostE2eTest (android/app/src/test/): the app's own Kotlin phone code on the JVM against the real
+# easyscanner-host, both ways (phone-led: `serve`; hosted: `live`), with the film the host crate's example
+# live-e2e-film renders in place of the camera and the encoder. android/tools/live-e2e.ps1 does the same on
+# Windows with the host in WSL.
+
+on:
+  push:
+    branches: [main, "feat/**", "ci/**"]
+    paths:
+      - "android/app/**"
+      - "android/core/**"
+      - "android/gradle/**"
+      - "android/*.kts"
+      - "android/gradle.properties"
+      - ".github/workflows/live-e2e.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "android/app/**"
+      - "android/core/**"
+      - "android/gradle/**"
+      - "android/*.kts"
+      - "android/gradle.properties"
+      - ".github/workflows/live-e2e.yml"
+
+concurrency:
+  group: live-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # the same OpenCV as host.yml, from the same cache
+  OPENCV_VERSION: 4.14.0
+  OPENCV_PREFIX: /opt/opencv
+  # bump when the cmake flags below change (and in host.yml)
+  OPENCV_FLAGS_REV: "1"
+
+jobs:
+  jvm-against-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: apt packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg clang libclang-dev pkg-config cmake ninja-build
+
+      - name: Cache OpenCV
+        id: opencv-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OPENCV_PREFIX }}
+          key: opencv-${{ env.OPENCV_VERSION }}-rev${{ env.OPENCV_FLAGS_REV }}-ubuntu
+
+      - name: Build OpenCV
+        if: steps.opencv-cache.outputs.cache-hit != 'true'
+        run: |
+          # GitHub answers 429 when several runs fetch the archive at once: retry with pauses
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 20 -o "$RUNNER_TEMP/opencv.tar.gz" \
+            "https://github.com/opencv/opencv/archive/refs/tags/${OPENCV_VERSION}.tar.gz"
+          tar xzf "$RUNNER_TEMP/opencv.tar.gz" -C "$RUNNER_TEMP"
+          cmake -S "$RUNNER_TEMP/opencv-${OPENCV_VERSION}" -B "$RUNNER_TEMP/ocv-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$OPENCV_PREFIX" \
+            -DBUILD_LIST=core,imgproc,calib3d,features2d,flann,objdetect \
+            -DWITH_FFMPEG=OFF -DWITH_GSTREAMER=OFF -DWITH_V4L=OFF -DWITH_GTK=OFF -DWITH_QT=OFF \
+            -DWITH_PNG=OFF -DWITH_JPEG=OFF -DWITH_TIFF=OFF -DWITH_WEBP=OFF -DWITH_OPENEXR=OFF \
+            -DWITH_JASPER=OFF -DWITH_OPENJPEG=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_PROTOBUF=OFF \
+            -DBUILD_SHARED_LIBS=ON -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF \
+            -DOPENCV_GENERATE_PKGCONFIG=ON -DBUILD_DOCS=OFF -DBUILD_opencv_apps=OFF -DBUILD_JAVA=OFF -DBUILD_opencv_python3=OFF \
+            -DBUILD_opencv_python_bindings_generator=OFF -DBUILD_opencv_java_bindings_generator=OFF
+          cmake --build "$RUNNER_TEMP/ocv-build" -j"$(nproc)"
+          cmake --install "$RUNNER_TEMP/ocv-build"
+          rm -rf "$RUNNER_TEMP/ocv-build" "$RUNNER_TEMP/opencv-${OPENCV_VERSION}"
+
+      - name: OpenCV's paths
+        run: |
+          pc=$(find "$OPENCV_PREFIX" -name 'opencv4.pc' | head -1)
+          test -n "$pc" || { echo "opencv4.pc not found under $OPENCV_PREFIX"; find "$OPENCV_PREFIX" -maxdepth 3 | head -30; exit 1; }
+          echo "PKG_CONFIG_PATH=$(dirname "$pc")" >> "$GITHUB_ENV"
+          echo "OPENCV_LIB=$(dirname "$(dirname "$pc")")" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=$(dirname "$(ls /usr/lib/llvm-*/lib/libclang.so* | sort -V | tail -1)")" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/core
+          key: live-e2e
+
+      - name: Build easyscanner-host and live-e2e-film (release)
+        working-directory: android/core
+        run: cargo build --release -p easyscanner-host --bin easyscanner-host --example live-e2e-film
+
+      - name: Render the film
+        run: |
+          # about 9 s of the synthetic camera, encoded by libx264 as a phone's encoder writes a stream
+          LD_LIBRARY_PATH="$OPENCV_LIB" android/core/target/release/examples/live-e2e-film android/app/build/live-e2e/film
+          ls -l android/app/build/live-e2e/film
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK packages
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" "platforms;android-36" "build-tools;36.1.0" "platform-tools"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: LiveHostE2eTest against the host
+        working-directory: android
+        run: |
+          # the host finds its OpenCV through LD_LIBRARY_PATH, which the test's children inherit; each host
+          # runs under timeout, so none outlives 10 minutes
+          export LD_LIBRARY_PATH="$OPENCV_LIB"
+          export EASYSCANNER_E2E_HOST="timeout -k 10 600 $GITHUB_WORKSPACE/android/core/target/release/easyscanner-host"
+          export EASYSCANNER_E2E_FILM="$GITHUB_WORKSPACE/android/app/build/live-e2e/film"
+          export EASYSCANNER_E2E_OUT="$GITHUB_WORKSPACE/android/app/build/live-e2e/out"
+          # -x copyRustLibs: the JVM tests load no native library, so the Android build of the Rust core
+          # (the NDK, its targets, OpenCV's AAR) is left out
+          ./gradlew --console=plain :app:testDebugUnitTest --tests '*LiveHostE2eTest' --rerun -x copyRustLibs
+          # skipped (no host, no film) is no pass: each way writes its report.json only once all its checks held
+          for mode in phone-led hosted; do
+            test -f "$EASYSCANNER_E2E_OUT/$mode/report.json" || { echo "::error::no report.json for $mode: the test did not run to its end"; exit 1; }
+          done
+
+      - name: What each way measured
+        if: always()
+        run: |
+          for r in android/app/build/live-e2e/out/*/report.json; do
+            [ -f "$r" ] || continue
+            jq -r '"\(.mode): \(.frames_sent) frames sent, \(.results) results back (age median \(.result_age_ms.median) ms, p95 \(.result_age_ms.p95) ms); host: \(.capture_stream.frames_received) received, \(.capture_stream.frames_processed) processed, \(.capture_stream.key_frames_asked) key frames asked; poses rms \(.poses.rms_mm) mm; replay events \(.replay.events_as_logged), check \(.replay.check_as_logged)"' "$r" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: live-e2e-reports
+          path: |
+            android/app/build/live-e2e/out/*/report.json
+            android/app/build/live-e2e/out/*/*.log
+            android/app/build/live-e2e/out/*/*/run.json
+            android/app/build/live-e2e/out/*/*/stream.jsonl
+            android/app/build/reports/tests/testDebugUnitTest
+            android/app/build/test-results/testDebugUnitTest
+          if-no-files-found: warn

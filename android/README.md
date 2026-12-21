@@ -1307,7 +1307,8 @@ the encoder, which run on a phone only, it plays a film that the example
 parameter sets before every key frame as a phone's encoder sends them. It
 is skipped without `EASYSCANNER_E2E_HOST` (the command that runs the host)
 and `EASYSCANNER_E2E_FILM`; `tools/live-e2e.ps1` builds both in WSL, runs
-it from Windows and stops the hosts it started.
+it from Windows and stops the hosts it started, and the `live-e2e` workflow
+runs it on Linux ([Continuous integration](#continuous-integration)).
 `host/tests/live_faults.rs` is the live host when things go wrong: a
 stream that reconnects or is taken over stays connected past the give-up
 time, a hosted host connects again only while it has no connection, a
@@ -1326,8 +1327,16 @@ GitHub Actions (`.github/workflows/`) runs on pushes to `main`, `feat/**` and
 older runs. `android` runs `testDebugUnitTest assembleDebug` on Ubuntu (JDK 17,
 SDK platform 36, NDK 28.2.13676358, apt `libclang-18-dev` via `LIBCLANG_PATH`)
 and uploads the debug APK and the JVM test reports; it skips
-`LiveHostE2eTest`, which needs the host and its film (`tools/live-e2e.ps1`
-runs it on the dev box). `rust` runs `cargo test`
+`LiveHostE2eTest`, which needs the host and its film. `live-e2e` runs that
+test: it builds `easyscanner-host` and the example `live-e2e-film` in
+release against `host`'s OpenCV (the same cache), renders the film, and runs
+`:app:testDebugUnitTest --tests '*LiveHostE2eTest'` with
+`EASYSCANNER_E2E_HOST`, `EASYSCANNER_E2E_FILM` and `LD_LIBRARY_PATH` set,
+leaving out the Android build of the Rust core (`-x copyRustLibs`: the JVM
+tests load no native library); a run without both `report.json`s fails, and
+a failed run uploads them, the hosts' logs and the test reports. It runs
+only when `app/`, `core/`, the Gradle files or the workflow change;
+`tools/live-e2e.ps1` runs the same test on the dev box. `rust` runs `cargo test`
 and `cargo clippy` for the pure-Rust packages (`scan-algo`, and
 `easyscanner-stream` where it exists). `host` builds OpenCV 4.14.0 from source
 (core, imgproc, calib3d, features2d, flann, objdetect only) and runs the engine
