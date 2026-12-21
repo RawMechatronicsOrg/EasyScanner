@@ -675,7 +675,8 @@ reference), `record`, and the binary.
     runs only when its argument reads as the engine's own (a JSON object
     for the first two, a file for the last) and its path was moved into the
     output folder; otherwise it is not run, and the replay counts it as an
-    answer that differs.
+    answer that differs. `LOG_OPEN` and `LOG_CLOSE` are never logged: a
+    line of either is not run.
   - The replay writes into a new or empty folder outside the capture
     (default `<capture>.replay`): `engine/` (the engine's folder),
     `engine.jsonl` (its own log), `results.jsonl` (each frame's pose,

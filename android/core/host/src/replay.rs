@@ -614,6 +614,8 @@ impl Replay<'_> {
                 a.file = target;
                 serde_json::to_string(&a).map_err(|e| e.to_string())
             }
+            // never logged (CAPTURE.md): one in a log would close the replay's own log, or open one anywhere
+            cmd::LOG_OPEN | cmd::LOG_CLOSE => Err("a log never holds LOG_OPEN or LOG_CLOSE".into()),
             _ => Ok(arg.to_string()),
         }
     }

@@ -88,3 +88,27 @@ fn paths_in_a_log_never_reach_the_engine_as_they_are() {
     around.sort();
     assert_eq!(around, ["20261221-130500", "replay", "victim.txt"]);
 }
+
+#[test]
+fn a_log_cannot_close_the_replays_own_log_or_open_one_elsewhere() {
+    let base = root("log");
+    let evil = base.join("evil.jsonl");
+    let cap = capture(
+        &base,
+        &[
+            cmd(23, "LOG_CLOSE", ""),
+            cmd(22, "LOG_OPEN", &json!({"path": evil, "app_version": "x"}).to_string()),
+            cmd(8, "SCAN_START", ""),
+        ],
+    );
+    let out = base.join("replay");
+    let s = run(&cap, &out);
+    assert!(!evil.exists());
+    let r = s.log.as_ref().unwrap();
+    assert_eq!((r.answers, r.not_run), (3, 2));
+    assert!(r.differences.iter().any(|d| d == "LOG_CLOSE: not run: a log never holds LOG_OPEN or LOG_CLOSE"), "{:?}", r.differences);
+    // the replay's own log went on to its end: SCAN_START in it, then its close line
+    let own: Vec<Value> = fs::read_to_string(out.join("engine.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(own.iter().filter(|l| l["k"] == "cmd").map(|l| l["name"].as_str().unwrap()).collect::<Vec<_>>(), ["SCAN_START"]);
+    assert_eq!(own.last().unwrap()["k"], "close");
+}
