@@ -739,6 +739,18 @@ impl Stream {
         lock(&self.sh.liveness).is_connected()
     }
 
+    /// A connection for the stream has passed its `HELLO`: until it is
+    /// attached, or for [`life::SILENCE`] if it never is, no other
+    /// connection takes the stream.
+    pub fn reserve(&self) {
+        lock(&self.sh.liveness).connected(Instant::now());
+    }
+
+    /// The stream ends as lost, for this reason: its connection never came.
+    pub fn give_up(&self, why: &str) {
+        self.sh.input(Input::End(End::Lost(why.to_string())));
+    }
+
     /// A connection whose `HELLO`s are done: its reading and writing
     /// threads start, and its messages go to the stream.
     pub fn attach<R: std::io::Read + Send + 'static>(&self, reader: Reader<R>, stream: &TcpStream, peer: &Hello, address: String) -> Result<(), String> {
@@ -1296,6 +1308,10 @@ impl Ingest {
         let mut live = lock(&self.sh.liveness);
         if up && !live.is_connected() {
             live.connected(now);
+        }
+        // a connection reserved that never came
+        if !up && live.is_silent(now) {
+            live.lost(now);
         }
         if !up && live.gave_up_after(now, self.give_up) {
             drop(live);
@@ -2015,6 +2031,7 @@ pub struct ServeOptions {
 pub fn serve(listener: TcpListener, o: &LiveOptions, so: &ServeOptions) -> Result<Vec<StreamSummary>, String> {
     let clock = RefClock::new();
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    // by capture id: a stream that is over keeps its place until its summary is taken
     let streams: Arc<Mutex<BTreeMap<String, Arc<Stream>>>> = Arc::new(Mutex::new(BTreeMap::new()));
     let mut summaries = Vec::new();
     let input = so.stdin.then(stdin_lines);
@@ -2075,47 +2092,53 @@ pub fn serve(listener: TcpListener, o: &LiveOptions, so: &ServeOptions) -> Resul
 
 /// A phone's connection: its `HELLO` first, the host's answer; a new
 /// stream, or one it reconnects to (taking over a connection silent for 2 s).
+/// A new stream is made while its `HELLO` is answered, under the lock of the
+/// streams, so a second `HELLO` for it finds it; a stream that cannot be made
+/// is refused in the host's `HELLO`.
 fn accept(s: TcpStream, peer: SocketAddr, streams: &Mutex<BTreeMap<String, Arc<Stream>>>, clock: &RefClock, o: &LiveOptions) -> Result<(), String> {
     s.set_nonblocking(false).map_err(|e| e.to_string())?;
     s.set_nodelay(true).map_err(|e| e.to_string())?;
     s.set_read_timeout(Some(life::HELLO_WAIT)).map_err(|e| e.to_string())?;
     let mut r = Reader::new(BufReader::new(s.try_clone().map_err(|e| e.to_string())?), Side::Phone);
     let mut w = Writer::new(s.try_clone().map_err(|e| e.to_string())?);
-    // the stream it is for: an existing one, or a new capture's name
-    let mut known: Option<Arc<Stream>> = None;
-    let mut new_id: Option<String> = None;
-    let hello = hello::answer(&mut r, &mut w, &Expect { from: Side::Phone, stream_id: None }, |p| {
-        let map = lock(streams);
-        match map.get(&p.stream_id) {
-            Some(st) if !st.is_done() => {
-                if !st.may_take_over() {
-                    return Err(format!("stream {} has a connection that is not silent", p.stream_id));
-                }
-                known = Some(st.clone());
-                Ok(host_hello(&p.stream_id, clock, st.capture_id()))
+    let address = format!("tcp://{peer}");
+    // the stream, and whether it is new
+    let mut taken: Option<(Arc<Stream>, bool)> = None;
+    let answered = hello::answer(&mut r, &mut w, &Expect { from: Side::Phone, stream_id: None }, |p| {
+        let mut map = lock(streams);
+        if let Some(st) = map.values().find(|st| st.stream_id() == p.stream_id && !st.is_done()) {
+            if !st.may_take_over() {
+                return Err(format!("stream {} has a connection that is not silent", p.stream_id));
             }
-            _ => {
-                let id = new_capture_id(&o.out, &p.stream_id);
-                let h = host_hello(&p.stream_id, clock, &id);
-                new_id = Some(id);
-                Ok(h)
-            }
+            st.reserve();
+            taken = Some((st.clone(), false));
+            return Ok(host_hello(&p.stream_id, clock, st.capture_id()));
+        }
+        let id = new_capture_id(&o.out, &p.stream_id);
+        let opening = Opening { hello: p.clone(), address: address.clone(), open: None, calibration: None, status_device: None };
+        let st = Stream::create(o, Role::PhoneLed, &id, clock, opening).map_err(|e| format!("the host cannot take the stream: {e}"))?;
+        st.reserve();
+        map.insert(id.clone(), st.clone());
+        taken = Some((st, true));
+        Ok(host_hello(&p.stream_id, clock, &id))
+    });
+    let (hello, stream, new) = match (answered, taken) {
+        (Ok(h), Some((st, new))) => (h, st, new),
+        (Err(e), Some((st, true))) => {
+            st.give_up(&format!("the host's HELLO did not go: {e}"));
+            return Err(e.to_string());
+        }
+        (Err(e), _) => return Err(e.to_string()),
+        (Ok(_), None) => return Err("no stream".into()),
+    };
+    if new {
+        eprintln!("phone {peer}: stream {} into {}", stream.stream_id(), stream.capture_dir().display());
+    }
+    stream.attach(r, &s, &hello, address).inspect_err(|e| {
+        if new {
+            stream.give_up(&format!("its first connection: {e}"));
         }
     })
-    .map_err(|e| e.to_string())?;
-    let address = format!("tcp://{peer}");
-    let stream = match (known, new_id) {
-        (Some(st), _) => st,
-        (None, Some(id)) => {
-            let opening = Opening { hello: hello.clone(), address: address.clone(), open: None, calibration: None, status_device: None };
-            let st = Stream::create(o, Role::PhoneLed, &id, clock, opening)?;
-            eprintln!("phone {peer}: stream {} into {}", st.stream_id(), st.capture_dir().display());
-            lock(streams).insert(hello.stream_id.clone(), st.clone());
-            st
-        }
-        (None, None) => return Err("no stream".into()),
-    };
-    stream.attach(r, &s, &hello, address)
 }
 
 #[cfg(test)]

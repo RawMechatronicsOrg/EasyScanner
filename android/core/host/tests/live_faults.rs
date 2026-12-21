@@ -7,15 +7,15 @@
 
 use std::fs;
 use std::io::BufReader;
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use easyscanner_host::http::{Answer, Request, Server};
-use easyscanner_host::live::{self, End, HostedOptions, LiveOptions, Opening, Role, Stream};
+use easyscanner_host::live::{self, End, HostedOptions, LiveOptions, Opening, Role, ServeOptions, Stream, StreamSummary};
 use easyscanner_stream::clock::RefClock;
 use easyscanner_stream::framing::{Reader, Writer};
 use easyscanner_stream::hello::{self, Expect, Hello};
@@ -281,4 +281,54 @@ fn a_chunk_length_that_is_no_time_is_refused() {
             .unwrap();
         assert_eq!(out.status.code(), Some(2), "--chunk-s {v}: {}", String::from_utf8_lossy(&out.stderr));
     }
+}
+
+// ── serve: who gets a stream ────────────────────────────────────────────────
+
+/// `serve` on a listener of its own, in a thread; its summaries when it stops.
+fn serve(o: LiveOptions, so: ServeOptions) -> (SocketAddr, thread::JoinHandle<Result<Vec<StreamSummary>, String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    (addr, thread::spawn(move || live::serve(listener, &o, &so)))
+}
+
+/// A phone's connection with its `HELLO` sent: the host's answer.
+fn phone_connects(addr: SocketAddr, hello: &Json) -> (TcpStream, Result<Hello, String>) {
+    let s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut r = Reader::new(BufReader::new(s.try_clone().unwrap()), Side::Host);
+    let mut w = Writer::new(s.try_clone().unwrap());
+    let h = hello::open(&mut r, &mut w, hello, &Expect { from: Side::Host, stream_id: hello.str("stream_id") }).map_err(|e| e.to_string());
+    (s, h)
+}
+
+fn captures(out: &std::path::Path) -> Vec<PathBuf> {
+    fs::read_dir(out).unwrap().flatten().map(|e| e.path()).filter(|p| p.join("capture.json").is_file()).collect()
+}
+
+/// Two `HELLO`s of one new stream at once: one stream, one capture; the
+/// second connection is refused, as a second one for a stream with a
+/// connection is.
+#[test]
+fn two_hellos_of_one_new_stream_make_one_stream() {
+    let out = root("same-stream");
+    let (addr, server) = serve(options(out.clone()), ServeOptions { seconds: Some(3.0), ..ServeOptions::default() });
+    let go = Arc::new(Barrier::new(2));
+    let phones: Vec<_> = (0..2)
+        .map(|_| {
+            let go = go.clone();
+            thread::spawn(move || {
+                go.wait();
+                phone_connects(addr, &phone_hello(STREAM_ID))
+            })
+        })
+        .collect();
+    let answers: Vec<(TcpStream, Result<Hello, String>)> = phones.into_iter().map(|p| p.join().unwrap()).collect();
+    let summaries = server.join().unwrap().unwrap();
+    assert_eq!(captures(&out).len(), 1, "one capture: {answers:?}");
+    assert_eq!(summaries.len(), 1);
+    let taken: Vec<&Hello> = answers.iter().filter_map(|(_, h)| h.as_ref().ok()).collect();
+    assert_eq!(taken.len(), 1, "{answers:?}");
+    let refused = answers.iter().find_map(|(_, h)| h.as_ref().err()).unwrap();
+    assert!(refused.contains("not silent"), "{refused}");
 }

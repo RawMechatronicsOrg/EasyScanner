@@ -827,6 +827,11 @@ complete.
 - Where this text leaves room, the host does this:
   - Phone-led, `record.address` is `tcp://<ip>:<port>`, the phone's end of
     its first connection: a phone-led phone serves no HTTP.
+  - Phone-led, a new stream is made while the phone's `HELLO` is answered:
+    the capture and the engine exist before the host's `HELLO` names the
+    capture, a stream that cannot be made is refused in that `HELLO`, and
+    a second `HELLO` for the stream finds it (and is refused while the
+    first connection is not silent, as any second connection is).
   - A hosted host takes the phone's calibration files from `GET
     /calibration`, byte for byte, where the phone serves them, else from
     the `HELLO`'s objects written as pretty JSON; the engine's folder
