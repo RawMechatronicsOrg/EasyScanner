@@ -1846,12 +1846,25 @@ impl Driver<'_> {
         self.e.command_from(code, arg, from)
     }
 
+    /// `MESSAGES`, the engine's paths in them the phone's, as in a `COMMAND_ANSWER`.
     fn messages(&mut self) {
         if self.sh.accepts(ty::MESSAGES)
-            && let Ok(j) = Json::parse(self.e.messages().as_bytes())
+            && let Ok(mut v) = serde_json::from_str::<Value>(&self.e.messages())
         {
-            self.sh.send(Message::Messages(j));
+            to_phone(&mut v, &self.phone_paths());
+            if let Some(j) = Json::from_value(v) {
+                self.sh.send(Message::Messages(j));
+            }
         }
+    }
+
+    /// The engine's paths of the phone's sessions and exports, and the
+    /// phone's, the longest first.
+    fn phone_paths(&self) -> Vec<(String, String)> {
+        let mut paths: Vec<(String, String)> =
+            self.sessions.iter().chain(&self.exports).map(|(orig, new)| (new.display().to_string(), orig.clone())).collect();
+        paths.sort_by_key(|(new, _)| std::cmp::Reverse(new.len()));
+        paths
     }
 
     /// `CALIBRATION` of a file the engine saved, or deleted (`content` null).
@@ -1917,8 +1930,11 @@ impl Driver<'_> {
     fn control(&mut self, c: Control) {
         match c {
             Control::Config(j) => {
-                let r = self.e.configure(j.text());
-                if let Err(e) = r {
+                let mut cfg = Value::Object(j.object().clone());
+                for n in clamp_config(&mut cfg) {
+                    self.r.notes.push(format!("the phone's configuration: {n}"));
+                }
+                if let Err(e) = self.e.configure(&cfg.to_string()) {
                     self.r.notes.push(format!("the phone's configuration: {e}"));
                 }
                 self.messages();
@@ -1956,12 +1972,9 @@ impl Driver<'_> {
         };
         let answer = self.run(code, &a, "phone");
         self.after(code, &answer);
-        // the engine's paths back to the phone's, the longest first
-        let mut paths: Vec<(String, String)> =
-            self.sessions.iter().chain(&self.exports).map(|(orig, new)| (new.display().to_string(), orig.clone())).collect();
-        paths.sort_by_key(|(new, _)| std::cmp::Reverse(new.len()));
+        // the engine's paths back to the phone's
         let mut said = answer;
-        for (new, orig) in &paths {
+        for (new, orig) in &self.phone_paths() {
             said = said.replace(new, orig);
         }
         said
@@ -2036,6 +2049,45 @@ impl Driver<'_> {
             self.r.notes.push(format!("the engine's log: {a}"));
         }
     }
+}
+
+/// The engine's paths in a JSON value the phone's: every string, each
+/// path of `paths` (the engine's, the phone's; the longest first) replaced.
+fn to_phone(v: &mut Value, paths: &[(String, String)]) {
+    match v {
+        Value::String(s) => {
+            for (new, orig) in paths {
+                if s.contains(new.as_str()) {
+                    *s = s.replace(new.as_str(), orig);
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| to_phone(x, paths)),
+        Value::Object(o) => o.values_mut().for_each(|x| to_phone(x, paths)),
+        _ => {}
+    }
+}
+
+/// A phone's `CONFIG` with the values that size the engine's memory held
+/// to ranges a phone's settings stay in; what was changed.
+fn clamp_config(cfg: &mut Value) -> Vec<String> {
+    let mut said = Vec::new();
+    for (path, lo, hi) in [
+        (&["max_cloud_points"][..], 1, 20_000_000),
+        (&["calib_views"], 4, 1000),
+        (&["plane_views"], 3, 1000),
+        (&["board", "squares_x"], 2, 64),
+        (&["board", "squares_y"], 2, 64),
+    ] {
+        let Some(v) = path.iter().try_fold(&mut *cfg, |v, k| v.get_mut(*k)) else { continue };
+        let Some(n) = v.as_f64() else { continue };
+        let c = (n.round() as i64).clamp(lo, hi);
+        if c as f64 != n {
+            said.push(format!("{} {n} taken as {c}", path.join(".")));
+            *v = json!(c);
+        }
+    }
+    said
 }
 
 // ── hosted: the host connects to the phone ──────────────────────────────────
@@ -2472,6 +2524,20 @@ mod tests {
         assert_eq!(parse_command("export_ply  out.ply "), Some((cmd::EXPORT_PLY, "out.ply".into())));
         assert_eq!(parse_command("8"), Some((8, String::new())));
         assert_eq!(parse_command("SCAN"), None);
+    }
+
+    #[test]
+    fn the_phones_paths_in_messages_and_its_configuration_held_in_range() {
+        let paths = vec![("/host/c.engine/exports/x.ply".to_string(), "/sdcard/x.ply".to_string())];
+        let mut m = json!({"lines": ["saved /host/c.engine/exports/x.ply", 3], "last": {"file": "/host/c.engine/exports/x.ply"}});
+        to_phone(&mut m, &paths);
+        assert_eq!(m, json!({"lines": ["saved /sdcard/x.ply", 3], "last": {"file": "/sdcard/x.ply"}}));
+        let mut cfg = json!({"max_cloud_points": 1e12, "board": {"squares_x": 100000, "squares_y": 8}, "calib_views": -5, "laser": {"thresh": 12}});
+        let said = clamp_config(&mut cfg);
+        assert_eq!(cfg["max_cloud_points"], 20_000_000);
+        assert_eq!((cfg["board"]["squares_x"].as_i64(), cfg["board"]["squares_y"].as_i64(), cfg["calib_views"].as_i64()), (Some(64), Some(8), Some(4)));
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!(cfg["laser"]["thresh"], 12, "the rest as it was");
     }
 
     #[test]

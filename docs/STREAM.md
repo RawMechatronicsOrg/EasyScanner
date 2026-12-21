@@ -825,7 +825,7 @@ complete.
   stream on a directory of its own, its log opened with `LOG_OPEN` before
   anything else, driven as [above](#the-engine-on-the-host). Every path a
   phone's command carries is rewritten into that directory, and back in
-  its `COMMAND_ANSWER`.
+  its `COMMAND_ANSWER` and in `MESSAGES`.
 - Where this text leaves room, the host does this:
   - Phone-led, `record.address` is `tcp://<ip>:<port>`, the phone's end of
     its first connection: a phone-led phone serves no HTTP.
@@ -905,6 +905,10 @@ complete.
     `result_latency_ms`, `decode_ms`, `engine_ms`.
   - Frames the phone sent after the host's `END` and before its side
     closed are written into the capture and given to the engine.
+  - A phone's `CONFIG` is applied with the values that size the engine's
+    memory held to ranges the app's settings stay in (`max_cloud_points`
+    1 to 20 000 000, `calib_views` 4 to 1000, `plane_views` 3 to 1000,
+    `board.squares_x` and `squares_y` 2 to 64), each change noted.
   - A connection is alive while anything comes on it, its pings
     included: one that only pings (the camera paused) is not taken over.
     Hosted, the first connection to the phone's stream port is tried for
