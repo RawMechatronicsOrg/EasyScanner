@@ -386,6 +386,32 @@ class StreamSessionTest {
     }
 
     @Test
+    fun aStillAnsweredWhileNoHostIsConnectedNoLongerWaits() {
+        val rec = Recorder()
+        val h = hosted(rec)
+        val first = connect(h.port)
+        first.hello(id)
+        first.read()
+        first.startReading()
+        assertTrue(rec.connected.poll(5, TimeUnit.SECONDS) != null)
+        for (n in 1..4) first.json(StreamProtocol.STILL_REQUEST, JSONObject().put("id", "p$n"))
+        for (n in 1..4) rec.next<StreamMessage.Json>(StreamProtocol.STILL_REQUEST)
+        // the host goes before the stills are taken: they cannot be sent, and they answer their requests all the same
+        first.close()
+        assertTrue(rec.lost.poll(5, TimeUnit.SECONDS) != null)
+        for (n in 1..4) assertFalse(h.session.send(StreamMessage.Still("""{"id":"p$n","error":"no host"}""", ByteArray(0))))
+        val second = connect(h.port)
+        second.hello(id)
+        second.read()
+        second.startReading()
+        assertTrue(rec.connected.poll(5, TimeUnit.SECONDS) != null)
+        for (n in 5..8) second.json(StreamProtocol.STILL_REQUEST, JSONObject().put("id", "p$n"))
+        for (n in 5..8) assertEquals("p$n", rec.next<StreamMessage.Json>(StreamProtocol.STILL_REQUEST).obj().getString("id"))
+        Thread.sleep(100)
+        assertNull("none answered busy", second.received.firstOrNull { it.type == StreamProtocol.STILL })
+    }
+
+    @Test
     fun hostedASecondHostIsRefusedWhileTheFirstIsHeardAndTakesOverWhenItIsSilent() {
         val rec = Recorder()
         val h = hosted(rec)

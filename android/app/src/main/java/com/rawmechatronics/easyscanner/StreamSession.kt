@@ -164,14 +164,14 @@ class StreamSession(
     /**
      * One of the phone's other messages (`IMU`, `STATUS`, `STILL`,
      * `CONFIG`, `COMMAND`): queued for the host that is connected, never
-     * dropped. False when there is none, or it does not accept the type.
+     * dropped. False when there is none, or it does not accept the type. A
+     * `STILL` answers its `STILL_REQUEST` either way: the request no longer
+     * waits.
      */
     fun send(m: StreamMessage): Boolean {
         require(m.type in setOf(StreamProtocol.IMU, StreamProtocol.STATUS, StreamProtocol.STILL, StreamProtocol.CONFIG, StreamProtocol.COMMAND)) {
             "${StreamProtocol.name(m.type)} is the stream's own to send"
         }
-        val h = host ?: return false
-        if (!h.mayReceive(m.type)) return false
         if (m is StreamMessage.Still) {
             val id = try {
                 JSONObject(m.json).optString("id")
@@ -180,6 +180,8 @@ class StreamSession(
             }
             synchronized(stillsAsked) { stillsAsked.remove(id) }
         }
+        val h = host ?: return false
+        if (!h.mayReceive(m.type)) return false
         queue.other(StreamProtocol.encode(m))
         return true
     }
