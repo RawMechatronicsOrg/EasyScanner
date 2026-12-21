@@ -277,6 +277,23 @@ class HostedStreamer(
         ops.withLock { current?.end(reason) }
     }
 
+    /**
+     * The phone's Wi-Fi address is [next] now. The stream that is open
+     * listens on the address it opened on: it ends (`END`, [ADDRESS_CHANGED])
+     * only when that is another, and the PC opens one on [next]. With no
+     * address for a while (a short Wi-Fi drop) the stream waits, and its host
+     * connects again once the address is back; with none for 60 s it is
+     * given up as any stream without a host is (`docs/STREAM.md`). Waits
+     * for the stream to close.
+     */
+    fun addressChanged(next: String) {
+        ops.withLock {
+            val s = current ?: return
+            val at = s.listensOn ?: return
+            if (at != next) s.end(ADDRESS_CHANGED)
+        }
+    }
+
     private fun close(server: ServerSocket) {
         try {
             server.close()
@@ -290,6 +307,9 @@ class HostedStreamer(
 
     private inner class Stream(val id: String, val film: StreamFilm, val video: HostedStreamVideo, val imu: HostedImu?) : StreamListener, StreamVideoSink {
         @Volatile var session: StreamSession? = null
+        /** The address its socket listens on; null on every address. */
+        var listensOn: String? = null
+            private set
         private var hosted: HostedStream? = null
         lateinit var answer: JSONObject
         private lateinit var spec: StreamVideoSpec
@@ -311,6 +331,7 @@ class HostedStreamer(
 
         /** Sets the stream up; on failure nothing of it is left running. */
         fun start(server: ServerSocket) {
+            listensOn = server.inetAddress?.takeIf { !it.isAnyLocalAddress }?.hostAddress
             bootMinusMono = video.bootMinusMonoNs()
             pairing = StreamPairing(film.fps, if (monotonic) bootMinusMono else 0L, ::sendFrame)
             spec = video.open(film, this)
@@ -650,6 +671,8 @@ class HostedStreamer(
         const val DEFAULT_IMU_HZ = 200
         /** The `END` reason of `POST /stream/close`. */
         const val CLOSE_REASON = "close"
+        /** The `END` reason when the phone's Wi-Fi address is not the one the stream listens on any more. */
+        const val ADDRESS_CHANGED = "the phone's Wi-Fi address changed"
         /** The IMU is drained, and outputs that waited too long go, this often. */
         const val TICK_MS = 20L
         /** `boot_minus_mono_ns` moved by more than this: the phone slept. */

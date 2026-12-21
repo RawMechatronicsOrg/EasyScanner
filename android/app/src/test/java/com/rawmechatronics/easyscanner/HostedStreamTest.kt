@@ -537,6 +537,22 @@ class HostedStreamTest {
     }
 
     @Test
+    fun aShortWifiDropLeavesTheStreamOpenAndAnotherAddressEndsIt() {
+        val o = open()
+        val id = o.getString("stream_id")
+        val host = Host(o.getInt("port")).also { it.hello(id) }.startReading()
+        until("connected") { call("GET", "/status").json.optJSONObject("stream")?.optBoolean("connected") == true }
+        // the Wi-Fi comes back with the address the stream listens on: the stream goes on
+        node.addressChanged("127.0.0.1")
+        assertEquals(id, call("GET", "/status").json.getJSONObject("stream").getString("stream_id"))
+        // another address: the stream ends, and the PC opens one there
+        node.addressChanged("10.1.2.3")
+        assertEquals(HostedStreamer.ADDRESS_CHANGED, host.next<StreamMessage.Json>(StreamProtocol.END).obj().getString("reason"))
+        assertTrue(call("GET", "/status").json.isNull("stream"))
+        assertEquals(HostedStreamer.ADDRESS_CHANGED, call("POST", "/stream/close", "{}").json.getString("reason"))
+    }
+
+    @Test
     fun aRecordingAndAStreamOpenedTogetherDoNotBothTakeTheEncoder() {
         // a recording whose camera takes its time to set the encoder up
         val entered = java.util.concurrent.CountDownLatch(1)

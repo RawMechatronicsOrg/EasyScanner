@@ -506,11 +506,11 @@ class HostedApi(
     }
 
     /**
-     * The stream that is open ends ([reason], its `END`'s): the phone's
-     * Wi-Fi address changed, and its socket listens on the old one. Waits
+     * The phone's Wi-Fi address is [next] now ([HostedStreamer.addressChanged]):
+     * the stream that is open ends only when it listens on another. May wait
      * for the stream to close: not on the main thread.
      */
-    fun endStream(reason: String) = streamer.shutdown(reason)
+    fun addressChanged(next: String) = streamer.addressChanged(next)
 
     /** Frees every still and ends every wait; a recording that is open is closed, and its files stay. */
     fun close() {
