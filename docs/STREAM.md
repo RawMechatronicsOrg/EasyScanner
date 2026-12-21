@@ -57,10 +57,14 @@ engine thread. Tested on Linux against a phone made in Rust that streams the
 engine's synthetic camera as libx264 access units over TCP, both ways, a
 dropped connection each way (`host/tests/live_e2e.rs`): the poses sent back
 0.40 mm rms from the truth, and the replay of the capture the host wrote is
-the live run, frame for frame. Not yet run against the app's Kotlin side
-(its JVM tests run on Windows and the host builds in WSL), nor on a phone:
-the camera and encoder side (`HostedCamera2`, `FilmEncoder`, `PhoneLed`) and
-the screens run on a phone only.
+the live run, frame for frame. Run against the app's Kotlin side too, both
+ways (`LiveHostE2eTest`: `RemoteEngine` and `StreamClient` leading `serve`,
+the hosted node's `HostedApi` and `HostedStreamer` led by `live`; the JVM on
+Windows, the host in WSL, `android/tools/live-e2e.ps1`), with the same
+synthetic film played in place of the camera and the encoder: the poses sent
+back 0.40 mm rms from the truth, and the replay is the live run. Not yet run
+on a phone: the camera and encoder side (`HostedCamera2`, `FilmEncoder`,
+`PhoneLed`) and the screens run on a phone only.
 
 Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
 `core/` is `android/core/`. Code is cited by file and function, not by line.

@@ -695,8 +695,9 @@ calibrate the scanner.
 `FrameProcessor` also is; the commands, results, events, stills and sensors,
 no Android classes) and `MainActivity` (which engine; the chip and the
 offer). JVM tests: `RemoteEngineTest` against a PC made with the app's codec
-over the loopback interface, and `StreamCrossTest` against the Rust echo host.
-Not yet run on a phone or against `easyscanner-host`'s live engine.
+over the loopback interface, `StreamCrossTest` against the Rust echo host,
+and `LiveHostE2eTest` against `easyscanner-host serve` and its live engine
+(below, "The host on a PC"). Not yet run on a phone.
 
 ## Gyroscope (IMU)
 
@@ -1217,6 +1218,17 @@ leading with `CONFIG` and `COMMAND`s and dropping its connection once; and
 with a dropped connection and the host ending the stream. It checks what
 came back, the capture, the plane and the cloud against the truth, and that
 the replay of the capture is the live run.
+`LiveHostE2eTest` (in `app/src/test/`) runs the same checks with the app's
+own Kotlin for the phone: the scan screen's `RemoteEngine` and
+`StreamClient` leading `serve` through the guided flow (the camera check,
+the laser plane, a scan with photos, the export), and the hosted node
+(`HostedApi`, `HostedStreamer`) led by `live`. In place of the camera and
+the encoder, which run on a phone only, it plays a film that the example
+`live-e2e-film` renders and encodes as `live_e2e.rs` does, with the
+parameter sets before every key frame as a phone's encoder sends them. It
+is skipped without `EASYSCANNER_E2E_HOST` (the command that runs the host)
+and `EASYSCANNER_E2E_FILM`; `tools/live-e2e.ps1` builds both in WSL, runs
+it from Windows and stops the hosts it started.
 `host/tests/live_faults.rs` is the live host when things go wrong: a
 stream that reconnects or is taken over stays connected past the give-up
 time, a hosted host connects again only while it has no connection, a
@@ -1234,7 +1246,9 @@ GitHub Actions (`.github/workflows/`) runs on pushes to `main`, `feat/**` and
 `ci/**` and on pull requests to `main`; a newer push to a branch cancels its
 older runs. `android` runs `testDebugUnitTest assembleDebug` on Ubuntu (JDK 17,
 SDK platform 36, NDK 28.2.13676358, apt `libclang-18-dev` via `LIBCLANG_PATH`)
-and uploads the debug APK and the JVM test reports. `rust` runs `cargo test`
+and uploads the debug APK and the JVM test reports; it skips
+`LiveHostE2eTest`, which needs the host and its film (`tools/live-e2e.ps1`
+runs it on the dev box). `rust` runs `cargo test`
 and `cargo clippy` for the pure-Rust packages (`scan-algo`, and
 `easyscanner-stream` where it exists). `host` builds OpenCV 4.14.0 from source
 (core, imgproc, calib3d, features2d, flann, objdetect only) and runs the engine
@@ -1329,8 +1343,15 @@ published.
   phone's 40 ms from exposure to send, then the decoder 38 ms median from a
   `FRAME`'s arrival to its frame (FFmpeg 6 hands a frame on only when the
   next unit comes: about one frame interval and 5 ms of decoding), the
-  engine 4 ms, 88 ms from exposure to the `RESULT` sent. Not yet run against
-  a phone, nor against the app's Kotlin side.
+  engine 4 ms, 88 ms from exposure to the `RESULT` sent. Against the app's
+  Kotlin side (`LiveHostE2eTest`, the JVM on Windows, the host in WSL, the
+  same film): phone-led and hosted, all 416 frames sent and received, 413
+  and 415 results back, 108 and 92 ms old (median, on the phone's camera
+  clock, the 40 ms before the send included; p95 130 and 99 ms), the poses
+  0.40 mm rms from the truth, every command answered, and the replay the live
+  run. It found that the host asked for a key frame every second of a clean
+  stream (FFmpeg's muxer warning taken for a decoder error; fixed). Not yet
+  run against a phone.
 - After v0.6.0: [frame metadata](#frame-metadata-rolling-shutter-and-motion-blur).
   The engine takes each frame's exposure, rolling-shutter skew and duration
   (host tests on frames rendered row by row, above), and
