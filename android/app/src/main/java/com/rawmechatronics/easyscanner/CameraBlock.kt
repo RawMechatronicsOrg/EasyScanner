@@ -59,29 +59,48 @@ class CameraBlock(
             info: CameraInfo, chars: CameraCharacteristics, st: AppSettings, setup: FilmEncoder.Setup,
             keyFrameIntervalS: Int, chunkS: Double?, monotonic: Boolean, intrinsics: JSONObject?,
         ): CameraBlock {
-            val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
-            val ois = (chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0))
-                .any { it == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON }
             val autoExposure = !(st.manualExposure && info.manualSensor)
             val focus: Double? = when {
                 !info.manualFocus -> 0.0
                 st.manualFocus -> st.focusDiopters.coerceIn(0f, info.maxDiopters).toDouble()
                 else -> null
             }
-            val spec = FilmSpec(
-                cameraId = info.id, timestampSource = FilmFiles.timestampSource(info.timestampRealtime),
-                activeArray = (active?.width() ?: 0) to (active?.height() ?: 0),
-                size = setup.size, fps = st.targetFps, codec = setup.codec, encoder = setup.encoder, bitrate = setup.bitrate,
-                bitrateMode = setup.bitrateMode, quality = setup.quality, keyFrameIntervalS = keyFrameIntervalS,
-                chunkS = chunkS ?: 0.0, sensorOrientation = info.sensorOrientation,
+            val spec = spec(
+                info, chars, setup, st.targetFps, keyFrameIntervalS, chunkS ?: 0.0,
                 exposureNs = if (autoExposure) 0L else (st.exposureUs * 1000L).let { e -> info.exposureRangeNs?.clamp(e) ?: e },
                 iso = if (autoExposure) 0 else info.isoRange?.clamp(st.iso) ?: st.iso,
                 focusDiopters = focus ?: 0.0,
-                // on unless the camera can switch it off, where the camera has it at all
-                ois = !info.hasOisOff && ois,
                 geometry = cameraGeometry(chars, null),
             )
             return CameraBlock(spec, intrinsics, focus, autoExposure, monotonic, chunkS)
+        }
+
+        /**
+         * A film of [info]'s camera as the encoder's [setup] makes it, for
+         * both drivers ([scan]; hosted mode's recordings and streams, whose
+         * [geometry] comes from a fresh capture result of the session with
+         * the encoder): the camera, its clock, its active array and its
+         * optical stabilisation from the camera; [exposureNs], [iso] and
+         * [focusDiopters] as the film is shot.
+         */
+        fun spec(
+            info: CameraInfo, chars: CameraCharacteristics, setup: FilmEncoder.Setup, fps: Int, keyFrameIntervalS: Int, chunkS: Double,
+            exposureNs: Long, iso: Int, focusDiopters: Double, geometry: CameraGeometry?,
+        ): FilmSpec {
+            val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            val ois = (chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0))
+                .any { it == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON }
+            return FilmSpec(
+                cameraId = info.id, timestampSource = SensorClock.timestampSource(info.timestampRealtime),
+                activeArray = (active?.width() ?: 0) to (active?.height() ?: 0),
+                size = setup.size, fps = fps, codec = setup.codec, encoder = setup.encoder, bitrate = setup.bitrate,
+                bitrateMode = setup.bitrateMode, quality = setup.quality, keyFrameIntervalS = keyFrameIntervalS,
+                chunkS = chunkS, sensorOrientation = info.sensorOrientation,
+                exposureNs = exposureNs, iso = iso, focusDiopters = focusDiopters,
+                // on unless the camera can switch it off, where the camera has it at all
+                ois = !info.hasOisOff && ois,
+                geometry = geometry,
+            )
         }
 
         /** `video_color` from the encoder's output format ([CaptureFiles.videoColor]). */
