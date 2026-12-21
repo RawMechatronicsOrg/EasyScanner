@@ -128,6 +128,19 @@ class StreamPairingTest {
     }
 
     @Test
+    fun aResultGoesWithOneOutputOnlyEvenWhenTheFramesAreCloserThanTheTolerance() {
+        val p = pairing(fps = 30)
+        val t = ts(0)
+        p.result(result(t, 1), 0)
+        p.output(t / 1000, StreamProtocol.FLAG_KEY, au(0), 0)
+        // the next frame 2 ms later: its output first, and the result before is taken
+        p.output((t + 2_000_000) / 1000, 0, au(1), 0)
+        assertEquals(1, sent.size)
+        p.result(result(t + 2_000_000, 2), 0)
+        assertEquals(listOf(1L, 2L), sent.map { it.record.getLong("frame_number") })
+    }
+
+    @Test
     fun onTheMonotonicTimebaseTheOffsetJoinsThemAndAnOutputAloneIsCorrected() {
         val bootMinusMono = 5_432_109_876_543L
         val p = pairing(offsetNs = bootMinusMono)

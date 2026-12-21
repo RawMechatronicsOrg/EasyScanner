@@ -114,8 +114,8 @@ class StreamPairing(
     private fun emit(ptsUs: Long, flags: Int, r: FilmFrame?, accessUnit: ByteBuffer) {
         val f = r ?: FilmFrame(camera(ptsUs), null, null, null, null, null, null)
         if (r != null) paired++ else unmatched++
-        // the outputs come in order: a result before this frame's is no later frame's
-        results.forgetBefore(f.tsNs - toleranceNs)
+        // the outputs come in order: this frame's result, and any before it, are no later frame's
+        results.forgetBefore(f.tsNs + 1)
         lastSentNs = f.tsNs
         send(ptsUs, flags, FilmFiles.frameJson(f), accessUnit)
     }
