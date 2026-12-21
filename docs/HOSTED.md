@@ -267,9 +267,12 @@ as bright, within the camera's ranges.
 The phone meters: one autofocus run (none on a fixed lens), then auto
 exposure and white balance for at least 0.8 s on frames of the lock itself,
 until they converge or 3 s have passed (a scene that never converges is
-locked as it is), with the torch as the saved profile has it. It freezes
-exposure time, ISO, focus distance and white balance, and waits until a frame
-is on the new profile, up to 3 s.
+locked as it is), with the torch as the saved profile has it. While it
+meters, auto exposure holds the frame rate at 30 fps, so the autofocus gets as
+many frames in the dark as in good light: the metered exposure is at most a
+1/30 s frame, and a dark scene meters a higher ISO (ask for a longer exposure
+with the `exposure_ns` hint). It freezes exposure time, ISO, focus distance
+and white balance, and waits until a frame is on the new profile, up to 3 s.
 
 `200`:
 
@@ -283,7 +286,7 @@ A refused lock leaves the camera as it was.
 |---|---|
 | `400` | The body is not a JSON object; both hints; a hint that is not a positive number |
 | `409` | A recording is filming; a stream is open |
-| `503` | The camera is not ready; it has no manual exposure; it focuses by itself but takes no distance by hand; another operation is under way (`busy: …`); autofocus did not finish within 4 s; no frame; not settled within 3 s |
+| `503` | The camera is not ready; it has no manual exposure; it focuses by itself but takes no distance by hand; another operation is under way (`busy: …`); autofocus did not finish within 4 s (the text adds the AF state of the lock's latest frame in Camera2's words, such as `active_scan`, and how many of its frames came); no frame; not settled within 3 s |
 
 ### `POST /profile`
 
@@ -430,7 +433,8 @@ somebody new connects.
 The preview is for a person framing and focusing. Its frames carry no
 timestamp; measure on stills and film.
 
-Code: `HostedApi.preview()`, `HostedCamera2.onPreviewImage`.
+Code: `HostedApi.preview()`, `HostedCamera2.onPreviewImage`, `HostedPreview`
+(the JPEGs are compressed off the camera's thread, one at a time).
 
 ## Tilt: `GET /tilt`
 
