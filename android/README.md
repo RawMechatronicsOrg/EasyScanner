@@ -723,7 +723,7 @@ target/release/easyscanner-probe serve --seconds 20 --out runs/led
 
 The `/stream/open` keys go as flags (`--fps`, `--bitrate`, `--bitrate-mode`,
 `--max-long-side`, `--key-frame-s`, `--imu-hz`, `--exposure-ns`, `--iso`,
-`--low-latency`, `--results`); `--echo-results` answers each frame with a
+`--low-latency`, `--results`, `--codec`, `--encoder-keys`); `--echo-results` answers each frame with a
 `RESULT` of its size alone, so the phone's `STATUS` says how old a result
 is when drawn (`result_latency_ms`); `--save-video` keeps the film as it came
 (Annex B). A line a second, a summary at the end, and in `--out`:

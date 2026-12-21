@@ -649,9 +649,10 @@ Body, every key optional:
 | `fps`, `bitrate`, `bitrate_mode`, `exposure_ns`, `iso`, `imu_hz` | As for [`/record/open`](#post-recordopen). Defaults: `fps` 30, `bitrate` 20 000 000, `bitrate_mode` `vbr`, `exposure_ns` and `iso` the locked profile's, `imu_hz` 200 where the phone has a gyroscope or an accelerometer, else 0. `null` is the default |
 | `max_long_side` | 160–4096, default 1920: the film is the largest size of the sensor's aspect the encoder takes at `fps`, no longer than this |
 | `key_frame_s` | Whole seconds, 1–60, default 1 |
-| `low_latency` | Default `true`: `KEY_LOW_LATENCY` where the encoder has `FEATURE_LowLatency` |
+| `low_latency` | Default `true`: `KEY_LOW_LATENCY` where the encoder has `FEATURE_LowLatency`, and a Qualcomm encoder's own low-latency mode |
 | `results` | Default `true`: the phone's `HELLO` accepts `RESULT` and `CLOUD` |
 | `calibration` | Default `false`: the phone's `HELLO` accepts `CALIBRATION`, and the phone keeps what the host's engine saves |
+| `codec`, `encoder_keys` | The stream's codec (`hevc`, `avc`) and, for experiments, extra encoder keys: [STREAM.md](STREAM.md#hosted-post-streamopen) |
 
 The phone sets the encoder up next to the full-size stills on the locked
 profile, starts the inertial sensors, and listens on `port` for one host.

@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Log
 import android.util.Size
 import android.view.Surface
 import java.io.ByteArrayOutputStream
@@ -135,12 +136,16 @@ class FilmEncoder {
         val bitrate: Int, val bitrateMode: String, val quality: Int?,
         /** `KEY_PREPEND_HEADER_TO_SYNC_FRAMES` was given (a stream). */
         val prependHeader: Boolean = false,
-        /** `KEY_LOW_LATENCY` was given (a stream, on a codec that has the feature). */
+        /** `KEY_LOW_LATENCY` was given (a stream, on a codec that has the feature), or the vendor's own low-latency mode was taken. */
         val lowLatency: Boolean = false,
     )
 
-    /** What a stream asks of the encoder beyond a recording: its key frame interval, and low latency where the codec has it. */
-    class Live(val keyFrameS: Int, val lowLatency: Boolean)
+    /**
+     * What a stream asks of the encoder beyond a recording: its key frame
+     * interval, low latency where the codec has it, and for experiments
+     * [extra] keys set last (null takes a key away).
+     */
+    class Live(val keyFrameS: Int, val lowLatency: Boolean, val extra: Map<String, Int?> = emptyMap())
 
     private val thread = HandlerThread("sweep-codec").apply { start() }
     private val handler = Handler(thread.looper)
@@ -213,6 +218,9 @@ class FilmEncoder {
                 f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                 lowLatency = true
             }
+            // Qualcomm's own low-latency mode, which its encoders take without FEATURE_LowLatency:
+            // on the A23 (c2.qti.hevc, c2.qti.avc) each frame 6–8 ms sooner at 960x720 and 1440x1080 (docs/LATENCY.md)
+            if (live.lowLatency && choice.info.name.startsWith("c2.qti.")) f.setInteger(QTI_LOW_LATENCY, 1)
         }
         // no B-frames: the MP4's order is the order the frames were exposed in
         f.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
@@ -236,12 +244,21 @@ class FilmEncoder {
             }
             else -> "encoder_default"
         }
+        live?.extra?.forEach { (k, v) -> if (v == null) f.removeKey(k) else f.setInteger(k, v) }
         release()
         return on {
             val c = MediaCodec.createByCodecName(choice.info.name)
             try {
                 c.setCallback(callback, handler)
                 c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                if (live != null) {
+                    // what was asked, what the codec took, and the vendor's own keys it offers
+                    Log.i(TAG, "stream encoder ${choice.info.name}: asked $f; input ${c.inputFormat}; output ${c.outputFormat}")
+                    if (Build.VERSION.SDK_INT >= 31) Log.i(TAG, "vendor parameters of ${choice.info.name}: ${c.supportedVendorParameters}")
+                    // the vendor's low-latency mode counts where the codec says it took it (c2.qti lists it in its input format)
+                    val took = { m: MediaFormat -> m.containsKey(QTI_LOW_LATENCY) && m.getInteger(QTI_LOW_LATENCY) == 1 }
+                    if (f.containsKey(QTI_LOW_LATENCY) && runCatching { took(c.inputFormat) || took(c.outputFormat) }.getOrDefault(false)) lowLatency = true
+                }
                 val surface = c.createInputSurface()
                 c.start()
                 codec = c
@@ -600,6 +617,9 @@ class FilmEncoder {
 
     companion object {
         const val KEY_FRAME_INTERVAL_S = 1
+        private const val TAG = "FilmEncoder"
+        /** The low-latency mode of Qualcomm's Codec2 encoders (`MediaCodec.getSupportedVendorParameters`). */
+        private const val QTI_LOW_LATENCY = "vendor.qti-ext-enc-low-latency.enable"
         private const val VIDEO = "video"
         private const val WAIT_MS = 10_000L
 
@@ -609,9 +629,12 @@ class FilmEncoder {
          * that rate, else H.264; hardware encoders first. Null when none does.
          * [only]: that size alone (a device capture films at the analysis
          * stream's size). [maxLongSide]: no size longer than this (a stream's
-         * `max_long_side`).
+         * `max_long_side`). [mimes]: the codecs to try, in order.
          */
-        fun choose(chars: CameraCharacteristics, fps: Int, only: Pair<Int, Int>? = null, maxLongSide: Int = FilmVideo.MAX_LONG_SIDE): Choice? {
+        fun choose(
+            chars: CameraCharacteristics, fps: Int, only: Pair<Int, Int>? = null, maxLongSide: Int = FilmVideo.MAX_LONG_SIDE,
+            mimes: List<String> = listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC),
+        ): Choice? {
             val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
             val offered = map.getOutputSizes(MediaCodec::class.java)?.map { it.width to it.height }
@@ -619,7 +642,7 @@ class FilmEncoder {
             val frameNs = 1e9 / fps
             val streams = { w: Int, h: Int -> map.getOutputMinFrameDuration(MediaCodec::class.java, Size(w, h)) <= frameNs * 1.02 }
             val all = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder }
-            for (mime in listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC)) {
+            for (mime in mimes) {
                 val candidates = all.filter { ci -> ci.supportedTypes.any { it.equals(mime, ignoreCase = true) } }
                     .sortedBy { if (it.isHardwareAccelerated) 0 else 1 }
                 for (ci in candidates) {

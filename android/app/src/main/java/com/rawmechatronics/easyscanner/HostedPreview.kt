@@ -34,6 +34,11 @@ class HostedPreview(
     @Volatile var latest: Pair<Long, ByteArray>? = null
         private set
 
+    /** The newest JPEG is too old to show (nobody asked for a while): none until the next. */
+    fun forget() {
+        latest = null
+    }
+
     /** One image at [nowNs]: [copy] runs here when it is wanted. False when it was dropped. */
     fun offer(nowNs: Long, copy: () -> Frame): Boolean {
         lastNs?.let { if (nowNs - it < periodNs) return false }

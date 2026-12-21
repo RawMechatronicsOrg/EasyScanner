@@ -151,9 +151,11 @@ Body, every key optional:
 | `fps`, `bitrate`, `bitrate_mode`, `exposure_ns`, `iso`, `imu_hz` | Ranges and refusals as for [`/record/open`](HOSTED.md#post-recordopen). Defaults: `fps` 30, `bitrate` 20 000 000, `bitrate_mode` `vbr`, `exposure_ns` and `iso` the locked profile's, `imu_hz` 200 where the phone has a gyroscope or an accelerometer, else 0 |
 | `max_long_side` | 160–4096, default 1920: the film is the largest size of the sensor's aspect the encoder takes at `fps`, no longer than this |
 | `key_frame_s` | Whole seconds, 1–60, default 1 |
-| `low_latency` | Default `true`: ask for `KEY_LOW_LATENCY` where the encoder has `FEATURE_LowLatency` |
+| `low_latency` | Default `true`: ask for `KEY_LOW_LATENCY` where the encoder has `FEATURE_LowLatency`, and on a Qualcomm encoder (`c2.qti.*`) for its own low-latency mode (`vendor.qti-ext-enc-low-latency.enable`) |
 | `results` | Default `true`: the phone draws the host's results; with `false` its `HELLO` does not accept `RESULT` and `CLOUD` |
 | `calibration` | Default `false`: the phone keeps the calibrations the host's engine saves (its `HELLO` accepts [`CALIBRATION`](#calibration-72)) only when asked. A host that configures its engine with settings of its own may solve what the phone's own engine would not |
+| `codec` | `hevc` or `avc`: that codec only. Default `null`: HEVC where an encoder takes the film, else AVC |
+| `encoder_keys` | For experiments ([LATENCY.md](LATENCY.md)): `MediaFormat` keys the encoder is given after the stream's own, each an integer, or `null` to take one away, e.g. `{"latency": 1, "operating-rate": null}`. What the encoder took, and the vendor keys it offers, go to the phone's log (`adb logcat -s FilmEncoder`). Default none |
 
 The phone sets up the encoder next to the stills on the locked profile,
 starts the sensors, and listens on `port` for one host. The camera feeds the
@@ -313,7 +315,7 @@ The phone's:
 | `app`, `app_version` | `easyscanner`, and its version as `/status` has it |
 | `accepts` | The types the phone reads |
 | `device` | As a capture's ([CAPTURE.md](CAPTURE.md#capturejson)) |
-| `video` | What the camera block does not say: the encoder's name; `prepend_header_requested` (the encoder was given `KEY_PREPEND_HEADER_TO_SYNC_FRAMES`; whether it obeys is `STATUS`'s `prepend_header_seen`); `low_latency` (`KEY_LOW_LATENCY` was given) |
+| `video` | What the camera block does not say: the encoder's name; `prepend_header_requested` (the encoder was given `KEY_PREPEND_HEADER_TO_SYNC_FRAMES`; whether it obeys is `STATUS`'s `prepend_header_seen`); `low_latency` (`KEY_LOW_LATENCY` was given, or the encoder took its vendor's low-latency mode) |
 | `clocks` | `timestamp_source`; `video_timebase` (`sensor` or `monotonic`: the clock of `FRAME`'s `pts_us`); `boot_minus_mono_ns`, read when the stream opened |
 | `camera` | The [camera block](HOSTED.md#camera-block) with the capture's additions ([CAPTURE.md](CAPTURE.md#capturejson)): codec, film size, frame rate, bitrate, key frame interval, exposure, focus, the app's calibration, the phone's geometry. `chunk_s` is `null`: the host cuts the chunks. `video_pts` agrees with `video_timebase` |
 | `imu` | The `easyscanner.imu.v1` header the IMU files would have, without `chunk` and `dropped`; `null` without `imu_hz` |
@@ -695,16 +697,18 @@ in ms after the end of the readout, median / p95:
 
 The encoder dominates, and its time scales with the picture. Asking it for
 four times the frame rate (`KEY_OPERATING_RATE`, which this Qualcomm encoder
-clocks itself by) brought the encoder's output to 73 / 82 and 56 / 63 ms,
-and exposure to arrival to 136 / 156 and 120 / 151 ms; the stream does so
-since. The capture results come in bursts: every 100 ms one comes 40–50 ms
-late and the next two queue behind it (results are delivered in order). It
-is the hosted preview: its image is turned into NV21 on the camera's thread
-every 100 ms (`HostedCamera2.onPreviewImage`). With that copy made once in
-10 s (an experiment, not kept) the results came steadily (to the capture
-result 36 / 42 and 29 / 34 ms), no output waited for its result, and
-exposure to arrival at 960x720 was 117 / 131 ms. With the faster encoder an
-output otherwise waits for its late result: that is the p95 of the wait.
+clocks itself by) brought the encoder's output to 73 / 82 and 56 / 63 ms;
+asking it for Qualcomm's own low-latency mode
+(`vendor.qti-ext-enc-low-latency.enable`) took 7–8 ms more off. The capture
+results came in bursts, every 100 ms one 40–50 ms late and the next two
+behind it, while the hosted preview's image was turned into NV21 on the
+camera's thread; it is copied on a thread of its own since, and no output
+waits for its result any more. The stream does all of this now: exposure to
+arrival 126 / 140 ms at 1440x1080, 107 / 122 at 960x720, 98 / 113 at
+640x480, of which 50 are the exposure and the skew. The measurements, the
+method and what was tried and dropped (other encoder keys, AVC, intra
+refresh, the session without the full-size stills) are in
+[LATENCY.md](LATENCY.md).
 
 ## The capture the host writes
 
@@ -849,7 +853,8 @@ complete.
 - **`FilmEncoder`**: a mode (`stream`, `Live`) that hands each output
   (Annex B, with its key flag) and the codec configuration to the stream in
   place of `ChunkCutter`, sets `KEY_PREPEND_HEADER_TO_SYNC_FRAMES`,
-  `KEY_PRIORITY` 0 and, where the codec has the feature, `KEY_LOW_LATENCY`,
+  `KEY_PRIORITY` 0 and, where the codec has the feature, `KEY_LOW_LATENCY`
+  (on a Qualcomm encoder its vendor low-latency mode),
   and asks for sync frames without waiting (`requestSyncFrame`). Done, not
   run on a phone.
 - **`FilmFiles`**: one frame's record (`frameJson`) taken out of
