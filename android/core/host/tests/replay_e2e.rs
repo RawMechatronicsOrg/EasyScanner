@@ -527,6 +527,32 @@ fn without_a_log_a_script_checks_the_camera_calibrates_the_plane_and_scans() {
     assert!(String::from_utf8_lossy(&again.stderr).contains("is not empty"));
 }
 
+/// Without a log, a capture's frames go to the engine without their
+/// capture metadata, as its own engine had them; `--sidecar-meta` gives each
+/// its film sidecar record's exposure, skew and duration.
+#[test]
+fn without_a_log_the_sidecars_metadata_is_given_only_when_asked_needs_ffmpeg() {
+    let s = synth();
+    if !s.film {
+        eprintln!("SKIPPED: needs ffmpeg and ffprobe on the PATH");
+        return;
+    }
+    let cap = without("sidecar-meta", &["engine.jsonl"]);
+    let metas = |flag: Option<&str>| {
+        let out = root().join(format!("sidecar-meta-{}.replay", flag.is_some()));
+        let mut args = vec!["replay", cap.to_str().unwrap(), "--out", out.to_str().unwrap(), "--script", "scan"];
+        args.extend(flag);
+        host(&args);
+        let frames: Vec<Value> = lines(&out.join("engine.jsonl")).into_iter().filter(|l| l["k"] == "frame").collect();
+        assert!(frames.len() > 100, "{} frames", frames.len());
+        frames.into_iter().map(|l| l.get("meta").cloned()).collect::<Vec<_>>()
+    };
+    assert!(metas(None).iter().all(Option::is_none), "a frame was given metadata it was not asked for");
+    let given = metas(Some("--sidecar-meta"));
+    let expect = json!({"exposure_ns": 4000000, "skew_ns": 0, "duration_ns": FRAME_NS});
+    assert!(given.iter().all(|m| m.as_ref() == Some(&expect)), "{:?}", given.iter().find(|m| m.as_ref() != Some(&expect)));
+}
+
 /// A logged run whose engine solved the camera's calibration on its own
 /// thread: the replay takes every outcome up at the frame the phone's
 /// engine did, so it replays exactly, however fast this machine solves.

@@ -60,6 +60,10 @@ every frame.
   --force            replay a log opened on an engine that had already run
                      (fresh: false) of a capture without a calibration/
                      snapshot to start from (with one it needs no --force)
+  --sidecar-meta     without a log: give the engine each frame's exposure,
+                     rolling-shutter skew and duration from the film's
+                     sidecar records (default: none, as the capture's own
+                     engine had them; with a log, the log's always)
 
 live: a phone in hosted mode streams to this PC (easyscanner.stream.v1, the
 app 0.7 or later): POST /stream/open, the connection to its stream port, the
@@ -233,6 +237,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         config: None,
         script: vec![Step::Calib, Step::Plane, Step::Scan],
         force: false,
+        sidecar_meta: false,
     };
     let mut out = None;
     let mut it = args.iter();
@@ -260,6 +265,7 @@ fn options(args: &[String]) -> Result<Options, String> {
                     .collect::<Result<_, _>>()?;
             }
             "--force" => o.force = true,
+            "--sidecar-meta" => o.sidecar_meta = true,
             s if s.starts_with("--") => return Err(format!("no option {s}")),
             s if capture.is_none() => capture = Some(PathBuf::from(s)),
             s => return Err(format!("one capture at a time ({s:?})")),

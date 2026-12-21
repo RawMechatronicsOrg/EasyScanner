@@ -42,6 +42,7 @@ fn run(cap: &Path, out: &Path) -> replay::Summary {
         config: None,
         script: vec![Step::Calib],
         force: false,
+        sidecar_meta: false,
     };
     replay::run(&o).unwrap()
 }
@@ -181,7 +182,7 @@ fn names_in_capture_json_that_would_be_paths_are_not_taken() {
     assert!(cap.notes.iter().any(|n| n.contains("session_id \"/tmp/evil-session\" is not a session's name")), "{:?}", cap.notes);
     // the scripted run's session is named after the folder, inside the replay's
     let out = base.join("replay");
-    let o = Options { capture: c.clone(), out: out.clone(), source: Source::Auto, config: None, script: vec![Step::Scan], force: false };
+    let o = Options { capture: c.clone(), out: out.clone(), source: Source::Auto, config: None, script: vec![Step::Scan], force: false, sidecar_meta: false };
     replay::run(&o).unwrap();
     let own: Vec<Value> = fs::read_to_string(out.join("engine.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let start = own.iter().find(|l| l["name"] == "PHOTOS_START").expect("the scan's session");
@@ -198,7 +199,7 @@ fn a_log_of_a_used_engine_without_a_snapshot_is_refused_before_anything_is_writt
     let text = fs::read_to_string(cap.join("engine.jsonl")).unwrap().replace("\"fresh\":true", "\"fresh\":false");
     fs::write(cap.join("engine.jsonl"), text).unwrap();
     let out = base.join("replay");
-    let o = Options { capture: cap.clone(), out: out.clone(), source: Source::Auto, config: None, script: vec![], force: false };
+    let o = Options { capture: cap.clone(), out: out.clone(), source: Source::Auto, config: None, script: vec![], force: false, sidecar_meta: false };
     let e = replay::run(&o).unwrap_err();
     assert!(e.contains("no calibration/ snapshot") && e.contains("--force"), "{e}");
     assert!(!out.exists(), "refused before anything was written");
