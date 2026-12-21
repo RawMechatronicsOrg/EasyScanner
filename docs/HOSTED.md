@@ -20,7 +20,9 @@ The scan output the app writes on its own, without a host, is a different
 format: [SCAN_SESSION.md](SCAN_SESSION.md). A recording becomes a capture
 when a host adds files to it, [CAPTURE.md](CAPTURE.md); the live stream to a
 host is [STREAM.md](STREAM.md) (specified; a PC reads and replays captures,
-the rest is not yet implemented).
+the rest is not yet implemented). A host on a PC that speaks this protocol:
+`easyscanner-host record` (android/README.md, "The host on a PC"), checked
+against a fake phone, not yet against a phone.
 
 ## Transport
 

@@ -19,10 +19,13 @@ implemented: `video_NNNN.mp4`, `video_NNNN.json`, `imu_NNNN.bin`,
 `clock_NNNN.jsonl`, `run.json`. The engine writes `engine.jsonl`
 (`LOG_OPEN`, `LOG_CLOSE`), and `easyscanner-host` reads every file of a
 capture and replays it (`easyscanner-host replay`, android/README.md, "The
-host on a PC"), checked on synthetic device captures on Linux. Not yet
-implemented: the captures the phone writes on its own (`capture.json`, the
-stills, `calibration/`, the raw frames on the phone, `LOG_OPEN` from the
-app), and the captures a host writes of a hosted recording or a stream.
+host on a PC"), checked on synthetic device captures on Linux; and
+`easyscanner-host record` writes the capture of a hosted recording
+(`capture.json`, the stills, `calibration/live_intrinsics.json`), checked
+against a fake phone. Not yet implemented: the captures the phone writes on
+its own (`capture.json`, the stills, `calibration/`, the raw frames on the
+phone, `LOG_OPEN` from the app), and the captures a host writes of a
+stream.
 
 Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
 `core/` is `android/core/`. Code is cited by file and function, not by line.
@@ -619,9 +622,10 @@ For later versions, not specified here. A v1 reader ignores them.
 
 ### Host (Rust, `easyscanner-host`)
 
-`core/host`, implemented apart from the writing (the last point): `capture`
-(the reader), `yuv` (frames, colours, raw frames), `film` (FFmpeg),
-`replay`, and the binary.
+`core/host`, implemented apart from a stream's capture (the last point):
+`capture` (the reader), `writer`, `yuv` (frames, colours, raw frames), `film`
+(FFmpeg), `replay`, `hosted` (the client of HOSTED.md), `clock` (the
+reference), `record`, and the binary.
 
 - A crate in the `android/core` workspace, beside `scan-algo`,
   `easyscanner-engine` and `easyscanner-jni`: it links the engine's `rlib`
@@ -669,9 +673,19 @@ For later versions, not specified here. A v1 reader ignores them.
     `engine.jsonl` (its own log), `results.jsonl` (each frame's pose,
     corners, gate, laser and cloud counts, events), `sessions/<name>/` and
     the exported clouds.
-- **Writing** a hosted capture (fetch per [HOSTED.md](HOSTED.md#files-fetch-and-delete),
-  then `capture.json`, stills from `/shots`, `calibration/live_intrinsics.json`)
-  and a stream capture ([STREAM.md](STREAM.md#the-capture-the-host-writes)).
+- **Writing** (`writer`): `capture.json` once, the stills (JPEG in place,
+  then its line), `calibration/` and `calibration/close/`, any other file as
+  `.<name>.part` renamed into place, `run.json` last where it is not the
+  phone's. A hosted capture (`record`): the files fetched per
+  [HOSTED.md](HOSTED.md#files-fetch-and-delete), each freed on the phone once
+  it is in place; `calibration/live_intrinsics.json` from `/capabilities`
+  before the open; the stills from `/shots` before the film, each line from
+  its shot record (`paired` `null`: the shot record does not say how its
+  JPEG was paired; `same_request` `false`; `shot` the record); and
+  `capture.json` written last, once the IMU files' header says what sensors
+  there were (`device` has only `platform` and `app_version`,
+  `clocks.boot_minus_mono_ns` is `null`, `source` the answers at the open).
+  Not yet: a stream capture ([STREAM.md](STREAM.md#the-capture-the-host-writes)).
 
 ### Engine (Rust, `core/engine/src/engine.rs`)
 
