@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.preference.PreferenceManager
@@ -53,6 +54,9 @@ class HostedService : Service() {
         private set
     @Volatile var camera: HostedCamera2? = null
         private set
+    /** The camera's id, and the mode's hold on it ([SensorHead.lease]) from its open to its close; on the main thread. */
+    private var cameraId: String? = null
+    private var hold: CameraLease.Hold? = null
 
     private var node: HostedApi? = null
 
@@ -144,6 +148,7 @@ class HostedService : Service() {
             }
             if (cam != null) {
                 camera = cam
+                cameraId = id
                 // "0.3.1+installed.20261119T1930Z": the install time tells debug builds apart
                 val version = installedVersion(this)
                 node = HostedApi(
@@ -161,7 +166,7 @@ class HostedService : Service() {
                     appScanOpen = OpenSessions::anyOpen,
                     calibrationDir = filesDir,
                 )
-                cam.open()
+                takeCamera(cam)
             }
         }
 
@@ -177,6 +182,29 @@ class HostedService : Service() {
         connectivity.registerNetworkCallback(wifi, wifiCallback)
         if (address == null && problem == null) problem = getString(R.string.node_no_wifi)
         return START_NOT_STICKY
+    }
+
+    /**
+     * Opens [cam] once the camera is this mode's ([SensorHead.lease]): the
+     * scan screen that has it is asked to close it, and the open waits until
+     * it has, so the two never have the camera open at once (R7). Meanwhile
+     * the camera says `opening`.
+     */
+    private fun takeCamera(cam: HostedCamera2) {
+        Thread({
+            // hosted mode gives the camera up only when it stops: another's asking changes nothing
+            val h = SensorHead.lease.acquire(HOSTED_MODE) {}
+            main.post {
+                h.late?.let { Log.w(TAG, it) }
+                if (camera !== cam) {
+                    // stopped while it waited: the camera was never opened
+                    h.release()
+                } else {
+                    hold = h
+                    cam.open()
+                }
+            }
+        }, "node-camera-lease").start()
     }
 
     /** (Re)starts the listener on [ip], the Wi-Fi interface's address; with null it stops listening. */
@@ -243,6 +271,11 @@ class HostedService : Service() {
         node = null
         camera?.close()
         camera = null
+        // the camera passes on once it is free
+        hold?.let {
+            hold = null
+            SensorHead.releaseWhenClosed(this, it, cameraId)
+        }
         address = null
         wake?.let { if (it.isHeld) it.release() }
         wifiLock?.let { if (it.isHeld) it.release() }
@@ -255,6 +288,9 @@ class HostedService : Service() {
         private const val NOTIFICATION_ID = 7201
         private const val ACTION_STOP = "com.rawmechatronics.easyscanner.NODE_STOP"
         private const val WAKE_LIMIT_MS = 12 * 60 * 60 * 1000L
+        private const val TAG = "EasyScanner"
+        /** Who this mode is to the camera's lease. */
+        private const val HOSTED_MODE = "hosted mode"
 
         /** The running service, or null: the mode is on exactly while this is set. */
         @Volatile var instance: HostedService? = null
