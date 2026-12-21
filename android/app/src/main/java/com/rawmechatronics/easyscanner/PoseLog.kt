@@ -301,6 +301,8 @@ class PoseLogger(
     companion object {
         const val PERIOD_MS = 100L
         const val BURST_PERIOD_MS = 25L
+        /** Pure clock exchanges before anything else: what [start] is usually given. */
+        const val BURST = 20
         /** At most so many polls at the end, to catch up with the rig. */
         const val FINAL_POLLS = 8
     }

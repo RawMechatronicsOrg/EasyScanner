@@ -16,6 +16,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
+/** Why a film cannot go on, in words for the screen and for `run.json`. */
+class SweepException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
 /**
  * The film of a sweep, from the camera's frames to MP4 chunks and their
  * sidecars (Orbiter `docs/SWEEP.md`): a `MediaCodec` encoder whose input
@@ -105,7 +108,7 @@ class SweepEncoder {
         f.setInteger(MediaFormat.KEY_BIT_RATE, rate)
         var quality: Int? = null
         val mode = when {
-            bitrateMode == SweepSettings.MODE_CQ && choice.cq -> {
+            bitrateMode == SweepFiles.MODE_CQ && choice.cq -> {
                 f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ)
                 // the best the encoder offers: the frame is dark but for the line, and the line is the point
                 quality = choice.modes!!.qualityRange.upper

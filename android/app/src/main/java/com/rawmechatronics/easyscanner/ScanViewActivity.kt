@@ -124,7 +124,7 @@ class ScanViewActivity : AppCompatActivity() {
                 )
                 // Nothing to press while it is really on its way: being recorded here, or the uploader
                 // at it this moment. What a state file says of a run that died is not "on its way".
-                val busy = dir != null && (Uploads.isOpen(dir.name) || (Uploads.running && state?.phase == UploadState.Phase.UPLOADING))
+                val busy = dir != null && (OpenSessions.isOpen(dir.name) || (Uploads.running && state?.phase == UploadState.Phase.UPLOADING))
                 b.uploadButton.isEnabled = sendable && !busy
             }
         }.start()

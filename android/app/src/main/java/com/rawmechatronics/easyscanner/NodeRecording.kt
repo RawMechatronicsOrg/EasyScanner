@@ -232,7 +232,7 @@ class NodeRecorder(
         }
         val log = PoseLog(dir, (film.chunkS * 1e9).toLong())
         r.log = log
-        r.logger = PoseLogger(log, { after, max -> rig.poses(after, max, video.clock) }, video.clock, pollPeriodMs).also { it.start(SweepRun.BURST) }
+        r.logger = PoseLogger(log, { after, max -> rig.poses(after, max, video.clock) }, video.clock, pollPeriodMs).also { it.start(PoseLogger.BURST) }
         if (imu != null) listen(r, imu, imuHz, film.chunkS, spec.timestampSource)
         recordings[id] = r
         current = r
@@ -336,8 +336,8 @@ class NodeRecorder(
         if (fps != Math.floor(fps) || fps < 1 || fps > 120) throw RecordException(400, "fps must be a whole number 1..120")
         val bitrate = number("bitrate")
         if (bitrate < 1e6 || bitrate > 1e9) throw RecordException(400, "bitrate must be 1000000..1000000000")
-        val mode = if (b.has("bitrate_mode") && !b.isNull("bitrate_mode")) b.optString("bitrate_mode") else SweepSettings.MODE_VBR
-        if (mode != SweepSettings.MODE_VBR && mode != SweepSettings.MODE_CQ) throw RecordException(400, "bitrate_mode must be vbr or cq")
+        val mode = if (b.has("bitrate_mode") && !b.isNull("bitrate_mode")) b.optString("bitrate_mode") else SweepFiles.MODE_VBR
+        if (mode != SweepFiles.MODE_VBR && mode != SweepFiles.MODE_CQ) throw RecordException(400, "bitrate_mode must be vbr or cq")
         val exposure = optional("exposure_ns")
         if (exposure != null && exposure > 1_000_000_000L / fps.toLong()) throw RecordException(400, "an exposure of $exposure ns does not fit a frame at ${fps.toInt()} fps")
         return NodeFilm(fps.toInt(), bitrate.toInt(), mode, chunk, exposure, optional("iso")?.toInt())
@@ -430,7 +430,7 @@ class NodeRecorder(
             SweepFiles.writeAtomically(
                 r.dir, SweepFiles.RUN_JSON,
                 SweepFiles.runJson(
-                    SweepRun.utc(Date(nowMs())), result, why, video.chunks, r.log?.segments ?: 0, emptyList(), video.physicalIds, film,
+                    SweepFiles.utc(Date(nowMs())), result, why, video.chunks, r.log?.segments ?: 0, emptyList(), video.physicalIds, film,
                     imu = r.imuFiles?.let { Triple(it.chunks, it.samples, r.imu?.dropped ?: 0L) },
                 ),
             )
@@ -521,7 +521,7 @@ class NodeRecorder(
         (dir.listFiles() ?: emptyArray()).filter { it.isFile && isFinal(it.name) }.sortedBy { it.name }
 
     /** A recording's file by its final name: the film's, the rig log's, `run.json`, the IMU's. */
-    private fun isFinal(name: String) = SessionUpload.SWEEP_NAME.matches(name) || IMU_NAME.matches(name)
+    private fun isFinal(name: String) = SweepFiles.FINAL_NAME.matches(name) || IMU_NAME.matches(name)
 
     /** A file's SHA-256, worked out once: a file with its final name does not change. */
     private fun sha(r: Recording, f: File): String {

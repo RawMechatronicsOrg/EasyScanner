@@ -304,7 +304,7 @@ class NodeRecordTest {
 
         // a real scan takes longer than the burst of clock exchanges the log begins with
         val until = System.nanoTime() + 5_000_000_000L
-        while (call("GET", "/record/scan-1").json.getJSONObject("rig").getLong("polls") < SweepRun.BURST + 2 && System.nanoTime() < until) Thread.sleep(20)
+        while (call("GET", "/record/scan-1").json.getJSONObject("rig").getLong("polls") < PoseLogger.BURST + 2 && System.nanoTime() < until) Thread.sleep(20)
         val closed = call("POST", "/record/close", "{}")
         assertEquals(200, closed.code)
         assertEquals("closed", closed.json.getString("state"))
@@ -347,7 +347,7 @@ class NodeRecordTest {
         val log = list.filter { it.getString("name").startsWith("rig_") }.flatMap { f ->
             String(call("GET", "/record/scan-1/files/${f.getString("name")}").bytes).lines().filter { it.isNotBlank() }.map { JSONObject(it) }
         }
-        assertTrue(log.count { it.getString("k") == "x" } >= SweepRun.BURST)
+        assertTrue(log.count { it.getString("k") == "x" } >= PoseLogger.BURST)
         assertTrue(log.any { it.getString("k") == "s" })
         assertTrue(log.first { it.getString("k") == "x" }.has("boot"))
         assertEquals(run.getInt("rig_segments"), list.count { it.getString("name").startsWith("rig_") })

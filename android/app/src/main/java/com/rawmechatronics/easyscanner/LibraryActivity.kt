@@ -159,7 +159,7 @@ class LibraryActivity : AppCompatActivity() {
 
     private fun confirmDelete(item: ScanLibrary.Item) {
         // the scan screen still has it open (paused): the core writes into it, the uploader waits on it
-        if (item.dir?.name?.let(Uploads::isOpen) == true) {
+        if (item.dir?.name?.let(OpenSessions::isOpen) == true) {
             Toast.makeText(this, R.string.node_scan_open, Toast.LENGTH_LONG).show()
             return
         }
@@ -182,10 +182,10 @@ class LibraryActivity : AppCompatActivity() {
         val root = item.root ?: return
         val app = applicationContext
         val session = item.dir
-        session?.let { Uploads.discarding(it) }
+        session?.let { OpenSessions.discarding(it) }
         io.execute {
             val ok = root.deleteRecursively()
-            session?.let { Uploads.forgotten(it) }
+            session?.let { OpenSessions.forgotten(it) }
             runOnUiThread {
                 val note = getString(if (ok) R.string.library_deleted else R.string.library_delete_failed, item.name)
                 Toast.makeText(app, note, Toast.LENGTH_LONG).show()

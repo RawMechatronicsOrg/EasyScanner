@@ -64,12 +64,12 @@
 
         <Button
             android:id="@+id/nodeLock"
-            style="@style/RigButton"
+            style="@style/RowButton"
             android:text="@string/node_lock" />
 
         <Button
             android:id="@+id/nodeUnlock"
-            style="@style/RigButton"
+            style="@style/RowButton"
             android:layout_marginStart="8dp"
             android:text="@string/node_unlock" />
     </LinearLayout>

@@ -95,14 +95,15 @@
         <item name="buttonBarNeutralButtonStyle">@style/Widget.RWM.Button.Text</item>
     </style>
 
-    <!-- the rig control screen: buttons sharing a row, and its section titles -->
-    <style name="RigButton" parent="Widget.Material3.Button.TonalButton">
+    <!-- buttons sharing a row (the hosted-mode and rig screens) -->
+    <style name="RowButton" parent="Widget.Material3.Button.TonalButton">
         <item name="android:layout_width">0dp</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_weight">1</item>
         <item name="android:textAllCaps">false</item>
     </style>
 
+    <!-- the rig control screen's section titles -->
     <style name="RigSection">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>

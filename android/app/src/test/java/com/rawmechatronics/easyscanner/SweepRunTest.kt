@@ -179,7 +179,7 @@ class SweepRunTest {
         assertEquals(listOf("light", "laser", "move", "laser", "spin", "spin_stop", "laser", "move", "laser", "spin", "spin_stop", "laser", "laser", "light", "release"), cmds)
         assertEquals(187, log.first { it.optString("what") == "spin" }.getJSONObject("body").getInt("step_hz"))
         // the burst of clock exchanges, and the rig's own word on the laser, once each
-        assertTrue(log.count { it.getString("k") == "x" } >= SweepRun.BURST)
+        assertTrue(log.count { it.getString("k") == "x" } >= PoseLogger.BURST)
         val laser = log.filter { it.getString("k") == "ev" && it.getString("what") == "laser" }.map { it.getInt("v") }
         assertEquals(listOf(1, 0, 1, 0), laser)
         val seqs = log.filter { it.getString("k") == "s" }.map { it.getLong("seq") }

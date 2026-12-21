@@ -72,7 +72,7 @@
 
             <Button
                 android:id="@+id/controlButton"
-                style="@style/RigButton"
+                style="@style/RowButton"
                 android:layout_width="match_parent"
                 android:layout_weight="0"
                 android:visibility="gone" />
@@ -123,12 +123,12 @@
 
                 <Button
                     android:id="@+id/azMinus"
-                    style="@style/RigButton"
+                    style="@style/RowButton"
                     android:text="@string/rig_az_minus" />
 
                 <Button
                     android:id="@+id/azPlus"
-                    style="@style/RigButton"
+                    style="@style/RowButton"
                     android:layout_marginStart="8dp"
                     android:text="@string/rig_az_plus" />
             </LinearLayout>
@@ -140,19 +140,19 @@
 
                 <Button
                     android:id="@+id/elDown"
-                    style="@style/RigButton"
+                    style="@style/RowButton"
                     android:text="@string/rig_el_down" />
 
                 <Button
                     android:id="@+id/elUp"
-                    style="@style/RigButton"
+                    style="@style/RowButton"
                     android:layout_marginStart="8dp"
                     android:text="@string/rig_el_up" />
             </LinearLayout>
 
             <Button
                 android:id="@+id/motorsButton"
-                style="@style/RigButton"
+                style="@style/RowButton"
                 android:layout_width="match_parent"
                 android:layout_weight="0" />
 
@@ -167,31 +167,31 @@
 
                 <Button
                     android:id="@+id/lightOff"
-                    style="@style/RigButton"
+                    style="@style/RowButton"
                     android:text="@string/rig_light_off" />
 
                 <Button
                     android:id="@+id/lightCross"
-                    style="@style/RigButton"
+                    style="@style/RowButton"
                     android:layout_marginStart="4dp"
                     android:text="@string/rig_light_cross" />
 
                 <Button
                     android:id="@+id/lightParallel"
-                    style="@style/RigButton"
+                    style="@style/RowButton"
                     android:layout_marginStart="4dp"
                     android:text="@string/rig_light_parallel" />
 
                 <Button
                     android:id="@+id/lightNeutral"
-                    style="@style/RigButton"
+                    style="@style/RowButton"
                     android:layout_marginStart="4dp"
                     android:text="@string/rig_light_neutral" />
             </LinearLayout>
 
             <Button
                 android:id="@+id/laserButton"
-                style="@style/RigButton"
+                style="@style/RowButton"
                 android:layout_width="match_parent"
                 android:layout_weight="0"
                 android:minHeight="56dp"
@@ -203,7 +203,7 @@
 
             <Button
                 android:id="@+id/sweepButton"
-                style="@style/RigButton"
+                style="@style/RowButton"
                 android:layout_width="match_parent"
                 android:layout_weight="0"
                 android:text="@string/rig_sweep" />
@@ -222,7 +222,7 @@
 
             <Button
                 android:id="@+id/levelButton"
-                style="@style/RigButton"
+                style="@style/RowButton"
                 android:layout_width="match_parent"
                 android:layout_weight="0"
                 android:text="@string/rig_level" />

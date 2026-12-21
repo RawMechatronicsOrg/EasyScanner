@@ -4,7 +4,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 /*
  * A laser sweep as the phone writes it (Orbiter `docs/SWEEP.md`): the table
@@ -29,7 +32,7 @@ data class SweepSettings(
     val fps: Int = 30,
     val bitrate: Int = 80_000_000,
     /** `vbr`, or `cq` where the encoder has a constant-quality mode. */
-    val bitrateMode: String = MODE_VBR,
+    val bitrateMode: String = SweepFiles.MODE_VBR,
     val chunkS: Double = 5.0,
     /** The rig's light during the sweep: with the cross LED on, the platform tiles stay visible next to the laser line. */
     val light: RigLight = RigLight.OFF,
@@ -63,8 +66,6 @@ data class SweepSettings(
     companion object {
         val DEFAULT_RINGS = listOf(25.0, 35.0, 45.0, 55.0, 65.0)
         const val STEP_HZ_PER_DEG_S = 525.0 / 8.4
-        const val MODE_VBR = "vbr"
-        const val MODE_CQ = "cq"
 
         /** "25, 35,45" → the rings; null when it is not a list of numbers. */
         fun parseRings(text: String): List<Double>? {
@@ -176,6 +177,18 @@ data class SweepRing(
 object SweepFiles {
     const val RUN_JSON = "run.json"
     const val VERSION = 1
+    /** The phone session's format, as the core writes it (`core/algo/src/photo_session.rs`). */
+    const val SESSION_SCHEMA = "orbiter.native.photo_session.v1"
+    /** `bitrate_mode`: variable bitrate, or constant quality where the encoder has it. */
+    const val MODE_VBR = "vbr"
+    const val MODE_CQ = "cq"
+
+    /** The names of a film's finished files: the video chunks and their sidecars, the rig log, `run.json`; numbered with four to six digits. */
+    val FINAL_NAME = Regex("""video_\d{4,6}\.(mp4|json)|rig_\d{4,6}\.jsonl|run\.json""")
+
+    /** `2026-11-18T17:31:02Z`: a time as `run.json` and `session.json` carry it. */
+    fun utc(d: Date): String =
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(d)
 
     /** `video_0001.mp4`: numbered from 1, at least four digits. */
     fun name(prefix: String, n: Int, ext: String): String {
@@ -225,7 +238,7 @@ object SweepFiles {
                     .put("light", s.light.wire),
             )
         return JSONObject()
-            .put("schema", SessionUpload.SCHEMA)
+            .put("schema", SESSION_SCHEMA)
             .put("session_id", sessionId)
             .put("started_utc", startedUtc)
             .put("device", device)

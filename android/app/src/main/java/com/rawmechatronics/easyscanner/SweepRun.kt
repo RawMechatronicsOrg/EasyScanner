@@ -6,14 +6,10 @@ import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
-
-/** Why a sweep cannot go on, in words for the screen and for `run.json`. */
-class SweepException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /** The camera and the encoder of a sweep as [SweepRun] drives them; [SweepRecorder] on the phone. */
 interface SweepCamera {
@@ -165,11 +161,11 @@ class SweepRun(
             video = v
             SweepFiles.writeAtomically(
                 d, "session.json",
-                SweepFiles.sessionJson(d.name, utc(now()), device, v, rig.baseUrl.removePrefix("http://"), probe.hz, settings),
+                SweepFiles.sessionJson(d.name, SweepFiles.utc(now()), device, v, rig.baseUrl.removePrefix("http://"), probe.hz, settings),
             )
             val lg = PoseLogger(l, { after, max -> rig.poses(after, max, clock) }, clock, pollPeriodMs)
             logger = lg
-            lg.start(BURST)
+            lg.start(PoseLogger.BURST)
             // finished on the way out also when it does not get going: whatever it started is closed
             recording = true
             camera.record(sweep) { events.closed(it) }
@@ -288,7 +284,7 @@ class SweepRun(
             val d = dir
             if (d != null) {
                 try {
-                    val text = SweepFiles.runJson(utc(now()), result, why, camera.chunks, l?.segments ?: 0, rings, camera.physicalIds)
+                    val text = SweepFiles.runJson(SweepFiles.utc(now()), result, why, camera.chunks, l?.segments ?: 0, rings, camera.physicalIds)
                     events.closed(SweepFiles.writeAtomically(File(d, SessionUpload.SWEEP_DIR), SweepFiles.RUN_JSON, text))
                 } catch (e: IOException) {
                     if (result == "done") result = "failed"
@@ -352,14 +348,9 @@ class SweepRun(
         const val LEASE_TTL_S = 15
         /** A lease of [LEASE_TTL_S] seconds is renewed this often. */
         const val RENEW_MS = 5000L
-        /** Pure clock exchanges before the first ring. */
-        const val BURST = 20
         const val BURST_WAIT_NS = 10_000_000_000L
         /** No new sample for this long during a turn ends the sweep: the turn can no longer be followed. */
         const val SAMPLES_LOST_NS = 10_000_000_000L
         const val WAIT_MS = 50L
-
-        fun utc(d: Date): String =
-            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(d)
     }
 }

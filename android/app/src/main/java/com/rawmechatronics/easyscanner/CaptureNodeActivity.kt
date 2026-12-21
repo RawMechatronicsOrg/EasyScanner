@@ -53,7 +53,7 @@ class CaptureNodeActivity : AppCompatActivity() {
             if (CaptureNodeService.active) {
                 CaptureNodeService.stop(this)
                 b.nodeMessage.text = ""
-            } else if (Uploads.anyOpen()) {
+            } else if (OpenSessions.anyOpen()) {
                 // one master at a time: a scan of the app's own is still open
                 b.nodeMessage.text = getString(R.string.node_scan_open)
             } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {

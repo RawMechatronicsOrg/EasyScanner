@@ -152,7 +152,7 @@ class SessionUpload(private val host: HostClient) {
         val sessionJson = sessionFile.readBytes()
         val id = try {
             val o = JSONObject(String(sessionJson, Charsets.UTF_8))
-            if (o.optString("schema") != SCHEMA) throw JSONException("schema ${o.optString("schema")}")
+            if (o.optString("schema") != SweepFiles.SESSION_SCHEMA) throw JSONException("schema ${o.optString("schema")}")
             o.getString("session_id")
         } catch (e: JSONException) {
             if (!closed) return Result.Empty("session.json is being written")
@@ -235,7 +235,7 @@ class SessionUpload(private val host: HostClient) {
      */
     private fun sweepFiles(dir: File): List<File> =
         (File(dir, SWEEP_DIR).listFiles() ?: emptyArray())
-            .filter { it.isFile && SWEEP_NAME.matches(it.name) }
+            .filter { it.isFile && SweepFiles.FINAL_NAME.matches(it.name) }
             .sortedWith(compareBy({ it.name == SweepFiles.RUN_JSON }, { it.name }))
 
     private class Row(val file: String, val jpeg: File, val line: String)
@@ -263,12 +263,9 @@ class SessionUpload(private val host: HostClient) {
     }
 
     companion object {
-        const val SCHEMA = "orbiter.native.photo_session.v1"
         /** The cloud snapshots a host takes, in the order they are put. */
         val CLOUDS = listOf("laser.ply", "scan.ply")
         /** A laser sweep's files (Orbiter `docs/SWEEP.md`). */
         const val SWEEP_DIR = "sweep"
-        /** The names of finished sweep files: numbered with four to six digits, and `run.json`. */
-        val SWEEP_NAME = Regex("""video_\d{4,6}\.(mp4|json)|rig_\d{4,6}\.jsonl|run\.json""")
     }
 }

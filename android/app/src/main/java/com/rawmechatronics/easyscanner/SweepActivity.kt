@@ -276,7 +276,7 @@ class SweepActivity : AppCompatActivity() {
         put(b.fpsInput, "sweep_fps", d.fps.toString())
         put(b.bitrateInput, "sweep_bitrate_mbps", (d.bitrate / 1_000_000).toString())
         put(b.chunkInput, "sweep_chunk_s", SweepSettings.num(d.chunkS))
-        b.bitrateMode.check(if (p.getString("sweep_bitrate_mode", d.bitrateMode) == SweepSettings.MODE_CQ) R.id.modeCq else R.id.modeVbr)
+        b.bitrateMode.check(if (p.getString("sweep_bitrate_mode", d.bitrateMode) == SweepFiles.MODE_CQ) R.id.modeCq else R.id.modeVbr)
         b.light.check(
             when (RigLight.of(p.getString("sweep_light", d.light.wire))) {
                 RigLight.CROSS -> R.id.lightCross
@@ -316,7 +316,7 @@ class SweepActivity : AppCompatActivity() {
         return SweepSettings(
             ringsElDeg = rings!!, speedDegS = speed!!, turnDeg = turn!!, exposureNs = (exposure!! * 1e6).toLong(), iso = iso!!,
             focusDiopters = focus!!, fps = fps!!, bitrate = (bitrate!! * 1e6).toInt(),
-            bitrateMode = if (b.bitrateMode.checkedRadioButtonId == R.id.modeCq) SweepSettings.MODE_CQ else SweepSettings.MODE_VBR,
+            bitrateMode = if (b.bitrateMode.checkedRadioButtonId == R.id.modeCq) SweepFiles.MODE_CQ else SweepFiles.MODE_VBR,
             chunkS = chunk!!, light = lightChosen(),
         )
     }
@@ -397,7 +397,7 @@ class SweepActivity : AppCompatActivity() {
         val root = File(getExternalFilesDir(null) ?: filesDir, "sessions")
         val app = applicationContext
         val r = SweepRun(c, rec, s, root, device(), object : SweepRun.Events {
-            override fun opened(dir: File) = Uploads.opened(dir)
+            override fun opened(dir: File) = OpenSessions.opened(dir)
             override fun closed(file: File) = Uploads.kick(app)
             override fun ended(dir: File?, outcome: String, reason: String) {
                 dir?.let { Uploads.closed(app, it) }

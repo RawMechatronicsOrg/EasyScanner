@@ -280,8 +280,8 @@ class SweepVideoTest {
         assertEquals("rig_0132.jsonl", SweepFiles.name("rig", 132, "jsonl"))
         assertEquals("video_12345.json", SweepFiles.name("video", 12345, "json"))
         assertEquals(".video_0001.mp4.part", SweepFiles.partName("video_0001.mp4"))
-        for (n in listOf("video_0001.mp4", "video_123456.json", "rig_0001.jsonl", "run.json")) assertTrue(n, SessionUpload.SWEEP_NAME.matches(n))
-        for (n in listOf(".video_0001.mp4.part", "video_001.mp4", "rig_0001.json", "notes.txt")) assertFalse(n, SessionUpload.SWEEP_NAME.matches(n))
+        for (n in listOf("video_0001.mp4", "video_123456.json", "rig_0001.jsonl", "run.json")) assertTrue(n, SweepFiles.FINAL_NAME.matches(n))
+        for (n in listOf(".video_0001.mp4.part", "video_001.mp4", "rig_0001.json", "notes.txt")) assertFalse(n, SweepFiles.FINAL_NAME.matches(n))
     }
 
     @Test

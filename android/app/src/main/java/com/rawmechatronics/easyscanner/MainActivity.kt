@@ -1080,10 +1080,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 processor.command(Cmd.PHOTOS_STOP) {
                     dir?.let {
                         // out of the uploader's hands before its files go, and until they are gone
-                        Uploads.discarding(it)
+                        OpenSessions.discarding(it)
                         Thread {
                             it.deleteRecursively()
-                            Uploads.forgotten(it)
+                            OpenSessions.forgotten(it)
                         }.start()
                     }
                 }
@@ -1229,7 +1229,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // the core refuses an existing directory: a second start within the same second gets a suffix
         val dir = generateSequence(1) { it + 1 }.map { File(root, if (it == 1) id else "$id-$it") }.first { !it.exists() }
         photoDir = dir
-        Uploads.opened(dir)
+        OpenSessions.opened(dir)
         val serial = ++photoSerial
         if (photos) camera.setStills(inf.stillSizes)
         val arg = JSONObject().put("dir", dir.absolutePath).put("session_id", dir.name)
@@ -1241,7 +1241,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 if (photoSerial == serial && photoDir != null) onOpen()
             } else if (photoSerial == serial && photoDir != null) {
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                Uploads.forgotten(dir)
+                OpenSessions.forgotten(dir)
                 endPhotos()
             }
         }

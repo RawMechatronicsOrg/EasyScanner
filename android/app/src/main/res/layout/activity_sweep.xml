@@ -62,7 +62,7 @@
 
             <Button
                 android:id="@+id/laserTest"
-                style="@style/RigButton"
+                style="@style/RowButton"
                 android:layout_width="match_parent"
                 android:layout_weight="0" />
 

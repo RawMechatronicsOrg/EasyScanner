@@ -16,7 +16,6 @@ import android.os.Process
 import androidx.preference.PreferenceManager
 import com.rawmechatronics.easyscanner.UploadState.Phase
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -43,10 +42,6 @@ object Uploads {
     private const val KEY_SINCE_URL = "host_since_url"
     private const val KEY_SINCE_MS = "host_since_ms"
 
-    /** Sessions being recorded in this process, by directory name: sent as they grow, not sealed. */
-    private val open = ConcurrentHashMap.newKeySet<String>()
-    /** Sessions being deleted: not the uploader's any more, though their files are still there. */
-    private val discarded = ConcurrentHashMap.newKeySet<String>()
     /** The phone is the Orbiter server's camera: nothing is uploaded meanwhile. */
     @Volatile var paused = false
     /** Runs of the job under way: more than one only while a run Android stopped is still letting go of its file. */
@@ -89,35 +84,14 @@ object Uploads {
         return Settings(host, p.getString(KEY_TOKEN, "").orEmpty().trim(), p.getBoolean(KEY_WIFI_ONLY, true), p.getLong(KEY_SINCE_MS, System.currentTimeMillis()))
     }
 
-    /** A scan session was opened in [dir]: it is followed, and sealed only after [closed]. */
-    fun opened(dir: File) {
-        open += dir.name
-    }
-
-    /** The core has closed the session and written its last files. */
+    /** The core has closed the session and written its last files ([OpenSessions.closed]): it can be sealed. */
     fun closed(context: Context, dir: File) {
-        open -= dir.name
+        OpenSessions.closed(dir)
         // at once, also when a job is waiting out its delay after a failure: a scan that is over
         // is worth one try
         if (running) urgent = true
         kick(context, now = true)
     }
-
-    /** The session is being thrown away: its files are going, and nothing more of it is sent. */
-    fun discarding(dir: File) {
-        discarded += dir.name
-    }
-
-    /** The session came to nothing: never opened, or discarded and gone. */
-    fun forgotten(dir: File) {
-        open -= dir.name
-        discarded -= dir.name
-    }
-
-    fun isOpen(name: String) = name in open
-
-    /** A scan session of the app's own is open. */
-    fun anyOpen() = open.isNotEmpty()
 
     /**
      * Something may be there to send: a photograph, a cloud, a closed session,
@@ -189,7 +163,8 @@ object Uploads {
         val over = networkFor(context, host, network)
         val client = HostClient(host, st.token, open = { url -> over?.openConnection(url) ?: url.openConnection() })
         if (paused) return false
-        return UploadQueue(root, host, client, st.sinceMs, ::isOpen) { it in discarded }
+        // an open session is sent as it grows, not sealed; one being deleted is not the uploader's any more
+        return UploadQueue(root, host, client, st.sinceMs, OpenSessions::isOpen, OpenSessions::isDiscarded)
             .run({ stop() || paused }) { changed() }.retryLater
     }
 
