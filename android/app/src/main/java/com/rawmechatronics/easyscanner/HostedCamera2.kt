@@ -32,7 +32,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
-import android.os.SystemClock
 import android.util.Size
 import android.view.Surface
 import org.json.JSONArray
@@ -205,16 +204,16 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING) == true
 
     private val realtime = chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+    /** The film's place in the session ([FilmSlot]): the one encoder, made with the first film and kept for the next; its set-up; its clocks. */
+    private val slot = FilmSlot(SensorHead.clock, realtime) { FilmEncoder() }
     /** The clock of the camera's timestamps: every frame's, every still's. */
-    private val clock: () -> Long = if (realtime) ({ SystemClock.elapsedRealtimeNanos() }) else ({ System.nanoTime() })
+    private val clock: () -> Long = slot.cameraClock
     private val logical = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
         ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true
-    private val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0)
-    private val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)!!
 
     // ── a recording ────────────────────────────────────────────────────────
-    /** The film's encoder, made with the first recording and kept for the next. */
-    @Volatile private var encoder: FilmEncoder? = null
+    /** The film's encoder ([slot]); null before the first film. */
+    private val encoder: FilmEncoder? get() = slot.encoder
     /** Its surface, part of the session while a recording is open. */
     @Volatile private var encoderSurface: Surface? = null
     /** The repeating request feeds the encoder. */
@@ -229,8 +228,6 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     @Volatile private var streamSink: StreamVideoSink? = null
     /** The stream asked to be fed (a host is connected): a camera that comes back feeds it again. */
     @Volatile private var streamFed = false
-    /** Android 12 and a camera that stamps REALTIME: an encoder's frames come on the monotonic clock. */
-    private val monotonicFilm = Build.VERSION.SDK_INT < 33 && realtime
 
     /** The preview's JPEGs are compressed on a thread of their own: this one delivers the capture results a lock waits for. */
     private val previewThread = Executors.newSingleThreadExecutor { Thread(it, "node-preview") }
@@ -434,12 +431,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     /** The streams of the session: the preview, the full-size stills, and the encoder while a recording is open. */
     private fun outputs(enc: Surface?): List<OutputConfiguration> = listOfNotNull(
         OutputConfiguration(yuv.surface), OutputConfiguration(jpeg!!.surface),
-        enc?.let {
-            OutputConfiguration(it).apply {
-                // the encoder's frames carry the sensor timestamp, as the capture results and the stills do
-                if (Build.VERSION.SDK_INT >= 33) setTimestampBase(OutputConfiguration.TIMESTAMP_BASE_SENSOR)
-            }
-        },
+        enc?.let { FilmSlot.output(it) },
     )
 
     private fun startSession(d: CameraDevice) {
@@ -992,7 +984,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
      * the film could not be joined to the capture results, nor to the host's
      * clock. Such a phone does not record.
      */
-    private val filmable = Build.VERSION.SDK_INT >= 33 || !realtime
+    private val filmable = !slot.monotonic
 
     override fun video(): HostedVideo? = if (filmable) videoSide else null
 
@@ -1028,7 +1020,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         override val chunks: Int get() = encoder?.chunks ?: 0
         override val physicalIds: List<String> get() = encoder?.physicalIds ?: emptyList()
 
-        override fun bootMinusMonoNs(): Long = CaptureFiles.bootMinusMono({ SystemClock.elapsedRealtimeNanos() }, { System.nanoTime() })
+        override fun bootMinusMonoNs(): Long = SensorHead.clock.bootMinusMono()
 
         override fun open(film: HostedFilm, dir: File, closed: (File) -> Unit): FilmSpec = control("record") {
             requireManual()
@@ -1040,38 +1032,22 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             } catch (e: Exception) {
                 null
             } ?: throw HostedCameraException("no encoder on this phone takes a video of the sensor's aspect at ${film.fps} fps")
-            val enc = encoder ?: FilmEncoder().also { encoder = it }
             videoLost = null
-            var why = "it refused every video size"
-            for (size in choice.sizes) {
-                val setup = try {
-                    enc.start(choice, size, film.fps, film.bitrate, film.bitrateMode)
-                } catch (e: Exception) {
-                    why = "the encoder cannot be set up for ${size.first}x${size.second}: ${e.message}"
-                    continue
-                }
-                val attached = try {
-                    attach(setup.surface)
-                } catch (e: Exception) {
-                    // the camera went while the encoder was being joined to it: the encoder goes too
-                    enc.release()
-                    throw e
-                }
-                if (attached) {
-                    this@HostedCamera2.film = film
-                    try {
-                        enc.begin(dir, film.chunkS, closed)
-                    } catch (e: FilmException) {
-                        detach()
-                        enc.release()
-                        throw HostedCameraException(e.message ?: "the encoder cannot film")
-                    }
-                    return@control spec(setup, film, p, geometry())
-                }
-                why = "it refused a ${size.first}x${size.second} video next to them"
-                enc.release()
+            val setup = try {
+                slot.start(choice.sizes, { enc, size -> enc.start(choice, size, film.fps, film.bitrate, film.bitrateMode) }, { attach(it.surface) }, FilmEncoder::release)
+            } catch (e: FilmSlot.Refused) {
+                throw HostedCameraException("the camera cannot film next to full-size ${still.width}x${still.height} stills: ${e.why}")
             }
-            throw HostedCameraException("the camera cannot film next to full-size ${still.width}x${still.height} stills: $why")
+            val enc = slot.encoder!!
+            this@HostedCamera2.film = film
+            try {
+                enc.begin(dir, film.chunkS, closed)
+            } catch (e: FilmException) {
+                detach()
+                enc.release()
+                throw HostedCameraException(e.message ?: "the encoder cannot film")
+            }
+            spec(setup, film, p, geometry())
         }
 
         override fun start() {
@@ -1146,11 +1122,11 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
 
     private val streamSide = object : HostedStreamVideo {
         override val clock: () -> Long = this@HostedCamera2.clock
-        override val videoTimebase: String = if (monotonicFilm) HostedStreamer.MONOTONIC else HostedStreamer.SENSOR
+        override val videoTimebase: String = slot.videoTimebase
         override val failure: String? get() = videoLost ?: encoder?.failure
         override val device = CaptureDevice(Build.MANUFACTURER, Build.MODEL, Build.VERSION.SDK_INT, null)
 
-        override fun bootMinusMonoNs(): Long = CaptureFiles.bootMinusMono({ SystemClock.elapsedRealtimeNanos() }, { System.nanoTime() })
+        override fun bootMinusMonoNs(): Long = SensorHead.clock.bootMinusMono()
 
         override fun open(film: StreamFilm, sink: StreamVideoSink): StreamVideoSpec = control("stream") {
             requireManual()
@@ -1162,42 +1138,27 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
                 null
             } ?: throw HostedCameraException("no encoder on this phone takes a video of the sensor's aspect at ${film.fps} fps and at most ${film.maxLongSide} px long")
             encoderFree()
-            val enc = encoder ?: FilmEncoder().also { encoder = it }
             videoLost = null
-            var why = "it refused every video size"
-            for (size in choice.sizes) {
-                val setup = try {
-                    enc.start(choice, size, film.fps, film.bitrate, film.bitrateMode, FilmEncoder.Live(film.keyFrameS, film.lowLatency))
-                } catch (e: Exception) {
-                    why = "the encoder cannot be set up for ${size.first}x${size.second}: ${e.message}"
-                    continue
-                }
-                val attached = try {
-                    attach(setup.surface)
-                } catch (e: Exception) {
-                    // the camera went while the encoder was being joined to it: the encoder goes too
-                    enc.release()
-                    throw e
-                }
-                if (attached) {
-                    val asFilm = HostedFilm(film.fps, film.bitrate, film.bitrateMode, 0.0, film.exposureNs, film.iso)
-                    this@HostedCamera2.film = asFilm
-                    streamSink = sink
-                    try {
-                        enc.stream(sink)
-                    } catch (e: FilmException) {
-                        streamSink = null
-                        detach()
-                        enc.release()
-                        throw HostedCameraException(e.message ?: "the encoder cannot stream")
-                    }
-                    val spec = spec(setup, asFilm, p, geometry()).copy(keyFrameIntervalS = film.keyFrameS)
-                    return@control StreamVideoSpec(spec, setup.prependHeader, setup.lowLatency, engineCamera(p))
-                }
-                why = "it refused a ${size.first}x${size.second} video next to them"
-                enc.release()
+            val live = FilmEncoder.Live(film.keyFrameS, film.lowLatency)
+            val setup = try {
+                slot.start(choice.sizes, { enc, size -> enc.start(choice, size, film.fps, film.bitrate, film.bitrateMode, live) }, { attach(it.surface) }, FilmEncoder::release)
+            } catch (e: FilmSlot.Refused) {
+                throw HostedCameraException("the camera cannot stream next to full-size ${still.width}x${still.height} stills: ${e.why}")
             }
-            throw HostedCameraException("the camera cannot stream next to full-size ${still.width}x${still.height} stills: $why")
+            val enc = slot.encoder!!
+            val asFilm = HostedFilm(film.fps, film.bitrate, film.bitrateMode, 0.0, film.exposureNs, film.iso)
+            this@HostedCamera2.film = asFilm
+            streamSink = sink
+            try {
+                enc.stream(sink)
+            } catch (e: FilmException) {
+                streamSink = null
+                detach()
+                enc.release()
+                throw HostedCameraException(e.message ?: "the encoder cannot stream")
+            }
+            val spec = spec(setup, asFilm, p, geometry()).copy(keyFrameIntervalS = film.keyFrameS)
+            StreamVideoSpec(spec, setup.prependHeader, setup.lowLatency, engineCamera(p))
         }
 
         override fun feed(on: Boolean) {
@@ -1273,7 +1234,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         }
         // locked: the lens stands where the profile has it
         put("focus_diopters", p.focusDiopters.toDouble())
-        put("timestamp_source", FilmFiles.timestampSource(realtime))
+        put("timestamp_source", SensorClock.timestampSource(realtime))
     }
 
     /**
@@ -1367,25 +1328,12 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         return cameraGeometry(chars, r)
     }
 
-    private fun spec(setup: FilmEncoder.Setup, film: HostedFilm, p: HostedProfile, geometry: CameraGeometry) = FilmSpec(
-        cameraId = cameraId,
-        timestampSource = FilmFiles.timestampSource(realtime),
-        activeArray = active.width() to active.height(),
-        size = setup.size,
-        fps = film.fps,
-        codec = setup.codec,
-        encoder = setup.encoder,
-        bitrate = setup.bitrate,
-        bitrateMode = setup.bitrateMode,
-        quality = setup.quality,
-        keyFrameIntervalS = FilmEncoder.KEY_FRAME_INTERVAL_S,
-        chunkS = film.chunkS,
-        sensorOrientation = info.sensorOrientation,
+    /** The film's part of the camera block ([CameraBlock.spec]), on the locked profile [p]: the film's own exposure and sensitivity where it has them. */
+    private fun spec(setup: FilmEncoder.Setup, film: HostedFilm, p: HostedProfile, geometry: CameraGeometry) = CameraBlock.spec(
+        info, chars, setup, film.fps, FilmEncoder.KEY_FRAME_INTERVAL_S, film.chunkS,
         exposureNs = film.exposureNs?.let { controls.clampExposure(it) } ?: p.exposureNs,
         iso = film.iso?.let { controls.clampIso(it) } ?: p.iso,
         focusDiopters = p.focusDiopters.toDouble(),
-        // on unless the camera can switch it off, where the camera has it at all
-        ois = !info.hasOisOff && oisModes.any { it == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON },
         geometry = geometry,
     )
 
@@ -1393,14 +1341,14 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
 
     override fun onSensorChanged(event: SensorEvent) {
         // the event's own time is CLOCK_BOOTTIME, the IMU files' clock; when it arrived, on the same clock
-        val reading = HostedTilt.Reading(event.values.clone(), event.timestamp, SystemClock.elapsedRealtimeNanos())
+        val reading = HostedTilt.Reading(event.values.clone(), event.timestamp, SensorHead.clock.boot())
         if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) rotation = reading
         else if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) accel = reading
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-    override fun tilt(): JSONObject = HostedTilt.json(rotation, accel, SystemClock.elapsedRealtimeNanos())
+    override fun tilt(): JSONObject = HostedTilt.json(rotation, accel, SensorHead.clock.boot())
 
     /**
      * The camera model the app holds for this camera: `live_intrinsics.json`
