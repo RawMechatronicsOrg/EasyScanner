@@ -254,6 +254,28 @@ filters off saves 3–4 ms at the cost of a noisier picture; the template
 - Thermal moderate to severe moved the encoder's times by no more than the
   runs' spread; a phone off the charger, cooler, was not tried.
 
+## Five minutes on Wi-Fi (2026-12-21, main 126bbf4)
+
+A hosted stream from the probe on Windows, 960x720, the defaults (HEVC
+20 Mbit/s vbr, the vendor's low-latency mode), the phone at thermal severe
+from start to end (skin 42–44 °C), on the charger: 8970 frames, none
+missing or dropped, `imu_dropped` 0.
+
+| | median | p95 | p99 | max |
+|---|---|---|---|---|
+| exposure → first byte (ms) | 98.5 | 109.9 | 116.6 | 186.4 |
+| exposure → arrival (ms) | 103.8 | 118.4 | 131.9 | 219.7 |
+
+The first byte's p99 stayed at 114–121 ms in every minute (its maximum
+140–186 ms); 22 frames arrived later than 150 ms and one later than
+200 ms. On the worst frames the phone's part was as always (readout →
+encoded p99 57–59 ms each minute) and the Wi-Fi's was not: sent → first
+byte up to 95 ms, first → last byte up to 84 ms. So over five minutes the
+tail is Wi-Fi stalls of up to ~100 ms, rare, not the half-second ones of
+the short runs above, and the phone holds steady. On this dark, noisy
+scene (ISO 2702) the frames at 960x720 were larger than at 1440x1080
+(92 kB against 74 kB at the median): vbr spends the whole 20 Mbit/s.
+
 ## Next things worth trying
 
 1. **A smaller film for the live stream.** The image processor and the
