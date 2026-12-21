@@ -10,7 +10,7 @@ units are millimetres.
 | Path | What it is |
 |---|---|
 | `models/profile_clip.py` | The shared snap-on channel for the 16 × 13 profile: two toothed walls, slot and tooth parameters |
-| `models/ball_mount.py` | Ball-head laser mount: snap-on block with a collet, ball, nut, L-shaped clamp for a Ø12 laser module |
+| `models/ball_mount.py` | Ball-head laser mount: snap-on block with a collet, ball, nut, L-shaped clamp for the laser (Ø21.6 pointer; `laser_d`) |
 | `models/laser_clamp_cross.py` | The first laser clamp (laser across the screw axis) — an alternative to the L-shaped clamp, bore 12.0 |
 | `models/flange_clip.py` | A clip that grips one flange of a 16 × 13 U profile and carries the same collet — an alternative to the snap-on block, slides on from the profile's end; used in the [assembly](assembly/README.md) |
 | `assembly/` | The whole scanner as STEP, FreeCAD and glTF, and the render script ([assembly/README.md](assembly/README.md)) |
@@ -54,9 +54,9 @@ Top to bottom:
   A column on a Ø11 × 15 mm boss: a through hole for an M5 socket head cap
   screw, the head in a counterbore open at the top, seated on a 45° cone
   (prints without support). From the column a link with a common top runs to
-  a vertical split ring for a Ø12 laser module, bored 11.8 so the plastic
+  a vertical split ring for the laser (Ø21.6 pointer, `laser_d`), bored 0.2 under so the plastic
   grips it. The axis distance is nut radius + laser radius + `laser_clear`
-  (18 + 6 + 4 = 28 mm by default): in plan the laser body is 4 mm outside the
+  (18 + 10.8 + 4 = 32.8 mm by default): in plan the laser body is 4 mm outside the
   nut and hangs past it; with the ball tilted up to 45° a laser up to 30 mm
   long below the ring does not touch the nut (the chamfered boss against the
   nut limits the tilt earlier, at 43–44°). The block sits 27.5 mm below the
@@ -89,9 +89,12 @@ Top to bottom:
 - **Ball Ø20** with a flat for the boss and a Ø4.2 hole to the centre (8.3 mm
   from the flat) — tap it M5. An M5 × 25 screw passes ~17 mm of the clamp and
   engages the ball by about 8 mm.
-- **Nut** — internal P3 thread and an internal 11° cone. Tightening, the cone
-  presses on the collet fingers: ~0.7 mm of free travel, over the full 2.5 mm
-  travel the fingers squeeze the ball by 0.35 mm in radius.
+- **Nut** — internal P3 thread and an internal 18° cone. Tightening, the cone
+  presses on the collet fingers: ~0.45 mm of free travel, then each 1 mm of
+  travel closes the fingers by 0.33 mm in radius (0.68 mm over the 2.5 mm
+  shown; it can go 3 mm to the block). The fingers are 12 mm long, slotted
+  4 mm into the thread. The first print had an 11° cone and 9 mm fingers:
+  0.35 mm over 2.5 mm, and with the nut fully down the ball still held weakly.
 - **Block 30 × 30** with the profile snap-on channel and the collet: a
   spherical seat, four fingers reaching 3 mm above the ball's equator
   (opening Ø19.4 for the Ø20 ball — the ball snaps in), a P3 Ø28 thread below,

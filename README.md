@@ -45,7 +45,9 @@ holds the laser. The assembly as 3D files: [`cad/assembly`](cad/assembly/README.
 What you need:
 
 - An Android phone, Android 10 (API 29) or newer, arm64.
-- A line laser module, Ø12 mm body (red or green).
+- A line laser (red or green). The clamp is drawn for a Ø21.6 mm laser
+  pointer; `laser_d` in [`cad/models/ball_mount.py`](cad/models/ball_mount.py)
+  fits it to yours (the first build used a Ø12 mm module).
 - A 16 × 13 × 1.5 mm aluminium U profile, about 120 mm — the scanner's frame.
 - An M5 × 25 socket head cap screw and an M5 tap (for the ball).
 - The printed parts from [`cad/`](cad/README.md) (PLA is fine).

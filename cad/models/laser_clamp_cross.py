@@ -1,6 +1,6 @@
 """First laser clamp of the ball mount (2026-10-18): the laser lies across the screw.
 
-A split ring for a 12 mm laser module on top of a 15 mm boss; a vertical through
+A split ring for the laser (laser_d: a 21.6 mm pointer since 2026-11-26, first a 12 mm module) on top of a 15 mm boss; a vertical through
 hole for an M5 socket head cap screw: the head drops in through the split and sits
 in a counterbore under the bore, the screw runs through the boss into the ball. Fit
 the screw first, then the laser. Same ball, nut and clip as ball_mount.py; this is

@@ -10,7 +10,7 @@ Four printed parts, shown assembled (nut backed off, i.e. ball free):
   - laser clamp, L-shaped: a column on a 15 mm boss with a vertical through hole
     for an M5 socket head cap screw (head in a counterbore open at the top, the
     screw runs through the boss into the ball; the head seats on a 45 deg cone), and
-    a link out to a vertical split ring for a 12 mm laser module, bored slightly
+    a link out to a vertical split ring for the laser (laser_d: a 21.6 mm pointer since 2026-11-26, first a 12 mm module), bored slightly
     under size so the plastic grips it. The link joins the column and ring outlines
     by their outer tangents, has a through slot and a 45 deg brace onto the boss; the
     ring wall thins from the root to the lips. The screw and laser axes are parallel;
@@ -35,7 +35,7 @@ PARAMS = {
     'ball_d': {'default': 20.0, 'min': 16.0, 'max': 30.0, 'step': 0.5},
     'seat_gap': {'default': 0.15, 'min': 0.0, 'max': 0.4, 'step': 0.05},     # ball in the seat, radial
     'thread_gap': {'default': 0.3, 'min': 0.1, 'max': 0.6, 'step': 0.05},    # nut on collet, radial
-    'laser_d': {'default': 12.0, 'min': 8.0, 'max': 20.0, 'step': 0.1},
+    'laser_d': {'default': 21.6, 'min': 8.0, 'max': 30.0, 'step': 0.1},   # laser pointer, measured 21.6 (2026-11-26); was a 12 mm module
     'laser_grip': {'default': 0.2, 'min': 0.0, 'max': 0.6, 'step': 0.05},    # bore = laser_d - grip
     'laser_clear': {'default': 4.0, 'min': 0.0, 'max': 15.0, 'step': 0.5},   # laser body to the nut's outline, in plan
     'boss': {'default': 15.0, 'min': 8.0, 'max': 25.0, 'step': 0.5},
@@ -48,10 +48,15 @@ CREST = 0.6                    # crest flat; 30 deg flanks
 # Collet from the plate up: thread, a plain neck the nut's cone travels down over,
 # then the fingers' outer cone the nut squeezes. The ball sits so the finger tips
 # wrap it to zc + 0.3 R: opening ~3 % under the ball, it snaps in.
-THREAD_LEN, NECK, CONE_LEN = 7.0, 3.0, 5.0
+# The cone narrows 1 mm in radius over CONE_LEN: at 3 mm (18 deg) each mm of the nut's
+# travel closes the fingers by 0.33 mm. At 5 mm (11 deg, the first print) the 3 mm the
+# nut can travel left ~0.3 mm past the clearances, and the ball held weakly.
+THREAD_LEN, NECK, CONE_LEN = 7.0, 5.0, 3.0
 FINGERS_ABOVE = 0.3
 TIP_WALL = 1.8
-SLOTS, SLOT_W, SLOT_BELOW = 4, 1.5, 1.0   # slots reach SLOT_BELOW under the thread top
+# Slots reach SLOT_BELOW under the thread top: 12 mm fingers, bent ~2.4x more easily than the
+# first print's 9 mm ones, so less of the nut's force goes into bending them.
+SLOTS, SLOT_W, SLOT_BELOW = 4, 1.5, 4.0
 CONE_GAP = 0.15                # nut cone to fingers, radial, nut backed off
 NUT_TRAVEL = 2.5               # nominal nut position leaves this much thread to tighten
 NUT_WALL, NUT_LIP = 4.0, 1.5
