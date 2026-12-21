@@ -699,6 +699,48 @@ over the loopback interface, `StreamCrossTest` against the Rust echo host,
 and `LiveHostE2eTest` against `easyscanner-host serve` and its live engine
 (below, "The host on a PC"). Not yet run on a phone.
 
+### Measuring the stream: `easyscanner-probe`
+
+`core/probe` is `easyscanner-probe`, a host without an engine that measures
+a phone's stream on the PC's own clock: no decoding, no OpenCV, no FFmpeg,
+so it builds with plain `cargo` on Windows (where the PC's clock is
+trustworthy; WSL's drifts against it). It plays the host's part of the
+protocol, maps the camera clock onto the PC's through the clock exchange's
+lower-envelope fit, and gives per frame the latency from the start of its
+exposure to its first and last byte on the PC, the part after the sensor's
+readout (exposure plus rolling-shutter skew), the receive time, sizes,
+gaps and jitter; per `IMU` batch how late it came; the phone's `STATUS`.
+
+```
+cd android/core
+cargo build --release -p easyscanner-probe
+# hosted: the phone in hosted mode (Settings → Hosted mode → Start serving the camera)
+target/release/easyscanner-probe hosted http://<phone>:8080 --lock --seconds 20 --out runs/default
+target/release/easyscanner-probe hosted http://<phone>:8080 --seconds 20 --bitrate 5M --max-long-side 960 --out runs/960-5M
+# phone-led: adb reverse tcp:8090 tcp:8090, the phone's engine address 127.0.0.1:8090
+target/release/easyscanner-probe serve --seconds 20 --out runs/led
+```
+
+The `/stream/open` keys go as flags (`--fps`, `--bitrate`, `--bitrate-mode`,
+`--max-long-side`, `--key-frame-s`, `--imu-hz`, `--exposure-ns`, `--iso`,
+`--low-latency`, `--results`); `--echo-results` answers each frame with a
+`RESULT` of its size alone, so the phone's `STATUS` says how old a result
+is when drawn (`result_latency_ms`); `--save-video` keeps the film as it came
+(Annex B). A line a second, a summary at the end, and in `--out`:
+`frames.csv` (a row a frame), `imu.csv`, `clock.jsonl` (the exchanges, as a
+capture's), `status.jsonl`, `hello.json` (the phone's `HELLO`, the open and
+close answers) and `summary.json`. `cargo test -p easyscanner-probe` runs it
+against a phone made in the test, both ways.
+
+First runs (2026-12-21, Galaxy A23, Wi-Fi, a dark scene locked at 30 ms and
+ISO 2700, HEVC 1440 × 1080, 30 fps, 20 Mbit/s): from the exposure to the
+frame's last byte 160 ms median (p95 176); of it the sensor's 50 ms
+(exposure and skew), the network 2–5 ms, and about 105 ms between the end
+of the readout and the first byte leaving the phone, with its queue empty.
+A tenth of the bitrate, another key frame interval or a shorter exposure
+leave that 105 ms; 960 × 720 makes it 72, 640 × 480 57. The IMU
+comes 13 ms after its newest sample, the clock fit's round trip is 1.6 ms.
+
 ## Gyroscope (IMU)
 
 A planar board pose is weakest in its rotation: near-frontal views tie the
