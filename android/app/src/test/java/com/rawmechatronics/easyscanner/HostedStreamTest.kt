@@ -537,6 +537,38 @@ class HostedStreamTest {
     }
 
     @Test
+    fun aRecordingAndAStreamOpenedTogetherDoNotBothTakeTheEncoder() {
+        // a recording whose camera takes its time to set the encoder up
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val slow = object : HostedVideo by IdleVideo() {
+            override fun open(film: HostedFilm, dir: java.io.File, closed: (java.io.File) -> Unit): FilmSpec {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                return IdleVideo().open(film, dir, closed)
+            }
+        }
+        node.close()
+        node = node(FakeStreamCamera(video, imu, recording = slow))
+        base = serve(node)
+        val recording = java.util.concurrent.Executors.newSingleThreadExecutor().submit<Reply> {
+            call("POST", "/record/open", """{"rec_id":"r1","chunk_s":5,"fps":30,"bitrate":20000000}""")
+        }
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        // the stream is asked for while the recording is taking the encoder
+        val streaming = java.util.concurrent.Executors.newSingleThreadExecutor().submit<Reply> { call("POST", "/stream/open", "{}") }
+        Thread.sleep(200)
+        release.countDown()
+        val rec = recording.get(10, TimeUnit.SECONDS)
+        val stream = streaming.get(10, TimeUnit.SECONDS)
+        assertEquals(rec.text, 200, rec.code)
+        assertEquals(stream.text, 409, stream.code)
+        assertTrue(stream.error, stream.error.contains("recording r1 is open"))
+        assertNull(video.opened)
+        call("POST", "/record/close", "{}")
+    }
+
+    @Test
     fun withoutResultsThePhoneAcceptsNoResultNoCloudAndNoCalibration() {
         val o = open("""{"results":false}""")
         val hello = Host(o.getInt("port")).hello(o.getString("stream_id"))

@@ -982,6 +982,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
 
         override fun open(film: HostedFilm, dir: File, closed: (File) -> Unit): FilmSpec = control("record") {
             requireManual()
+            encoderFree()
             val p = profile?.takeIf { mode == "locked" } ?: throw HostedCameraException("no locked profile")
             val still = stillSize ?: throw HostedCameraException("no still size")
             val choice = try {
@@ -1076,6 +1077,16 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         }
     }
 
+    /**
+     * The camera has one encoder: a recording and a stream never share it.
+     * Starting it for one would release it under the other ([FilmEncoder.start]).
+     */
+    private fun encoderFree() {
+        if (streamSink != null || film != null || encoderSurface != null) {
+            throw HostedCameraException("the encoder is taken: a recording or a stream is open; close it first")
+        }
+    }
+
     private val streamSide = object : HostedStreamVideo {
         override val clock: () -> Long = this@HostedCamera2.clock
         override val videoTimebase: String = if (monotonicFilm) HostedStreamer.MONOTONIC else HostedStreamer.SENSOR
@@ -1093,6 +1104,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             } catch (e: Exception) {
                 null
             } ?: throw HostedCameraException("no encoder on this phone takes a video of the sensor's aspect at ${film.fps} fps and at most ${film.maxLongSide} px long")
+            encoderFree()
             val enc = encoder ?: FilmEncoder().also { encoder = it }
             videoLost = null
             var why = "it refused every video size"

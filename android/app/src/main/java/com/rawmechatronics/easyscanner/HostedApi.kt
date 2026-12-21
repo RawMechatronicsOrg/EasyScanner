@@ -454,6 +454,11 @@ class HostedApi(
 
     private val lock = ReentrantLock()
     private val changed = lock.newCondition()
+    /**
+     * A recording's open and a stream's open, each with its check that the
+     * other is not open, one at a time: both take the camera's one encoder.
+     */
+    private val videoOpen = ReentrantLock()
     /** Writes and hashes the stills: not on the camera's thread, and not under [lock]. */
     private val writer = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "node-store").apply { isDaemon = true } }
     private val shots = LinkedHashMap<String, Shot>()
@@ -544,7 +549,7 @@ class HostedApi(
                 path == "/preview" && get -> HostedResponse.Stream("multipart/x-mixed-replace; boundary=$BOUNDARY", ::preview)
                 path == "/tilt" && get -> json(200, camera.tilt())
                 path.startsWith("/record") -> record(request.method, path, request)
-                path == "/stream/open" && post -> json(200, streamer.open(body(request), streamBusy()))
+                path == "/stream/open" && post -> videoOpen.withLock { json(200, streamer.open(body(request), streamBusy())) }
                 path == "/stream/close" && post -> json(200, streamer.close(body(request)))
                 path in ROUTES -> error(405, "${request.method} is not for $path")
                 else -> error(404, "no route $path")
@@ -579,7 +584,12 @@ class HostedApi(
     private fun record(method: String, path: String, request: HostedRequest): HostedResponse {
         val r = recorder ?: return camera.videoRefusal()?.let { error(503, it) } ?: error(404, "this phone does not record")
         val post = method == "POST"
-        if (path == "/record/open" && post && streamer.isOpen) return error(409, "a stream is open: a recording waits for POST /stream/close")
+        if (path == "/record/open" && post) {
+            return videoOpen.withLock {
+                if (streamer.isOpen) error(409, "a stream is open: a recording waits for POST /stream/close")
+                else json(200, r.open(body(request)))
+            }
+        }
         return when (path) {
             "/record/open" -> if (post) json(200, r.open(body(request))) else error(405, "$method is not for $path")
             "/record/start" -> if (post) json(200, r.start(body(request))) else error(405, "$method is not for $path")
