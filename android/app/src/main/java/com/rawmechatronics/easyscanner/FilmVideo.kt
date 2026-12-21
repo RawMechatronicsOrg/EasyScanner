@@ -105,9 +105,21 @@ class ChunkCutter(private val chunkUs: Long) {
  * listed all the same, with its time from the MP4 and nothing else: the
  * sidecar has one record for every frame of the MP4.
  *
+ * A film on another clock than the results' (a device capture on Android 12:
+ * the encoder's frames on the monotonic clock, the results on the boot-time
+ * one, `docs/CAPTURE.md`) gives [ptsOffsetNs], the results' clock less the
+ * film's, and [matchUs], how far apart a frame and its result may be once
+ * that is taken off (the offset is known to a few µs): a frame then takes the
+ * nearest result within it, and a frame without one is listed at its time on
+ * the results' clock. The defaults are a film on the results' own clock.
+ *
  * Every method may be called from any thread.
  */
-class FilmSidecars(private val waitUs: Long = 1_000_000L) {
+class FilmSidecars(
+    private val waitUs: Long = 1_000_000L,
+    private val ptsOffsetNs: Long = 0L,
+    private val matchUs: Long = 1L,
+) {
     private class Chunk(val n: Int) {
         val pts = ArrayList<Long>()
         var closed = false
@@ -124,7 +136,7 @@ class FilmSidecars(private val waitUs: Long = 1_000_000L) {
 
     @Synchronized
     fun result(f: FilmFrame) {
-        val us = f.tsNs / 1000
+        val us = (f.tsNs - ptsOffsetNs) / 1000
         results[us] = f
         if (us > newestResultUs) newestResultUs = us
     }
@@ -161,7 +173,7 @@ class FilmSidecars(private val waitUs: Long = 1_000_000L) {
             chunks.removeAt(0)
             // the MP4's order is the order of presentation: no B-frames, so also the order they came in
             out += c.n to c.pts.sorted().map { pts ->
-                find(pts) ?: FilmFrame(pts * 1000, null, null, null, null, null, null).also { unmatched++ }
+                find(pts) ?: FilmFrame(pts * 1000 + ptsOffsetNs, null, null, null, null, null, null).also { unmatched++ }
             }
             // the results of frames before this chunk's last are not needed any more
             if (last != null) results.headMap(last - waitUs).clear()
@@ -169,6 +181,16 @@ class FilmSidecars(private val waitUs: Long = 1_000_000L) {
         return out
     }
 
-    /** The result for a frame at [ptsUs]: its timestamp, or one microsecond off for a rounding on the way. */
-    private fun find(ptsUs: Long): FilmFrame? = results[ptsUs] ?: results[ptsUs - 1] ?: results[ptsUs + 1]
+    /** The result for a frame at [ptsUs]: its timestamp, or one microsecond off for a rounding on the way; the nearest within [matchUs] when that is wider. */
+    private fun find(ptsUs: Long): FilmFrame? {
+        if (matchUs <= 1L) return results[ptsUs] ?: results[ptsUs - 1] ?: results[ptsUs + 1]
+        val below = results.floorEntry(ptsUs)?.takeIf { ptsUs - it.key <= matchUs }
+        val above = results.ceilingEntry(ptsUs)?.takeIf { it.key - ptsUs <= matchUs }
+        return when {
+            below == null -> above?.value
+            above == null -> below.value
+            ptsUs - below.key <= above.key - ptsUs -> below.value
+            else -> above.value
+        }
+    }
 }

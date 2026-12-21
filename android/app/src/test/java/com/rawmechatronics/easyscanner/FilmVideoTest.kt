@@ -167,6 +167,40 @@ class FilmVideoTest {
     }
 
     @Test
+    fun aFilmOnTheMonotonicClockIsJoinedToItsResultsByTheOffsetAndKeepsTheirTimes() {
+        // Android 12, a camera that stamps boot time: the encoder's frames are on the
+        // monotonic clock, bootMinusMono earlier, known to a few µs (docs/CAPTURE.md)
+        val bootMinusMono = 86_400_123_456_789L
+        val join = FilmSidecars(ptsOffsetNs = bootMinusMono, matchUs = 1000)
+        val ts = (0 until 4).map { 218_388_468_934_294L + it * 33_333_333L }
+        ts.take(3).forEachIndexed { i, t -> join.result(result(t, 20L + i)) }
+        // the offset the camera took off differs from the one read by 7 µs
+        for (t in ts) join.frame(1, (t - bootMinusMono) / 1000 + 7)
+        join.closed(1)
+        val out = join.ready(flush = true).single().second
+        assertEquals(listOf(20L, 21L, 22L, null), out.map { it.frameNumber })
+        // a record's time is its result's, on the camera clock, never the film's
+        assertEquals(ts.take(3), out.take(3).map { it.tsNs })
+        // a frame without a result is listed at its film time taken back to the camera clock
+        assertEquals(((ts[3] - bootMinusMono) / 1000 + 7) * 1000 + bootMinusMono, out[3].tsNs)
+        assertEquals(1, join.unmatched)
+
+        // further off than matchUs is another frame's result, not this one's
+        val strict = FilmSidecars(ptsOffsetNs = bootMinusMono, matchUs = 1000)
+        strict.result(result(ts[0], 1))
+        strict.frame(1, (ts[0] - bootMinusMono) / 1000 + 1500)
+        strict.closed(1)
+        assertEquals(listOf(null), strict.ready(flush = true).single().second.map { it.frameNumber })
+
+        // the defaults are the sensor's own time base, matched to the microsecond as before
+        val sensor = FilmSidecars()
+        sensor.result(result(ts[0], 1))
+        sensor.frame(1, ts[0] / 1000 + 2)
+        sensor.closed(1)
+        assertEquals(listOf(null), sensor.ready(flush = true).single().second.map { it.frameNumber })
+    }
+
+    @Test
     fun theSidecarIsTheContractsDocument() {
         val text = FilmFiles.sidecarJson(
             7, "video_0007.mp4", "video/hevc", 4000 to 3000,
@@ -194,6 +228,23 @@ class FilmVideoTest {
         assertTrue(f.getJSONObject(1).isNull("focal_length_mm"))
         assertTrue(f.getJSONObject(1).isNull("lens_state"))
         assertTrue(f.getJSONObject(1).isNull("intrinsic"))
+    }
+
+    @Test
+    fun theSidecarIsByteForByteTheSpecificationsExample() {
+        // docs/HOSTED.md, "video_NNNN.json"; a device capture's sidecars are the same (docs/CAPTURE.md, "Film")
+        val frame = FilmFrame(
+            218_388_412_345_678L, 4411, 4_000_000, 200, 16_500_000, 33_333_333, 2.22f, null, 5.43f, "stationary",
+            listOf(3125f, 3125f, 2040f, 1530f, 0f),
+        )
+        assertEquals(
+            "{\"chunk\":1,\"file\":\"video_0001.mp4\",\"codec\":\"video/hevc\",\"size\":[3840,2880],\"frames\":[\n" +
+                "{\"ts_ns\":218388412345678,\"frame_number\":4411,\"exposure_ns\":4000000,\"iso\":200,\"skew_ns\":16500000," +
+                "\"duration_ns\":33333333,\"focus_diopters\":2.22,\"physical_id\":null,\"focal_length_mm\":5.43," +
+                "\"lens_state\":\"stationary\",\"intrinsic\":[3125.0,3125.0,2040.0,1530.0,0.0]}\n" +
+                "]}\n",
+            FilmFiles.sidecarJson(1, "video_0001.mp4", "video/hevc", 3840 to 2880, listOf(frame)),
+        )
     }
 
     @Test

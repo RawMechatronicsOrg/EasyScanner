@@ -1,6 +1,9 @@
 package com.rawmechatronics.easyscanner
 
+import android.graphics.Rect
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureResult
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -20,19 +23,88 @@ import java.util.concurrent.TimeUnit
 class FilmException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
+ * A frame's sidecar record from its capture result: every value the
+ * result's, null where it reported nothing; null without a
+ * `SENSOR_TIMESTAMP`. [logical]: the camera is a logical one of several
+ * lenses, whose results name the lens. [focus] turns the lens distance into
+ * what the film reports (a fixed lens: 0). The hosted recording's and the
+ * device capture's films both record their frames so.
+ */
+fun filmFrame(result: CaptureResult, logical: Boolean, focus: (Float?) -> Float?): FilmFrame? {
+    val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return null
+    return FilmFrame(
+        tsNs = ts,
+        frameNumber = result.frameNumber,
+        exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+        iso = result.get(CaptureResult.SENSOR_SENSITIVITY),
+        skewNs = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW),
+        durationNs = result.get(CaptureResult.SENSOR_FRAME_DURATION),
+        focusDiopters = focus(result.get(CaptureResult.LENS_FOCUS_DISTANCE)),
+        physicalId = if (logical) result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null,
+        focalLengthMm = result.get(CaptureResult.LENS_FOCAL_LENGTH),
+        lensState = FilmFiles.lensState(result.get(CaptureResult.LENS_STATE)),
+        intrinsic = result.get(CaptureResult.LENS_INTRINSIC_CALIBRATION)?.toList(),
+    )
+}
+
+/**
+ * The camera's geometry as the phone reports it, for a camera block: the
+ * characteristics', and where they lack a value, [r]'s, a capture result of
+ * the session the film is part of; that result also gives the crop and the
+ * modes in force. Without a result what only a result gives is null.
+ */
+fun cameraGeometry(chars: CameraCharacteristics, r: CaptureResult?): CameraGeometry {
+    fun floats(key: CameraCharacteristics.Key<FloatArray>, res: CaptureResult.Key<FloatArray>) =
+        (chars.get(key) ?: r?.get(res))?.toList()
+    fun rect(v: Rect?) = v?.let { listOf(it.left, it.top, it.right, it.bottom) }
+    val pixels = chars.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+    val physical = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+    return CameraGeometry(
+        calibration = floats(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION, CaptureResult.LENS_INTRINSIC_CALIBRATION),
+        distortion = floats(CameraCharacteristics.LENS_DISTORTION, CaptureResult.LENS_DISTORTION),
+        poseRotation = floats(CameraCharacteristics.LENS_POSE_ROTATION, CaptureResult.LENS_POSE_ROTATION),
+        poseTranslation = floats(CameraCharacteristics.LENS_POSE_TRANSLATION, CaptureResult.LENS_POSE_TRANSLATION),
+        poseReference = when (chars.get(CameraCharacteristics.LENS_POSE_REFERENCE)) {
+            CameraMetadata.LENS_POSE_REFERENCE_PRIMARY_CAMERA -> "primary_camera"
+            CameraMetadata.LENS_POSE_REFERENCE_GYROSCOPE -> "gyroscope"
+            // LENS_POSE_REFERENCE_UNDEFINED, Android 11
+            2 -> "undefined"
+            // LENS_POSE_REFERENCE_AUTOMOTIVE, Android 14
+            3 -> "automotive"
+            else -> null
+        },
+        pixelArray = pixels?.let { it.width to it.height },
+        preCorrectionActiveArray = rect(chars.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)),
+        activeArrayRect = rect(chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)),
+        physicalSizeMm = physical?.let { it.width to it.height },
+        cropRegion = rect(r?.get(CaptureResult.SCALER_CROP_REGION)),
+        distortionCorrection = FilmFiles.modeInForce(
+            chars.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES),
+            r?.get(CaptureResult.DISTORTION_CORRECTION_MODE), FilmFiles.DISTORTION_CORRECTION_MODES,
+        ),
+        videoStabilization = FilmFiles.modeInForce(
+            chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES),
+            r?.get(CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE), FilmFiles.VIDEO_STABILIZATION_MODES,
+        ),
+    )
+}
+
+/**
  * A recording's film, from the camera's frames to MP4 chunks and their
  * sidecars (`docs/HOSTED.md`, "Film format"): a `MediaCodec` encoder whose
  * input surface the camera feeds, its output cut into self-contained chunks
  * by `MediaMuxer` ([ChunkCutter]), each chunk with the capture results of its
  * frames ([FilmSidecars]). Used by the hosted mode's recording
- * ([HostedCamera2]).
+ * ([HostedCamera2]) and by a device capture ([DeviceCapture]).
  *
  * One encoder per film. The film may [pause] and [resume]: the chunk under
  * way is closed, and the next begins with a key frame asked for at the
  * resume; the chunks are numbered through the whole film. The encoder keeps
  * each frame's sensor timestamp as its presentation time, so the camera's
  * output for it must be on the sensor's time base
- * (`OutputConfiguration.TIMESTAMP_BASE_SENSOR` from Android 13).
+ * (`OutputConfiguration.TIMESTAMP_BASE_SENSOR` from Android 13). A device
+ * capture on Android 12 films on the monotonic clock instead, and gives
+ * [begin] the offset that joins the two (`docs/CAPTURE.md`, "Android 12").
  *
  * The camera's thread hands each frame's capture result to [result];
  * everything else runs on the encoder's own thread, and [start], [begin],
@@ -59,7 +131,7 @@ class FilmEncoder {
 
     @Volatile private var codec: MediaCodec? = null
     @Volatile private var setup: Setup? = null
-    private var outFormat: MediaFormat? = null
+    @Volatile private var outFormat: MediaFormat? = null
     private var cutter = ChunkCutter(5_000_000L)
     @Volatile private var sidecars = FilmSidecars()
     private val physical = CopyOnWriteArrayList<String>()
@@ -95,6 +167,8 @@ class FilmEncoder {
     val unmatched get() = sidecars.unmatched
     /** The surface the camera feeds, while the encoder is set up. */
     val surface: Surface? get() = setup?.surface
+    /** The format the encoder said it writes, once it has said it (before its first frame). */
+    val outputFormat: MediaFormat? get() = outFormat
 
     /** Configures and starts the encoder for [size] from [choice]: what the film will be, and its surface. */
     fun start(choice: Choice, size: Pair<Int, Int>, fps: Int, bitrate: Int, bitrateMode: String): Setup {
@@ -144,13 +218,18 @@ class FilmEncoder {
         }
     }
 
-    /** A film into [dir] begins, paused: nothing is filmed until [resume]. [closed] hears every file that got its final name. */
-    fun begin(dir: File, chunkS: Double, closed: (File) -> Unit) = on {
+    /**
+     * A film into [dir] begins, paused: nothing is filmed until [resume].
+     * [closed] hears every file that got its final name. [ptsOffsetNs] and
+     * [matchUs]: how the presentation times are joined to the capture results
+     * ([FilmSidecars]); the defaults are the sensor's own time base.
+     */
+    fun begin(dir: File, chunkS: Double, closed: (File) -> Unit, ptsOffsetNs: Long = 0L, matchUs: Long = 1L) = on {
         if (codec == null) throw FilmException("the encoder is not set up")
         this.dir = dir
         onClosed = closed
         cutter = ChunkCutter((chunkS * 1e6).toLong()).apply { pause() }
-        sidecars = FilmSidecars()
+        sidecars = FilmSidecars(ptsOffsetNs = ptsOffsetNs, matchUs = matchUs)
         physical.clear()
         frames = 0
         chunks = 0
@@ -413,11 +492,14 @@ class FilmEncoder {
          * The encoder and the sizes to film the camera of [chars] at, for
          * [fps]: HEVC where an encoder takes a size of the sensor's aspect at
          * that rate, else H.264; hardware encoders first. Null when none does.
+         * [only]: that size alone (a device capture films at the analysis
+         * stream's size).
          */
-        fun choose(chars: CameraCharacteristics, fps: Int): Choice? {
+        fun choose(chars: CameraCharacteristics, fps: Int, only: Pair<Int, Int>? = null): Choice? {
             val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
-            val offered = map.getOutputSizes(MediaCodec::class.java)?.map { it.width to it.height } ?: return null
+            val offered = map.getOutputSizes(MediaCodec::class.java)?.map { it.width to it.height }
+                ?.filter { only == null || it == only } ?: return null
             val frameNs = 1e9 / fps
             val streams = { w: Int, h: Int -> map.getOutputMinFrameDuration(MediaCodec::class.java, Size(w, h)) <= frameNs * 1.02 }
             val all = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder }
