@@ -1,18 +1,22 @@
 //! The live decoder: a stream's access units decoded as they come by an
-//! `ffmpeg` child, fed Annex B through its standard input, its raw frames
-//! read from its standard output (docs/STREAM.md, "The engine on the host").
+//! `ffmpeg` child, fed through its standard input, its raw frames read from
+//! its standard output (docs/STREAM.md, "The engine on the host").
 //!
-//! Each access unit fed is followed by an access unit delimiter, so FFmpeg's
-//! parser knows the unit is whole and the frame is decoded at once; the
-//! demuxer probes nothing. FFmpeg 6's own loop still hands a decoded frame
-//! to its output only once the next unit is read: a frame comes out about
-//! one frame interval after its unit went in.
+//! The units go in as a Matroska stream written here: the `avcC` or `hvcC`
+//! of the stream's parameter sets as the track's `CodecPrivate`, then each
+//! unit as a cluster of one block, its NAL units behind their lengths, the
+//! block's time the unit's number. FFmpeg's Matroska demuxer hands each block
+//! to the decoder as one packet, whole as soon as its bytes are in, so the
+//! demuxer probes nothing and no parser cuts the units anew. FFmpeg 6's own
+//! loop still hands a decoded frame to its output only once the next unit is
+//! read: a frame comes out about one frame interval after its unit went in.
 //!
 //! A frame is matched back to the unit it was decoded from by the time the
-//! decoder gives it (FFmpeg's `showinfo`, read from its log in step with the
-//! frames, as [`crate::film`] does): the raw demuxer times the `k`-th unit
-//! `k` frame durations from the start, so a unit that does not decode
-//! shifts no later frame. The colours are the stream's own (`showinfo`'s
+//! decoder gives it, which is the unit's number (FFmpeg's `showinfo`, read
+//! from its log in step with the frames, as [`crate::film`] does): a unit
+//! that gives no frame, or two, moves no other frame to another unit. A unit
+//! that starts no picture ([`annexb::picture`]: nothing, parameter sets or
+//! SEI alone, a picture's later slices) is not fed. The colours are the stream's own (`showinfo`'s
 //! format and colour line, from the bitstream's VUI), else the fallback; the
 //! filter chain and the pixel formats are those the replay decodes the
 //! film's MP4 with ([`crate::film`]), so a frame decoded here and the same
@@ -24,7 +28,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use crate::annexb::Codec;
+use crate::annexb::{self, Codec, Picture};
 use crate::yuv::{Colour, I420};
 
 /// A frame the decoder gave.
@@ -64,8 +68,6 @@ pub enum Event {
 #[derive(Clone, Debug, Default)]
 struct Shown {
     pts: Option<i64>,
-    duration: Option<i64>,
-    n: u64,
     w: usize,
     h: usize,
     full_range: bool,
@@ -96,8 +98,6 @@ impl Shown {
         let (w, h) = size.unwrap_or((0, 0));
         Shown {
             pts: token(info, "pts:").and_then(|t| t.parse().ok()),
-            duration: token(info, "duration:").and_then(|t| t.parse().ok()),
-            n: token(info, "n:").and_then(|t| t.parse().ok()).unwrap_or(0),
             w,
             h,
             full_range: token(info, "fmt:").is_some_and(|f| f.starts_with("yuvj")),
@@ -115,13 +115,80 @@ impl Shown {
         Colour { range: range.unwrap_or(fallback.range), matrix: matrix.unwrap_or(fallback.matrix) }
     }
 
-    /// The access unit of this frame: `pts` in frame durations.
-    fn unit(&self) -> u64 {
-        match (self.pts, self.duration) {
-            (Some(p), Some(d)) if d > 0 && p >= 0 => ((p + d / 2) / d) as u64,
-            _ => self.n,
-        }
+    /// The access unit of this frame: its time is the unit's number.
+    fn unit(&self) -> Option<u64> {
+        self.pts.and_then(|p| u64::try_from(p).ok())
     }
+}
+
+// ── the Matroska stream the units go in as ──────────────────────────────────
+
+/// An EBML element: its ID as written, its size (8 bytes), its data.
+fn ebml(id: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(id.len() + 8 + data.len());
+    b.extend_from_slice(id);
+    b.push(0x01);
+    b.extend_from_slice(&(data.len() as u64).to_be_bytes()[1..]);
+    b.extend_from_slice(data);
+    b
+}
+
+fn ebml_uint(id: &[u8], v: u64) -> Vec<u8> {
+    let bytes = v.to_be_bytes();
+    let first = bytes.iter().position(|&x| x != 0).unwrap_or(7);
+    ebml(id, &bytes[first..])
+}
+
+/// The EBML header, the segment (of unknown size: it ends with the input),
+/// its info (times in ms) and the one video track.
+fn matroska_head(codec: Codec, config: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let mut head = ebml(
+        &[0x1a, 0x45, 0xdf, 0xa3],
+        &[
+            ebml_uint(&[0x42, 0x86], 1),
+            ebml_uint(&[0x42, 0xf7], 1),
+            ebml_uint(&[0x42, 0xf2], 4),
+            ebml_uint(&[0x42, 0xf3], 8),
+            ebml(&[0x42, 0x82], b"matroska"),
+            ebml_uint(&[0x42, 0x87], 4),
+            ebml_uint(&[0x42, 0x85], 2),
+        ]
+        .concat(),
+    );
+    head.extend_from_slice(&[0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+    let app = b"easyscanner-host";
+    head.extend(ebml(&[0x15, 0x49, 0xa9, 0x66], &[ebml_uint(&[0x2a, 0xd7, 0xb1], 1_000_000), ebml(&[0x4d, 0x80], app), ebml(&[0x57, 0x41], app)].concat()));
+    let video = [ebml_uint(&[0xb0], w as u64), ebml_uint(&[0xba], h as u64)].concat();
+    let track = [
+        ebml_uint(&[0xd7], 1),
+        ebml_uint(&[0x73, 0xc5], 1),
+        ebml_uint(&[0x83], 1),
+        ebml_uint(&[0x9c], 0),
+        ebml(&[0x86], codec.matroska_id().as_bytes()),
+        ebml(&[0x63, 0xa2], config),
+        ebml(&[0xe0], &video),
+    ]
+    .concat();
+    head.extend(ebml(&[0x16, 0x54, 0xae, 0x6b], &ebml(&[0xae], &track)));
+    head
+}
+
+/// One unit as a cluster of one block, at time `k`.
+fn matroska_unit(k: u64, sample: &[u8], key: bool) -> Vec<u8> {
+    let mut block = vec![0x81, 0, 0, if key { 0x80 } else { 0 }];
+    block.extend_from_slice(sample);
+    ebml(&[0x1f, 0x43, 0xb6, 0x75], &[ebml_uint(&[0xe7], k), ebml(&[0xa3], &block)].concat())
+}
+
+/// What became of a unit given to [`LiveDecoder::feed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feed {
+    /// Fed, as this unit number.
+    Fed(u64),
+    /// It starts no picture: not fed.
+    NoPicture(Picture),
+    /// The decoder is gone.
+    Gone,
 }
 
 /// One `ffmpeg` decoding one stream.
@@ -135,19 +202,22 @@ pub struct LiveDecoder {
 }
 
 impl LiveDecoder {
-    /// Starts `ffmpeg` for `codec`, scaling to `scale` when given (the
-    /// replay's filter, `flags=area`); `fallback` is what a frame's colours
-    /// are taken to be where the stream does not say. Every event goes to
-    /// `on`, called from the decoder's own threads.
-    pub fn start<F>(codec: Codec, scale: Option<(usize, usize)>, fallback: Colour, on: F) -> Result<LiveDecoder, String>
+    /// Starts `ffmpeg` for `codec` with its decoder configuration `config`
+    /// (the `avcC` or `hvcC` of [`annexb::ParamSets::config_record`]) for
+    /// pictures of `size`, scaling to `scale` when given (the replay's
+    /// filter, `flags=area`); `fallback` is what a frame's colours are taken
+    /// to be where the stream does not say. Every event goes to `on`, called
+    /// from the decoder's own threads.
+    pub fn start<F>(codec: Codec, config: &[u8], size: (u32, u32), scale: Option<(usize, usize)>, fallback: Colour, on: F) -> Result<LiveDecoder, String>
     where
         F: FnMut(Event) + Send + 'static,
     {
         let mut cmd = Command::new("ffmpeg");
-        cmd.args(["-nostdin", "-hide_banner", "-nostats", "-loglevel", "info"]);
+        // the times as they are: each a unit's number
+        cmd.args(["-nostdin", "-hide_banner", "-nostats", "-loglevel", "info", "-copyts"]);
         // decode at once: no probing, no frame threads, no reordering delay
         cmd.args(["-flags", "low_delay", "-threads", "1", "-probesize", "32", "-analyzeduration", "1", "-fpsprobesize", "0"]);
-        cmd.args(["-f", codec.ffmpeg_format(), "-i", "pipe:0", "-map", "0:v:0", "-fps_mode", "passthrough"]);
+        cmd.args(["-f", "matroska", "-i", "pipe:0", "-map", "0:v:0", "-fps_mode", "passthrough"]);
         let scale = scale.map(|(w, h)| format!("scale={w}:{h}:flags=area,")).unwrap_or_default();
         // as the replay: decoded as it is, only a full-range stream says so in its format
         cmd.args(["-vf", &format!("{scale}format=pix_fmts=yuv420p|yuvj420p,showinfo")]);
@@ -163,6 +233,7 @@ impl LiveDecoder {
 
         // the units in, on a thread of their own: a slow decoder never holds up the caller
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        tx.send(matroska_head(codec, config, size.0, size.1)).map_err(|e| e.to_string())?;
         threads.push(
             std::thread::Builder::new()
                 .name("decode-in".into())
@@ -230,8 +301,11 @@ impl LiveDecoder {
                         if s.w == 0 || s.h == 0 || out.read_exact(&mut planes).is_err() {
                             break;
                         }
-                        let d = Decoded { k: s.unit(), w: s.w, h: s.h, planes, colour: s.colour(fallback), at: Instant::now() };
-                        (on_out.lock().unwrap_or_else(|e| e.into_inner()))(Event::Frame(d));
+                        let mut on = on_out.lock().unwrap_or_else(|e| e.into_inner());
+                        match s.unit() {
+                            Some(k) => on(Event::Frame(Decoded { k, w: s.w, h: s.h, planes, colour: s.colour(fallback), at: Instant::now() })),
+                            None => on(Event::Error(format!("a frame without a unit's time: pts {:?}", s.pts))),
+                        }
                     }
                     // drain what is left so the child is never blocked on its output
                     let _ = io::copy(&mut out, &mut io::sink());
@@ -242,17 +316,20 @@ impl LiveDecoder {
     }
 
     /// One access unit (Annex B, start codes included, parameter sets in
-    /// front where it needs them); it becomes unit [`LiveDecoder::fed`]
-    /// before the call. False once the decoder is gone.
-    pub fn feed(&mut self, au: &[u8]) -> bool {
-        let mut b = Vec::with_capacity(au.len() + 8);
-        b.extend_from_slice(au);
-        b.extend_from_slice(self.codec.aud());
-        let ok = self.input.as_ref().is_some_and(|tx| tx.send(b).is_ok());
-        if ok {
-            self.fed += 1;
+    /// front where it needs them), a key frame or not: it becomes unit
+    /// [`LiveDecoder::fed`] before the call, unless it starts no picture.
+    pub fn feed(&mut self, au: &[u8], key: bool) -> Feed {
+        let p = annexb::picture(self.codec, au);
+        if p != Picture::Starts {
+            return Feed::NoPicture(p);
         }
-        ok
+        let k = self.fed;
+        let b = matroska_unit(k, &annexb::to_sample(self.codec, au), key);
+        if !self.input.as_ref().is_some_and(|tx| tx.send(b).is_ok()) {
+            return Feed::Gone;
+        }
+        self.fed += 1;
+        Feed::Fed(k)
     }
 
     /// Access units fed so far.
@@ -317,14 +394,15 @@ mod tests {
         let s = Shown::parse(
             "n:   3 pts: 120000 pts_time:0.1     duration:  40000 duration_time:0.0333333 fmt:yuvj420p cl:left sar:1/1 s:320x240 i:P iskey:0",
         );
-        assert_eq!((s.n, s.pts, s.duration, s.w, s.h, s.full_range), (3, Some(120000), Some(40000), 320, 240, true));
-        assert_eq!(s.unit(), 3);
+        assert_eq!((s.pts, s.w, s.h, s.full_range), (Some(120000), 320, 240, true));
+        assert_eq!(s.unit(), Some(120000));
         let s = Shown { range: Some("tv".into()), space: Some("bt709".into()), full_range: false, ..s };
         assert_eq!(s.colour(Colour::CAMERA), Colour::FILM_DEFAULT);
         let s = Shown { range: Some("unknown".into()), space: Some("unknown".into()), ..s };
         assert_eq!(s.colour(Colour::CAMERA), Colour::CAMERA, "the fallback where the stream says nothing");
-        // a unit that did not decode: the next frame keeps its own number
-        let s = Shown::parse("n:   4 pts: 240000 pts_time:0.2 duration:  40000 fmt:yuv420p s:320x240");
-        assert_eq!(s.unit(), 6);
+        // the time is the unit's number, whatever the frame's own
+        let s = Shown::parse("n:   4 pts:      6 pts_time:0.006 duration:  1 fmt:yuv420p s:320x240");
+        assert_eq!(s.unit(), Some(6));
+        assert_eq!(Shown::parse("n:   0 pts:NOPTS s:320x240").unit(), None);
     }
 }

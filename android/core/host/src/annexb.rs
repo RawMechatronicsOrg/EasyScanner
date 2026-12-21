@@ -47,16 +47,44 @@ impl Codec {
         }
     }
 
-    /// An access unit delimiter, start code included: written after each
-    /// access unit fed to a decoder, it tells FFmpeg's parser that the unit
-    /// is complete, so the frame is decoded without waiting for the next.
-    pub fn aud(self) -> &'static [u8] {
+    /// A NAL unit of a picture's slices (VCL).
+    pub fn is_slice(self, nal: &[u8]) -> bool {
+        let t = self.nal_type(nal);
         match self {
-            // primary_pic_type 7 (any slice type), then the stop bit
-            Codec::Avc => &[0, 0, 0, 1, 0x09, 0xf0],
-            // type 35, layer 0, temporal id 1; pic_type 2 (I, P, B), then the stop bit
-            Codec::Hevc => &[0, 0, 0, 1, 0x46, 0x01, 0x50],
+            Codec::Avc => (1..=5).contains(&t),
+            Codec::Hevc => t <= 31,
         }
+    }
+
+    /// Matroska's name of the codec, whose `CodecPrivate` is the `avcC` or `hvcC`.
+    pub fn matroska_id(self) -> &'static str {
+        match self {
+            Codec::Avc => "V_MPEG4/ISO/AVC",
+            Codec::Hevc => "V_MPEGH/ISO/HEVC",
+        }
+    }
+}
+
+/// What an access unit holds of a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picture {
+    /// Its first slice is a picture's first: a unit a decoder makes a frame of.
+    Starts,
+    /// Slices, the first of them not a picture's first: the rest of a picture begun before.
+    Continues,
+    /// No slice at all (nothing, or parameter sets and SEI alone).
+    None,
+}
+
+/// What `au` (Annex B) holds of a picture, by its first slice: for H.264
+/// its `first_mb_in_slice` is 0, for HEVC its `first_slice_segment_in_pic_flag`
+/// is set, the first bit after the NAL header either way.
+pub fn picture(codec: Codec, au: &[u8]) -> Picture {
+    let Some(first) = nals(au).into_iter().find(|n| codec.is_slice(n)) else { return Picture::None };
+    let header = if codec == Codec::Avc { 1 } else { 2 };
+    match first.get(header) {
+        Some(b) if b & 0x80 != 0 => Picture::Starts,
+        _ => Picture::Continues,
     }
 }
 
@@ -186,6 +214,186 @@ impl ParamSets {
         }
         Some(b)
     }
+}
+
+/// What a sequence parameter set says of the pictures, as far as the host needs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpsInfo {
+    /// The picture's size after cropping.
+    pub width: u32,
+    pub height: u32,
+    pub profile_idc: u8,
+    /// 0 monochrome, 1 4:2:0, 2 4:2:2, 3 4:4:4.
+    pub chroma_format_idc: u8,
+    pub bit_depth_luma: u8,
+    pub bit_depth_chroma: u8,
+}
+
+/// The bits of an RBSP, read from the most significant; `None` past its end.
+struct Bits<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+impl Bits<'_> {
+    fn bit(&mut self) -> Option<u32> {
+        let byte = *self.b.get(self.at / 8)?;
+        let v = (byte >> (7 - self.at % 8)) & 1;
+        self.at += 1;
+        Some(v as u32)
+    }
+
+    fn bits(&mut self, n: u32) -> Option<u32> {
+        (0..n).try_fold(0u32, |v, _| Some((v << 1) | self.bit()?))
+    }
+
+    fn skip(&mut self, n: usize) -> Option<()> {
+        self.at += n;
+        (self.at <= self.b.len() * 8).then_some(())
+    }
+
+    /// `ue(v)`, at most 32 bits of value.
+    fn ue(&mut self) -> Option<u32> {
+        let mut zeros = 0;
+        while self.bit()? == 0 {
+            zeros += 1;
+            if zeros > 31 {
+                return None;
+            }
+        }
+        Some(((1u64 << zeros) - 1 + self.bits(zeros)? as u64).min(u32::MAX as u64) as u32)
+    }
+
+    fn se(&mut self) -> Option<i64> {
+        let k = self.ue()? as i64;
+        Some(if k % 2 == 1 { (k + 1) / 2 } else { -(k / 2) })
+    }
+}
+
+/// What `sps` (a NAL unit without its start code) says, or `None` when it
+/// cannot be read.
+pub fn sps_info(codec: Codec, sps: &[u8]) -> Option<SpsInfo> {
+    match codec {
+        Codec::Avc => avc_sps(&rbsp(sps.get(1..)?)),
+        Codec::Hevc => hevc_sps(&rbsp(sps.get(2..)?)),
+    }
+}
+
+/// H.264 7.3.2.1.1.
+fn avc_sps(b: &[u8]) -> Option<SpsInfo> {
+    let mut r = Bits { b, at: 0 };
+    let profile_idc = r.bits(8)? as u8;
+    r.skip(16)?; // constraint flags, level_idc
+    r.ue()?; // seq_parameter_set_id
+    let (mut chroma, mut depth_l, mut depth_c, mut separate) = (1u32, 8u32, 8u32, false);
+    if matches!(profile_idc, 100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135) {
+        chroma = r.ue()?;
+        if chroma == 3 {
+            separate = r.bit()? == 1;
+        }
+        depth_l = r.ue()? + 8;
+        depth_c = r.ue()? + 8;
+        r.skip(1)?; // qpprime_y_zero_transform_bypass_flag
+        if r.bit()? == 1 {
+            for i in 0..if chroma == 3 { 12 } else { 8 } {
+                if r.bit()? == 1 {
+                    let size = if i < 6 { 16 } else { 64 };
+                    let (mut last, mut next) = (8i64, 8i64);
+                    for _ in 0..size {
+                        if next != 0 {
+                            next = (last + r.se()? + 256) % 256;
+                        }
+                        last = if next == 0 { last } else { next };
+                    }
+                }
+            }
+        }
+    }
+    r.ue()?; // log2_max_frame_num_minus4
+    match r.ue()? {
+        0 => {
+            r.ue()?;
+        }
+        1 => {
+            r.skip(1)?;
+            r.se()?;
+            r.se()?;
+            for _ in 0..r.ue()?.min(255) {
+                r.se()?;
+            }
+        }
+        _ => {}
+    }
+    r.ue()?; // max_num_ref_frames
+    r.skip(1)?;
+    let w_mbs = r.ue()? as u64 + 1;
+    let h_units = r.ue()? as u64 + 1;
+    let frame_mbs_only = r.bit()? as u64;
+    if frame_mbs_only == 0 {
+        r.skip(1)?;
+    }
+    r.skip(1)?; // direct_8x8_inference_flag
+    let (sub_w, sub_h) = match (chroma, separate) {
+        (0, _) | (3, true) => (1, 1),
+        (1, _) => (2, 2),
+        (2, _) => (2, 1),
+        _ => (1, 1),
+    };
+    let crop = if r.bit()? == 1 { [r.ue()?, r.ue()?, r.ue()?, r.ue()?].map(u64::from) } else { [0; 4] };
+    let (unit_x, unit_y) = (sub_w, sub_h * (2 - frame_mbs_only));
+    let width = (w_mbs * 16).checked_sub(unit_x * (crop[0] + crop[1]))?;
+    let height = ((2 - frame_mbs_only) * h_units * 16).checked_sub(unit_y * (crop[2] + crop[3]))?;
+    Some(SpsInfo {
+        width: u32::try_from(width).ok()?,
+        height: u32::try_from(height).ok()?,
+        profile_idc,
+        chroma_format_idc: chroma.min(3) as u8,
+        bit_depth_luma: depth_l.min(255) as u8,
+        bit_depth_chroma: depth_c.min(255) as u8,
+    })
+}
+
+/// HEVC 7.3.2.2.1.
+fn hevc_sps(b: &[u8]) -> Option<SpsInfo> {
+    let mut r = Bits { b, at: 0 };
+    r.skip(4)?; // sps_video_parameter_set_id
+    let sub_layers = r.bits(3)?;
+    r.skip(1)?;
+    // profile_tier_level: the general part, then each sub-layer's
+    r.skip(2 + 1)?;
+    let profile_idc = r.bits(5)? as u8;
+    r.skip(32 + 48 + 8)?;
+    let mut present = Vec::new();
+    for _ in 0..sub_layers {
+        present.push((r.bit()?, r.bit()?));
+    }
+    if sub_layers > 0 {
+        r.skip(2 * (8 - sub_layers as usize))?;
+    }
+    for (profile, level) in present {
+        r.skip(88 * profile as usize + 8 * level as usize)?;
+    }
+    r.ue()?; // sps_seq_parameter_set_id
+    let chroma = r.ue()?;
+    let separate = chroma == 3 && r.bit()? == 1;
+    let w = r.ue()? as u64;
+    let h = r.ue()? as u64;
+    let (sub_w, sub_h) = match (chroma, separate) {
+        (1, _) => (2, 2),
+        (2, _) => (2, 1),
+        _ => (1, 1),
+    };
+    let crop = if r.bit()? == 1 { [r.ue()?, r.ue()?, r.ue()?, r.ue()?].map(u64::from) } else { [0; 4] };
+    let depth_l = r.ue()? + 8;
+    let depth_c = r.ue()? + 8;
+    Some(SpsInfo {
+        width: u32::try_from(w.checked_sub(sub_w * (crop[0] + crop[1]))?).ok()?,
+        height: u32::try_from(h.checked_sub(sub_h * (crop[2] + crop[3]))?).ok()?,
+        profile_idc,
+        chroma_format_idc: chroma.min(3) as u8,
+        bit_depth_luma: depth_l.min(255) as u8,
+        bit_depth_chroma: depth_c.min(255) as u8,
+    })
 }
 
 /// A NAL unit's payload with its emulation prevention bytes taken out.

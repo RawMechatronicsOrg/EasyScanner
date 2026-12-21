@@ -852,9 +852,17 @@ complete.
   - The engine gets a stream's commands, its configurations and the
     stills' `PHOTO_ADD` between frames, before the IMU samples and the next
     frame: what came while it worked on a frame goes before the next.
-  - A frame is matched to its access unit by the time FFmpeg's raw demuxer
-    gives the `k`-th unit; each unit fed is followed by an access unit
-    delimiter so that FFmpeg's parser hands it on at once. FFmpeg 6's own
+  - The units go to FFmpeg as a Matroska stream: the `avcC` or `hvcC` of
+    the parameter sets as the track's `CodecPrivate`, then each unit as a
+    block whose time is the unit's number. The demuxer hands each block to
+    the decoder whole, as soon as its bytes are in, and no parser cuts the
+    units anew; each decoded frame comes out with its unit's number, so a
+    unit that gives no frame, or two, moves no other frame to another unit.
+    A `FRAME` whose access unit starts no picture (no slice: nothing, or
+    parameter sets or SEI alone; or slices of a picture begun in the unit
+    before) is neither written into the film nor decoded, and noted;
+    parameter sets alone are taken as a `CODEC_CONFIG`, and the rest of a
+    picture asks for a `KEY_FRAME`. FFmpeg 6's own
     loop still hands a decoded frame on only when it reads the next unit:
     decoding takes about one frame interval more than the decoder needs
     (38 ms median at 30 frames a second, 1280 x 960, on the dev box). A

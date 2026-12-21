@@ -54,9 +54,9 @@ use easyscanner_stream::link::{self, Event, HostLink};
 use easyscanner_stream::message::{CALIBRATION_FILES, Cloud, Dot, Frame, FrameOut, ImuSample, Json, Message, Side, ty};
 use serde_json::{Map, Value, json};
 
-use crate::annexb::{self, Codec, ParamSets};
+use crate::annexb::{self, Codec, ParamSets, Picture};
 use crate::capture::{CalibrationInfo, Clocks, Device, ImuInfo, RecordInfo, Writer as CaptureApp};
-use crate::decode::{self, Decoded, LiveDecoder};
+use crate::decode::{self, Decoded, Feed, LiveDecoder};
 use crate::hosted::Phone;
 use crate::replay::{Step, base_name, object, unused};
 use crate::stream_capture::{Filed, StreamCapture};
@@ -686,6 +686,7 @@ impl Stream {
             sh: ing_sh.clone(),
             cap,
             codec,
+            size: (size[0], size[1]),
             scale,
             fallback,
             params: None,
@@ -821,6 +822,8 @@ struct Ingest {
     sh: Arc<Shared>,
     cap: StreamCapture,
     codec: Codec,
+    /// The film's size, as the `HELLO` says it.
+    size: (u32, u32),
     scale: Option<(usize, usize)>,
     fallback: Colour,
     params: Option<ParamSets>,
@@ -1126,6 +1129,23 @@ impl Ingest {
         if let Some(fnum) = f.record.i64("frame_number") {
             self.last_frame_number = Some(fnum);
         }
+        // a unit that starts no picture is neither written nor decoded: a decoder makes no frame of it, or half of one
+        match annexb::picture(self.codec, &f.access_unit) {
+            Picture::Starts => {}
+            Picture::None => {
+                // parameter sets alone are a CODEC_CONFIG
+                if ParamSets::from_annexb(self.codec, &f.access_unit).is_some() {
+                    self.message(Message::CodecConfig(f.access_unit), t_us);
+                }
+                self.note(format!("frame {ts}: its access unit holds no slice: left out of the film and the decoder"));
+                return;
+            }
+            Picture::Continues => {
+                self.note(format!("frame {ts}: its access unit is the rest of a picture begun in the one before: left out of the film and the decoder"));
+                self.sh.ask_key_frame("a picture came in two units");
+                return;
+            }
+        }
         match self.cap.frame(&f, ts) {
             Ok(Filed::Written) => lock(&self.sh.stats).written += 1,
             Ok(Filed::NoParams) => {
@@ -1156,7 +1176,8 @@ impl Ingest {
             }
             self.need_key = false;
         }
-        let au: Vec<u8> = if f.is_key() && !annexb::has_parameter_sets(self.codec, &f.access_unit) {
+        let key = f.is_key();
+        let au: Vec<u8> = if key && !annexb::has_parameter_sets(self.codec, &f.access_unit) {
             let mut b = self.params.as_ref().map(ParamSets::annexb).unwrap_or_default();
             b.extend_from_slice(&f.access_unit);
             b
@@ -1169,17 +1190,22 @@ impl Ingest {
             let mut fed = lock(&self.sh.fed);
             fed.1.insert(k, Fed { ts_ns: ts, arrival_us: t_us });
         }
-        if !d.feed(&au) {
+        if d.feed(&au, key) != Feed::Fed(k) {
             lock(&self.sh.fed).1.remove(&k);
         }
     }
 
     fn start_decoder(&mut self) -> bool {
+        let Some(config) = self.params.as_ref().and_then(|p| p.config_record(self.codec)) else {
+            self.note("a key frame, and no parameter sets to decode it with: decoding starts at a key frame that has them".into());
+            return false;
+        };
+        let size = self.params.as_ref().and_then(|p| p.sps.last()).and_then(|s| annexb::sps_info(self.codec, s)).map_or(self.size, |i| (i.width, i.height));
         self.session += 1;
         let session = self.session;
         *lock(&self.sh.fed) = (session, BTreeMap::new());
         let sh = self.sh.clone();
-        match LiveDecoder::start(self.codec, self.scale, self.fallback, move |e| sh.input(Input::Decoder(session, e))) {
+        match LiveDecoder::start(self.codec, &config, size, self.scale, self.fallback, move |e| sh.input(Input::Decoder(session, e))) {
             Ok(d) => {
                 self.decoder = Some(d);
                 true
