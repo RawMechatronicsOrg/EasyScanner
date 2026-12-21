@@ -62,9 +62,17 @@ ways (`LiveHostE2eTest`: `RemoteEngine` and `StreamClient` leading `serve`,
 the hosted node's `HostedApi` and `HostedStreamer` led by `live`; the JVM on
 Windows, the host in WSL, `android/tools/live-e2e.ps1`), with the same
 synthetic film played in place of the camera and the encoder: the poses sent
-back 0.40 mm rms from the truth, and the replay is the live run. Not yet run
-on a phone: the camera and encoder side (`HostedCamera2`, `FilmEncoder`,
-`PhoneLed`) and the screens run on a phone only.
+back 0.40 mm rms from the truth, and the replay is the live run; CI runs it
+on Linux (`.github/workflows/live-e2e.yml`). The camera and encoder side
+(`HostedCamera2`, `FilmEncoder`, `PhoneLed`) and the screens run on a phone
+only: first run there on 2026-12-21, a Galaxy A23 5G (Android 14) with the
+host in WSL on the same LAN, both ways. Hosted over Wi-Fi, 601 frames of HEVC
+1440x1080 at 30 a second sent, received and decoded, none dropped, no key
+frame asked, every frame's exposure, duration and rolling-shutter skew from
+its capture result; phone-led over USB (`adb reverse`), 2072 frames, all
+decoded. Each time the replay of the capture was the live run. No board was
+in view, so no pose, plane or scan has been checked on a phone yet
+(`android/README.md`, Status).
 
 Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
 `core/` is `android/core/`. Code is cited by file and function, not by line.
@@ -579,6 +587,13 @@ JSON, about once a second, for the phone's screen and its log.
 | `capture_id`, `writing` | The capture, and whether its files are being written |
 | `clock` | The fit so far: `rms_us`, `min_rtt_us` |
 
+`latency_ms` is only as good as the clock fit. In WSL 2 on the dev box the
+host's clock drifts against the phone's (its rate 1–6 % off, measured idle),
+and the fit's rms was 18–29 ms against the JVM's phone side and 75–150 ms
+against a phone: there `latency_ms`, `clock.rms_us` and the same figures in
+`stream.jsonl` and `run.json` are not to be trusted. The phone's
+`result_latency_ms` (`STATUS`), on its own camera clock, is.
+
 ## Clocks
 
 | Field | Clock |
@@ -638,7 +653,10 @@ From the start of an exposure to its result on the phone at 30 fps, an
 estimate to be measured: exposure, readout and the image processor 30–50 ms,
 the hardware encoder 15–30 ms, Wi-Fi 5–20 ms for a frame of 50–150 KB,
 decoding 3–8 ms, the engine 10–30 ms, the result back 5–15 ms: about
-70–150 ms.
+70–150 ms. First measured on a Galaxy A23 5G (HEVC 1440x1080, the host in
+WSL), as the phone's own age of a result on its camera clock: 228 ms
+hosted over Wi-Fi (the ping to the phone 66–241 ms then), 222 ms phone-led
+over USB. Where those go is not yet measured.
 
 ## The capture the host writes
 
@@ -902,10 +920,12 @@ complete.
     parameter sets or SEI alone; or slices of a picture begun in the unit
     before) is neither written into the film nor decoded, and noted;
     parameter sets alone are taken as a `CODEC_CONFIG`, and the rest of a
-    picture asks for a `KEY_FRAME`. FFmpeg 6's own
-    loop still hands a decoded frame on only when it reads the next unit:
-    decoding takes about one frame interval more than the decoder needs
-    (38 ms median at 30 frames a second, 1280 x 960, on the dev box). A
+    picture asks for a `KEY_FRAME`. FFmpeg 6.1 decodes each unit as it
+    comes but writes a frame out only when a later one has gone through
+    its filters: decoding takes about one frame interval more than the
+    decoder needs (38 ms median at 30 frames a second, 1280 x 960, on the
+    dev box), and on a loaded machine it can fall one frame further behind
+    for the rest of the stream (`host/tests/live_decode.rs`). A
     unit fed before the decoder's first key frame is not fed: the host asks
     for a `KEY_FRAME` instead.
   - `KEY_FRAME` is asked (at most once a second) when no key frame came

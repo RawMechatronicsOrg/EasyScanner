@@ -1260,7 +1260,14 @@ the film down for the engine; `--chunk-s` cuts the film's chunks (5 s). A
 line a second says the frames in, decoded and processed, and the latency:
 from the exposure to the `FRAME`'s arrival (through the stream's clock fit),
 from arrival to the decoded frame, the engine's time, and from the
-exposure to the `RESULT` sent. Phone-led needs the phone to reach the PC:
+exposure to the `RESULT` sent. In WSL 2 on the dev box the host's clock
+drifts against Windows' and the phone's (its rate 1–6 % off, measured
+idle), and the clock fit's rms was 18–29 ms in `LiveHostE2eTest` and
+75–150 ms against a phone: there the fit's rms and the two latencies from
+the exposure (in this line, `HOST_STATUS` and `run.json`) are not to be
+trusted. The phone's own age of a result, on its camera clock
+(`result_latency_ms` in its `STATUS`, and what its screens show), is.
+Phone-led needs the phone to reach the PC:
 from WSL 2, mirrored networking, as for `record`.
 
 The library's modules: `capture` (the reader), `writer`
@@ -1419,7 +1426,8 @@ published.
 - v0.7.0: the [live stream](#live-stream) both ways: a PC streams from
   the phone in hosted mode and the hosted screen draws its results and its
   cloud; the scan screen runs its [engine on a PC](#the-engine-on-a-pc). JVM
-  tests pass, also against the Rust echo host; not yet run on a phone.
+  tests pass, also against the Rust echo host; run on a phone both ways,
+  with no board in view (below).
 - `easyscanner-host live` and `serve` (2026-12-21, WSL, FFmpeg 6.1), against
   a phone made in Rust on the same machine streaming 416 frames of 1280x960
   (H.264, libx264) at 30 a second: the engine processed all but one or two
@@ -1438,11 +1446,38 @@ published.
   clock, the 40 ms before the send included; p95 130 and 99 ms), the poses
   0.40 mm rms from the truth, every command answered, and the replay the live
   run. It found that the host asked for a key frame every second of a clean
-  stream (FFmpeg's muxer warning taken for a decoder error; fixed). Not yet
-  run against a phone.
+  stream (FFmpeg's muxer warning taken for a decoder error; fixed, and the
+  decoder now reads FFmpeg's log by its level, so no warning counts as an
+  error). The `live-e2e` workflow runs it on Linux. Against a phone: the
+  next bullet.
+- First runs on a real phone (2026-12-21): a Samsung Galaxy A23 5G
+  (SM-A236B, Android 14), app 0.7.0, the host in WSL on the dev box, on the
+  same LAN. Hosted, `easyscanner-host live` over Wi-Fi for 20 s, the camera
+  locked (its autofocus failed once in a dark scene, then the lock held
+  100 ms at ISO 2432; the stream opened with `--exposure-ns 30000000 --iso
+  3200`), HEVC 1440x1080 at 30 fps: 601 frames sent and received, none
+  dropped, 601 decoded, 600 processed, 598 results sent back, no key frame
+  asked, 17576 IMU samples. Every frame's record carried its capture
+  result's metadata: exposure 30 ms, ISO 3200, frame duration 33.33 ms,
+  rolling-shutter skew 20.09 ms (`SENSOR_ROLLING_SHUTTER_SKEW` at
+  1440x1080). The phone's own result latency, from the exposure to the
+  result back on its clock, was 228 ms, with the Wi-Fi ping to the phone
+  66–241 ms at the time. The replay of the capture is the live run (events
+  600/600, check 600/600). Phone-led, the scan screen's engine on the PC
+  (`serve`), the phone connected over USB through `adb reverse tcp:8090` to
+  127.0.0.1:8090, for 69 s: the hardware HEVC encoder
+  (`c2.qti.hevc.encoder`) at 1440x1080 and 30 fps, 2072 frames received,
+  none dropped, all decoded, 2071 processed, 2068 results sent; the phone's
+  chip showed the PC's results 222 ms old; the replay is the live run
+  (2071/2071). The host's own latencies and clock fit are left out: in
+  WSL 2 its clock drifts ([the host on a PC](#the-host-on-a-pc)). No board
+  was in view (the phone lay on a table), so no pose, plane or scan was
+  checked on the phone: not yet.
 - v0.7.0: [frame metadata](#frame-metadata-rolling-shutter-and-motion-blur).
   The engine takes each frame's exposure, rolling-shutter skew and duration
   (host tests on frames rendered row by row, above), and
   [the phone's engine](#the-phones-side) gets them from each analysis frame's
   capture result; the HUD names the blur gate's verdict. JVM tests pass and
-  the arm64 library builds; nothing of it has run on a phone.
+  the arm64 library builds; the phone's own engine has not run with them on
+  a phone yet, but in a hosted stream a phone's capture results gave them on
+  every frame (above).
