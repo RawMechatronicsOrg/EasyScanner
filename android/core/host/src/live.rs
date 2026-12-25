@@ -314,8 +314,8 @@ enum Input {
     Closed(u32, Option<String>),
     /// The host ends the stream.
     End(End),
-    /// A command typed on the host.
-    Command(i32, String),
+    /// A command given on the host, and who waits for the engine's answer.
+    Command(i32, String, Option<mpsc::Sender<String>>),
     /// A line for `stream.jsonl`.
     Log(Value),
     /// The host cannot go on with the stream, for this reason: it ends, failed.
@@ -341,7 +341,7 @@ struct Ready {
 enum Control {
     Config(Json),
     Command(Json),
-    Host(i32, String),
+    Host(i32, String, Option<mpsc::Sender<String>>),
     Still(Json, Vec<u8>),
 }
 
@@ -407,9 +407,31 @@ struct Shared {
     behind: AtomicBool,
     /// The ids of the `STILL_REQUEST`s whose `STILL` has not come.
     asked_stills: Mutex<BTreeSet<String>>,
+    seen: Mutex<Seen>,
     done: Mutex<Option<StreamSummary>>,
     done_cv: Condvar,
 }
+
+/// The newest of what a status tells ([`Stream::status`]).
+#[derive(Default)]
+struct Seen {
+    second: Value,
+    messages: Value,
+    /// The newest result's header.
+    header: Vec<f32>,
+}
+
+/// The numbers of a result's header a status gives, by name.
+const NUMBERS: [(&str, usize); 40] = {
+    macro_rules! named { ($($n:ident)*) => { [$((stringify!($n), h::$n)),*] } }
+    named!(
+        FRAME_W FRAME_H DETECTED N_CORNERS N_MARKERS DISTANCE REPROJ_RMS POSE_MARGIN POSE_SIGMA_MM POSE_FROM_MARKERS FOCUS_PCT
+        LASER_STATE LASER_POINTS IN_VOLUME CALIB_STATE CALIB_COUNT CALIB_TARGET CALIB_RMS K_OK
+        PLANE_ACTIVE PLANE_LINES PLANE_TARGET PLANE_SPREAD PLANE_RMS PLANE_OK
+        SCAN_ON CLOUD_POINTS CLOUD_RAW VOXELS VOXELS_CONFIRMED VOXELS_CONFLICT VOXELS_CARVED
+        GATE_REASON GATE_ACCEPT_PCT CAM_SPEED CAM_TURN PHOTO_STATE PHOTO_COUNT IMU_STATE T_TOTAL_MS
+    )
+};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -617,6 +639,7 @@ fn stream_meta(o: &Opening, chunk_s: f64, boot: u32, files: &[String], complete:
             model: text("model", "model"),
             sdk: dev.get("sdk").and_then(Value::as_i64).or(sd.get("sdk_int").and_then(Value::as_i64)),
             app_version: hj.str("app_version").map(str::to_string),
+            phone_number: dev.get("phone_number").and_then(Value::as_i64),
         },
         clocks: Clocks {
             timestamp_source: clocks.get("timestamp_source").and_then(Value::as_str).map(str::to_string),
@@ -741,6 +764,7 @@ impl Stream {
             queued_bytes: AtomicUsize::new(0),
             behind: AtomicBool::new(false),
             asked_stills: Mutex::new(BTreeSet::new()),
+            seen: Mutex::new(Seen::default()),
             done: Mutex::new(None),
             done_cv: Condvar::new(),
         });
@@ -923,7 +947,29 @@ impl Stream {
     /// A command for the engine, typed on the host: an `engine::cmd` name
     /// or code and its argument.
     pub fn command(&self, code: i32, arg: &str) {
-        self.sh.input(Input::Command(code, arg.to_string()));
+        self.sh.input(Input::Command(code, arg.to_string(), None));
+    }
+
+    /// [`Stream::command`], waiting for the engine's answer; `None` when it
+    /// does not come within `wait` (the stream is over, or the engine busy).
+    pub fn ask(&self, code: i32, arg: &str, wait: Duration) -> Option<String> {
+        let (tx, rx) = mpsc::channel();
+        self.sh.input(Input::Command(code, arg.to_string(), Some(tx)));
+        rx.recv_timeout(wait).ok()
+    }
+
+    /// How the stream goes, for a program on this PC ([`crate::control`]):
+    /// where it is written, the last second's counters and latencies, the
+    /// engine's status lines and the newest result's numbers by name.
+    pub fn status(&self) -> Value {
+        let seen = lock(&self.sh.seen);
+        let numbers: Map<String, Value> = NUMBERS.iter().filter_map(|&(n, i)| Some((n.to_lowercase(), json!(seen.header.get(i)?)))).collect();
+        json!({
+            "stream_id": self.sh.stream_id, "capture_id": self.sh.capture_id,
+            "capture_dir": self.sh.capture_dir, "engine_dir": self.sh.engine_dir,
+            "connected": self.is_connected(), "over": self.is_done(),
+            "last_second": seen.second, "messages": seen.messages, "numbers": numbers,
+        })
     }
 
     /// The stream is over and its capture written.
@@ -1171,7 +1217,7 @@ impl Ingest {
                 }
                 return true;
             }
-            Input::Command(code, arg) => self.control(Control::Host(code, arg)),
+            Input::Command(code, arg, reply) => self.control(Control::Host(code, arg, reply)),
             Input::Failed(why) => {
                 self.fail(why);
                 return true;
@@ -1482,6 +1528,7 @@ impl Ingest {
             (line, status)
         };
         self.log("second", line);
+        lock(&self.sh.seen).second = status.clone();
         if self.link.is_some() {
             self.sh.send(Message::HostStatus(Json::from_value(status).expect("an object")));
         }
@@ -1755,6 +1802,7 @@ impl Driver<'_> {
         let events = out[h::EVENTS] as u32;
         self.e.clear_events();
         self.r.processed += 1;
+        lock(&self.sh.seen).header = out[..h::LEN].to_vec();
         let sent = self.sh.send(Message::Result(FrameOut { ts_ns: r.ts_ns, header_len: h::LEN as u32, floats: out }));
         let sent_us = self.sh.clock.now_us();
         let (serial, levels) = self.e.cloud_preview();
@@ -1853,9 +1901,9 @@ impl Driver<'_> {
 
     /// `MESSAGES`, the engine's paths in them the phone's, as in a `COMMAND_ANSWER`.
     fn messages(&mut self) {
-        if self.sh.accepts(ty::MESSAGES)
-            && let Ok(mut v) = serde_json::from_str::<Value>(&self.e.messages())
-        {
+        let Ok(mut v) = serde_json::from_str::<Value>(&self.e.messages()) else { return };
+        lock(&self.sh.seen).messages = v.clone();
+        if self.sh.accepts(ty::MESSAGES) {
             to_phone(&mut v, &self.phone_paths());
             if let Some(j) = Json::from_value(v) {
                 self.sh.send(Message::Messages(j));
@@ -1953,7 +2001,7 @@ impl Driver<'_> {
                 self.sh.send(Message::CommandAnswer(Json::from_value(a).expect("an object")));
                 self.messages();
             }
-            Control::Host(code, arg) => {
+            Control::Host(code, arg, reply) => {
                 let answer = match self.rewrite(code, &arg) {
                     Ok(a) => {
                         let ans = self.run(code, &a, "host");
@@ -1964,6 +2012,9 @@ impl Driver<'_> {
                 };
                 println!("{} {}: {answer}", cmd::name(code).unwrap_or("?"), arg);
                 self.messages();
+                if let Some(r) = reply {
+                    let _ = r.send(answer);
+                }
             }
             Control::Still(meta, jpeg) => self.still(meta, jpeg),
         }
@@ -2108,6 +2159,8 @@ pub struct HostedOptions {
     pub seconds: Option<f64>,
     /// Read commands and the end from the standard input.
     pub stdin: bool,
+    /// Take them from programs on this PC too, on this port of 127.0.0.1 ([`crate::control`]).
+    pub control: Option<u16>,
 }
 
 /// `easyscanner-host live`: a phone in hosted mode streams to this PC, which
@@ -2248,6 +2301,15 @@ fn run_hosted(
         return Err(e);
     }
     eprintln!("capture {}", stream.capture_dir().display());
+    let _control = match ho.control.map(|p| crate::control::Control::listen(p, stream.clone())) {
+        Some(Err(e)) => {
+            // told before the scan is under way: a program that counts on the port would find none
+            stream.end("the control port cannot be opened");
+            stream.wait(Duration::from_secs(60));
+            return Err(e);
+        }
+        c => c.and_then(Result::ok),
+    };
     let input = ho.stdin.then(stdin_lines);
     if ho.stdin {
         eprintln!("streaming: Enter (or end) stops it; an engine command (SCAN_START, PLANE_START, …) runs it");

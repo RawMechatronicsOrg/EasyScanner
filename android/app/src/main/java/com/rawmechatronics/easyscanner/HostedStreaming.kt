@@ -385,6 +385,7 @@ class HostedStreamer(
         private fun deviceJson() = video.device.let { d ->
             JSONObject().put("platform", "android").put("manufacturer", d.manufacturer ?: JSONObject.NULL)
                 .put("model", d.model ?: JSONObject.NULL).put("sdk", d.sdk ?: JSONObject.NULL).put("app_version", appVersion)
+                .apply { d.phoneNumber?.let { put("phone_number", it) } }
         }
 
         private fun videoJson() = JSONObject().put("encoder", spec.film.encoder)

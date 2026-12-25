@@ -261,7 +261,9 @@ Written once, at the open.
 
 `device`: `platform` (`android`; `ios` is reserved), `manufacturer` and
 `model` (`Build.MANUFACTURER`, `Build.MODEL`), `sdk` (`Build.VERSION.SDK_INT`),
-`app_version` (as `/status` has it). A value the writer does not know is
+`app_version` (as `/status` has it), and `phone_number` (1–99) where the phone
+has a number among several ([REMOTE.md](REMOTE.md#several-phones)); without one
+the key is absent. Any other value the writer does not know is
 `null`: a hosted v1 phone does not say its model.
 
 `clocks`:

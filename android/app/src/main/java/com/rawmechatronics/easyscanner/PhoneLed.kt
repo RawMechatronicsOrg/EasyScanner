@@ -186,6 +186,7 @@ class PhoneLed(
         val ts = FilmFiles.timestampSource(info.timestampRealtime)
         val device = JSONObject().put("platform", "android").put("manufacturer", Build.MANUFACTURER).put("model", Build.MODEL)
             .put("sdk", Build.VERSION.SDK_INT).put("app_version", version)
+            .apply { st.phoneNumber?.let { put("phone_number", it) } }
         val video = JSONObject().put("encoder", setup.encoder).put("prepend_header_requested", setup.prependHeader).put("low_latency", setup.lowLatency)
         val clocks = JSONObject().put("timestamp_source", ts).put("video_timebase", if (monotonic) "monotonic" else "sensor")
             .put("boot_minus_mono_ns", bootMinusMono)

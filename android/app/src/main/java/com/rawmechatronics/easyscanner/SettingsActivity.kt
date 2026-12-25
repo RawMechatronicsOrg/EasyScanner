@@ -287,13 +287,16 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         }
     }
 
-    /** Hosted mode → Connection: the ports are checked before they are stored. */
+    /** Hosted mode → Connection: the phone's number and the ports are checked before they are stored. */
     class HostedScreen : Screen(R.xml.prefs_hosted) {
         override fun onScreenCreated() {
             for (key in listOf("node_port", "node_stream_port")) {
                 findPreference<EditTextPreference>(key)?.setOnPreferenceChangeListener { _, value ->
                     value.toString().trim().toIntOrNull()?.let { it in 1024..65535 } == true
                 }
+            }
+            findPreference<EditTextPreference>("phone_number")?.setOnPreferenceChangeListener { _, value ->
+                value.toString().trim().toIntOrNull()?.let { it in 0..AppSettings.MAX_PHONE_NUMBER } == true
             }
         }
     }

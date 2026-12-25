@@ -210,6 +210,10 @@ sensors and pulls every file, while the app's own scan stands still. The
 phone speaks the `easyscanner.hosted` protocol, version 1, specified in
 [docs/HOSTED.md](docs/HOSTED.md); how to switch the mode on and what it
 holds on the phone: [android/README.md](android/README.md#hosted-mode).
+A phone attached with adb needs no hand on it at all: `android/tools/phone.py`
+starts the app, switches the mode, changes the settings and presses the scan's
+buttons from the PC, for one phone or several
+([docs/REMOTE.md](docs/REMOTE.md)).
 
 The heavy lifting can move to a PC as well. `easyscanner-host` runs the
 phone's engine on Linux: it replays a raw capture, records one from a phone

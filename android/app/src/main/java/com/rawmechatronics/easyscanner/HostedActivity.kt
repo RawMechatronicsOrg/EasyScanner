@@ -236,6 +236,11 @@ class HostedActivity : AppCompatActivity() {
         val service = HostedService.instance
         val on = service != null
         b.nodeToggle.setText(if (on) R.string.node_stop else R.string.node_start)
+        // several phones serve at once: which one this is, to be read from across the room, in place of the introduction
+        val number = AppSettings.phoneNumber(this)
+        b.nodeNumber.text = number?.toString().orEmpty()
+        b.nodeNumber.visibility = if (number != null) View.VISIBLE else View.GONE
+        b.nodeIntro.visibility = if (on && number != null) View.GONE else View.VISIBLE
         // the screen stays on while the phone is the camera: it sits on the arm, out of reach
         if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val camera = service?.camera

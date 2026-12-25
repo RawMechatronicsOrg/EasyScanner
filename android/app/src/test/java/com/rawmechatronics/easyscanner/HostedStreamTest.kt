@@ -420,6 +420,7 @@ class HostedStreamTest {
         assertEquals("TestMaker", device.getString("manufacturer"))
         assertEquals("Phone-1", device.getString("model"))
         assertEquals(34, device.getInt("sdk"))
+        assertEquals(3, device.getInt("phone_number"))
         assertEquals(o.getJSONObject("video").toString(), h.getJSONObject("video").toString())
         assertEquals(o.getJSONObject("clocks").toString(), h.getJSONObject("clocks").toString())
         assertTrue(h.getJSONObject("camera").isNull("chunk_s"))

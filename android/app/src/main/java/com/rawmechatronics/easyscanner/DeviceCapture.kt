@@ -226,7 +226,7 @@ class DeviceCapture private constructor(
         )
         val text = CaptureFiles.captureJson(
             dir.name, startedUtc, record,
-            CaptureDevice(Build.MANUFACTURER, Build.MODEL, Build.VERSION.SDK_INT, version),
+            CaptureDevice(Build.MANUFACTURER, Build.MODEL, Build.VERSION.SDK_INT, version, settings.phoneNumber),
             CaptureClocks(timestampSource, f?.let { if (monotonic) "monotonic" else "sensor" }, bootMinusMono),
             camera = f?.let(::cameraBlock), imu = imu?.takeIf { imuFiles != null }?.let { ImuSource.REQUESTED_HZ to it.sensors },
             calibration = calibration, complete = true,

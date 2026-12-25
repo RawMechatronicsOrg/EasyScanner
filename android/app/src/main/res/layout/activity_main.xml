@@ -89,6 +89,23 @@
             android:visibility="gone"
             tools:text="PC · 140 ms" />
 
+        <!-- the phone's number among several (Settings → Hosted mode → Connection); gone without one -->
+        <TextView
+            android:id="@+id/phoneNumber"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|end"
+            android:layout_marginEnd="16dp"
+            android:contentDescription="@string/phone_number"
+            android:fontFamily="@font/rajdhani_bold"
+            android:includeFontPadding="false"
+            android:shadowColor="@color/rwm_bg_canvas"
+            android:shadowRadius="8"
+            android:textColor="@color/rwm_fg_accent"
+            android:textSize="120dp"
+            android:visibility="gone"
+            tools:text="2" />
+
         <TextView
             android:id="@+id/hud"
             android:layout_width="wrap_content"

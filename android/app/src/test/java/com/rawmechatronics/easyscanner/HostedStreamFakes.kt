@@ -27,7 +27,7 @@ internal class FakeStreamVideo(
     /** A camera clock on CLOCK_BOOTTIME: far from the monotonic one. */
     override val clock: () -> Long = { System.nanoTime() - origin + 218_000_000_000_000L }
     @Volatile override var failure: String? = null
-    override val device = CaptureDevice("TestMaker", "Phone-1", 34, null)
+    override val device = CaptureDevice("TestMaker", "Phone-1", 34, null, phoneNumber = 3)
 
     @Volatile var sink: StreamVideoSink? = null
     @Volatile var opened: StreamFilm? = null

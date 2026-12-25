@@ -5,6 +5,13 @@
 -->
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <PreferenceCategory android:title="@string/pref_sec_phone_number">
+        <EditTextPreference
+            android:key="phone_number"
+            android:title="@string/phone_number"
+            android:dialogMessage="@string/pref_phone_number_message"
+            android:defaultValue="0" />
+    </PreferenceCategory>
     <PreferenceCategory android:title="@string/pref_sec_hosted_port">
         <EditTextPreference
             android:key="node_port"

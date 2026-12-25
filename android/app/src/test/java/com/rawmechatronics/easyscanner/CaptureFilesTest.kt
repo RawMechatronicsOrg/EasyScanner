@@ -76,11 +76,13 @@ class CaptureFilesTest {
         val o = JSONObject(CaptureFiles.captureJson(
             "20261221-130500-2", "2026-12-21T12:05:00Z",
             record.copy(stills = false, engineLog = false, imuHz = 0, notes = listOf("no stills: the camera refused four outputs")),
-            CaptureDevice("Google", "Pixel 5", 31, "0.7.0"), clocks.copy(videoTimebase = "monotonic"),
+            CaptureDevice("Google", "Pixel 5", 31, "0.7.0", phoneNumber = 2), clocks.copy(videoTimebase = "monotonic"),
             camera = cam, imu = null, calibration = listOf("live_intrinsics.json"), complete = true,
         ))
         assertEquals("easyscanner.capture.v1", o.getString("schema"))
         assertEquals("20261221-130500-2", o.getString("capture_id"))
+        // one phone of several: which one filmed it
+        assertEquals(2, o.getJSONObject("device").getInt("phone_number"))
         val r = o.getJSONObject("record")
         assertFalse(r.getBoolean("stills"))
         assertFalse(r.getBoolean("engine_log"))

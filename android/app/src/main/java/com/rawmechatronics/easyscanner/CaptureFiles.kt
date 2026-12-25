@@ -35,7 +35,11 @@ data class CaptureRecord(
 )
 
 /** The phone: `capture.json`'s `device`; null where it is not known. */
-data class CaptureDevice(val manufacturer: String?, val model: String?, val sdk: Int?, val appVersion: String?)
+data class CaptureDevice(
+    val manufacturer: String?, val model: String?, val sdk: Int?, val appVersion: String?,
+    /** The phone's number among several (Settings → Hosted mode → Connection); null: it has none, and none is written. */
+    val phoneNumber: Int? = null,
+)
 
 /** `capture.json`'s `clocks`, without a clock reference. */
 data class CaptureClocks(
@@ -129,6 +133,7 @@ object CaptureFiles {
             .append(",\"model\":").append(q(device.model))
             .append(",\"sdk\":").append(device.sdk?.toString() ?: "null")
             .append(",\"app_version\":").append(q(device.appVersion))
+            .append(device.phoneNumber?.let { ",\"phone_number\":$it" } ?: "")
             .append('}')
         val c = StringBuilder()
             .append("{\"timestamp_source\":").append(q(clocks.timestampSource))

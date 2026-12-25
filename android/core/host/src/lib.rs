@@ -22,11 +22,14 @@
 //! - [`stream_capture`]: the capture a host writes of a stream;
 //! - [`live`]: `easyscanner-host live` and `serve`, the host of a live
 //!   stream (`docs/STREAM.md`);
-//! - [`net`]: who may connect to `serve`.
+//! - [`net`]: who may connect to `serve`;
+//! - [`control`]: a port of this PC on which other programs drive a running
+//!   `live`.
 
 pub mod annexb;
 pub mod capture;
 pub mod clock;
+pub mod control;
 pub mod decode;
 pub mod film;
 pub mod hosted;

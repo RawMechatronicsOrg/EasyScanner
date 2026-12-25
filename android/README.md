@@ -493,7 +493,8 @@ code map. This section is what the mode is on the phone.
   phone** → *Start serving the camera*. The screen then shows the address to
   enter on the PC, for example `http://192.168.1.23:8080`; the port is
   Settings → Hosted mode → Connection → *Port* (`node_port`). The mode is
-  switched on its own screen and nowhere else; it does not start while a
+  switched on its own screen, or by a PC over adb (`python tools/phone.py up`,
+  [`../docs/REMOTE.md`](../docs/REMOTE.md)); it does not start while a
   scan of the app's own is open, and while it runs the scan screen sends the
   user back to it.
 - **Which camera.** The screen names the camera the host gets, in words —

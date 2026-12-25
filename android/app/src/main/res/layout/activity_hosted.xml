@@ -5,7 +5,21 @@
     android:orientation="vertical"
     android:padding="14dp">
 
+    <!-- the phone's number among several, as large as the screen's width takes two digits; gone without one -->
     <TextView
+        android:id="@+id/nodeNumber"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:contentDescription="@string/phone_number"
+        android:fontFamily="@font/rajdhani_bold"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:textColor="@color/rwm_fg_accent"
+        android:textSize="200dp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/nodeIntro"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="@string/node_intro"

@@ -60,6 +60,21 @@ object ScanLibrary {
     }
 
     /**
+     * Deletes [item] for good: the session's folder or the export's file, and the
+     * raw data kept beside a session (Settings → Keep raw data). Its copy in
+     * Download is the user's and stays. False when something was left.
+     */
+    fun delete(item: Item): Boolean {
+        val root = item.root ?: return false
+        val ok = root.deleteRecursively()
+        item.dir?.let {
+            CaptureFiles.of(it).forEach(File::deleteRecursively)
+            OpenSessions.forgotten(it)
+        }
+        return ok
+    }
+
+    /**
      * The local time a capture was named after: sessions are `yyyyMMdd-HHmmss`,
      * expert-mode exports `scan_yyyyMMdd_HHmmss` (MainActivity); null for any
      * other name.

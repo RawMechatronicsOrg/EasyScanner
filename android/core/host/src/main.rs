@@ -93,6 +93,10 @@ EXPORT_PLY <file>, … or its code), run by the host.
   --photos           the scan takes photo keyframes (STILL_REQUEST)
   --config <file>    the engine's configuration (the app's settings, JSON);
                      the camera is the phone's where it says none
+  --control <port>   take `status`, `end` and engine commands from programs
+                     on this PC, on 127.0.0.1:<port>: one line in, one line
+                     of JSON out (docs/REMOTE.md)
+  --no-stdin         not from the standard input
 
 serve: listens for phones that stream on their own (phone-led: the app's
 scan screen with its engine on this PC); each phone's stream is a capture,
@@ -365,7 +369,7 @@ fn number<T: std::str::FromStr>(name: &str, v: String) -> Result<T, String> {
 fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions), String> {
     let mut phone: Option<String> = None;
     let mut o = LiveOptions::new(PathBuf::new());
-    let mut h = HostedOptions { lock: None, open: json!({}), seconds: None, stdin: true };
+    let mut h = HostedOptions { lock: None, open: json!({}), seconds: None, stdin: true, control: None };
     let mut out = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -397,6 +401,7 @@ fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions),
             "--calibration" => h.open["calibration"] = json!(true),
             "--no-results" => h.open["results"] = json!(false),
             "--photos" => o.photos = true,
+            "--control" => h.control = Some(number("--control", value("--control")?)?),
             "--no-stdin" => h.stdin = false,
             "--script" => {
                 let v = value("--script")?;

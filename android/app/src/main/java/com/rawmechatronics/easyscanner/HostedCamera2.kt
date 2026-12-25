@@ -1164,7 +1164,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         override val clock: () -> Long = this@HostedCamera2.clock
         override val videoTimebase: String = slot.videoTimebase
         override val failure: String? get() = videoLost ?: encoder?.failure
-        override val device = CaptureDevice(Build.MANUFACTURER, Build.MODEL, Build.VERSION.SDK_INT, null)
+        override val device get() = CaptureDevice(Build.MANUFACTURER, Build.MODEL, Build.VERSION.SDK_INT, null, AppSettings.phoneNumber(context))
 
         override fun bootMinusMonoNs(): Long = SensorHead.clock.bootMinusMono()
 
