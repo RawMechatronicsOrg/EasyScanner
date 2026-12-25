@@ -70,7 +70,8 @@ internal class FakeStreamVideo(
         opened = film
         this.sink = sink
         val spec = FilmSpec(
-            "0", "realtime", 4080 to 3060, 1920 to 1440, film.fps, "video/hevc", "fake.hevc.encoder", film.bitrate, film.bitrateMode, null,
+            "0", "realtime", 4080 to 3060, 1920 to 1440, film.fps, "video/hevc", "fake.hevc.encoder",
+            film.bitrate ?: FilmVideo.streamBitrate(1920 to 1440, film.fps), film.bitrateMode, null,
             film.keyFrameS, 0.0, 90, film.exposureNs ?: 10_000_000, film.iso ?: 100, 3.0, false,
         )
         val engine = JSONObject().put("id", "0")

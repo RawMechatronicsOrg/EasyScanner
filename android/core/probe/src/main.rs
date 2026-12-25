@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use easyscanner_probe::{Hosted, Options, hosted, run, serve};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 const USAGE: &str = "\
 easyscanner-probe: measures EasyScanner's live stream (docs/STREAM.md) on this PC's clock
@@ -27,6 +27,8 @@ options:
   --quiet            no line each second
 hosted only:
   --lock             POST /lock first (once more on a 503)
+  --lock-exposure-ns N, --lock-iso N
+                     the same, one of the two fixed beforehand: the phone picks the other as bright
   --close-first      POST /stream/close first (a stream an earlier run left open)
 stream options (the /stream/open body, docs/HOSTED.md; left out: the phone's default):
   --fps N  --bitrate N (5M, 500k)  --bitrate-mode vbr|cq  --max-long-side N  --key-frame-s N
@@ -52,7 +54,7 @@ fn value(s: &str) -> Value {
 fn parse(args: &[String]) -> Result<(Options, Option<Hosted>, SocketAddr), String> {
     let mut o = Options { seconds: 20.0, out: run::default_out(), echo_results: false, save_video: false, quiet: false };
     let mode = args.first().map(String::as_str);
-    let mut h = Hosted { url: String::new(), lock: false, close_first: false, open: Map::new() };
+    let mut h = Hosted { url: String::new(), lock: None, close_first: false, open: Map::new() };
     let (mut bind, mut port) = ("127.0.0.1".to_owned(), 8090u16);
     let mut i = 1;
     if mode == Some("hosted") {
@@ -77,10 +79,15 @@ fn parse(args: &[String]) -> Result<(Options, Option<Hosted>, SocketAddr), Strin
                     "--echo-results" => o.echo_results = true,
                     "--save-video" => o.save_video = true,
                     "--quiet" => o.quiet = true,
-                    "--lock" if mode == Some("hosted") => h.lock = true,
+                    "--lock" if mode == Some("hosted") => {
+                        h.lock.get_or_insert_with(|| json!({}));
+                    }
                     "--close-first" if mode == Some("hosted") => h.close_first = true,
                     _ => return Err(format!("{flag}: hosted only")),
                 }
+            }
+            "--lock-exposure-ns" | "--lock-iso" if mode == Some("hosted") => {
+                h.lock.get_or_insert_with(|| json!({}))[flag["--lock-".len()..].replace('-', "_")] = value(&arg()?);
             }
             f if mode == Some("hosted") && f.starts_with("--") && OPEN_KEYS.contains(&f[2..].replace('-', "_").as_str()) => {
                 h.open.insert(f[2..].replace('-', "_"), value(&arg()?));
@@ -134,7 +141,7 @@ mod tests {
     fn stream_options_go_into_the_open_body() {
         let (o, h, _) = parse(&args("hosted http://1.2.3.4:8080 --seconds 5 --lock --bitrate 5M --max-long-side 960 --bitrate-mode cq --low-latency false --key-frame-s 2 --echo-results")).unwrap();
         let h = h.unwrap();
-        assert_eq!((o.seconds, o.echo_results, h.lock), (5.0, true, true));
+        assert_eq!((o.seconds, o.echo_results, h.lock), (5.0, true, Some(json!({}))));
         assert_eq!(Value::Object(h.open), serde_json::json!({"bitrate": 5_000_000, "max_long_side": 960, "bitrate_mode": "cq", "low_latency": false, "key_frame_s": 2}));
         let (_, h, _) = parse(&args(r#"hosted http://1.2.3.4:8080 --codec avc --encoder-keys {"latency":1,"operating-rate":null}"#)).unwrap();
         assert_eq!(Value::Object(h.unwrap().open), serde_json::json!({"codec": "avc", "encoder_keys": {"latency": 1, "operating-rate": null}}));
@@ -142,6 +149,13 @@ mod tests {
         assert!(h.is_none());
         assert_eq!(bind, "0.0.0.0:9000".parse().unwrap());
         assert!(parse(&args("serve --lock")).is_err());
+        assert!(parse(&args("serve --lock-iso 400")).is_err());
+        let lock = |s: &str| parse(&args(&format!("hosted http://1.2.3.4:8080 {s}"))).unwrap().1.unwrap().lock;
+        assert_eq!(lock("--lock-exposure-ns 8000000"), Some(json!({"exposure_ns": 8_000_000})));
+        assert_eq!(lock("--lock-iso 400 --lock"), Some(json!({"iso": 400})));
+        // both: the phone refuses them together
+        assert_eq!(lock("--lock-iso 400 --lock-exposure-ns 8000000"), Some(json!({"iso": 400, "exposure_ns": 8_000_000})));
+        assert_eq!(lock("--fps 30"), None);
         assert!(parse(&args("serve --fps 30")).is_err());
         assert!(parse(&args("hosted --fps 30")).is_err());
         assert!(parse(&args("hosted http://x --colour red")).is_err());

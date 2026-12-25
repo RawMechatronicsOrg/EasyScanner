@@ -725,7 +725,8 @@ The `/stream/open` keys go as flags (`--fps`, `--bitrate`, `--bitrate-mode`,
 `--max-long-side`, `--key-frame-s`, `--imu-hz`, `--exposure-ns`, `--iso`,
 `--low-latency`, `--results`, `--codec`, `--encoder-keys`); `--echo-results` answers each frame with a
 `RESULT` of its size alone, so the phone's `STATUS` says how old a result
-is when drawn (`result_latency_ms`); `--save-video` keeps the film as it came
+is when drawn (`result_latency_ms`); `--lock-exposure-ns N` or `--lock-iso N`
+locks with that one fixed and the phone picks the other as bright; `--save-video` keeps the film as it came
 (Annex B). A line a second, a summary at the end, and in `--out`:
 `frames.csv` (a row a frame), `imu.csv`, `clock.jsonl` (the exchanges, as a
 capture's), `status.jsonl`, `hello.json` (the phone's `HELLO`, the open and
@@ -1213,7 +1214,8 @@ wsl.exe -d Ubuntu-24.04 -- bash -lc 'export PATH=$HOME/.cargo/bin:/usr/local/sbi
 `easyscanner-host record <phone> --out <dir> (--seconds <s> | --until-enter)`
 makes the PC the brain of a hosted recording ([`../docs/HOSTED.md`](../docs/HOSTED.md)).
 It refuses a phone that does not answer `easyscanner.hosted` version 1; locks
-the camera with `--lock` (else it must be locked already); writes the app's
+the camera with `--lock`, or with `--lock-exposure-ns` or `--lock-iso` at a
+given exposure or sensitivity (else it must be locked already); writes the app's
 calibration files as they are on the phone into `calibration/` (`GET
 /calibration`, each checked by its SHA-256; a phone from before that route
 gives only its camera calibration, from `/capabilities`, as
@@ -1262,8 +1264,8 @@ not run. It prints a summary.
 `easyscanner-host live <phone> --out <dir>` makes the PC the brain of a
 phone's live stream (`easyscanner.stream.v1`, the hosted way): it refuses a
 phone that does not answer `easyscanner.hosted` version 1 or cannot stream
-(`capabilities.stream`), locks the camera with `--lock` (else it must be
-locked), fetches the app's calibration files (`GET /calibration`, byte for
+(`capabilities.stream`), locks the camera with `--lock`, `--lock-exposure-ns`
+or `--lock-iso` (else it must be locked), fetches the app's calibration files (`GET /calibration`, byte for
 byte), opens the stream (`POST /stream/open`, its body from `--fps`,
 `--bitrate`, `--bitrate-mode`, `--max-long-side`, `--key-frame-s`,
 `--imu-hz`, `--exposure-ns`, `--iso`, `--calibration`, `--no-results`),

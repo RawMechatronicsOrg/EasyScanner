@@ -365,7 +365,7 @@ internal class FilmStreamVideo(private val film: E2eFilm, private val imu: FakeI
         camera = FilmCamera(this.film, clock, sink, imu)
         val spec = FilmSpec(
             this.film.cameraId, "realtime", this.film.width to this.film.height, this.film.width to this.film.height, film.fps, this.film.codec,
-            E2eCamera.ENCODER, film.bitrate, film.bitrateMode, null, film.keyFrameS, 0.0, 90,
+            E2eCamera.ENCODER, film.bitrate ?: FilmVideo.streamBitrate(this.film.width to this.film.height, film.fps), film.bitrateMode, null, film.keyFrameS, 0.0, 90,
             film.exposureNs ?: E2eCamera.EXPOSURE_NS, film.iso ?: E2eCamera.ISO, 0.0, false,
         )
         // the engine's camera as the app's settings give it: no guess, autofocus

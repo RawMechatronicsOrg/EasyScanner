@@ -198,6 +198,7 @@ fn hosted_phone(http: TcpListener) -> Seen {
         match line.as_str() {
             "POST /lock" => {
                 locks += 1;
+                assert_eq!(body, json!({"exposure_ns": EXPOSURE_NS}), "the lock's hint is its body, the second time too");
                 if locks == 1 {
                     answer(&s, 503, &json!({"error": "autofocus did not finish within 4 s"}));
                 } else {
@@ -265,7 +266,7 @@ fn hosted_the_probe_opens_the_stream_and_measures_it() {
     let o = Options { seconds: 2.0, out: out("hosted"), echo_results: true, save_video: true, quiet: true };
     let mut open = Map::new();
     open.insert("bitrate".into(), json!(5_000_000));
-    let h = Hosted { url, lock: true, close_first: false, open };
+    let h = Hosted { url, lock: Some(json!({"exposure_ns": EXPOSURE_NS})), close_first: false, open };
     let s = hosted(&o, &h).unwrap();
     let seen = phone.join().unwrap();
     assert_eq!(seen.requests, ["POST /lock", "POST /lock", "POST /stream/open", "POST /stream/close"], "the lock once more after its 503");

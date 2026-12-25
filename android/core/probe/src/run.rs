@@ -58,8 +58,9 @@ pub struct Options {
 pub struct Hosted {
     /// `http://<phone>:<port>`.
     pub url: String,
-    /// `POST /lock` first (once more on a `503`).
-    pub lock: bool,
+    /// `POST /lock` first (once more on a `503`) with this body: `{}`,
+    /// `{"iso": n}` or `{"exposure_ns": n}`.
+    pub lock: Option<Value>,
     /// `POST /stream/close` first: a stream an earlier run left open.
     pub close_first: bool,
     /// The `/stream/open` body.
@@ -260,8 +261,8 @@ pub fn hosted(o: &Options, h: &Hosted) -> Result<Value, String> {
         let v = post(addr, "/stream/close", &json!({}), Duration::from_secs(10))?;
         eprintln!("/stream/close first: {v}");
     }
-    if h.lock {
-        let lock_once = || http::request(addr, "POST", "/lock", Some(&json!({})), Duration::from_secs(20));
+    if let Some(hint) = &h.lock {
+        let lock_once = || http::request(addr, "POST", "/lock", Some(hint), Duration::from_secs(20));
         let (mut status, mut v) = lock_once()?;
         if status == 503 {
             eprintln!("/lock: 503 {}: once more", http::error_text(&v));

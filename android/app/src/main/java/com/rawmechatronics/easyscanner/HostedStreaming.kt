@@ -25,7 +25,8 @@ import kotlin.concurrent.withLock
 /** What a stream is filmed with: `POST /stream/open`'s body with its defaults. */
 data class StreamFilm(
     val fps: Int = 30,
-    val bitrate: Int = 20_000_000,
+    /** Null: what [FilmVideo.streamBitrate] gives the size the stream gets. */
+    val bitrate: Int? = null,
     val bitrateMode: String = FilmFiles.MODE_VBR,
     /** The film is the largest size of the sensor's aspect the encoder takes at [fps], no longer than this. */
     val maxLongSide: Int = 1920,
@@ -238,7 +239,7 @@ class HostedStreamer(
             val v = (b.get("bitrate") as? Number)?.toDouble()
             if (v == null || v.isNaN() || v < 1e6 || v > 1e9) throw StreamException(400, "bitrate must be 1000000..1000000000")
             v.toInt()
-        } else DEFAULT_BITRATE
+        } else null
         val mode = if (given("bitrate_mode")) b.get("bitrate_mode") as? String else FilmFiles.MODE_VBR
         if (mode != FilmFiles.MODE_VBR && mode != FilmFiles.MODE_CQ) throw StreamException(400, "bitrate_mode must be vbr or cq")
         val exposure = positive("exposure_ns")
@@ -575,7 +576,6 @@ class HostedStreamer(
         /** `video_timebase`, as [SensorClock] names it. */
         const val MONOTONIC = SensorClock.MONOTONIC
         const val SENSOR = SensorClock.SENSOR
-        const val DEFAULT_BITRATE = 20_000_000
         /** `imu_hz` where the body gives none and the phone has the sensors. */
         const val DEFAULT_IMU_HZ = 200
         /** The `END` reason of `POST /stream/close`. */

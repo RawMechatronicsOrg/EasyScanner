@@ -327,7 +327,12 @@ class HostedStreamTest {
             assertEquals(bad, 400, r.code)
         }
         // nulls are the defaults
-        open("""{"fps":null,"exposure_ns":null,"iso":null,"imu_hz":null}""")
+        open("""{"fps":null,"bitrate":null,"exposure_ns":null,"iso":null,"imu_hz":null}""")
+        // the camera gives the bit rate, by the size it streams at
+        assertNull(video.opened!!.bitrate)
+        call("POST", "/stream/close", "{}")
+        open("""{"bitrate":5000000}""")
+        assertEquals(5_000_000, video.opened!!.bitrate)
         call("POST", "/stream/close", "{}")
 
         fun refused(status: Int, contains: String, body: String = "{}") {
@@ -379,8 +384,8 @@ class HostedStreamTest {
         val o = open()
         assertTrue(o.isNull("imu"))
         assertEquals(0, noImu.opened!!.imuHz)
-        // a refused open left nothing open: only the three that went through were closed
-        assertEquals(3, video.closes.get())
+        // a refused open left nothing open: only the four that went through were closed
+        assertEquals(4, video.closes.get())
     }
 
     // ── a host on the stream ────────────────────────────────────────────────

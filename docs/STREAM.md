@@ -141,14 +141,14 @@ Opens the stream on a locked camera, as `/record/open` opens a recording.
 Body, every key optional:
 
 ```json
-{"fps": 30, "bitrate": 20000000, "bitrate_mode": "vbr", "max_long_side": 1920, "key_frame_s": 1,
+{"fps": 30, "bitrate": null, "bitrate_mode": "vbr", "max_long_side": 1920, "key_frame_s": 1,
  "imu_hz": 200, "low_latency": true, "exposure_ns": null, "iso": null, "results": true,
  "calibration": false}
 ```
 
 | Key | Meaning |
 |---|---|
-| `fps`, `bitrate`, `bitrate_mode`, `exposure_ns`, `iso`, `imu_hz` | Ranges and refusals as for [`/record/open`](HOSTED.md#post-recordopen). Defaults: `fps` 30, `bitrate` 20 000 000, `bitrate_mode` `vbr`, `exposure_ns` and `iso` the locked profile's, `imu_hz` 200 where the phone has a gyroscope or an accelerometer, else 0 |
+| `fps`, `bitrate`, `bitrate_mode`, `exposure_ns`, `iso`, `imu_hz` | Ranges and refusals as for [`/record/open`](HOSTED.md#post-recordopen). Defaults: `fps` 30, `bitrate` by the size the film gets: 20 000 000 at 1440x1080 and 30 fps, as many bits a pixel below it (8 888 888 at 960x720) down to 1 000 000, never more above it; `bitrate_mode` `vbr`, `exposure_ns` and `iso` the locked profile's, `imu_hz` 200 where the phone has a gyroscope or an accelerometer, else 0 |
 | `max_long_side` | 160–4096, default 1920: the film is the largest size of the sensor's aspect the encoder takes at `fps`, no longer than this |
 | `key_frame_s` | Whole seconds, 1–60, default 1 |
 | `low_latency` | Default `true`: ask for `KEY_LOW_LATENCY` where the encoder has `FEATURE_LowLatency`, and on a Qualcomm encoder (`c2.qti.*`) for its own low-latency mode (`vendor.qti-ext-enc-low-latency.enable`) |

@@ -28,6 +28,8 @@ and SHA-256, then freed on the phone) and writes them as a capture,
   --until-enter      film until Enter
   --lock             POST /lock first (else the camera must be locked)
   --lock-iso <n>     the same, the ISO fixed beforehand
+  --lock-exposure-ns <n>
+                     the same, the exposure fixed beforehand, the ISO as bright
   --stills <n>       stills before the film starts (default 0)
   --fps <n>          default 30
   --chunk-s <s>      default 5
@@ -79,6 +81,8 @@ EXPORT_PLY <file>, … or its code), run by the host.
   --seconds <s>      end after this long
   --lock             POST /lock first (else the camera must be locked)
   --lock-iso <n>     the same, the ISO fixed beforehand
+  --lock-exposure-ns <n>
+                     the same, the exposure fixed beforehand, the ISO as bright
   --fps <n>, --bitrate <bit/s>, --bitrate-mode <m>, --max-long-side <px>,
   --key-frame-s <s>, --imu-hz <n>, --exposure-ns <n>, --iso <n>
                      the /stream/open body (the phone's defaults otherwise)
@@ -303,8 +307,11 @@ fn record_options(args: &[String]) -> Result<RecordOptions, String> {
             "--out" => out = Some(PathBuf::from(value("--out")?)),
             "--seconds" => until = Some(Until::Seconds(num("--seconds", value("--seconds")?)?)),
             "--until-enter" => until = Some(Until::Enter),
-            "--lock" => o.lock = Some(serde_json::json!({})),
-            "--lock-iso" => o.lock = Some(serde_json::json!({ "iso": num::<i64>("--lock-iso", value("--lock-iso")?)? })),
+            "--lock" => {
+                o.lock.get_or_insert_with(|| serde_json::json!({}));
+            }
+            "--lock-iso" => o.lock.get_or_insert_with(|| serde_json::json!({}))["iso"] = num::<i64>("--lock-iso", value("--lock-iso")?)?.into(),
+            "--lock-exposure-ns" => o.lock.get_or_insert_with(|| serde_json::json!({}))["exposure_ns"] = num::<i64>("--lock-exposure-ns", value("--lock-exposure-ns")?)?.into(),
             "--stills" => o.stills = num("--stills", value("--stills")?)?,
             "--fps" => o.fps = num("--fps", value("--fps")?)?,
             "--chunk-s" => o.chunk_s = num("--chunk-s", value("--chunk-s")?)?,
@@ -374,8 +381,11 @@ fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions),
         };
         match a.as_str() {
             "--seconds" => h.seconds = Some(number("--seconds", value("--seconds")?)?),
-            "--lock" => h.lock = Some(json!({})),
-            "--lock-iso" => h.lock = Some(json!({ "iso": number::<i64>("--lock-iso", value("--lock-iso")?)? })),
+            "--lock" => {
+                h.lock.get_or_insert_with(|| json!({}));
+            }
+            "--lock-iso" => h.lock.get_or_insert_with(|| json!({}))["iso"] = number::<i64>("--lock-iso", value("--lock-iso")?)?.into(),
+            "--lock-exposure-ns" => h.lock.get_or_insert_with(|| json!({}))["exposure_ns"] = number::<i64>("--lock-exposure-ns", value("--lock-exposure-ns")?)?.into(),
             "--fps" => open_num("fps", "--fps", &mut h)?,
             "--bitrate" => open_num("bitrate", "--bitrate", &mut h)?,
             "--max-long-side" => open_num("max_long_side", "--max-long-side", &mut h)?,

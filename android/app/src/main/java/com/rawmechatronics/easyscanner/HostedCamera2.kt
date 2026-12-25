@@ -1186,12 +1186,12 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             videoLost = null
             val live = FilmEncoder.Live(film.keyFrameS, film.lowLatency, film.encoderKeys)
             val setup = try {
-                slot.start(choice.sizes, { enc, size -> enc.start(choice, size, film.fps, film.bitrate, film.bitrateMode, live) }, { attach(it.surface) }, FilmEncoder::release)
+                slot.start(choice.sizes, { enc, size -> enc.start(choice, size, film.fps, film.bitrate ?: FilmVideo.streamBitrate(size, film.fps), film.bitrateMode, live) }, { attach(it.surface) }, FilmEncoder::release)
             } catch (e: FilmSlot.Refused) {
                 throw HostedCameraException("the camera cannot stream next to full-size ${still.width}x${still.height} stills: ${e.why}")
             }
             val enc = slot.encoder!!
-            val asFilm = HostedFilm(film.fps, film.bitrate, film.bitrateMode, 0.0, film.exposureNs, film.iso)
+            val asFilm = HostedFilm(film.fps, setup.bitrate, film.bitrateMode, 0.0, film.exposureNs, film.iso)
             this@HostedCamera2.film = asFilm
             streamSink = sink
             try {

@@ -121,7 +121,7 @@ class PhoneLed(
         val enc = FilmEncoder()
         // the encoder, its codec and its input surface go with whatever below fails: only once the camera has its film is it the film's
         try {
-            val setup = enc.start(choice, wh, fps, BITRATE, FilmFiles.MODE_VBR, FilmEncoder.Live(KEY_FRAME_S, lowLatency = true))
+            val setup = enc.start(choice, wh, fps, FilmVideo.streamBitrate(wh, fps), FilmFiles.MODE_VBR, FilmEncoder.Live(KEY_FRAME_S, lowLatency = true))
             // before Android 13 a REALTIME camera hands an encoder the monotonic clock (docs/STREAM.md, "Android 12")
             val clock = SensorClock.phone
             val monotonic = clock.monotonicFilm(info.timestampRealtime)
@@ -295,8 +295,7 @@ class PhoneLed(
 
     private companion object {
         const val TAG = "EasyScanner"
-        /** `/stream/open`'s defaults (docs/STREAM.md): 20 Mbit/s, a key frame a second. */
-        const val BITRATE = 20_000_000
+        /** `/stream/open`'s default (docs/STREAM.md): a key frame a second. */
         const val KEY_FRAME_S = 1
     }
 }
