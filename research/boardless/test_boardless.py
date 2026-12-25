@@ -1,0 +1,83 @@
+"""python -m pytest research/boardless (numpy, opencv-python): the parts, on exactly known data, in seconds."""
+
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from geom import STILL, Camera, Motion, centre, exp, log, project, solve_pose, volume_error  # noqa: E402
+from gyro import NOMINAL, Gyro  # noqa: E402
+from patches import align, pyramid  # noqa: E402
+
+CAM = Camera(np.array([[729.0, 0, 480], [0, 725.5, 360], [0, 0, 1]]), np.array([0.162, -0.375, 0, 0, 0]), 960, 720)
+
+
+def seen(pose, motion, seed=0):
+    X = np.random.default_rng(seed).uniform([-100, -100, -120], [360, 450, 0], (300, 3))
+    px = project(CAM, pose, X, motion)
+    ok = (px > 5).all(1) & (px[:, 0] < 955) & (px[:, 1] < 715)
+    return X[ok], px[ok]
+
+
+def test_a_pose_comes_back_through_the_rolling_shutter_and_not_without_it():
+    R = exp([0.3, -0.2, 0.1])
+    pose = R, -R @ np.array([150, 200, -420.0])
+    m = Motion(np.array([0.1, -0.2, 0.15]), np.array([40, -20, 10.0]), 0.02)
+    X, px = seen(pose, m)
+    start = exp([0.02, -0.01, 0.03]) @ R, pose[1] + [5, -4, 8]
+    got, err, _ = solve_pose(CAM, X, px, start, m)
+    assert err.max() < 1e-3 and volume_error(got, pose, X).max() < 1e-3
+    still, _, _ = solve_pose(CAM, X, px, start, STILL)
+    assert volume_error(still, pose, X).max() > 0.3
+
+
+def test_a_far_point_does_not_fold_into_the_picture_and_rays_are_the_pixels_inverse():
+    far = CAM.pixels(np.array([[900.0, 700, 300]]))
+    assert (far < -1e5).all()
+    v, u = np.mgrid[60:660:40, 60:900:40]
+    px = np.stack([u.ravel(), v.ravel()], 1).astype(float)
+    assert np.abs(CAM.pixels(np.c_[CAM.rays(px), np.ones(len(px))] * 250.0) - px).max() < 1e-6
+
+
+def test_a_piece_is_found_where_it_moved_to_under_other_light():
+    rng = np.random.default_rng(1)
+    big = cv2.GaussianBlur(rng.uniform(0, 255, (500, 600)).astype(np.float32), (0, 0), 2.2)
+    big = np.clip((big - big.mean()) * 5 + 120, 0, 255)
+    shift = np.array([5.3, -3.7])
+    # an exact shift, by the Fourier transform: OpenCV's warps round it to 1/32 px
+    fy, fx = np.fft.fftfreq(500)[:, None], np.fft.fftfreq(600)[None]
+    to = np.real(np.fft.ifft2(np.fft.fft2(big) * np.exp(-2j * np.pi * (fx * shift[0] + fy * shift[1]))))
+    a, b = pyramid(big.astype(np.uint8)), pyramid(np.clip(to * 0.7 + 30, 0, 255).astype(np.uint8))
+    uv = rng.uniform(60, 440, (80, 2))
+    got, alike = align([(np.arange(80), a, uv, np.tile(np.eye(2), (80, 1, 1)))], b, uv)
+    off = got - uv - shift
+    assert np.abs(off.mean(0)).max() < 0.01 and off.std(0).max() < 0.03
+    assert np.median(alike) > 0.98
+
+
+def test_the_gyroscopes_axes_delay_and_bias_are_found():
+    R_ci, bias, lag = exp([0.01, -0.02, 0.015]) @ NOMINAL, np.array([0.004, -0.003, 0.002]), 0.007
+    rate = lambda t: np.stack([0.3 * np.sin(1.3 * t), 0.25 * np.sin(1.9 * t + 1), 0.2 * np.cos(0.8 * t)], -1)  # noqa: E731
+    fine = np.arange(0, 12, 1e-3)
+    q, R = [np.eye(3)], np.eye(3)
+    for w in rate(fine[:-1] + 5e-4):
+        R = exp(-w * 1e-3) @ R
+        q.append(R)
+    ts = np.arange(0, 12, 1 / 400)
+    g = Gyro(np.c_[ts + lag, rate(ts) @ R_ci + bias])
+    rms = g.calibrate(fine[500:11500:33], [q[i] for i in range(500, 11500, 33)])
+    assert rms < 0.01
+    assert abs(g.offset - lag) < 0.0006
+    assert np.linalg.norm(log(g.R @ R_ci.T)) < 2e-3 and np.linalg.norm(g.bias - bias) < 2e-4
+    assert np.linalg.norm(log(g.turn(3.0, 3.4) @ (q[3400] @ q[3000].T).T)) < 1e-3
+
+
+def test_the_error_is_what_a_scanned_point_would_be_off():
+    pose = np.eye(3), np.array([0, 0, 400.0])
+    P = np.array([[0.0, 0, 0], [100, 0, 0]])
+    assert np.allclose(volume_error((np.eye(3), np.array([0.5, 0, 400])), pose, P), 0.5)
+    turned = volume_error((exp([0, np.radians(0.1), 0]), pose[1]), pose, P)
+    assert 0.1 < turned.max() < 0.2 and np.allclose(centre(pose), [0, 0, -400])

@@ -1,0 +1,84 @@
+"""Finding small pieces of an earlier picture in a new one, near where they are expected.
+
+Each point keeps the picture it was first seen in. Its piece there is warped as the expected pose sees
+it, then slid over the new picture (inverse compositional Lucas-Kanade, coarse to fine, brightness and
+contrast free). Always against that first picture, never the previous frame's: small errors do not add up.
+"""
+
+import cv2
+import numpy as np
+
+HALF = 5
+SIDE = 2 * HALF + 1
+_g = np.arange(-HALF - 1, HALF + 2, dtype=np.float32)
+_DX, _DY = (a.ravel() for a in np.meshgrid(_g, _g))
+
+
+def pyramid(grey, levels=3):
+    out = [grey]
+    for _ in range(levels - 1):
+        out.append(cv2.pyrDown(out[-1]))
+    return out
+
+
+def _down(uv, level):
+    s = 0.5**level
+    return (uv + 0.5) * s - 0.5
+
+
+def _sample(img, x, y):
+    return cv2.remap(img, x.astype(np.float32), y.astype(np.float32), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101).astype(np.float32)
+
+
+def templates(pyr, uv, A, level):
+    """The pieces about `uv` of a kept picture, as a view that maps its pixels by A (n, 2, 2) sees them; and their slopes."""
+    B = np.linalg.inv(A)
+    c = _down(uv, level)
+    x = c[:, :1] + B[:, 0, :1] * _DX + B[:, 0, 1:] * _DY
+    y = c[:, 1:] + B[:, 1, :1] * _DX + B[:, 1, 1:] * _DY
+    t = _sample(pyr[level], x, y).reshape(-1, SIDE + 2, SIDE + 2)
+    gx = 0.5 * (t[:, 1:-1, 2:] - t[:, 1:-1, :-2])
+    gy = 0.5 * (t[:, 2:, 1:-1] - t[:, :-2, 1:-1])
+    n = len(uv)
+    t = t[:, 1:-1, 1:-1].reshape(n, -1)
+    g = np.stack([gx.reshape(n, -1), gy.reshape(n, -1)], 1)
+    return t - t.mean(1, keepdims=True), g - g.mean(2, keepdims=True)
+
+
+_IN = (np.abs(_DX) <= HALF) & (np.abs(_DY) <= HALF)
+
+
+def align(refs, pyr, uv0, levels=(2, 1, 0), iters=8):
+    """`refs`: [(indices, pyramid, uv, A)] by kept picture. Where each piece is found from `uv0` on, and how alike (-1..1)."""
+    n = len(uv0)
+    uv = np.array(uv0, float)
+    alike = np.full(n, -1.0)
+    dx, dy = _DX[_IN], _DY[_IN]
+    for level in levels:
+        T, G = np.zeros((n, SIDE * SIDE), np.float32), np.zeros((n, 2, SIDE * SIDE), np.float32)
+        for idx, rp, ruv, A in refs:
+            T[idx], G[idx] = templates(rp, ruv, A, level)
+        tn = np.linalg.norm(T, axis=1)
+        H = np.einsum("nap,nbp->nab", G, G) + 1e-3 * np.eye(2)
+        Hi = np.linalg.inv(H)
+        p = _down(uv, level)
+        live = tn > SIDE * 1.5
+        for _ in range(iters):
+            i = np.nonzero(live)[0]
+            if not len(i):
+                break
+            P = _sample(pyr[level], p[i, :1] + dx, p[i, 1:] + dy)
+            P -= P.mean(1, keepdims=True)
+            e = P * (tn[i] / np.maximum(np.linalg.norm(P, axis=1), 1e-3))[:, None] - T[i]
+            d = np.einsum("nab,nbp,np->na", Hi[i], G[i], e)
+            # a step longer than the piece is a guess
+            k = np.linalg.norm(d, axis=1, keepdims=True)
+            p[i] -= d * np.minimum(1, HALF / np.maximum(k, 1e-6))
+            live[i[k.ravel() < 0.01]] = False
+        uv = (p + 0.5) * 2.0**level - 0.5
+        if level == levels[-1]:
+            P = _sample(pyr[level], p[:, :1] + dx, p[:, 1:] + dy)
+            P -= P.mean(1, keepdims=True)
+            alike = (P * T).sum(1) / np.maximum(np.linalg.norm(P, axis=1) * tn, 1e-3)
+            alike[tn <= SIDE * 1.5] = -1
+    return uv, alike
