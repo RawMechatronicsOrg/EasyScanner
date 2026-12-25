@@ -481,6 +481,8 @@ def cmd_live(p, a):
     config = out / f"engine-config-{p.tag}.json"
     config.write_text(json.dumps(p.call("engine_config"), indent=2), encoding="utf8")
     args = ["live", url, "--out", wsl_path(out), "--config", wsl_path(config), "--control", str(control_port(p)), "--no-stdin", *a.host_args]
+    if "--adjust" not in a.host_args:
+        args += ["--adjust", "live"]
     script = HOST_SETUP
     if a.build:
         script += f"cd {wsl_path(CORE)} && cargo build --release -p easyscanner-host && "

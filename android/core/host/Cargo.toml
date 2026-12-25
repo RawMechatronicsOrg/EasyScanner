@@ -12,6 +12,7 @@ path = "src/main.rs"
 easyscanner-engine = { path = "../engine" }
 easyscanner-stream = { path = "../stream" }
 scan-algo = { path = "../algo" }
+rayon = "1.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"

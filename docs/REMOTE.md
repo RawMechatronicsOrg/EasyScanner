@@ -91,13 +91,18 @@ writes the phone's settings as the engine's configuration and starts
 `--` goes to it as it is ([android/README.md](../android/README.md#the-host-on-a-pc)).
 It ends with `engine end`, `--seconds`, or the phone.
 
+It also passes `--adjust live`: while the scan runs its frames are fitted to
+each other on the PC, and the fitted cloud is written beside the engine's
+([Fitting a scan's frames to each other](../android/README.md#fitting-a-scans-frames-to-each-other)).
+`live -- --adjust off` leaves it out.
+
 `--control <port>` of `easyscanner-host live` listens on 127.0.0.1. A
 connection sends one line and gets one line of JSON, `{"ok": …}` or
 `{"error": "<text>"}`:
 
 | Line | Answer |
 |---|---|
-| `status` | `capture_id`, `capture_dir`, `engine_dir`, `connected`, `over`; `last_second` (the counters and latencies of the stream's `HOST_STATUS`); `messages`, the engine's status lines; `numbers`, the newest result's by name |
+| `status` | `capture_id`, `capture_dir`, `engine_dir`, `connected`, `over`; `last_second` (the counters and latencies of the stream's `HOST_STATUS`); `messages`, the engine's status lines; `numbers`, the newest result's by name; `adjust`, how the fit of the frames goes |
 | `end` | Ends the stream; the capture is finished |
 | An engine command, `SCAN_START`, `EXPORT_PLY <file>`, … | The engine's own answer, once it has run |
 

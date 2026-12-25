@@ -834,6 +834,7 @@ fn a_streams_clock_fit_is_its_replays() {
         script: Vec::new(),
         force: false,
         sidecar_meta: false,
+        adjust: Default::default(),
     };
     let r = replay::run(&o).unwrap();
     assert_eq!(r.clock, [live], "{}", r.capture);

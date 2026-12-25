@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use easyscanner_host::live::{self, HostedOptions, LiveOptions, ServeOptions};
 use easyscanner_host::net::{self, Net};
 use easyscanner_host::record::{self, RecordOptions, Until};
+use easyscanner_host::refine::When;
 use easyscanner_host::replay::{self, Options, Source, Step};
 use serde_json::{Value, json};
 
@@ -67,6 +68,12 @@ every frame.
                      rolling-shutter skew and duration from the film's
                      sidecar records (default: none, as the capture's own
                      engine had them; with a log, the log's always)
+  --adjust <when>    fit the scan's frames to each other by the laser's
+                     lines, beside the engine: end (once the scan is over),
+                     live (on the way too), off (the default). It writes
+                     scan_adjusted.ply, scan_adjusted_laser.ply (the laser
+                     plane fitted too, where the part allows it) and
+                     adjust.json beside the engine's own scan.ply
 
 live: a phone in hosted mode streams to this PC (easyscanner.stream.v1, the
 app 0.7 or later): POST /stream/open, the connection to its stream port, the
@@ -119,6 +126,8 @@ live and serve:
   --chunk-s <s>      the film's chunks (default 5)
   --max-side <px>    the engine gets the film scaled to this long side
   --quiet            no line a second
+  --adjust <when>    as replay's; live also sends the phone the fitted
+                     cloud's preview in place of the engine's
 
 The film is decoded with ffmpeg and ffprobe, which must be on the PATH.
 Log level: EASYSCANNER_LOG=error|warn|info|debug (default warn).";
@@ -255,6 +264,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         script: vec![Step::Calib, Step::Plane, Step::Scan],
         force: false,
         sidecar_meta: false,
+        adjust: When::Off,
     };
     let mut out = None;
     let mut it = args.iter();
@@ -283,6 +293,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             }
             "--force" => o.force = true,
             "--sidecar-meta" => o.sidecar_meta = true,
+            "--adjust" => o.adjust = when(value("--adjust")?)?,
             s if s.starts_with("--") => return Err(format!("no option {s}")),
             s if capture.is_none() => capture = Some(PathBuf::from(s)),
             s => return Err(format!("one capture at a time ({s:?})")),
@@ -352,6 +363,7 @@ fn common(a: &str, value: &mut dyn FnMut(&str) -> Result<String, String>, o: &mu
         }
         "--max-side" => o.max_side = Some(number("--max-side", value("--max-side")?)?),
         "--quiet" => o.print = false,
+        "--adjust" => o.adjust = when(value("--adjust")?)?,
         "--config" => {
             let p = value("--config")?;
             let text = std::fs::read_to_string(&p).map_err(|e| format!("{p}: {e}"))?;
@@ -360,6 +372,10 @@ fn common(a: &str, value: &mut dyn FnMut(&str) -> Result<String, String>, o: &mu
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+fn when(v: String) -> Result<When, String> {
+    When::named(&v).ok_or_else(|| format!("--adjust {v:?}: off, end or live"))
 }
 
 fn number<T: std::str::FromStr>(name: &str, v: String) -> Result<T, String> {

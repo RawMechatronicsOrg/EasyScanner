@@ -394,6 +394,20 @@ fn cloud_error(ply: &Path) -> (usize, f64, f64, f64) {
     (n, (sum2 / n.max(1) as f64).sqrt(), worst, outside as f64 / n.max(1) as f64)
 }
 
+/// `scan.ply`'s points (Z up over the board) against the block's top: how
+/// many, and the band (mm) nine in ten of them lie in. Not the rms: a few
+/// points of the block's edge, a millimetre or two down its side, go in or
+/// stay out with where the voxels happen to be cut.
+fn scan_band(ply: &Path) -> (usize, f64) {
+    let b = fs::read(ply).unwrap();
+    let end = b.windows(11).position(|w| w == b"end_header\n").unwrap() + 11;
+    let mut z: Vec<f64> = b[end..].chunks_exact(15).map(|r| f32::from_le_bytes(r[8..12].try_into().unwrap()) as f64 - BLOCK.height_mm).collect();
+    z.sort_by(f64::total_cmp);
+    let at = |p: f64| z[(z.len() - 1) * (p * 100.0) as usize / 100];
+    assert!(at(0.5).abs() < 0.3, "the top is {:.2} mm off", at(0.5));
+    (z.len(), at(0.95) - at(0.05))
+}
+
 /// The summary's "as logged" counts: (equal, of) for events and check.
 fn as_logged(summary: &str) -> ((usize, usize), (usize, usize), (usize, usize)) {
     let l = summary.lines().find(|l| l.trim_start().starts_with("as logged:")).expect("an as-logged line");
@@ -444,6 +458,36 @@ fn a_logged_run_replays_exactly_from_its_raw_frames() {
     assert!(ang < 0.5 && dd < 1.5, "plane {ang}° {dd} mm");
     assert!(pts >= 1000, "{pts} points");
     assert!(z_worst < 1.5 && outside < 0.01, "height worst {z_worst:.2} mm, {outside} off the top");
+}
+
+/// The frames fitted to each other beside the engine: what the engine does
+/// and writes is the same to the bit, and the fitted scan lies nearer to the
+/// truth. On the way or only at the end, the files are the same.
+#[test]
+fn the_frames_are_fitted_beside_the_engine_not_in_it() {
+    let s = synth();
+    let mut files = Vec::new();
+    for when in ["live", "end"] {
+        let out = root().join(format!("{when}.replay"));
+        let summary = host(&["replay", s.capture.to_str().unwrap(), "--out", out.to_str().unwrap(), "--adjust", when]);
+        let ((ev, evs), (check, checks), (answer, answers)) = as_logged(&summary);
+        assert_eq!((ev, check, answer), (evs, checks, answers), "the engine ran as without a fit");
+        let session = out.join("sessions/s1");
+        for f in ["laser.ply", "scan.ply"] {
+            assert_eq!(fs::read(session.join(f)).unwrap(), fs::read(s.phone.join("sessions/s1").join(f)).unwrap(), "{f}");
+        }
+        let ((n0, engine), (n, fitted)) = (scan_band(&session.join("scan.ply")), scan_band(&session.join("scan_adjusted.ply")));
+        let said: Value = serde_json::from_slice(&fs::read(session.join("adjust.json")).unwrap()).unwrap();
+        eprintln!("{when}: the block's top: the engine's {n0} points in a band of {engine:.3} mm, the fit's {n} in {fitted:.3}; {}", said["adjusted"]);
+        assert!(fitted < 0.9 * engine && n * 10 >= n0 * 9, "{n} points in {fitted:.3} mm, the engine's {n0} in {engine:.3}");
+        // a flat top tells nothing of the laser plane
+        assert!(!session.join("scan_adjusted_laser.ply").exists() && said["adjusted_laser"]["not_done"].is_string());
+        assert!(said["adjusted"]["fit"]["frames"].as_u64().unwrap() > 100 && said["adjusted"]["points"] == json!(n));
+        // the export too, beside the engine's
+        assert!(out.join("exports/export_adjusted.ply").exists() && out.join("exports/export_adjust.json").exists());
+        files.push(fs::read(session.join("scan_adjusted.ply")).unwrap());
+    }
+    assert!(files[0] == files[1], "the fits on the way changed the last one");
 }
 
 #[test]

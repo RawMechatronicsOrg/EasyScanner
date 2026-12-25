@@ -566,6 +566,20 @@ fn cloud_error(ply: &Path) -> (usize, f64, f64) {
     (n, worst, outside as f64 / n.max(1) as f64)
 }
 
+/// `scan.ply`'s points (Z up over the board) against the block's top: how
+/// many, and the band (mm) nine in ten of them lie in. Not the rms: a few
+/// points of the block's edge, a millimetre or two down its side, go in or
+/// stay out with where the voxels happen to be cut.
+fn scan_band(ply: &Path) -> (usize, f64) {
+    let b = fs::read(ply).unwrap();
+    let end = b.windows(11).position(|w| w == b"end_header\n").unwrap() + 11;
+    let mut z: Vec<f64> = b[end..].chunks_exact(15).map(|r| f32::from_le_bytes(r[8..12].try_into().unwrap()) as f64 - BLOCK.height_mm).collect();
+    z.sort_by(f64::total_cmp);
+    let at = |p: f64| z[(z.len() - 1) * (p * 100.0) as usize / 100];
+    assert!(at(0.5).abs() < 0.3, "the top is {:.2} mm off", at(0.5));
+    (z.len(), at(0.95) - at(0.05))
+}
+
 /// The poses of the `RESULT`s the phone got, against the truth: frames with
 /// the board, share within 1.5 mm and 0.5 px, rms mm.
 fn result_poses(got: &Got) -> (usize, f64, f64) {
@@ -878,7 +892,7 @@ fn hosted_the_host_drives_the_phone_and_leads_with_its_script() {
     }
     let fake = FakeHosted::start(Plan { end: true, ..Plan::default() });
     let out = root("hosted");
-    let text = finish(host(&["live", &fake.url, "--out", out.to_str().unwrap(), "--lock", "--photos", "--seconds", "60", "--no-stdin"]));
+    let text = finish(host(&["live", &fake.url, "--out", out.to_str().unwrap(), "--lock", "--photos", "--seconds", "60", "--no-stdin", "--adjust", "live"]));
     assert!(text.contains("ended: end (the user stopped); outcome done; 1 connection(s)"), "{text}");
     let script = text.lines().find(|l| l.trim_start().starts_with("script:")).expect("the script's line");
     assert!(script.contains("calib done at frame") && script.contains("plane done at frame") && script.contains("scan from frame"), "{text}");
@@ -900,6 +914,14 @@ fn hosted_the_host_drives_the_phone_and_leads_with_its_script() {
     assert_eq!(cap.meta.device.model.as_deref(), Some("streamer"));
     assert_eq!(cap.meta.record.address.as_deref(), Some(fake.url.as_str()));
     report_latency(&capture);
+    // the frames fitted beside the engine: its own files as ever (the replay below), the fit's with them
+    let session = fs::read_dir(engine.join("sessions")).unwrap().flatten().next().expect("the script's session").path();
+    let said: Value = serde_json::from_slice(&fs::read(session.join("adjust.json")).unwrap()).unwrap();
+    eprintln!("adjusted: {}", said["adjusted"]);
+    let ((n, engine_band), (fitted, band)) = (scan_band(&session.join("scan.ply")), scan_band(&session.join("scan_adjusted.ply")));
+    eprintln!("the block's top: the engine's {n} points in a band of {engine_band:.3} mm, the fit's {fitted} in {band:.3}");
+    assert!(fitted * 10 >= n * 9 && band < 0.9 * engine_band, "{fitted} points in {band:.3} mm, the engine's {n} in {engine_band:.3}");
+    assert!(text.contains("note: adjusted "), "{text}");
     check_capture_and_replay(&capture, &engine, got, "0", &out.join("replay"));
 }
 
