@@ -549,11 +549,13 @@ impl Engine {
             self.last_wh = (w, hgt);
             self.last_meta = FrameMeta::default();
         }
-        // a frame given no metadata after frames that had it takes the last one's
-        if !given.is_empty() {
-            self.last_meta = *given;
+        // a frame given no metadata after frames that had it takes the last one's, but not what a strobe
+        // did in that one: the flash and the laser are a frame's own
+        let own = FrameMeta { laser: None, ..*given };
+        if !own.is_empty() {
+            self.last_meta = FrameMeta { flash_at_ns: None, flash_ns: None, ..own };
         }
-        let meta = self.last_meta;
+        let meta = if own.is_empty() { self.last_meta } else { *given };
         self.frame_no += 1;
         self.poll_calibration();
 
@@ -737,7 +739,8 @@ impl Engine {
         let mut found = false;
         let mut roi_frac = f64::NAN;
         let mut board_stripe: Option<BoardStripe> = None;
-        if self.cfg.laser.enabled {
+        // a frame the laser is known to be off in has no stripe: whatever looks like one is something else
+        if self.cfg.laser.enabled && given.laser != Some(false) {
             if self.full_roi.spans.len() != f.height || self.full_roi.spans.first().map(|s| s.1) != Some(w) {
                 self.full_roi = Roi::full(f.width, f.height);
             }
@@ -957,6 +960,12 @@ impl Engine {
     /// it: `solved`, `rejected`, `holds`, `drifted`; `None` for none.
     pub fn last_solve(&self) -> Option<&'static str> {
         self.last_solve
+    }
+
+    /// What a frame given no metadata now would take.
+    #[cfg(test)]
+    pub(crate) fn last_meta(&self) -> FrameMeta {
+        self.last_meta
     }
 
     /// The cloud, raw: for the tests' measures.

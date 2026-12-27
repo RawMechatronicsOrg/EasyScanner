@@ -41,7 +41,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -60,8 +60,9 @@ use crate::decode::{self, Decoded, Feed, LiveDecoder};
 use crate::hosted::Phone;
 use crate::replay::{Step, base_name, object, unused};
 use crate::stream_capture::{Filed, Notes, StreamCapture};
+use crate::strobe::{self, Strobe};
 use crate::writer::{CaptureWriter, NewCapture, utc};
-use crate::yuv::Colour;
+use crate::yuv::{Colour, Range};
 
 /// The types a host that runs an engine reads: all of the phone's.
 pub const ACCEPTS: [u8; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
@@ -96,6 +97,10 @@ pub struct LiveOptions {
     /// Hosted: the scan takes photo keyframes, the phone's stills asked
     /// for with `STILL_REQUEST`.
     pub photos: bool,
+    /// Hosted: a strobe board run in step with the phone's frames.
+    pub strobe: Option<strobe::Options>,
+    /// How long the camera takes from its first row to its last, in place of what the phone reports.
+    pub readout_ns: Option<i64>,
     /// A line a second on the standard output.
     pub print: bool,
     /// A stream with no connection this long ends ([`life::GIVE_UP`]).
@@ -120,6 +125,8 @@ impl LiveOptions {
             config: None,
             script: vec![Step::Calib, Step::Plane, Step::Scan],
             photos: false,
+            strobe: None,
+            readout_ns: None,
             print: true,
             give_up: life::GIVE_UP,
             max_queued_frames: 30,
@@ -408,6 +415,8 @@ struct Shared {
     /// The ids of the `STILL_REQUEST`s whose `STILL` has not come.
     asked_stills: Mutex<BTreeSet<String>>,
     seen: Mutex<Seen>,
+    strobe: OnceLock<Strobe>,
+    readout_ns: Option<i64>,
     done: Mutex<Option<StreamSummary>>,
     done_cv: Condvar,
 }
@@ -469,7 +478,14 @@ impl Shared {
                 if undecoded > 0 {
                     self.ask_key_frame("a frame did not decode");
                 }
-                let Some(fed) = fed else { return };
+                let Some(mut fed) = fed else { return };
+                if let Some(s) = self.strobe.get() {
+                    let mut core = s.core();
+                    if core.wants(fed.ts_ns) {
+                        core.picture(fed.ts_ns, &strobe::brightness(d.w, d.h, &d.planes, d.colour.range == Range::Limited));
+                    }
+                    core.light(fed.ts_ns, &mut fed.meta);
+                }
                 let now_us = self.clock.now_us();
                 {
                     let mut st = lock(&self.stats);
@@ -765,6 +781,8 @@ impl Stream {
             behind: AtomicBool::new(false),
             asked_stills: Mutex::new(BTreeSet::new()),
             seen: Mutex::new(Seen::default()),
+            strobe: OnceLock::new(),
+            readout_ns: o.readout_ns,
             done: Mutex::new(None),
             done_cv: Condvar::new(),
         });
@@ -850,6 +868,12 @@ impl Stream {
             max_queued_frames: o.max_queued_frames,
             max_queued_bytes: o.max_queued_bytes,
         }))
+    }
+
+    /// The strobe that lights the stream's frames, given before its first
+    /// connection: run in step with them, and dark at the stream's end.
+    pub fn light_with(&self, s: Strobe) {
+        let _ = self.sh.strobe.set(s);
     }
 
     pub fn stream_id(&self) -> &str {
@@ -1273,6 +1297,9 @@ impl Ingest {
                     self.boot_mm = Some(self.boot_mm.map_or((b, b), |(lo, hi)| (lo.min(b), hi.max(b))));
                 }
                 self.queue_ms = s.get("queue_ms").and_then(Value::as_f64);
+                if let Some(b) = self.sh.strobe.get() {
+                    b.core().status(&s);
+                }
                 self.last_status = Some(s);
             }
             Message::Still(st) => {
@@ -1401,7 +1428,10 @@ impl Ingest {
         {
             let mut fed = lock(&self.sh.fed);
             let rec = &f.record;
-            let meta = FrameMeta { exposure_ns: rec.i64("exposure_ns"), skew_ns: rec.i64("skew_ns"), duration_ns: rec.i64("duration_ns") };
+            let meta = FrameMeta { exposure_ns: rec.i64("exposure_ns"), skew_ns: self.sh.readout_ns.or(rec.i64("skew_ns")), duration_ns: rec.i64("duration_ns"), ..FrameMeta::default() };
+            if let Some(s) = self.sh.strobe.get() {
+                s.core().frame(ts, &meta);
+            }
             fed.1.insert(k, Fed { ts_ns: ts, arrival_us: t_us, meta });
         }
         match d.feed(&au, key) {
@@ -1528,7 +1558,20 @@ impl Ingest {
             (line, status)
         };
         self.log("second", line);
-        lock(&self.sh.seen).second = status.clone();
+        let mut seen = status.clone();
+        let said = self.sh.strobe.get().map(|s| {
+            let mut c = s.core();
+            seen["strobe"] = c.describe();
+            c.said()
+        });
+        for (text, line) in said.into_iter().flatten() {
+            eprintln!("strobe: {text}");
+            self.log("strobe", line);
+        }
+        if let Some(p) = seen["strobe"]["problem"].as_str().filter(|_| self.print && self.ticks.is_multiple_of(5)) {
+            eprintln!("strobe: {p}");
+        }
+        lock(&self.sh.seen).second = seen;
         if self.link.is_some() {
             self.sh.send(Message::HostStatus(Json::from_value(status).expect("an object")));
         }
@@ -1571,6 +1614,9 @@ impl Ingest {
         self.log("end", json!({"end": end.word(), "reason": end.reason()}));
         if let Err(e) = self.cap.lost() {
             self.note(e);
+        }
+        if let Some(s) = self.sh.strobe.get() {
+            s.stop();
         }
         // its last frames go to the engine as it finishes
         if let Some(d) = self.decoder.take() {
@@ -2191,7 +2237,22 @@ pub fn live(url: &str, o: &LiveOptions, ho: &HostedOptions) -> Result<StreamSumm
     let mut notes = Vec::new();
     // the calibration files byte for byte where the phone serves them, else the HELLO's
     let calibration = if caps.serves_calibration() { Some(phone.calibration_files(&mut notes)?) } else { None };
-    let opened = phone.stream_open(&ho.open)?;
+    let mut open = ho.open.clone();
+    let strobe = match &o.strobe {
+        Some(s) => {
+            if !caps.stream.as_ref().is_some_and(|c| c.clock) {
+                return Err("this phone's app is too old for a strobe: it cannot exchange times with its clock".into());
+            }
+            let board = strobe::Board::find(&s.url)?;
+            open["clock"] = json!(board.clock_url());
+            if open.get("exposure_ns").is_none_or(Value::is_null) {
+                open["exposure_ns"] = json!(strobe::EXPOSURE_NS);
+            }
+            Some(Strobe::start(board, s)?)
+        }
+        None => None,
+    };
+    let opened = phone.stream_open(&open)?;
     let stream_id = opened.get("stream_id").and_then(Value::as_str).unwrap_or("").to_string();
     if !valid_stream_id(&stream_id) {
         let _ = phone.stream_close(None);
@@ -2201,7 +2262,7 @@ pub fn live(url: &str, o: &LiveOptions, ho: &HostedOptions) -> Result<StreamSumm
     eprintln!("stream {stream_id} open on {}, port {port}", phone.address());
     let addr = SocketAddr::new(phone.socket_addr().ip(), port);
     // from here on the stream is closed on the phone whatever happens
-    let ran = run_hosted(o, ho, &mut phone, addr, &stream_id, opened, calibration, &status.device);
+    let ran = run_hosted(o, ho, &mut phone, addr, &stream_id, opened, calibration, &status.device, strobe);
     let closed = phone.stream_close(Some(&stream_id));
     let mut s = ran?;
     match closed {
@@ -2272,6 +2333,7 @@ fn run_hosted(
     opened: Value,
     calibration: Option<Vec<(String, Vec<u8>)>>,
     status_device: &Value,
+    strobe: Option<Strobe>,
 ) -> Result<StreamSummary, String> {
     let clock = RefClock::new();
     let capture_id = new_capture_id(&o.out, stream_id);
@@ -2295,6 +2357,9 @@ fn run_hosted(
         status_device: Some(status_device.clone()),
     };
     let stream = Stream::create(o, Role::Hosted, &capture_id, &clock, opening)?;
+    if let Some(s) = strobe {
+        stream.light_with(s);
+    }
     if let Err(e) = stream.attach(r, &s, &hello, format!("{addr}")) {
         stream.give_up(&format!("its first connection: {e}"));
         stream.wait(Duration::from_secs(60));

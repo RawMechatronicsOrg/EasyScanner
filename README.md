@@ -236,6 +236,7 @@ EasyScanner/
 │       └── LICENSE  ← CC BY-NC-SA 4.0
 ├── charuco/         ← ChArUco board generator and ready PDFs (A4–A0)
 ├── markers/         ← ring marker sheet and code table
+├── strobe/          ← an ESP32 that flashes LEDs and the laser in step with a phone's frames: circuit, firmware
 └── docs/            ← ring-marker pose, the core shared with iOS, the hosted mode's protocol, the scan session, raw capture and live stream formats; images/: renders used here
 ```
 

@@ -226,7 +226,7 @@ fn rms(v: &[f64]) -> f64 {
 
 /// What a phone would report of frames taken through `sh`.
 fn reported(sh: Shutter) -> FrameMeta {
-    FrameMeta { exposure_ns: Some(sh.exposure_ns), skew_ns: Some(sh.skew_ns), duration_ns: Some(FRAME_NS) }
+    FrameMeta { exposure_ns: Some(sh.exposure_ns), skew_ns: Some(sh.skew_ns), duration_ns: Some(FRAME_NS), ..FrameMeta::default() }
 }
 
 /// The middle of image row `y`'s exposure through the shutter `sh` (the
@@ -455,7 +455,7 @@ fn plane_on_turning_frames(turn_deg_s: f64) -> Vec<(&'static str, Option<(f64, f
             (ts, r.render_moving(&k, &|s| pose_near(i, ts + (s * 1e9).round() as i64), Some((n_true, d_true)), sh))
         })
         .collect();
-    let meta = FrameMeta { exposure_ns: Some(exposure_ns), skew_ns: Some(SKEW_NS), duration_ns: Some(FRAME_NS) };
+    let meta = FrameMeta { exposure_ns: Some(exposure_ns), skew_ns: Some(SKEW_NS), duration_ns: Some(FRAME_NS), ..FrameMeta::default() };
     let mut found = Vec::new();
     for (name, correct) in [("uncorrected", false), ("corrected", true)] {
         let (mut e, dir) = engine(&format!("plane-{turn_deg_s}-{name}"), serde_json::json!({}), correct, Gyro::Both, false, 20.0);
@@ -571,4 +571,33 @@ fn the_gyroscope_calibration_is_kept_however_the_metadata_comes() {
     assert!((others[0].top_rms - every.top_rms).abs() < 1e-9);
     // the first few without: those frames are uncorrected, the rest as with every frame's
     assert!(others[1].top_rms < 1.2 * every.top_rms + 0.01, "{:.3} mm against {:.3}", others[1].top_rms, every.top_rms);
+}
+
+/// A strobe's frames: where the laser is said to be off no stripe is looked
+/// for, whatever is in the picture, and the board's pose is found all the
+/// same; a flash is its own frame's, and a frame given nothing after it goes
+/// by the shutter's readout again, not by that flash.
+#[test]
+fn a_strobe_tells_the_engine_where_the_laser_is_and_what_a_flash_lit() {
+    let sw = Sweep::new(0.0, 0.0);
+    let sh = Shutter { skew_ns: 0, ..rolling(5_000_000) };
+    let frames = render(&sw, sh, 6);
+    let (mut e, _) = engine("strobe", serde_json::json!({}), true, Gyro::Off, true, 0.0);
+    let meta = reported(rolling(28_000_000));
+    let flash = FrameMeta { flash_at_ns: Some(24_000_000), flash_ns: Some(2_000_000), ..meta };
+    let given = [
+        (FrameMeta { laser: Some(true), ..flash }, true),
+        (FrameMeta { laser: Some(false), ..flash }, false),
+        (flash, true),
+        // the laser alone said: the shutter of the frames before, and no flash
+        (FrameMeta { laser: Some(false), ..FrameMeta::default() }, false),
+        (FrameMeta::default(), true),
+        (meta, true),
+    ];
+    for ((ts, yuv), (m, stripe)) in frames.iter().zip(given) {
+        let out = e.process_with(&yuv.frame(), *ts, &m, "film").unwrap().to_vec();
+        assert_eq!(out[h::DETECTED], 1.0);
+        assert_eq!(out[h::LASER_POINTS] > 0.0, stripe, "{m:?}");
+    }
+    assert_eq!(e.last_meta(), meta, "what a strobe did in a frame is not the next one's");
 }

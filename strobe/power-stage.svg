@@ -1,0 +1,291 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1290 950" width="1290" height="950" role="img">
+<title>EasyScanner strobe: a power stage</title>
+<style>
+.w{fill:none;stroke:#1f2933;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.f{fill:#1f2933}.box{fill:#fff;stroke:#1f2933;stroke-width:2}
+text{font-family:Segoe UI,Arial,sans-serif;font-size:15px;fill:#1f2933}
+.v{font-size:14px;fill:#52606d}.net{font-weight:600;fill:#b42318}.h{font-size:20px;font-weight:600}
+.led{fill:#f7c948;stroke:#1f2933;stroke-width:1.5}.las{fill:#e12d39;stroke:#1f2933;stroke-width:1.5}
+.rows{fill:#d9e2ec;stroke:#829ab1;stroke-width:1.5}.open{fill:#c6f7e2}.dash{stroke-dasharray:5 5;stroke:#52606d;stroke-width:1.5;fill:none}
+</style>
+<rect width="1290" height="950" fill="#fff"/>
+<text x="40" y="40" class="h" text-anchor="start">A power stage for the strobe: three LED strings and a laser (a draft)</text>
+<rect class="box" x="40" y="100" width="130" height="90" rx="3"/>
+<text x="105" y="132" class="" text-anchor="middle">12 V, 3 A</text>
+<text x="105" y="152" class="v" text-anchor="middle">HW-443 set</text>
+<text x="105" y="170" class="v" text-anchor="middle">to 12 V</text>
+<text x="158" y="122" class="" text-anchor="middle">+</text>
+<text x="158" y="186" class="" text-anchor="middle">−</text>
+<path class="w" d="M170 116L200 116"/>
+<rect class="box" x="200" y="108" width="50" height="16" rx="3"/>
+<path class="w" d="M200 116L250 116"/>
+<text x="225" y="98" class="" text-anchor="middle">F1</text>
+<text x="225" y="144" class="v" text-anchor="middle">PTC 5 A</text>
+<path class="w" d="M170 180L190 180"/>
+<path class="w" d="M190 180L190 190"/>
+<path class="w" d="M177 190L203 190"/>
+<path class="w" d="M182 195L198 195"/>
+<path class="w" d="M187 200L193 200"/>
+<path class="w" d="M250 116L400 116"/>
+<circle class="f" cx="300" cy="116" r="4"/>
+<path class="w" d="M300 116L300 176"/>
+<path class="box" d="M289 156L311 156L300 137Z"/>
+<path class="w" d="M285 142L289 137L311 137L315 132"/>
+<path class="w" d="M300 176L300 186"/>
+<path class="w" d="M287 186L313 186"/>
+<path class="w" d="M292 191L308 191"/>
+<path class="w" d="M297 196L303 196"/>
+<text x="318" y="150" class="" text-anchor="start">D5</text>
+<text x="318" y="168" class="v" text-anchor="start">P6KE15A</text>
+<circle class="f" cx="360" cy="116" r="4"/>
+<path class="w" d="M360 116L360 104"/>
+<path class="w" d="M348 104L372 104"/>
+<text x="360" y="98" class="net" text-anchor="middle">+12V</text>
+<path class="w" d="M400 116L480 116"/>
+<rect class="box" x="415" y="108" width="50" height="16" rx="3"/>
+<path class="w" d="M415 116L465 116"/>
+<text x="440" y="98" class="" text-anchor="middle">F2</text>
+<text x="440" y="144" class="v" text-anchor="middle">PTC 0.5 A</text>
+<path class="w" d="M480 116L490 116"/>
+<rect class="box" x="490" y="108" width="40" height="16" rx="3"/>
+<path class="w" d="M530 116L540 116"/>
+<text x="510" y="98" class="" text-anchor="middle">R1</text>
+<text x="515" y="144" class="v" text-anchor="middle">4.7 Ω, 5 W</text>
+<path class="w" d="M540 116L750 116"/>
+<circle class="f" cx="600" cy="116" r="4"/>
+<path class="w" d="M600 116L600 142"/>
+<path class="w" d="M600 150L600 176"/>
+<path class="w" d="M586 142L614 142"/>
+<path class="w" d="M586 150L614 150"/>
+<text x="576" y="140" class="" text-anchor="start">+</text>
+<path class="w" d="M600 176L600 186"/>
+<path class="w" d="M587 186L613 186"/>
+<path class="w" d="M592 191L608 191"/>
+<path class="w" d="M597 196L603 196"/>
+<text x="618" y="138" class="" text-anchor="start">C1</text>
+<text x="618" y="168" class="v" text-anchor="start">2200 µF</text>
+<circle class="f" cx="690" cy="116" r="4"/>
+<path class="w" d="M690 116L690 142"/>
+<path class="w" d="M690 150L690 176"/>
+<path class="w" d="M676 142L704 142"/>
+<path class="w" d="M676 150L704 150"/>
+<text x="666" y="140" class="" text-anchor="start">+</text>
+<path class="w" d="M690 176L690 186"/>
+<path class="w" d="M677 186L703 186"/>
+<path class="w" d="M682 191L698 191"/>
+<path class="w" d="M687 196L693 196"/>
+<text x="708" y="138" class="" text-anchor="start">C2</text>
+<text x="708" y="168" class="v" text-anchor="start">2200 µF</text>
+<circle class="f" cx="750" cy="116" r="4"/>
+<path class="w" d="M750 116L750 104"/>
+<path class="w" d="M738 104L762 104"/>
+<text x="750" y="98" class="net" text-anchor="middle">+LED</text>
+<rect class="box" x="60" y="330" width="190" height="530" rx="3"/>
+<text x="155" y="362" class="" text-anchor="middle">U1</text>
+<text x="155" y="384" class="" text-anchor="middle">ESP32-DevKitC</text>
+<text x="155" y="404" class="v" text-anchor="middle">USB: 5 V, flashing</text>
+<text x="240" y="485" class="" text-anchor="end">GPIO25</text>
+<text x="160" y="485" class="v" text-anchor="end">A</text>
+<text x="240" y="545" class="" text-anchor="end">GPIO26</text>
+<text x="160" y="545" class="v" text-anchor="end">B</text>
+<text x="240" y="585" class="" text-anchor="end">GPIO27</text>
+<text x="160" y="585" class="v" text-anchor="end">C</text>
+<text x="240" y="775" class="" text-anchor="end">GPIO33</text>
+<text x="160" y="775" class="v" text-anchor="end">D</text>
+<path class="w" d="M155 860L155 875"/>
+<path class="w" d="M155 875L155 885"/>
+<path class="w" d="M142 885L168 885"/>
+<path class="w" d="M147 890L163 890"/>
+<path class="w" d="M152 895L158 895"/>
+<text x="76" y="846" class="v" text-anchor="start">GND</text>
+<path class="w" d="M60 440L40 440"/>
+<path class="w" d="M40 440L40 428"/>
+<path class="w" d="M28 428L52 428"/>
+<text x="40" y="422" class="net" text-anchor="middle">+5V</text>
+<text x="68" y="445" class="v" text-anchor="start">5V</text>
+<path class="w" d="M250 480L290 480"/>
+<path class="w" d="M290 480L316 480"/>
+<path class="w" d="M324 480L350 480"/>
+<path class="w" d="M316 466L316 494"/>
+<path class="w" d="M324 466L324 494"/>
+<text x="320" y="456" class="" text-anchor="middle">C3</text>
+<text x="320" y="514" class="v" text-anchor="middle">1 µF X7R</text>
+<path class="w" d="M350 480L450 480"/>
+<circle class="f" cx="400" cy="480" r="4"/>
+<path class="w" d="M400 480L400 490"/>
+<rect class="box" x="392" y="490" width="16" height="40" rx="3"/>
+<path class="w" d="M400 530L400 540"/>
+<path class="w" d="M400 540L400 550"/>
+<path class="w" d="M387 550L413 550"/>
+<path class="w" d="M392 555L408 555"/>
+<path class="w" d="M397 560L403 560"/>
+<text x="414" y="514" class="" text-anchor="start">R2</text>
+<text x="414" y="532" class="v" text-anchor="start">10 kΩ</text>
+<rect class="box" x="450" y="448" width="130" height="64" rx="3"/>
+<text x="515" y="474" class="" text-anchor="middle">U2A</text>
+<text x="515" y="494" class="v" text-anchor="middle">½ TC4427A</text>
+<path class="w" d="M515 448L515 436"/>
+<path class="w" d="M503 436L527 436"/>
+<text x="515" y="430" class="net" text-anchor="middle">+12V</text>
+<path class="w" d="M515 512L515 522"/>
+<path class="w" d="M502 522L528 522"/>
+<path class="w" d="M507 527L523 527"/>
+<path class="w" d="M512 532L518 532"/>
+<path class="w" d="M580 480L590 480"/>
+<rect class="box" x="590" y="472" width="40" height="16" rx="3"/>
+<path class="w" d="M630 480L640 480"/>
+<text x="610" y="464" class="" text-anchor="middle">R5</text>
+<text x="610" y="506" class="v" text-anchor="middle">22 Ω</text>
+<path class="w" d="M640 480L730 480"/>
+<circle class="f" cx="680" cy="480" r="4"/>
+<path class="w" d="M680 480L680 490"/>
+<rect class="box" x="672" y="490" width="16" height="40" rx="3"/>
+<path class="w" d="M680 530L680 540"/>
+<path class="w" d="M680 540L680 550"/>
+<path class="w" d="M667 550L693 550"/>
+<path class="w" d="M672 555L688 555"/>
+<path class="w" d="M677 560L683 560"/>
+<text x="694" y="514" class="" text-anchor="start">R8</text>
+<text x="694" y="532" class="v" text-anchor="start">100 kΩ</text>
+<path class="w" d="M730 480L744 480"/>
+<path class="w" d="M744 462L744 498"/>
+<path class="w" d="M750 460L750 470"/>
+<path class="w" d="M750 475L750 485"/>
+<path class="w" d="M750 490L750 500"/>
+<path class="w" d="M750 465L770 465L770 440"/>
+<path class="w" d="M750 480L770 480L770 520"/>
+<path class="w" d="M750 495L770 495"/>
+<path class="f" d="M751 480L760 475L760 485Z"/>
+<path class="w" d="M770 520L770 530"/>
+<path class="w" d="M757 530L783 530"/>
+<path class="w" d="M762 535L778 535"/>
+<path class="w" d="M767 540L773 540"/>
+<text x="784" y="486" class="" text-anchor="start">Q1</text>
+<text x="784" y="504" class="v" text-anchor="start">IRLZ44N</text>
+<path class="w" d="M770 440L770 400"/>
+<circle class="f" cx="770" cy="400" r="4"/>
+<path class="w" d="M770 340L770 400"/>
+<path class="led" d="M758 360L782 360L770 380Z"/>
+<path class="w" d="M758 380L782 380"/>
+<path class="w" d="M752 364L738 355"/>
+<path class="w" d="M738 355L744 356"/>
+<path class="w" d="M738 355L740 361"/>
+<path class="w" d="M752 373L738 364"/>
+<path class="w" d="M738 364L744 365"/>
+<path class="w" d="M738 364L740 370"/>
+<text x="790" y="366" class="" text-anchor="start">LED A</text>
+<text x="790" y="384" class="v" text-anchor="start">string</text>
+<path class="w" d="M770 280L770 290"/>
+<rect class="box" x="762" y="290" width="16" height="40" rx="3"/>
+<path class="w" d="M770 330L770 340"/>
+<text x="786" y="306" class="" text-anchor="start">R11</text>
+<text x="786" y="324" class="v" text-anchor="start">sets the current</text>
+<path class="w" d="M770 280L770 250"/>
+<circle class="f" cx="770" cy="250" r="4"/>
+<path class="w" d="M770 250L770 238"/>
+<path class="w" d="M758 238L782 238"/>
+<text x="770" y="232" class="net" text-anchor="middle">+LED</text>
+<path class="w" d="M770 400L920 400L920 340"/>
+<path class="w" d="M920 280L920 340"/>
+<path class="box" d="M909 320L931 320L920 301Z"/>
+<path class="w" d="M909 306L909 301L931 301L931 296"/>
+<path class="w" d="M920 280L920 250L770 250"/>
+<text x="940" y="306" class="" text-anchor="start">D1</text>
+<text x="940" y="324" class="v" text-anchor="start">1N5819</text>
+<path class="w" d="M250 540L270 540"/>
+<path class="f" d="M268 535L280 540L268 545Z"/>
+<path class="w" d="M250 580L270 580"/>
+<path class="f" d="M268 575L280 580L268 585Z"/>
+<text x="290" y="603" class="v" text-anchor="start">B: the same through C4, U2B, Q2, R12, D2</text>
+<text x="290" y="623" class="v" text-anchor="start">C: the same through C5, U3A, Q3, R13, D3</text>
+<path class="w" d="M250 770L290 770"/>
+<path class="w" d="M290 770L300 770"/>
+<rect class="box" x="300" y="762" width="40" height="16" rx="3"/>
+<path class="w" d="M340 770L350 770"/>
+<path class="w" d="M350 770L450 770"/>
+<text x="320" y="754" class="" text-anchor="middle">R17</text>
+<text x="320" y="796" class="v" text-anchor="middle">1 kΩ</text>
+<circle class="f" cx="400" cy="770" r="4"/>
+<path class="w" d="M400 770L400 780"/>
+<rect class="box" x="392" y="780" width="16" height="40" rx="3"/>
+<path class="w" d="M400 820L400 830"/>
+<path class="w" d="M400 830L400 840"/>
+<path class="w" d="M387 840L413 840"/>
+<path class="w" d="M392 845L408 845"/>
+<path class="w" d="M397 850L403 850"/>
+<text x="414" y="804" class="" text-anchor="start">R14</text>
+<text x="414" y="822" class="v" text-anchor="start">10 kΩ</text>
+<rect class="box" x="450" y="738" width="130" height="64" rx="3"/>
+<text x="515" y="764" class="" text-anchor="middle">U3B</text>
+<text x="515" y="784" class="v" text-anchor="middle">½ TC4427A</text>
+<path class="w" d="M515 738L515 726"/>
+<path class="w" d="M503 726L527 726"/>
+<text x="515" y="720" class="net" text-anchor="middle">+12V</text>
+<path class="w" d="M515 802L515 812"/>
+<path class="w" d="M502 812L528 812"/>
+<path class="w" d="M507 817L523 817"/>
+<path class="w" d="M512 822L518 822"/>
+<path class="w" d="M580 770L590 770"/>
+<rect class="box" x="590" y="762" width="40" height="16" rx="3"/>
+<path class="w" d="M630 770L640 770"/>
+<text x="610" y="754" class="" text-anchor="middle">R15</text>
+<text x="610" y="796" class="v" text-anchor="middle">22 Ω</text>
+<path class="w" d="M640 770L730 770"/>
+<circle class="f" cx="680" cy="770" r="4"/>
+<path class="w" d="M680 770L680 780"/>
+<rect class="box" x="672" y="780" width="16" height="40" rx="3"/>
+<path class="w" d="M680 820L680 830"/>
+<path class="w" d="M680 830L680 840"/>
+<path class="w" d="M667 840L693 840"/>
+<path class="w" d="M672 845L688 845"/>
+<path class="w" d="M677 850L683 850"/>
+<text x="694" y="804" class="" text-anchor="start">R16</text>
+<text x="694" y="822" class="v" text-anchor="start">100 kΩ</text>
+<path class="w" d="M730 770L744 770"/>
+<path class="w" d="M744 752L744 788"/>
+<path class="w" d="M750 750L750 760"/>
+<path class="w" d="M750 765L750 775"/>
+<path class="w" d="M750 780L750 790"/>
+<path class="w" d="M750 755L770 755L770 730"/>
+<path class="w" d="M750 770L770 770L770 810"/>
+<path class="w" d="M750 785L770 785"/>
+<path class="f" d="M751 770L760 765L760 775Z"/>
+<path class="w" d="M770 810L770 820"/>
+<path class="w" d="M757 820L783 820"/>
+<path class="w" d="M762 825L778 825"/>
+<path class="w" d="M767 830L773 830"/>
+<text x="784" y="776" class="" text-anchor="start">Q4</text>
+<text x="784" y="794" class="v" text-anchor="start">IRLZ44N</text>
+<path class="w" d="M770 730L770 710"/>
+<rect class="box" x="715" y="666" width="110" height="44" rx="3"/>
+<circle class="las" cx="732" cy="688" r="7"/>
+<text x="746" y="686" class="" text-anchor="start">Line laser</text>
+<text x="746" y="703" class="v" text-anchor="start">5 V module</text>
+<path class="w" d="M770 666L770 652"/>
+<path class="w" d="M770 652L784 630"/>
+<circle class="f" cx="770" cy="652" r="4"/>
+<circle class="f" cx="770" cy="628" r="4"/>
+<text x="794" y="646" class="" text-anchor="start">S1, laser off</text>
+<path class="w" d="M770 628L770 620"/>
+<path class="w" d="M770 620L770 608"/>
+<path class="w" d="M758 608L782 608"/>
+<text x="770" y="602" class="net" text-anchor="middle">+5V</text>
+<text x="960" y="420" class="" text-anchor="start">Notes</text>
+<text x="960" y="441" class="v" text-anchor="start">C3–C5 are the hardware limit: a pin that</text>
+<text x="960" y="462" class="v" text-anchor="start">hangs high lights an LED for 16 ms at most.</text>
+<text x="960" y="483" class="v" text-anchor="start">The laser has none, so that it can stay on.</text>
+<text x="960" y="504" class="" text-anchor="start"></text>
+<text x="960" y="525" class="v" text-anchor="start">R11–R13: python values.py --led VOLTS AMPS.</text>
+<text x="960" y="546" class="v" text-anchor="start">One for each LED string, never left out.</text>
+<text x="960" y="567" class="" text-anchor="start"></text>
+<text x="960" y="588" class="v" text-anchor="start">100 nF + 1 µF at pins 6 and 3 of U2 and U3.</text>
+<text x="960" y="609" class="v" text-anchor="start">TC4427A: 2 IN A, 7 OUT A, 4 IN B, 5 OUT B,</text>
+<text x="960" y="630" class="v" text-anchor="start">6 VDD, 3 GND.</text>
+<text x="960" y="651" class="" text-anchor="start"></text>
+<text x="960" y="672" class="v" text-anchor="start">One ground: 12 V, ESP32, drivers, laser.</text>
+<text x="960" y="693" class="v" text-anchor="start">LED current returns to C1 and C2 by its</text>
+<text x="960" y="714" class="v" text-anchor="start">own thick wire, not through the ESP32.</text>
+<text x="960" y="735" class="" text-anchor="start"></text>
+<text x="960" y="756" class="v" text-anchor="start">Orbiter-Simple has U1–U3, Q1–Q4 and their</text>
+<text x="960" y="777" class="v" text-anchor="start">resistors: OUT A–D. power-stage.md says what to add.</text>
+</svg>

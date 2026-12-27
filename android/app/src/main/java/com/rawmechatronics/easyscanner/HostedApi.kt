@@ -432,7 +432,7 @@ class HostedApi(
     private val previewStallMs: Long = 5000L,
     /** Where recordings are kept; null: the node does not record. */
     recordings: File? = null,
-    /** The clock reference a recording makes its exchanges with, at its URL. */
+    /** The clock reference a recording or a stream makes its exchanges with, at its URL. */
     clockClient: (String) -> ClockClient = { ClockClient(it) },
     /** No request for this long closes an open recording. */
     recordIdleMs: Long = HostedRecorder.IDLE_MS,
@@ -482,7 +482,7 @@ class HostedApi(
     /** The recordings, where the camera can record and the node keeps them. */
     private val recorder = recordings?.takeIf { camera.video() != null }?.let { HostedRecorder(it, camera, clockClient, nowMs, recordIdleMs, clockPeriodMs) }
     /** The live streams. */
-    private val streamer = HostedStreamer(camera, appVersion, streamPort, streamSocket, streamTiming)
+    private val streamer = HostedStreamer(camera, appVersion, streamPort, streamSocket, streamTiming, clockClient = clockClient, clockPeriodMs = clockPeriodMs)
     /** What the hosted screen shows of the stream that is open. */
     val streamScreen: StreamScreen get() = streamer.screen
     /** Looks now and then for a recording whose host has gone quiet. */

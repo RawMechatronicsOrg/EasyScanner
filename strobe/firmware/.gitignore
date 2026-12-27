@@ -1,0 +1,5 @@
+build/
+managed_components/
+# holds the Wi-Fi password
+sdkconfig
+sdkconfig.old

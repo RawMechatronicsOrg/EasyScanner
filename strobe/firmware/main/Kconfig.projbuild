@@ -1,0 +1,36 @@
+menu "EasyScanner strobe"
+
+    choice STROBE_BOARD
+        prompt "Board wiring"
+        default STROBE_BOARD_BENCH
+        help
+            Which GPIO drives which output. A, B and C are LEDs, D is the laser.
+
+        config STROBE_BOARD_BENCH
+            bool "Bench: GPIO 25, 26, 27, 33"
+        config STROBE_BOARD_ORBITER_SIMPLE
+            bool "Orbiter-Simple carrier: OUT A-D on GPIO 12, 2, 5, 17"
+    endchoice
+
+    config STROBE_WIFI_SSID
+        string "Wi-Fi network"
+        default ""
+
+    config STROBE_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+
+    config STROBE_LED_MAX_US
+        int "Longest LED pulse (us)"
+        range 100 2800
+        default 2500
+        help
+            The hardware limit of power-stage.md lets 2800 us through for
+            certain and may cut a longer pulse short.
+
+    config STROBE_LED_MAX_DUTY_PERMILLE
+        int "Most of the time an LED may be on (1/1000)"
+        range 1 200
+        default 100
+
+endmenu

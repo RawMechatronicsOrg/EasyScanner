@@ -206,6 +206,8 @@ pub struct StreamCaps {
     pub port: Option<u16>,
     pub video_timebase: Option<String>,
     pub imu: Option<ImuCaps>,
+    /// It takes a `clock` in `/stream/open`: another clock to exchange times with, besides this host's.
+    pub clock: bool,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -433,28 +435,35 @@ pub struct Phone {
     address: String,
 }
 
+/// The address and the `Host` header of `http://<host>[:<port>]`, or
+/// `<host>[:<port>]`; `port` when it names none.
+pub(crate) fn resolve(url: &str, port: u16) -> Result<(SocketAddr, String), String> {
+    let rest = if url.len() >= 7 && url[..7].eq_ignore_ascii_case("http://") {
+        &url[7..]
+    } else if url.contains("://") {
+        return Err(format!("{url}: only plain http:// is spoken here"));
+    } else {
+        url
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().map_err(|_| format!("{url}: port {p:?}"))?),
+        None => (authority, port),
+    };
+    if host.is_empty() {
+        return Err(format!("{url}: no host"));
+    }
+    let addrs: Vec<SocketAddr> = (host, port).to_socket_addrs().map_err(|e| format!("{host}: {e}"))?.collect();
+    // a phone listens on its Wi-Fi IPv4 address and nowhere else
+    let addr = addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).copied().ok_or_else(|| format!("{host}: no address"))?;
+    Ok((addr, format!("{host}:{port}")))
+}
+
 impl Phone {
     /// `http://<host>[:<port>]`, or `<host>[:<port>]`; port 8080 when none.
     pub fn new(url: &str) -> Result<Phone, String> {
-        let rest = if url.len() >= 7 && url[..7].eq_ignore_ascii_case("http://") {
-            &url[7..]
-        } else if url.contains("://") {
-            return Err(format!("{url}: the phone speaks plain http://"));
-        } else {
-            url
-        };
-        let authority = rest.split('/').next().unwrap_or("");
-        let (host, port) = match authority.rsplit_once(':') {
-            Some((h, p)) => (h, p.parse::<u16>().map_err(|_| format!("{url}: port {p:?}"))?),
-            None => (authority, DEFAULT_PORT),
-        };
-        if host.is_empty() {
-            return Err(format!("{url}: which phone?"));
-        }
-        let addrs: Vec<SocketAddr> = (host, port).to_socket_addrs().map_err(|e| format!("{host}: {e}"))?.collect();
-        // the phone listens on its Wi-Fi IPv4 address and nowhere else
-        let addr = addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).copied().ok_or_else(|| format!("{host}: no address"))?;
-        Ok(Phone { client: Client::new(addr, format!("{host}:{port}")), address: format!("http://{}:{}", addr.ip(), addr.port()) })
+        let (addr, host) = resolve(url, DEFAULT_PORT)?;
+        Ok(Phone { client: Client::new(addr, host), address: format!("http://{}:{}", addr.ip(), addr.port()) })
     }
 
     /// `http://<ip>:<port>`: the phone's address as a capture keeps it.

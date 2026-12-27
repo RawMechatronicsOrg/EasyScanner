@@ -39,7 +39,7 @@ use easyscanner_engine::synth::{Block, FRAME_NS, H, Renderer, W, pose, truth_k, 
 use easyscanner_engine::{cmd, h};
 use easyscanner_host::annexb::{self, Codec};
 use easyscanner_host::capture::Capture;
-use easyscanner_host::http::{Answer, Request, Server};
+use easyscanner_host::http::{Answer, Client, Request, Server};
 use easyscanner_host::sha256;
 use easyscanner_stream::clock::done;
 use easyscanner_stream::framing::{Reader, Writer};
@@ -375,6 +375,9 @@ struct Plan {
     bare_keys: bool,
     /// `END` after the last frame; else the phone streams until the host's `END`.
     end: bool,
+    /// The clock of `/stream/open` (a strobe's): exchanged times with, in every `STATUS`; and the shutter
+    /// a strobe needs, open 28 ms and read out in 20.
+    clock: Option<String>,
 }
 
 /// The phone streams the film: frames at 30 a second on its camera clock,
@@ -404,6 +407,8 @@ fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<Buf
     let t0 = cam.now() + 200_000_000;
     let mut imu_t = t0 - 500_000_000;
     let mut last_status = Instant::now();
+    let mut strobe = plan.clock.as_ref().map(|u| (Client::new(u["http://".len()..].trim_end_matches("/clock").parse().unwrap(), "board".into()), Vec::new()));
+    let (exposure_ns, skew_ns) = if strobe.is_some() { (33_000_000, 20_000_000) } else { (4_000_000, 0) };
     let mut started = false;
     let n = plan.frames.unwrap_or(film.shots.len()).min(film.shots.len());
     if plan.leads {
@@ -433,12 +438,20 @@ fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<Buf
             }
             thread::sleep(Duration::from_nanos(((ts + PIPELINE_NS - now) as u64).min(20_000_000)));
         }
+        if let Some((board, exchanges)) = &mut strobe {
+            let t1 = cam.now();
+            let c = board.request("GET", "/clock", None, Duration::from_secs(1)).unwrap().json().unwrap();
+            exchanges.push(json!({"k": "x", "t1_ns": t1, "t2_us": c["t2_us"], "t3_us": c["t3_us"], "t4_ns": cam.now(), "boot": c["boot"]}));
+        }
         if last_status.elapsed() >= Duration::from_secs(1) {
             last_status = Instant::now();
-            let st = json!({"frames_encoded": i, "frames_sent": got.lock().unwrap().sent.len(), "frames_dropped": 0, "key_frames_asked": 0,
+            let mut st = json!({"frames_encoded": i, "frames_sent": got.lock().unwrap().sent.len(), "frames_dropped": 0, "key_frames_asked": 0,
                             "queue_ms": 0, "bytes_sent": 0, "imu_dropped": 0, "prepend_header_seen": !plan.bare_keys,
                             "boot_minus_mono_ns": BOOT_MINUS_MONO, "stills_sent": got.lock().unwrap().stills_sent.len(),
                             "results": 0, "result_latency_ms": null, "encoder_failure": null, "device": {"battery_pct": 80}});
+            if let Some((_, exchanges)) = &mut strobe {
+                st["clock"] = json!({"exchanges": std::mem::take(exchanges), "failed": 0, "last_error": null});
+            }
             conn.send(&Message::Status(Json::from_value(st).unwrap()));
         }
         if plan.leads && i == film.scan_from {
@@ -460,7 +473,7 @@ fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<Buf
                     .collect();
             }
             // the synthetic camera's shutter is global: no skew, which the engine would correct for
-            let record = json!({"ts_ns": ts, "frame_number": 4000 + i, "exposure_ns": 4000000, "iso": 200, "skew_ns": 0,
+            let record = json!({"ts_ns": ts, "frame_number": 4000 + i, "exposure_ns": exposure_ns, "iso": 200, "skew_ns": skew_ns,
                                 "duration_ns": FRAME_NS, "focus_diopters": null, "physical_id": null, "focal_length_mm": 5.43,
                                 "lens_state": "stationary", "intrinsic": null});
             let f = Frame { pts_us: ts / 1000, flags: u32::from(shot.key), record: Json::from_value(record).unwrap(), access_unit: au };
@@ -799,7 +812,7 @@ impl FakeHosted {
                     200,
                     &json!({"camera_id": "0", "record": null, "record_refusal": "a stream only",
                             "stream": {"version": 1, "schema": "easyscanner.stream.v1", "routes": ["POST /stream/open", "POST /stream/close"],
-                                       "port": 8081, "video_timebase": "sensor", "imu": {"kinds": [1, 2], "max_hz": 500}},
+                                       "port": 8081, "video_timebase": "sensor", "imu": {"kinds": [1, 2], "max_hz": 500}, "clock": true},
                             "stream_refusal": null,
                             "calibration": {"routes": ["GET /calibration", "GET /calibration/{name}"], "names": ["live_intrinsics.json"]}}),
                 ),
@@ -817,7 +830,8 @@ impl FakeHosted {
                     }
                     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
                     let port = listener.local_addr().unwrap().port();
-                    let plan = plan.clone();
+                    let body = r.json().unwrap_or(Value::Null);
+                    let plan = Plan { clock: body["clock"].as_str().map(str::to_string), ..plan.clone() };
                     let listener = Arc::new(listener);
                     s.phone = Some(thread::spawn(move || {
                         stream_phone(&plan, || {
@@ -833,7 +847,7 @@ impl FakeHosted {
                     let a = json!({"stream_id": STREAM_ID, "port": port, "state": "listening",
                                    "video": {"encoder": "libx264", "prepend_header_requested": true, "low_latency": false},
                                    "clocks": {"timestamp_source": "realtime", "video_timebase": "sensor", "boot_minus_mono_ns": BOOT_MINUS_MONO},
-                                   "camera": camera_block("0"), "imu": imu_header(), "body": r.json().unwrap_or(Value::Null)});
+                                   "camera": camera_block("0"), "imu": imu_header(), "body": body});
                     s.open = Some(a.clone());
                     Answer::json(200, &a)
                 }
@@ -925,4 +939,86 @@ fn hosted_the_host_connects_again_and_ends_the_stream() {
     assert_eq!(records, got.sent);
     // the lost connection ended its chunk
     assert!(cap.film.len() >= 2);
+}
+
+/// A strobe's board on the synthetic camera's own clock, 5 s ahead of it,
+/// so that a train can be held against the frames to the microsecond.
+fn board() -> (Server, Arc<Mutex<Vec<(i64, String)>>>) {
+    let asked: Arc<Mutex<Vec<(i64, String)>>> = Arc::default();
+    let log = asked.clone();
+    let start = Instant::now();
+    let handler = move |r: &Request| -> Answer {
+        let now = start.elapsed().as_micros() as i64 + 5_000_000;
+        if r.path == "/clock" {
+            return Answer::json(200, &json!({"t2_us": now, "t3_us": now, "boot": 77}));
+        }
+        if r.method == "POST" {
+            let q: Vec<String> = r.query.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            log.lock().unwrap().push((now, format!("{}?{}", r.path, q.join("&"))));
+        }
+        let hold = r.query("hold_ms").and_then(|h| h.parse::<i64>().ok()).unwrap_or(0);
+        Answer::json(200, &json!({"device": "easyscanner-strobe", "version": 1, "boot": 77, "now_us": now, "until_us": now + hold * 1000}))
+    };
+    (Server::start(TcpListener::bind("127.0.0.1:0").unwrap(), Arc::new(handler)).unwrap(), asked)
+}
+
+#[test]
+fn hosted_a_strobe_is_run_in_step_with_the_frames() {
+    if !ready() {
+        return;
+    }
+    let (board, asked) = board();
+    let fake = FakeHosted::start(Plan { frames: Some(330), ..Plan::default() });
+    let out = root("strobe");
+    let strobe = format!("http://{}", board.addr());
+    let text = finish(host(&[
+        "live", &fake.url, "--out", out.to_str().unwrap(), "--lock", "--script", "none", "--seconds", "10", "--no-stdin",
+        "--strobe", &strobe, "--flash", "a=2000", "--flash", "d=1500/2", "--no-measure",
+        // the camera says 20 ms, as an A23 does
+        "--readout-ns", "29000000",
+    ]));
+    assert!(text.contains("outcome done"), "{text}");
+    let s = fake.state.lock().unwrap();
+    let body = &s.open.as_ref().unwrap()["body"];
+    assert_eq!((&body["clock"], &body["exposure_ns"]), (&json!(format!("{strobe}/clock")), &json!(33_000_000)));
+
+    // the frames as the engine was told of them, and the exchanges that join the clocks
+    let (capture, _) = the_capture(&out);
+    let frames: Vec<Value> = lines(&capture.join("engine.jsonl")).into_iter().filter(|l| l["k"] == "frame").collect();
+    let lit: Vec<&Value> = frames.iter().filter(|f| f["meta"]["flash_ns"] == 2_000_000).collect();
+    assert!(lit.len() > 60, "{} of {} frames told lit", lit.len(), frames.len());
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.last().unwrap().1, "/stop?");
+    let trains: Vec<&(i64, String)> = asked.iter().filter(|a| a.1.starts_with("/strobe?")).collect();
+    assert!((6..=16).contains(&trains.len()), "{} trains", trains.len());
+
+    // each lit frame against the train the board ran then: both clocks are this process's
+    let num = |t: &str, k: &str| -> Vec<i64> {
+        let v = t.split(['?', '&']).find_map(|p| p.strip_prefix(&format!("{k}="))).unwrap_or_else(|| panic!("{k} in {t}"));
+        v.split(',').map(|n| n.parse().unwrap()).collect()
+    };
+    let ahead_us = {
+        // the camera's clock and the board's both run on Instant: their distance from any one train and frame, by the frames' pace
+        let st = lines(&capture.join("stream.jsonl"));
+        assert!(st.iter().any(|l| l["k"] == "strobe" && l["what"] == "running" && l["laser"]["every"] == 2), "{st:?}");
+        let run: Value = serde_json::from_str(&fs::read_to_string(capture.join("run.json")).unwrap()).unwrap();
+        let xs = run["stream"]["last_status"]["clock"]["exchanges"].as_array().unwrap().clone();
+        let x = xs.iter().min_by_key(|x| x["t4_ns"].as_i64().unwrap() - x["t1_ns"].as_i64().unwrap()).unwrap();
+        (x["t2_us"].as_i64().unwrap() as f64) - (x["t1_ns"].as_i64().unwrap() + x["t4_ns"].as_i64().unwrap()) as f64 / 2000.0
+    };
+    let mut worst = 0.0f64;
+    for f in &lit {
+        let ts_us = f["ts_ns"].as_i64().unwrap() as f64 / 1000.0 + ahead_us;
+        let t = &trains.iter().rev().find(|t| (t.0 as f64) < ts_us).unwrap_or(&trains[0]).1;
+        let (t0, period) = (num(t, "t0_us")[0] as f64, num(t, "period_ns")[0] as f64 / 1000.0);
+        let n = ((ts_us - t0) / period).round();
+        let off = |o: &str, width: f64| t0 + n * period + num(t, o)[1] as f64 + width / 2.0 - ts_us;
+        assert_eq!(num(t, "d")[2..], [2, 0]);
+        // the middle of the 4 ms in which every row is open
+        worst = worst.max((off("a", 2000.0) - 31_000.0).abs()).max((off("d", 1500.0) - 31_000.0).abs());
+        assert_eq!(f["meta"]["laser"], json!((n as i64).rem_euclid(2) == 0), "{f}");
+        assert_eq!((&f["meta"]["flash_at_ns"], &f["meta"]["skew_ns"]), (&json!(31_000_000), &json!(29_000_000)));
+    }
+    eprintln!("{} lit frames, the pulses at most {worst:.0} us off the middle of the window; {} trains", lit.len(), trains.len());
+    assert!(worst < 1000.0, "{worst} us");
 }

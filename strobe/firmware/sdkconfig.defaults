@@ -1,0 +1,16 @@
+CONFIG_IDF_TARGET="esp32"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# The edge interrupt goes on while the flash cache is off (Wi-Fi writes its
+# calibration to NVS), or an LED would stay on for as long as the write takes.
+CONFIG_GPTIMER_ISR_CACHE_SAFE=y
+CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM=y
+CONFIG_GPIO_CTRL_FUNC_IN_IRAM=y
+
+# Updates over Wi-Fi: an image that does not get onto the network goes back.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+# app_main confirms the image, which reads and writes flash
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144

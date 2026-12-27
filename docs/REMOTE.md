@@ -55,6 +55,7 @@ while two attached phones share a number, or have none):
 python android/tools/phone.py -p all up
 python android/tools/phone.py -p 1 live -- --max-long-side 960 --script none
 python android/tools/phone.py -p 2 live -- --max-long-side 960 --script none
+python android/tools/phone.py -p 1 live -- --strobe http://192.168.0.50 --iso 400   # LEDs and laser in step: strobe/README.md
 python android/tools/phone.py -p 2 engine SCAN_START
 ```
 

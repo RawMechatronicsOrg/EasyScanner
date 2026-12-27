@@ -1,0 +1,5 @@
+# What the edge interrupt runs must not live in flash (sdkconfig.defaults).
+[mapping:strobe]
+archive: libmain.a
+entries:
+    plan (noflash)

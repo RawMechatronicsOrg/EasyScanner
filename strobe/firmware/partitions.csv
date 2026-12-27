@@ -1,0 +1,9 @@
+# Two slots on the 4 MB flash, so that updates go over Wi-Fi (POST /ota).
+# The same layout as the Orbiter's and the laser projector's firmware: a board
+# of theirs takes this one over Wi-Fi.
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x6000
+otadata,  data, ota,     0xf000,   0x2000
+phy_init, data, phy,     0x11000,  0x1000
+ota_0,    app,  ota_0,   0x20000,  0x1E0000
+ota_1,    app,  ota_1,   0x200000, 0x1E0000

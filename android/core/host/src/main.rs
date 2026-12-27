@@ -9,6 +9,7 @@ use easyscanner_host::live::{self, HostedOptions, LiveOptions, ServeOptions};
 use easyscanner_host::net::{self, Net};
 use easyscanner_host::record::{self, RecordOptions, Until};
 use easyscanner_host::replay::{self, Options, Source, Step};
+use easyscanner_host::strobe;
 use serde_json::{Value, json};
 
 const USAGE: &str = "\
@@ -93,6 +94,18 @@ EXPORT_PLY <file>, … or its code), run by the host.
   --photos           the scan takes photo keyframes (STILL_REQUEST)
   --config <file>    the engine's configuration (the app's settings, JSON);
                      the camera is the phone's where it says none
+  --strobe <board>   http://<ip> of a strobe board (strobe/README.md): its
+                     LEDs flash while every row of the shutter is open, its
+                     laser in every second frame, and the engine is told of
+                     both. Exposes for 33 ms unless --exposure-ns says other
+  --flash <o>=<us>[/<n>]
+                     the pulse of an output, again for more: a, b, c LEDs, d
+                     the laser; every n-th frame. Those not given stay dark.
+                     Default a=2000 b=2000 c=2000 d=1500/2
+  --no-measure       do not measure the flash's moment in the picture first
+  --readout-ns <n>   from the first row of the shutter to the last, for the
+                     engine and the strobe, in place of what the phone
+                     reports: a Galaxy A23 says 20.1 ms and takes 29650000
   --control <port>   take `status`, `end` and engine commands from programs
                      on this PC, on 127.0.0.1:<port>: one line in, one line
                      of JSON out (docs/REMOTE.md)
@@ -370,6 +383,7 @@ fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions),
     let mut phone: Option<String> = None;
     let mut o = LiveOptions::new(PathBuf::new());
     let mut h = HostedOptions { lock: None, open: json!({}), seconds: None, stdin: true, control: None };
+    let (mut strobe, mut pulses, mut measure) = (None::<String>, Vec::new(), true);
     let mut out = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -401,6 +415,10 @@ fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions),
             "--calibration" => h.open["calibration"] = json!(true),
             "--no-results" => h.open["results"] = json!(false),
             "--photos" => o.photos = true,
+            "--strobe" => strobe = Some(value("--strobe")?),
+            "--flash" => pulses.push(strobe::Pulse::parse(&value("--flash")?).map_err(|e| format!("--flash {e}"))?),
+            "--no-measure" => measure = false,
+            "--readout-ns" => o.readout_ns = Some(number("--readout-ns", value("--readout-ns")?)?),
             "--control" => h.control = Some(number("--control", value("--control")?)?),
             "--no-stdin" => h.stdin = false,
             "--script" => {
@@ -418,6 +436,21 @@ fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions),
     }
     if !out {
         return Err("--out: where the capture goes".into());
+    }
+    match strobe {
+        Some(url) => {
+            let mut s = strobe::Options::new(&url);
+            s.measure = measure;
+            if !pulses.is_empty() {
+                if pulses.iter().enumerate().any(|(i, p)| pulses[..i].iter().any(|q| q.output == p.output)) {
+                    return Err("--flash: one pulse an output".into());
+                }
+                s.pulses = pulses;
+            }
+            o.strobe = Some(s);
+        }
+        None if !pulses.is_empty() || !measure => return Err("--flash and --no-measure are for a --strobe".into()),
+        None => {}
     }
     Ok((phone.ok_or("which phone? http://<ip>[:<port>]")?, o, h))
 }
