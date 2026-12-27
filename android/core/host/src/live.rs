@@ -58,6 +58,7 @@ use crate::annexb::{self, Codec, ParamSets, Picture};
 use crate::capture::{CalibrationInfo, Clocks, Device, ImuInfo, RecordInfo, Writer as CaptureApp};
 use crate::decode::{self, Decoded, Feed, LiveDecoder};
 use crate::hosted::Phone;
+use crate::refine::{Refiner, When};
 use crate::replay::{Step, base_name, object, unused};
 use crate::stream_capture::{Filed, Notes, StreamCapture};
 use crate::strobe::{self, Strobe};
@@ -94,6 +95,8 @@ pub struct LiveOptions {
     pub config: Option<Value>,
     /// Hosted: the script's steps, in order.
     pub script: Vec<Step>,
+    /// Fit the scan's frames to each other beside the engine ([`crate::refine`]).
+    pub adjust: When,
     /// Hosted: the scan takes photo keyframes, the phone's stills asked
     /// for with `STILL_REQUEST`.
     pub photos: bool,
@@ -124,6 +127,7 @@ impl LiveOptions {
             max_side: None,
             config: None,
             script: vec![Step::Calib, Step::Plane, Step::Scan],
+            adjust: When::Off,
             photos: false,
             strobe: None,
             readout_ns: None,
@@ -426,6 +430,8 @@ struct Shared {
 struct Seen {
     second: Value,
     messages: Value,
+    /// How the fit of the frames goes, when there is one.
+    adjust: Value,
     /// The newest result's header.
     header: Vec<f32>,
 }
@@ -744,12 +750,20 @@ impl Stream {
         cap.notes.extend(notes);
 
         // the engine: new, its log open before anything else
+        let refine;
         let mut engine = match role {
             Role::Hosted => {
-                let cfg = hosted_config(o.config.as_ref(), &hj);
+                let mut cfg = hosted_config(o.config.as_ref(), &hj);
+                if o.adjust != When::Off {
+                    Refiner::needs(&mut cfg);
+                }
+                refine = Refiner::new(o.adjust, &engine_dir, &cfg)?;
                 Engine::with_config(engine_dir.clone(), &cfg.to_string())?
             }
-            Role::PhoneLed => Engine::new(engine_dir.clone())?,
+            Role::PhoneLed => {
+                refine = Refiner::new(o.adjust, &engine_dir, &json!({}))?;
+                Engine::new(engine_dir.clone())?
+            }
         };
         let open = json!({"path": capture_dir.join(crate::capture::ENGINE_LOG), "app_version": format!("easyscanner-host {VERSION}")});
         let a = engine.command_from(cmd::LOG_OPEN, &open.to_string(), "host");
@@ -814,7 +828,7 @@ impl Stream {
             .name("stream-engine".into())
             .spawn(move || {
                 // a panic of the engine's ends the stream, failed, its capture written
-                let r = panic::catch_unwind(AssertUnwindSafe(|| run_engine(&eng_sh, engine, plan))).unwrap_or_else(|p| {
+                let r = panic::catch_unwind(AssertUnwindSafe(|| run_engine(&eng_sh, engine, refine, plan))).unwrap_or_else(|p| {
                     eng_sh.input(Input::Failed(format!("the engine failed: {}", panic_text(&*p))));
                     EngineReport::default()
                 });
@@ -992,7 +1006,7 @@ impl Stream {
             "stream_id": self.sh.stream_id, "capture_id": self.sh.capture_id,
             "capture_dir": self.sh.capture_dir, "engine_dir": self.sh.engine_dir,
             "connected": self.is_connected(), "over": self.is_done(),
-            "last_second": seen.second, "messages": seen.messages, "numbers": numbers,
+            "last_second": seen.second, "messages": seen.messages, "numbers": numbers, "adjust": seen.adjust,
         })
     }
 
@@ -1758,6 +1772,7 @@ struct EngineReport {
 struct Driver<'a> {
     sh: &'a Shared,
     e: Engine,
+    refine: Option<Refiner>,
     plan: Plan,
     /// The phone's session folders and export files, and the engine's.
     sessions: Vec<(String, PathBuf)>,
@@ -1767,23 +1782,25 @@ struct Driver<'a> {
     stills_asked: u32,
     /// `STILL_REQUEST`s waiting: id → the session they were asked for.
     pending: BTreeMap<String, Option<PathBuf>>,
-    preview_serial: u64,
+    /// Whose preview the phone has (the fit's, or the engine's), and which.
+    preview_serial: (bool, u64),
     at: usize,
     r: EngineReport,
 }
 
-fn run_engine(sh: &Shared, e: Engine, plan: Plan) -> EngineReport {
+fn run_engine(sh: &Shared, e: Engine, refine: Option<Refiner>, plan: Plan) -> EngineReport {
     let steps = plan.script.iter().map(|&s| (s, None)).collect();
     let mut d = Driver {
         sh,
         e,
+        refine,
         plan,
         sessions: Vec::new(),
         exports: Vec::new(),
         session: None,
         stills_asked: 0,
         pending: BTreeMap::new(),
-        preview_serial: 0,
+        preview_serial: (false, 0),
         at: 0,
         r: EngineReport { steps, ..EngineReport::default() },
     };
@@ -1824,6 +1841,9 @@ impl Driver<'_> {
             let ts: Vec<i64> = of.iter().map(|s| s.t_ns).collect();
             let xyz: Vec<f32> = of.iter().flat_map(|s| s.v).collect();
             self.e.imu_samples(kind, &ts, &xyz);
+            if let Some(r) = &mut self.refine {
+                r.imu(kind, &ts, &xyz);
+            }
         }
     }
 
@@ -1849,9 +1869,26 @@ impl Driver<'_> {
         self.e.clear_events();
         self.r.processed += 1;
         lock(&self.sh.seen).header = out[..h::LEN].to_vec();
+        let kept = self.refine.is_some().then(|| out.clone());
         let sent = self.sh.send(Message::Result(FrameOut { ts_ns: r.ts_ns, header_len: h::LEN as u32, floats: out }));
         let sent_us = self.sh.clock.now_us();
-        let (serial, levels) = self.e.cloud_preview();
+        // the phone has its result: the fit costs it no time
+        if let Some(out) = kept
+            && let Some(status) = self.fitted(|fit| {
+                fit.frame(&f.frame(), r.ts_ns, &r.meta, &out);
+                fit.status()
+            })
+        {
+            lock(&self.sh.seen).adjust = status;
+        }
+        // the fitted scan where there is one: the phone's picture of the cloud follows the fit
+        let (serial, levels) = match self.refine.as_ref().and_then(Refiner::preview) {
+            Some((n, levels)) => ((true, n), levels),
+            None => {
+                let (n, levels) = self.e.cloud_preview();
+                ((false, n), levels)
+            }
+        };
         let mut cloud = false;
         if serial != self.preview_serial {
             self.preview_serial = serial;
@@ -1941,8 +1978,29 @@ impl Driver<'_> {
         }
     }
 
+    /// `f` of the fit beside the engine, when there is one. It is an extra: if
+    /// it fails the stream, the engine and the capture go on without it.
+    fn fitted<T>(&mut self, f: impl FnOnce(&mut Refiner) -> T) -> Option<T> {
+        let r = self.refine.as_mut()?;
+        match panic::catch_unwind(AssertUnwindSafe(|| f(r))) {
+            Ok(v) => Some(v),
+            Err(p) => {
+                self.r.notes.push(format!("adjust: failed, off from here on: {}", panic_text(&*p)));
+                self.refine = None;
+                None
+            }
+        }
+    }
+
     fn run(&mut self, code: i32, arg: &str, from: &str) -> String {
-        self.e.command_from(code, arg, from)
+        let answer = self.e.command_from(code, arg, from);
+        match self.fitted(|r| r.after(code, arg, &answer)).flatten() {
+            Some(said) => {
+                self.r.notes.push(said.clone());
+                format!("{answer}; {said}")
+            }
+            None => answer,
+        }
     }
 
     /// `MESSAGES`, the engine's paths in them the phone's, as in a `COMMAND_ANSWER`.
@@ -2035,6 +2093,8 @@ impl Driver<'_> {
                 }
                 if let Err(e) = self.e.configure(&cfg.to_string()) {
                     self.r.notes.push(format!("the phone's configuration: {e}"));
+                } else if let Some(r) = &mut self.refine {
+                    r.configure(&cfg);
                 }
                 self.messages();
             }
@@ -2150,6 +2210,9 @@ impl Driver<'_> {
         if a != "ok" {
             self.r.notes.push(format!("the engine's log: {a}"));
         }
+        // a session the engine closed by itself, and what there is to say
+        let said = self.fitted(|r| r.close().into_iter().chain(std::mem::take(&mut r.notes)).collect::<Vec<_>>());
+        self.r.notes.extend(said.into_iter().flatten());
     }
 }
 

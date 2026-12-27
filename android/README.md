@@ -1323,9 +1323,65 @@ trusted. The phone's own age of a result, on its camera clock
 Phone-led needs the phone to reach the PC:
 from WSL 2, mirrored networking, as for `record`.
 
+### Fitting a scan's frames to each other
+
+`replay`, `live` and `serve` take `--adjust end` or `--adjust live` (`off` by
+default; `tools/phone.py live` passes `live`). On the PC only: the engine is
+the phone's, and nothing in it knows of the fit. Given the same frames it logs
+and writes the same to the bit. (Where the host makes the configuration, it
+turns `draw.corners` on: the board's corners are read from the result's layer.)
+
+The engine places each frame's stripe by that frame's own board pose, which is
+the weakest link: the stripe itself is several times better. `adjust` moves
+all frames at once until each still sees the board's corners where it saw them
+(through the rolling shutter, where that explains them), the stripes of
+different frames lie in one plane in every 4 mm cell they share, the camera
+turned as the gyroscope says, and the hand did not jerk: a bundle adjustment
+with lines in place of points. One line fixes two or three of a frame's six
+directions, so fitting each new line to what is there already gains far less
+than fitting all together. That is quick enough to be done over and over while
+the scan runs: 4360 frames take 0.5 s from the start and 0.2 s going on from
+the last fit (on the dev box, in WSL).
+
+- `live`: from the 60th frame, on half the PC's threads, each fit going on from
+  the one before; the phone's picture of the cloud (`CLOUD`) is then the fitted
+  one, and `status` on the control port says how it goes (`adjust`);
+- when a session pauses (`SCAN_STOP`, on a thread of its own, the stream going
+  on) or closes, and at `EXPORT_PLY`: from the start, whatever was fitted on the
+  way, so a capture always gives the same files. A long scan holds the engine up
+  for a few seconds at its close.
+
+Beside the engine's `scan.ply` (an export's names begin with its own) it writes
+
+| File | |
+|---|---|
+| `scan_adjusted.ply` | The frames fitted, the laser plane as calibrated |
+| `scan_adjusted_laser.ply` | The laser plane fitted too: only where the part faces enough ways to show it, never on a flat one |
+| `adjust.json` | What each fit did: how far apart visits to one place lay before and after; how far pieces of the scan kept out of the fit lie from its surface (`held_out_*`), with the others placed by their corners alone and fitted |
+
+On simulated scans with the noise measured on phones (`host/src/adjust_tests.rs`;
+a box, half a cylinder and a sphere's cap, 330 mm away; no glare, no motion
+blur, no film compression, a true lens), the points' rms off the part's own
+shape, mm:
+
+| Scan | Engine | Each frame's corners alone, refined | Fitted | With the true poses |
+|---|---|---|---|---|
+| Four passes | 0.26 | 0.17 | 0.12 | 0.12 |
+| Four passes at 100 mm/s | 0.35 | 0.17 | 0.12 | 0.12 |
+| Two passes 30° apart | 0.22 | 0.18 | 0.13 | 0.13 |
+| A flat plate | 0.26 | 0.20 | 0.15 | 0.15 |
+
+**Passes that agree do not prove the size.** With a laser plane 0.3° and 0.5 mm
+off, the fit still brings the visits together (0.5 to 0.2 mm) while the surface
+stays 0.75 mm out; with the plane fitted too it is 0.13. The pieces kept back
+show such a plane (0.40 against 0.12), an error of the lens may not. A real scan
+is judged by calipers: [`../research/lines`](../research/lines/README.md). No
+real scan has been yet.
+
 The library's modules: `capture` (the reader), `writer`
 (the writer), `yuv` (frames, the colour conversion, raw frames), `film`
-(FFmpeg), `replay`, `hosted` (the hosted protocol's client), `clock` (the
+(FFmpeg), `replay`, `adjust` (the frames fitted to each other) and `refine`
+(that, kept up beside the engine), `hosted` (the hosted protocol's client), `clock` (the
 clock reference), `record`, `annexb` (a stream's access units), `mp4` (the
 MP4 a stream's film goes into), `decode` (the live decoder),
 `stream_capture` (a stream's capture) and `live` (`live` and `serve`), and

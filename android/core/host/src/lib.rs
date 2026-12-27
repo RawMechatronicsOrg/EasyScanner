@@ -4,6 +4,9 @@
 //! driving a phone in hosted mode (`docs/HOSTED.md`) to record a capture; and
 //! the host of a phone's live stream (`docs/STREAM.md`).
 //!
+//! - [`adjust`]: a scan's frames fitted to each other by the laser's lines,
+//!   on a PC only;
+//! - [`refine`]: that fit kept up beside the engine, from the engine's results;
 //! - [`capture`]: a capture's files, read by the format's rules;
 //! - [`yuv`]: frames as the engine takes them, the colour conversion a
 //!   decoded film needs, and the raw frame files;
@@ -26,6 +29,7 @@
 //! - [`control`]: a port of this PC on which other programs drive a running
 //!   `live`.
 
+pub mod adjust;
 pub mod annexb;
 pub mod capture;
 pub mod clock;
@@ -38,6 +42,7 @@ pub mod live;
 pub mod mp4;
 pub mod net;
 pub mod record;
+pub mod refine;
 pub mod replay;
 pub mod sha256;
 pub mod stream_capture;

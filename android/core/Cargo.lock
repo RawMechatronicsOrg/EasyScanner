@@ -145,6 +145,7 @@ dependencies = [
  "easyscanner-stream",
  "libc",
  "log",
+ "rayon",
  "scan-algo",
  "serde",
  "serde_json",

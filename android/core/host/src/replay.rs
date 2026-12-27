@@ -45,6 +45,7 @@ use serde_json::{Value, json};
 
 use crate::capture::{CAPTURE_JSON, Capture, LogCmd, LogFrame, LogLine, RUN_JSON};
 use crate::film::Film;
+use crate::refine::{Refiner, When};
 use crate::yuv::{Clips, I420, MAX_SIDE};
 
 /// The IMU samples a frame is given without a log: up to this long past
@@ -107,6 +108,8 @@ pub struct Options {
     /// rolling-shutter skew and duration (`--sidecar-meta`). Off, a capture
     /// replays as it did before the engine took them.
     pub sidecar_meta: bool,
+    /// Fit the scan's frames to each other beside the engine ([`crate::refine`]).
+    pub adjust: When,
 }
 
 /// How a replay of a log compares with it.
@@ -357,6 +360,7 @@ struct Replay<'a> {
     cap: &'a Capture,
     out: PathBuf,
     engine: Engine,
+    refine: Option<Refiner>,
     source: Source,
     clips: Clips,
     film: Option<Film>,
@@ -404,7 +408,13 @@ pub fn run(o: &Options) -> Result<Summary, String> {
             }
             ((!open.config.is_null()).then(|| open.config.to_string()), !open.fresh && !cap.calibration.files.is_empty())
         }
-        None => (Some(script_config(&cap, o.config.clone().unwrap_or_else(|| json!({}))).to_string()), false),
+        None => {
+            let mut cfg = script_config(&cap, o.config.clone().unwrap_or_else(|| json!({})));
+            if o.adjust != When::Off {
+                Refiner::needs(&mut cfg);
+            }
+            (Some(cfg.to_string()), false)
+        }
     };
     let out = std::path::absolute(&o.out).map_err(|e| format!("{}: {e}", o.out.display()))?;
     let inside = std::path::absolute(&cap.dir).map_err(|e| e.to_string())?;
@@ -425,6 +435,7 @@ pub fn run(o: &Options) -> Result<Summary, String> {
     // what the writer had to give up, in its own words
     notes.extend(cap.meta.record.notes.iter().map(|n| format!("{CAPTURE_JSON}: {n}")));
     notes.extend(cap.run.iter().flat_map(|r| r.notes.iter()).map(|n| format!("{RUN_JSON}: {n}")));
+    let refine = Refiner::new(o.adjust, &engine_dir, &start.as_deref().map_or(json!({}), |s| serde_json::from_str(s).unwrap_or(json!({}))))?;
     // configured before it reads the calibrations, so it reads them once, for the capture's camera
     let mut engine = match &start {
         Some(cfg) => match Engine::with_config(engine_dir.clone(), cfg) {
@@ -449,6 +460,7 @@ pub fn run(o: &Options) -> Result<Summary, String> {
     let mut r = Replay {
         out: out.clone(),
         engine,
+        refine,
         source: o.source,
         clips,
         film,
@@ -467,6 +479,11 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         None => r.script(&o.script)?,
     }
     r.engine.command_from(cmd::LOG_CLOSE, "", "host");
+    // a session the engine closed by itself, or a log that ends in one
+    if let Some(mut f) = r.refine.take() {
+        r.s.notes.extend(f.close());
+        r.s.notes.extend(f.notes);
+    }
     r.results.flush().map_err(|e| e.to_string())?;
     r.s.notes.extend(r.clips.notes.iter().cloned());
     if let Some(f) = &r.film {
@@ -555,6 +572,9 @@ impl Replay<'_> {
         let ts: Vec<i64> = recs[a..b].iter().map(|r| r.t_ns).collect();
         let xyz: Vec<f32> = recs[a..b].iter().flat_map(|r| r.v).collect();
         self.engine.imu_samples(kind, &ts, &xyz);
+        if let Some(r) = &mut self.refine {
+            r.imu(kind, &ts, &xyz);
+        }
         self.s.imu_given += ts.len();
     }
 
@@ -568,7 +588,11 @@ impl Replay<'_> {
     /// One frame through the engine, as the phone's JNI call does it: the
     /// result's events read, then cleared. Returns the result's header.
     fn step(&mut self, ts_ns: i64, f: &I420, src: &'static str, meta: &FrameMeta) -> Result<Vec<f32>, String> {
-        let o = self.engine.process_with(&f.frame(), ts_ns, meta, src)?[..h::LEN].to_vec();
+        let out = self.engine.process_with(&f.frame(), ts_ns, meta, src)?;
+        if let Some(r) = &mut self.refine {
+            r.frame(&f.frame(), ts_ns, meta, out);
+        }
+        let o = out[..h::LEN].to_vec();
         self.engine.clear_events();
         let e = o[h::EVENTS] as u32;
         if e & (ev::INTRINSICS_SAVED | ev::INTRINSICS_VERIFIED | ev::PLANE_SAVED | ev::IMU_CALIB_SAVED) != 0 {
@@ -604,6 +628,13 @@ impl Replay<'_> {
         serde_json::to_writer(&mut self.results, &line).map_err(|e| e.to_string())?;
         self.results.write_all(b"\n").map_err(|e| e.to_string())?;
         Ok(o)
+    }
+
+    /// What a command the engine ran means for the fit, noted.
+    fn refined(&mut self, code: i32, arg: &str, answer: &str) {
+        if let Some(said) = self.refine.as_mut().and_then(|r| r.after(code, arg, answer)) {
+            self.s.notes.push(said);
+        }
     }
 
     // ── with the engine's log ───────────────────────────────────────────
@@ -642,6 +673,9 @@ impl Replay<'_> {
                         v => v.to_string(),
                     };
                     let ok = self.engine.configure(&given).is_ok();
+                    if let (true, Some(r)) = (ok, &mut self.refine) {
+                        r.configure(&serde_json::from_str(&given).unwrap_or(Value::Null));
+                    }
                     let r = self.s.log.as_mut().expect("set above");
                     r.configs += 1;
                     if ok == (c.result == "ok") {
@@ -744,6 +778,7 @@ impl Replay<'_> {
             }
         };
         let answer = self.engine.command_from(c.code, &arg, &c.from);
+        self.refined(c.code, &arg, &answer);
         // the replay's paths back to the phone's, the longest first, so one never replaces part of another
         let mut paths: Vec<(String, String)> =
             self.sessions.iter().chain(&self.exports).map(|(orig, new)| (new.display().to_string(), orig.clone())).collect();
@@ -884,6 +919,7 @@ impl Replay<'_> {
         if scanning {
             let a = self.engine.command_from(cmd::PHOTOS_STOP, "", "host");
             self.s.notes.push(format!("scan closed: {a}"));
+            self.refined(cmd::PHOTOS_STOP, "", &a);
         }
         Ok(())
     }
@@ -922,6 +958,7 @@ impl Replay<'_> {
                     });
                     self.s.steps[*at].1 = Some(frame);
                     let opened = self.engine.command_from(cmd::PHOTOS_START, &arg.to_string(), "host");
+                    self.refined(cmd::PHOTOS_START, &arg.to_string(), &opened);
                     let started = self.engine.command_from(cmd::SCAN_START, "", "host");
                     *scanning = opened.starts_with("photos on");
                     if !started.starts_with("scanning") {
