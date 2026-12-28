@@ -101,11 +101,11 @@ def trial(a):
         else:
             e = float(volume_error(o.pose, true, probes).max())
             turn = float(np.degrees(np.linalg.norm(cv2.Rodrigues(o.pose[0] @ true[0].T)[0])))
-        rows.append((f.i, f.t - start, blind, true is not None, o.how, o.points, o.rms, e, turn, o.ms, o.expected_px))
+        rows.append((f.i, f.t - start, blind, true is not None, o.how, o.points, o.rms, e, turn, o.ms, o.expected_px, o.doubt_mm))
     if out:
         d = Path(out)
         d.mkdir(parents=True, exist_ok=True)
-        head = "frame,t_s,blind,judged,how,points,rms_px,error_mm,turn_deg,ms,expected_px"
+        head = "frame,t_s,blind,judged,how,points,rms_px,error_mm,turn_deg,ms,expected_px,doubt_mm"
         (d / f"{Path(cache).name}-{start:g}-{how.replace('=', '')}-{name}.csv").write_text(head + "\n" + "\n".join(",".join(map(str, r)) for r in rows) + "\n")
     return summary(rows) | dict(film=Path(cache).name, start=start)
 

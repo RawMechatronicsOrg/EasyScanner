@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from geom import STILL, Motion, centre, exp, log, ortho, project, solve_pose, spread
+from geom import STILL, Motion, centre, exp, log, ortho, project, skew, solve_pose, spread
 from inertia import Inertia, fused
 from patches import align, pyramid
 
@@ -32,7 +32,7 @@ def doubt(turn_deg, shift_mm):
 
 # of the board's pose; of the pose the last speed and the gyroscope tell, without an accelerometer; and what no
 # number of points takes off a picture's pose: their places share an error
-BOARD_DOUBT, GUESS_DOUBT, LEAST_DOUBT = doubt(0.03, 0.15), doubt(0.25, 6.0), doubt(0.02, 0.1)
+BOARD_DOUBT, GUESS_DOUBT, LEAST_DOUBT = doubt(0.03, 0.15), doubt(0.25, 6.0), doubt(0.06, 0.3)
 
 
 @dataclass
@@ -40,9 +40,12 @@ class Options:
     points: int = 350
     # pieces less alike than this are not the point (occluded, blurred, glare)
     alike: float = 0.75
-    # how far from the expected place a point may be found, px: at most, and where the place is well known
-    search_px: float = 14.0
+    # how far from the expected place a point may be found, px: three sigma of the expectation's doubt, between these
     near_px: float = 3.0
+    search_px: float = 14.0
+    # a pose is given only while three sigma of its own doubt are within this, mm (the scan gate's limit);
+    # without an accelerometer the doubt is a guess and has no say
+    limit_mm: float = 1.2
     # one sighting's error, px
     noise_px: float = 0.35
     # a point is used for poses once its place is known this well, mm
@@ -63,6 +66,8 @@ class Out:
     ms: float = 0.0
     # how far the expected pose put the points from where they were found, px (median)
     expected_px: float = float("nan")
+    # how well the pose says it is known: one sigma of the middle of the points it was found by, the worst way, mm
+    doubt_mm: float = float("nan")
 
 
 class Points:
@@ -355,7 +360,12 @@ class Tracker:
             motion = self.motion(pose, frame)
             e = np.linalg.norm(project(self.cam, pose, self.p.X[idx], motion) - px, axis=1)
             out.pose, out.how, out.points, out.rms = pose, MAP, int(good.sum()), float(np.sqrt(np.mean(e[use][good] ** 2)))
+            J = np.c_[-skew(pose[0] @ self.p.X[idx[use]].mean(0) + pose[1]), np.eye(3)]
+            out.doubt_mm = float(np.sqrt(np.linalg.eigvalsh(J @ cov @ J.T)[-1]))
             self.moved(pose, frame.t, cov)
+            if self.inertia and 3 * out.doubt_mm > self.opt.limit_mm:
+                # followed on, for the map may take the doubt off again, but not to be measured by
+                out.pose, out.how = None, LOST
         else:
             return out
         # what the board mapped is not moved by poses found from it

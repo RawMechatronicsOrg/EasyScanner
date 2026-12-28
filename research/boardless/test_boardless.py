@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from geom import STILL, Camera, Motion, centre, exp, log, project, solve_pose, volume_error  # noqa: E402
 from gyro import NOMINAL, Gyro  # noqa: E402
+from inertia import Accelerometer, Inertia, fused  # noqa: E402
 from patches import align, pyramid  # noqa: E402
 
 CAM = Camera(np.array([[729.0, 0, 480], [0, 725.5, 360], [0, 0, 1]]), np.array([0.162, -0.375, 0, 0, 0]), 960, 720)
@@ -81,3 +82,41 @@ def test_the_error_is_what_a_scanned_point_would_be_off():
     assert np.allclose(volume_error((np.eye(3), np.array([0.5, 0, 400])), pose, P), 0.5)
     turned = volume_error((exp([0, np.radians(0.1), 0]), pose[1]), pose, P)
     assert 0.1 < turned.max() < 0.2 and np.allclose(centre(pose), [0, 0, -400])
+
+
+def shaken():
+    """A hand's path: the pose at a time, and what a gyroscope and an accelerometer 25 mm from the lens, turned a little and biased, tell."""
+    phase = np.random.default_rng(2).uniform(0, 6, (4, 3))
+
+    def turn(t):
+        return exp(0.35 * np.sin(1.3 * t + phase[0]) + 0.05 * np.sin(5 * t + phase[1])) @ exp([0.4, 0.1, -0.2])
+
+    def lens(t):
+        return np.array([150, 200, -300.0]) + 60 * np.sin(1.7 * t + phase[2]) + 8 * np.sin(8 * t + phase[3])
+
+    lever, axes = np.array([-5.0, 22, -3]), exp(np.radians([0.6, -0.4, 0.9])) @ NOMINAL
+    pose = lambda t: (turn(t), -turn(t) @ lens(t))  # noqa: E731
+    sensor = lambda t: lens(t) + turn(t).T @ lever  # noqa: E731
+    ts, h = np.arange(0, 24, 1 / 208), 1e-3
+    down = 9810 * np.array([0.02, -0.01, 1]) / np.linalg.norm([0.02, -0.01, 1])
+    felt = np.array([turn(t) @ ((sensor(t + h) - 2 * sensor(t) + sensor(t - h)) / h**2 - down) for t in ts]) + [120, -80, 60]
+    rate = np.array([-log(turn(t + h) @ turn(t - h).T) / (2 * h) for t in ts])
+    return pose, Gyro(np.c_[ts, rate @ NOMINAL], NOMINAL), np.c_[ts + 0.004, felt @ axes], axes, lever
+
+
+def test_the_accelerometers_place_is_found_and_it_carries_the_camera_through_a_second_without_pictures():
+    pose, gyro, samples, axes, lever = shaken()
+    times = np.arange(0.5, 20, 1 / 30)
+    acc = Accelerometer(samples)
+    acc.calibrate(gyro, times, *map(np.array, zip(*map(pose, times))))
+    assert abs(acc.offset - 0.004) < 1.1e-3
+    assert np.degrees(np.linalg.norm(log(acc.axes @ axes.T))) < 0.1 and np.abs(acc.lever - lever).max() < 1.5
+    # eight seconds of poses teach it gravity, the bias and the speed; then a second of nothing
+    inertia = Inertia(gyro, acc)
+    inertia.start(pose(2.0), 2.0)
+    for t in np.arange(2.0, 10, 1 / 30)[1:]:
+        inertia.advance(t)
+        inertia.correct(pose(t), fused(inertia.doubt(), np.eye(6) * 1e-4))
+    inertia.advance(inertia.t + 1.0)
+    off = np.linalg.norm(centre(inertia.pose()) - centre(pose(inertia.t)))
+    assert off < 5 and off < 3 * np.sqrt(np.trace(inertia.doubt()[3:, 3:]))
