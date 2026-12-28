@@ -60,7 +60,91 @@ When the accelerometer stops, hangs or loses samples the last speed takes its pl
 
 ## Measured on two strobed films (2026-12-28)
 
-@@RESULTS@@
+Two scans of a pencil case on a bent board, a flash in every frame, the laser in
+every second one; `judge.py` hides the board. The tracker knows what a scanner
+would: the lens and how the sensors sit from the other film, the board from 8 s of
+this one. Error: the worst of 27 points over the board, against poses adjusted
+over the whole film with the board's real shape. The tracker was tuned on run4;
+run3 was kept back, but the lens was first taken from run3's own seconds, which
+failed (54 % and 29 %), and from the other film since.
+
+One long stretch of each, frames within 1.2 mm (median error, mm):
+
+| Hidden | run3, 85 s without the board | run4, 103 s |
+|---|---|---|
+| nothing: the print is texture like any other | 100 % (0.24) | 99.8 % (0.43) |
+| 80 % of the print's squares | 99.9 % (0.42) | 96.5 % (0.53) |
+| the whole print | 98.7 % (0.55) | 89.0 % (0.68) |
+
+Not one frame was lost in run3, 0.5 to 0.6 % in run4, all but a few where the board is
+being turned by hand and the trial ends. The laser's points of the case, by these
+poses of run4, lie 0.37 mm from its model at the median with nothing hidden and
+0.42 with the print hidden; by the reference's poses 0.36.
+
+**These stretches start well.** 23 starts, 8 s of the board and 12 s without, each
+by its own 8 s:
+
+| | run4, 14 starts: within 1.2 mm / lost | run3, 9 starts |
+|---|---|---|
+| nothing hidden | 94.9 / 0.1 | 100 / 0 |
+| the print hidden | 78.8 / 3.4 | 92.8 / 0 |
+| the print hidden, before the checks | 73.7 / 0 | 91.6 / 0 |
+| the print hidden, no accelerometer | 74.1 / 0.3 | 85.3 / 0 |
+
+With the print hidden six of the 23 starts are under 70 % (22 % the worst): 8 s from one
+side teach the board and the scene badly. From 190 s of run4 the camera goes where
+nothing is mapped and is lost for half of the time; before the checks it was not
+lost there but up to 40 mm wrong, and did not say so.
+
+The reference itself is good to about 0.2 mm on run3 and 0.3 on run4: smaller
+differences mean nothing.
+
+### Broken on purpose
+
+Pictures of noise for some seconds, sensors that stop: `none` 19 starts, `print` 6;
+what the 6 s after the fault are like, before the checks and now.
+
+| Fault | Hidden | Over 3 mm wrong, % | Worst, mm |
+|---|---|---|---|
+| 5 s of noise | none | 5.6, now 0 | 90, now 1.6 |
+| 8 s of noise | none | 5.4, now 0 | 64, now 1.3 |
+| the accelerometer hangs | print | 18.6, now 0 | 70, now 2.5 |
+| the accelerometer stops | print | 1.2 and 75 lost, now 0 and 0 | 15, now 2.5 |
+| its bias jumps by 300 mm/s2 | print | 12.0, now 0.1 | 111, now 3.6 |
+| a picture repeated for 1 s | print | 6.5, now 1.5 | 12, now 3.9 |
+
+After 3 s without pictures it is back within 0.1 s in five of the six starts, after 5 or 8 s
+within 0.3 s at the median and 4.4 at the worst; one or two starts were not back
+within 6 s. Nothing is ever told from pictures of noise.
+
+### What is still wrong
+
+- **It does not know how wrong it is.** `sure_mm` is a third of the error at the
+  median with the print hidden, a fifth with it seen: what the map's points share is not in it.
+- **The turn is not searched.** Turned 2 deg wrong while lost, three of six starts
+  did not come back within 6 s; at 4 deg, five.
+- **It is not live.** 30 to 70 ms a frame at the median in Python on one core, up to
+  96 at the end of run4 with the print hidden: the map and the kept pictures (2 MB each) only grow.
+- **The board was hidden, not taken away**, and the camera stayed near the table. A
+  take where the board really leaves is owed, and one that walks off.
+- **The lens decides.** Found from 14 s of the same film it gives 1.2 to 1.6 mm of error; from
+  another whole film of the phone 0.2 to 0.6.
+
+### Which features find the way back
+
+On the branch `research/boardless-features` (`relocate.py`, `learned.py`), not
+merged: a new picture against one kept picture, the print hidden, the turn told
+to a degree. Pose found / within 5 mm, %:
+
+| | 0-10 deg apart | 10-20 | 20-30 | 30-45 |
+|---|---|---|---|---|
+| ORB | 37 / 23 | 16 / 7 | 4 / 0 | 0 |
+| SIFT | 51 / 36 | 24 / 13 | 7 / 3 | 3 / 0 |
+| Corners straightened by the gyroscope | 64 / 44 | 47 / 18 | 17 / 5 | 4 / 0 |
+| ALIKED with LightGlue | 83 / 56 | 69 / 30 | 47 / 11 | 30 / 6 |
+
+With many recent kept pictures the learned ones are no better than the
+straightened corners; their use is a far view. XFeat, DISK and SuperPoint were not tried.
 
 ## Measured on synthetic recordings (2026-12-25, the tracker before the adjustment)
 
@@ -104,9 +188,9 @@ About 60 ms a frame in Python on one core, 250 to 400 points.
 
 The reference is the board's pose, itself good to a few tenths of a millimetre.
 Worth going on with when, on every take but `close`, 95 % of the frames are
-within 1.2 mm (the scan gate's limit, `gate.max_sigma_mm`) half a minute after
+within 1.2 mm (the number of the scan gate's limit, `gate.max_sigma_mm`, though that is a sigma and this the worst of 27 points) half a minute after
 the board was last used, and `leave` comes back within the same.
 
-Next, in this order: the scale held by the laser's stripe where the map leaves
-what the board saw; learned features (XFeat, ALIKED with LightGlue) for finding
-the way back once lost, and against this tracker on the same takes.
+Next: a take with the board really taken away; a run in the PC's live scan, for which
+the tracker has to be about twice as fast; the scale held by the laser's stripe
+where the map leaves what the board saw.
