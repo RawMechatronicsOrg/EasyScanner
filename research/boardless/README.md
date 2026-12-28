@@ -68,8 +68,11 @@ still scene after 20 s, and the 2 % lost with nothing hidden are that. Those
 moments had also spoilt the gyroscope's calibration (0.46 deg/s of bias), which
 is found robustly now: 0.03 deg over a quarter of a second, 0.3 over 12 s.
 
-What is left with the print hidden: two jerks (300 mm/s) that throw the points
-out of the 14 px, and drift of 2 to 3 mm where the camera leaves all it mapped.
+What is left with the print hidden: two jerks (up to 316 and 231 mm/s) after which
+the points are not found again, and drift of 2 to 3 mm where the camera leaves what
+it mapped. The fit's own reckoning tells a lost pose from a good one but is no
+measure: with nothing hidden the error is 2.9 times what it says at the median. The
+settings were chosen on this film; a second one has not been tried.
 
 ## Measured on synthetic recordings (2026-12-25, the tracker before the adjustment)
 
