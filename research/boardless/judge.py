@@ -3,7 +3,8 @@
   python judge.py CACHE REFERENCE.npz [--trials 18,60,100] [--given 8] [--blind 40] [--hide none|print|share=0.7] [--tracker NAME]
 
 CACHE is a folder of cache.py, REFERENCE a file of reference.py. A trial gives the tracker the board's poses
-for `--given` seconds from its start, then nothing but pictures and the gyroscope for `--blind` seconds.
+for `--given` seconds from its start, then nothing but pictures and the inertial sensors for `--blind` seconds,
+or until somebody turns the board: what stands about it and what stands on it are then two scenes.
 What is hidden is noise to it, new in every frame so that its edge is no feature, and it is told where: `print` the whole printed area but for the thing that
 stands on it, `share=0.7` that share of the print's squares, `none` nothing (the print is texture, and its
 geometry is not told). The error is what a scanned point would be off: the worst of 27 points over the board.
@@ -12,9 +13,13 @@ geometry is not told). The error is what a scanned point would be off: the worst
 import argparse
 import importlib
 import json
+import os
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+
+# many trials run beside each other, each on one core
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 import cv2
 import numpy as np
@@ -22,6 +27,7 @@ import numpy as np
 from cache import open_cache
 from geom import STILL, project, volume_error
 from gyro import Gyro
+from inertia import Accelerometer
 from reference import camera
 
 HEIGHT = 100.0
@@ -61,6 +67,22 @@ def gyroscope(seq, ref, span=None):
     return g, rms
 
 
+def accelerometer(seq, ref, g):
+    """Its axes, place in the phone and delay from the board's poses (a phone's own too), as `Accelerometer`."""
+    a = Accelerometer(seq.acc)
+    return a, a.calibrate(g, ref["t"], ref["R"], ref["T"])
+
+
+def board_turned(ref, g, gap=0.25, deg=1.0):
+    """The times at which the board turned as the camera, by its gyroscope, did not: a hand moved it."""
+    t = ref["t"]
+    b = np.clip(np.searchsorted(t, t + gap), 0, len(t) - 1)
+    ok = (np.abs(t[b] - t - gap) < 0.05) & (t > g.s[2, 0]) & (t[b] < g.s[-2, 0])
+    by_board = ref["R"][b[ok]] @ ref["R"][ok].transpose(0, 2, 1)
+    apart = np.einsum("nij,nij->n", g.turn(t[ok], t[b[ok]]), by_board)
+    return t[ok][np.arccos(np.clip((apart - 1) / 2, -1, 1)) > np.radians(deg)]
+
+
 def in_world_of(ref, known):
     """`ref`'s poses told in the world of `known`, an earlier fit of the same film: each lays its corners on the
     drawing by the ones it saw, which is a millimetre apart."""
@@ -76,7 +98,7 @@ def in_world_of(ref, known):
 
 
 def trial(a):
-    cache, reference, knows, start, given_s, blind_s, how, name, sets, out, gyro = a
+    cache, reference, knows, start, given_s, until, how, name, sets, out, gyro, acc = a
     cv2.setNumThreads(1)
     seq, ref = open_cache(cache), dict(np.load(reference))
     known = dict(np.load(knows)) if knows else ref
@@ -91,12 +113,12 @@ def trial(a):
     for k, v in sets.items():
         cur = getattr(opt, k)
         setattr(opt, k, v == "true" if isinstance(cur, bool) else type(cur)(float(v)))
-    tr = mod.Tracker(cam, g, opt)
+    tr = mod.Tracker(cam, g, opt, Accelerometer(seq.acc, *acc) if acc else None)
     hide = None if how == "none" else Hider(cam, seq.board, how)
     probes, rows, last, poses = seq.board.probes(HEIGHT), [], None, []
     rng = np.random.default_rng(1)
     noise = np.clip(110 + 55 * cv2.resize(rng.standard_normal((220 + cam.h // 3, 220 + cam.w // 3)), (cam.w + 200, cam.h + 200)) + 25 * rng.standard_normal((cam.h + 200, cam.w + 200)), 0, 255).astype(np.uint8)
-    for f in seq.frames(start, start + given_s + blind_s):
+    for f in seq.frames(start, until):
         if not f.lit:
             continue
         k = at.get(f.ts_ns)
@@ -115,11 +137,11 @@ def trial(a):
             turn = float(np.degrees(np.linalg.norm(cv2.Rodrigues(o.pose[0] @ true[0].T)[0])))
         if blind and o.pose is not None:
             poses.append((f.ts_ns, *o.pose))
-        rows.append((f.i, f.t - start, blind, true is not None, o.how, o.points, o.rms, e, turn, o.ms, o.expected_px))
+        rows.append((f.i, f.t - start, blind, true is not None, o.how, o.points, o.rms, e, turn, o.ms, o.expected_px, o.sure_mm, o.found, o.wide))
     if out:
         d = Path(out)
         d.mkdir(parents=True, exist_ok=True)
-        head = "frame,t_s,blind,judged,how,points,rms_px,error_mm,turn_deg,ms,expected_px"
+        head = "frame,t_s,blind,judged,how,points,rms_px,error_mm,turn_deg,ms,expected_px,sure_mm,found,wide"
         stem = f"{Path(cache).name}-{start:g}-{how.replace('=', '')}-{name}"
         (d / f"{stem}.csv").write_text(head + "\n" + "\n".join(",".join(map(str, r)) for r in rows) + "\n")
         np.savez(d / f"{stem}.npz", **{k: np.array([q[i] for q in poses]) for i, k in enumerate(("ts", "R", "T"))})
@@ -150,14 +172,29 @@ def main():
     p.add_argument("--hide", default="none")
     p.add_argument("--tracker", default="tracker")
     p.add_argument("--knows", help="a reference of the film's first seconds (reference.py --until): the lens and the board's poses the tracker is given come from it, the gyroscope's calibration too")
+    p.add_argument("--no-accelerometer", action="store_true")
     p.add_argument("--set", nargs="*", default=[])
     p.add_argument("--out")
     p.add_argument("--workers", type=int, default=7)
     a = p.parse_args()
     seq, ref = open_cache(a.cache), dict(np.load(a.reference))
-    g, rms = gyroscope(seq, dict(np.load(a.knows)) if a.knows else ref)
-    print(f"gyroscope {rms:.3f} deg rms, {1000 * g.offset:+.2f} ms, bias {np.degrees(g.bias).round(2)} deg/s")
-    jobs = [(a.cache, a.reference, a.knows, float(s), a.given, a.blind, a.hide, a.tracker, dict(x.split("=", 1) for x in a.set), a.out, (g.R, g.offset, g.bias)) for s in a.trials.split(",")]
+    told = dict(np.load(a.knows)) if a.knows else ref
+    g, rms = gyroscope(seq, told)
+    print(f"gyroscope {rms:.3f} deg, {1000 * g.offset:+.2f} ms, bias {np.degrees(g.bias).round(2)} deg/s")
+    acc = None
+    if seq.acc is not None and not a.no_accelerometer:
+        x, mm = accelerometer(seq, told, g)
+        acc = x.axes, x.lever, x.offset
+        print(f"accelerometer {mm:.3f} mm, {1000 * x.offset:+.2f} ms, {x.lever.round(1)} mm from the lens")
+    turned = board_turned(ref, g)
+    jobs = []
+    for s in map(float, a.trials.split(",")):
+        until = s + a.given + a.blind
+        cut = turned[(turned > s) & (turned < until)]
+        if len(cut):
+            until = float(cut[0])
+            print(f"the board is turned by hand at {until:.1f} s: the trial from {s:g} s ends there")
+        jobs.append((a.cache, a.reference, a.knows, s, a.given, until, a.hide, a.tracker, dict(x.split("=", 1) for x in a.set), a.out, (g.R, g.offset, g.bias), acc))
     t0 = time.time()
     with ProcessPoolExecutor(min(a.workers, len(jobs))) as ex:
         got = list(ex.map(trial, jobs))
