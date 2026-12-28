@@ -85,8 +85,8 @@ poses, adjusted over each stretch it lay still:
 | Within 1.2 mm | 100 % | 99.8 % |
 | The same against poses with the other scan's lens | 0.31 / 0.47 / 0.78, 100 % | 0.62 / 1.1 / 3.9, 98.0 % |
 | … with the lens of the film itself | | 0.57 / 1.3 / 2.5, 94.0 % |
-| Without a pose | none | LOST_LINE |
-| The tracker's time at the camera's pace, median / 99 % / worst, ms | TIME3 | TIME4 |
+| Without a pose | none | 89 of 7013 frames, all while the board was being turned |
+| The tracker's time at the camera's pace, median / 99 % / worst, ms | 3.5 / 14 / 35 | 4.1 / 17 / 38 |
 
 **The first two rows are kind:** the reference there has the tracker's own lens, so an
 error of the lens is in both and cancels. The three lenses differ by 0.15 % in the
@@ -98,7 +98,9 @@ off, run3 is the same to 0.01 mm, and run4, up to where the board is turned, 0.2
 0.44 / 1.6. (Turned out of sight it is not noticed: from there on that run is lost.)
 
 The pictures come from a file here, at the camera's pace, and a frame is let go when
-the next is there before its turn: PACE_LINE. The time is one frame's in the host,
+the next is there before its turn: 3 and 5 % were, more than half of them where the replay
+opens the next file of the film, which a live run does not. With every core busy with
+something else 16 % were, and the error was the same. The time is one frame's in the host,
 on four threads (Ryzen 7 9700X, in WSL), the engine's 4 to 6 ms not in it; a frame
 comes every 33. While it is lost a frame takes 15 to 30, up to 100 with the PC busy.
 The Python tracker takes 35 to 100. Judged by `judge.py` over the 23 starts below the
