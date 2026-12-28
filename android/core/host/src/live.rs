@@ -1943,15 +1943,17 @@ impl Driver<'_> {
         let doubt = self.follow.as_mut().and_then(Boardless::doubt);
         // the phone has its result: the fit costs it no time
         if let Some(out) = kept
-            && let Some(status) = self.fitted(|fit| {
+            && let Some((status, said)) = self.fitted(|fit| {
                 fit.frame(&f.frame(), r.ts_ns, &r.meta, &out);
-                if let Some(since) = doubt {
-                    fit.doubt(since);
-                }
-                fit.status()
+                let said = doubt.and_then(|since| fit.doubt(since));
+                (fit.status(), said)
             })
         {
             lock(&self.sh.seen).adjust = status;
+            if let Some(said) = said {
+                eprintln!("{said}");
+                self.r.notes.push(said);
+            }
         }
         // the fitted scan where there is one: the phone's picture of the cloud follows the fit
         let (serial, levels) = match self.refine.as_ref().and_then(Refiner::preview) {

@@ -567,10 +567,11 @@ class Guide:
         for line, well in (("PHOTOS_START " + json.dumps(session), "photos on"), ("SCAN_START", "scanning")):
             if not (r := self.run.ask(line)).startswith(well):
                 raise RuntimeError(f"скан не начался: {r}")
-        stuck = (self.run.status().get("boardless") or {}).get("why")         # what it cannot go on without the board for
+        b = self.run.status().get("boardless") or {}
+        stuck, moved = b.get("why"), b.get("moved", 0)          # what it cannot go on without the board for; how often a hand moved that
         self.show(title="Сканируем", text="Медленно ведите линию через весь предмет. Обойдите его со всех сторон.", view="scan", buttons=[["next", "Закончить скан"]],
                   say="Скан идёт. Медленно ведите линию через весь предмет и обойдите его со всех сторон. " + ("Первые секунды держите доску в кадре." if self.without and not stuck else "Доска должна быть видна."))
-        sides, bad, reason, t0, s, t, free = [0] * 8, 0, 0, time.monotonic(), {}, 0.0, False
+        went, bad, reason, t0, s, t, free = [], 0, 0, time.monotonic(), {}, 0.0, False
         first = None
         try:
             for h in self.frames(240):
@@ -584,7 +585,7 @@ class Guide:
                     first = a if first is None else first
                     dot = float((a - first) % (2 * np.pi))
                     if g == 0 and h[H["in_volume"]] > 15 and p.tilt > 12:
-                        sides[int((np.degrees(dot) + 22.5) % 360 // 45)] += 1
+                        went.append((time.monotonic(), int((np.degrees(dot) + 22.5) % 360 // 45)))
                 bad = 0 if g == 0 else bad + 1
                 reason = g or reason
                 alert = GATE.get(reason, "") if bad > 12 else ""
@@ -596,10 +597,15 @@ class Guide:
                         print("! the scan needs the board in sight:", b["why"], flush=True)
                         self.voice.say("Дальше без доски не получится. Держите её в кадре.", once=True)
                     stuck = b.get("why")
+                if self.without and b.get("moved", moved) != moved:
+                    # all is to be learnt anew, the print's shape first. What was scanned since the board was last seen in its place is
+                    # left out, and its sides are to be gone round again; the status was asked for up to 0.7 s after that
+                    moved, free, lost = b["moved"], False, b.get("left_out_s") or 0
+                    went = [w for w in went if w[0] < t - 0.8 - lost]
+                    self.voice.say("Доску сдвинули. " + ("Снятое с тех пор не в счёт, обойдите ещё раз. " if lost > 2 else "") + "Поводите телефоном над ней, пока не скажу.", once=True)
                 if self.without and b and not stuck and free == b.get("needs_board", True):
-                    # needed again: a hand moved the board, and all is to be learnt anew, the print's shape first
                     free = not free
-                    self.voice.say("Осмотрелся. Доска больше не нужна." if free else "Доску сдвинули. Поводите телефоном над ней, пока не скажу.", once=True)
+                    self.voice.say("Осмотрелся. Доска больше не нужна." if free else "Доска снова нужна. Поводите телефоном над ней, пока не скажу.", once=True)
                 if free and reason == 1 and alert:
                     alert = "Потерял место. Вернитесь туда, где уже снимали"
                 if bad > 75 and alert and "Секунду" not in alert:
@@ -619,8 +625,9 @@ class Guide:
                         chips.append(["от позы по доске", f"{b['off_mm']:.1f} мм", b["off_mm"] < 1.2])
                 if fit.get("visits_apart_after_mm"):
                     chips.append(["проходы расходятся", f"{fit['visits_apart_after_mm']:.2f} мм", fit["visits_apart_after_mm"] < 0.3])
-                full = sum(min(x / 90, 1) for x in sides) / 8
-                self.show(alert=alert, chips=chips, progress=full, scan={"sides": [min(x / 90, 1) for x in sides], "dot": dot})
+                sides = [min(sum(k == i for _, k in went) / 90, 1) for i in range(8)]
+                full = sum(sides) / 8
+                self.show(alert=alert, chips=chips, progress=full, scan={"sides": sides, "dot": dot})
                 if full >= 1:
                     self.voice.say("Обошли со всех сторон. Заканчиваю.")
                     break

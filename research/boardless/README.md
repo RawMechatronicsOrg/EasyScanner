@@ -104,6 +104,12 @@ the table about the board were left:
 | Without a pose | 11 of 2781 frames | one frame; from the turn on, all |
 
 These are the ones to expect of a board really taken away; no such take was made yet.
+They hang on what the ten seconds with the board showed. In the second half of run4, after
+the turn and ten seconds with the board anew, the print hidden for 40 and then 48 s, it was
+worse: 1.24 / 2.62 / 3.49 mm, 48 % of 2290 frames within 1.2 mm, 57 more without a pose.
+
+With the board hidden and shown again where it was, in six runs through the two films, it
+was taken for moved at run4's turn and at no other time; 33 times the way had just been lost.
 
 The pictures come from a file here, at the camera's pace, and a frame is let go when
 the next is there before its turn: 3 and 5 % were, more than half of them where the replay
@@ -222,6 +228,7 @@ of the six were not. Nothing is ever told from pictures of noise.
   4 mm from its place; the frames since it was last seen there are then left out of the
   scan, the good ones among them too. By less than 4 mm it is taken for the map's own
   drift, which came to 3.0 mm at most over half a second, the print hidden for two minutes.
+  Shoved without a turn, and the way lost before it is seen again, it is not noticed at all.
   Only the synthetic camera had such a move; on run4 the hand was seen.
 - **A knock on the phone in the last twentieth of a second the board is seen**, without a
   flash, can cost seconds without a pose: the sensors' speed is kept, and it is the wrong one.

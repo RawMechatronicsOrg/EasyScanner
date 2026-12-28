@@ -35,7 +35,7 @@ use easyscanner_track::mat::{median, percentile};
 use easyscanner_track::tracker::{Frame, How, Options as TrackOptions, Tracker};
 use scan_algo::config::{self, BoardSpec, Config};
 use scan_algo::gate::{self, PointCounts, PointFate, Reject, Verdict};
-use scan_algo::geom::{Intrinsics, M3, Pose, V3, add, euler_xyz_deg, mat_mul, mat_vec, norm, rodrigues, scale, sub, transpose};
+use scan_algo::geom::{Intrinsics, M3, Pose, V3, add, euler_xyz_deg, mat_mul, mat_t_vec, mat_vec, norm, rodrigues, scale, sub, transpose};
 use scan_algo::laser::{LaserColor, LaserDetector, LaserParams};
 use scan_algo::overlay;
 use scan_algo::stripe;
@@ -96,6 +96,8 @@ const MOVED_S: f64 = 0.25;
 /// … it turned by so much, deg, more than the camera did by its gyroscope and than its poses may be off, in so many frames in a row.
 const MOVED_DEG: f64 = 1.0;
 const MOVED_FRAMES: usize = 3;
+/// How far the gyroscope may stray, deg in a second, while there is no pose.
+const GYRO_DEG_S: f64 = 0.1;
 
 /// `boardless.json`.
 #[derive(Clone, Debug, Deserialize)]
@@ -243,7 +245,8 @@ impl Boardless {
         self.follower.as_ref()?.shape.as_ref()
     }
 
-    /// The board was seen moved, and may have been since after this frame's time, ns: those frames are no part of the scan. Told once.
+    /// The board was seen moved, and may have been ever since the frame of this time, ns: the ones after it are no part of the scan.
+    /// Told once.
     pub fn doubt(&mut self) -> Option<i64> {
         self.follower.as_mut()?.doubt.take()
     }
@@ -314,6 +317,13 @@ struct Follower {
     aside: VecDeque<f64>,
     agreed: Option<i64>,
     doubt: Option<i64>,
+    /// The last pose told, its time, s, and whether it was the board's; for how many frames the board has not been where that
+    /// puts it, though it is asked; how often it was moved, when last, s, and how much of the scan was in doubt then, s.
+    told: Option<(f64, Pose, bool)>,
+    apart: usize,
+    moves: usize,
+    moved_t: f64,
+    left_out_s: f64,
     /// The board's last rotations with their times and how far they may be off, and for how many frames they have not been the
     /// camera's.
     turns: VecDeque<(f64, M3, f64)>,
@@ -378,6 +388,11 @@ impl Follower {
             aside: VecDeque::new(),
             agreed: None,
             doubt: None,
+            told: None,
+            apart: 0,
+            moves: 0,
+            moved_t: f64::NEG_INFINITY,
+            left_out_s: 0.0,
             anchor: 0,
             turns: VecDeque::new(),
             moved: 0,
@@ -523,7 +538,7 @@ impl Follower {
             if last - t > CLOCK_S {
                 // the camera's clock began anew, and the sensors' with it
                 self.note("the camera's clock went back: everything is found again".into());
-                (self.tracker, self.base, self.last_t) = (None, None, None);
+                (self.tracker, self.base, self.last_t, self.agreed) = (None, None, None, None);
                 self.restart();
             }
             return None;
@@ -543,7 +558,10 @@ impl Follower {
         };
         let blind = self.board_s.is_some_and(|s| t - began > s);
         let ask = self.stale || self.learnt < LEARN_S || self.lost || self.anchor > 0 || self.map.1 < ENOUGH;
-        let board = sure.filter(|_| ask && !blind).map(|b| (b.pose, b.motion));
+        // it gives none while it seems moved: by the first the map would be laid on its new place, and nothing be noticed
+        let astray = ask && !blind && by_board.is_some_and(|q| self.astray(&q, t));
+        self.apart = if astray { self.apart + 1 } else { 0 };
+        let board = sure.filter(|_| ask && !blind && !astray).map(|b| (b.pose, b.motion));
         if board.is_some() {
             // a gap is no learning, nor is what the board says by the shape it had before it was moved
             if !self.stale {
@@ -563,6 +581,7 @@ impl Follower {
         let (points, known, _) = tracker.size();
         self.map = (points, known);
         self.lost = o.how == How::Lost;
+        self.told = o.pose.map(|p| (t, p, o.how == How::Board)).or(self.told);
         self.served |= !self.needs_board();
         self.counts[o.how as usize] += 1;
         self.ms.push(o.ms);
@@ -572,7 +591,7 @@ impl Follower {
             _ => None,
         };
         self.off.extend(off);
-        let mut elsewhere = false;
+        let mut elsewhere = self.apart >= MOVED_FRAMES;
         if let (Some(d), Some(q)) = (off.filter(|_| !blind), by_board) {
             let middle = |of: &VecDeque<f64>| median(&mut of.iter().copied().collect::<Vec<_>>());
             if q.turn_deg < firm {
@@ -588,7 +607,7 @@ impl Follower {
             }
             self.aside.push_back(d / ELSEWHERE_MM.max(ELSEWHERE_MM_DEG * q.turn_deg));
             if self.aside.len() >= DRIFT_FRAMES {
-                elsewhere = middle(&self.aside) > 1.0;
+                elsewhere |= middle(&self.aside) > 1.0;
                 self.aside.pop_front();
             }
         }
@@ -644,12 +663,36 @@ impl Follower {
         self.fresh || self.stale || !self.served && (self.shape.is_none() || self.began.is_none() || self.learnt < LEARN_S && !over || self.map.1 < ENOUGH)
     }
 
+    /// Whether the board, seen at `t` again after frames it gave no pose of, is not where the last pose told and the sensors since
+    /// put it. Once the way is lost only its turn says so: how far the camera went is not known then, and how it turned is.
+    fn astray(&self, q: &Seen, t: f64) -> bool {
+        let (Some((t0, last, by_board)), Some(k)) = (self.told, &self.tracker) else { return false };
+        let Some(g) = k.gyro.as_ref().filter(|g| (self.lost || !by_board) && g.covers(t0, t)) else { return false };
+        let r = mat_mul(&g.turn(t0, t), &last.r);
+        let deg = norm(log(&mat_mul(&q.pose.r, &transpose(&r)))).to_degrees();
+        if self.lost {
+            return deg > MOVED_DEG + 3.0 * q.turn_deg + GYRO_DEG_S * (t - t0);
+        }
+        let speed = mat_t_vec(&last.r, k.moving(&last, t, 0.0).v);
+        let here = Pose { r, t: scale(mat_vec(&r, add(last.camera_position(), scale(speed, t - t0))), -1.0) };
+        let b = self.cfg.board;
+        board::off(&here, &q.pose, b.width_mm(), b.height_mm()) > ELSEWHERE_MM.max(ELSEWHERE_MM_DEG * q.turn_deg)
+    }
+
     /// A hand moved the board: it lies otherwise, and what stands about it is elsewhere. `since`: the last frame's time, ns, it was
     /// in its place for sure.
     fn moved_board(&mut self, t: f64, since: Option<i64>) {
         self.say(&json!({"t_s": t, "event": "the board was turned by hand"}));
-        self.note("the board was moved by hand: what stands about it is mapped anew, and the scan goes on for what moved with it".into());
         self.doubt = since;
+        let left_out_s = since.zip(self.base).map_or(0.0, |(s, b)| (t - (s - b) as f64 * 1e-9).max(0.0));
+        if self.stale && (0.0..1.0).contains(&(t - self.moved_t)) {
+            // the same hand, still at it
+            self.left_out_s = left_out_s.max(self.left_out_s + t - self.moved_t);
+        } else {
+            self.note("the board was moved by hand: what stands about it is mapped anew, and the scan goes on for what moved with it".into());
+            (self.moves, self.left_out_s) = (self.moves + 1, left_out_s);
+        }
+        self.moved_t = t;
         self.restart();
         self.views.clear();
         (self.new_views, self.stale, self.next_shape, self.finding) = (0, true, None, None);
@@ -673,6 +716,7 @@ impl Follower {
         self.way.clear();
         self.drift.clear();
         self.aside.clear();
+        (self.told, self.apart) = (None, 0);
         self.last = Value::Null;
     }
 
@@ -955,6 +999,7 @@ impl Follower {
         s["why"] = json!(self.why);
         s["views"] = json!(if self.shape.is_some() && !self.stale { VIEWS } else { self.new_views.min(VIEWS) });
         s["views_needed"] = json!(VIEWS);
+        (s["moved"], s["left_out_s"]) = (json!(self.moves), json!((self.left_out_s * 10.0).round() / 10.0));
         s["frames"] = json!({"board": self.counts[0], "map": self.counts[1], "lost": self.counts[2]});
         (s["map_points"], s["map_known"]) = (json!(self.map.0), json!(self.map.1));
         s
@@ -1145,6 +1190,9 @@ mod tests {
         /// The floor about the board, which does not turn with it, 256 x 256 of 6 mm; and whether something covers the board.
         room: Option<Vec<u8>>,
         covered: bool,
+        /// Nothing is seen at all; and what was said of frames left out.
+        dark: bool,
+        said: Vec<String>,
         t: f64,
         /// The points of the results, counted one by one.
         kept: usize,
@@ -1192,6 +1240,8 @@ mod tests {
                 turned: Box::new(|_| 0.0),
                 room: None,
                 covered: false,
+                dark: false,
+                said: Vec::new(),
                 t: 0.0,
                 kept: 0,
             }
@@ -1282,6 +1332,9 @@ mod tests {
             };
             let mut luma = yuv.frame().y.to_vec();
             self.floor(&mut luma, yuv.frame().y_stride, t);
+            if self.dark {
+                luma.fill(20);
+            }
             let f = YuvFrame { y: &luma, ..yuv.frame() };
             let ts = T0 + (t * 1e9) as i64;
             let grey = [vec![128u8; f.y.len()], vec![128u8; f.u.len()], vec![128u8; f.v.len()]];
@@ -1292,7 +1345,7 @@ mod tests {
             self.fit.print(self.b.shape());
             self.fit.frame(&f, ts, &self.meta, &out);
             if let Some(since) = self.b.doubt() {
-                self.fit.doubt(since);
+                self.said.extend(self.fit.doubt(since));
             }
             if out[h::SCAN_ON] == 1.0 && out[h::GATE_REASON] == 0.0 {
                 self.kept += layer_points(&out, layer::LASER_IN).len();
@@ -1696,6 +1749,50 @@ mod tests {
         moved_unseen(29_650_000, 3.0, false, 0.0);
     }
 
+    /// The board covered from `cover.0` to `cover.1`, s after the scan began, and turned meanwhile by `deg`; nothing seen at all in
+    /// the last tenth of a second of that, where `lost`. The frames told over 4 mm wrong that stay in the scan, and the rig.
+    fn turned_and_lost(skew: i64, cover: (f64, f64), deg: f64, lost: bool) -> (usize, Rig) {
+        let mut r = in_a_room(&format!("lost{skew}{}{deg}", cover.0), skew, skew);
+        r.block = true;
+        r.start("s");
+        let from = r.t;
+        r.turned = Box::new(move |t| deg.to_radians() * ((t - from - cover.0 - 0.5) / 0.8).clamp(0.0, 1.0));
+        let mut bad = Vec::new();
+        while r.t < from + cover.1 + 4.0 {
+            let s = r.t - from;
+            r.dark = lost && s > cover.1 - 0.1 && s < cover.1;
+            r.covered = s > cover.0 && s < cover.1;
+            r.sees = !r.covered;
+            let out = r.next();
+            if out[h::GATE_REASON] == 0.0 && r.off(&out).is_some_and(|d| d > 4.0) {
+                bad.push(T0 + ((r.t - DT) * 1e9) as i64);
+            }
+        }
+        let kept = r.fit.times();
+        let before = kept.iter().filter(|t| ((**t - T0) as f64 * 1e-9) < from + cover.0).count();
+        assert!(before as f64 > (cover.0 - 1.0) * 25.0, "{before}");
+        (bad.iter().filter(|t| kept.contains(t)).count(), r)
+    }
+
+    /// The way is lost, or the ten seconds are not over: the board is asked for its pose the moment it is back, and lies otherwise.
+    #[test]
+    fn a_board_turned_unseen_is_noticed_though_its_pose_is_asked_for_at_once() {
+        for (skew, cover, lost) in [(0, (11.0, 15.5), true), (29_650_000, (11.0, 15.5), true), (0, (7.0, 9.5), false), (0, (7.0, 9.5), true)] {
+            let (wrong, r) = turned_and_lost(skew, cover, 25.0, lost);
+            let s = r.b.status();
+            assert!(wrong == 0 && s["moved"] == json!(1) && s["needs_board"] == json!(true), "{skew} {cover:?} {lost}: {wrong} {s} {:?}", r.b.notes);
+            assert!((s["left_out_s"].as_f64().unwrap() - (cover.1 - cover.0)).abs() < 0.4 && r.said.len() == 1, "{s} {:?}", r.said);
+        }
+    }
+
+    #[test]
+    fn a_board_that_was_only_covered_is_where_it_was() {
+        for (skew, cover) in [(0, (11.0, 15.5)), (29_650_000, (11.0, 15.5)), (0, (2.0, 4.5)), (0, (0.7, 6.0)), (29_650_000, (2.0, 4.5))] {
+            let (wrong, r) = turned_and_lost(skew, cover, 0.0, true);
+            assert!(wrong == 0 && r.b.status()["moved"] == json!(0) && r.said.is_empty(), "{skew} {cover:?}: {wrong} {} {:?}", r.b.status(), r.b.notes);
+        }
+    }
+
     /// By the shape it had, none of the board's poses is as sure as before.
     #[test]
     fn a_turned_board_whose_print_lies_otherwise_is_noticed_by_a_flash() {
@@ -1808,6 +1905,7 @@ mod tests {
         }
         let log = { r.f().log.as_mut().unwrap().flush().unwrap(); fs::read_to_string(r.dir.join(LOG_JSONL)).unwrap() };
         assert!(log.contains("the board was turned by hand") && wrong < 12, "{wrong}");
+        assert_eq!((&r.b.status()["moved"], r.b.notes.iter().filter(|n| n.contains("moved by hand")).count()), (&json!(1), 1), "{log}");
         r.until(20.0, |f| !f.needs_board());
         r.sees = false;
         for _ in 0..30 {

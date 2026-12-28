@@ -639,7 +639,7 @@ impl Replay<'_> {
         if let Some(r) = &mut self.refine {
             r.frame(&f.frame(), ts_ns, meta, &out);
             if let Some(since) = self.follow.as_mut().and_then(Boardless::doubt) {
-                r.doubt(since);
+                self.s.notes.extend(r.doubt(since));
             }
         }
         self.engine.clear_events();

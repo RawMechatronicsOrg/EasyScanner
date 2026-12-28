@@ -1403,8 +1403,10 @@ lens; the laser's plane is calibrated anew after.
   over it. **The scan goes on for what moved with the board**; for a thing that stayed
   begin a new one. So a board to be taken away goes while the camera does not see it. Of
   one moved out of sight nobody knows when: the frames since it was last seen in its place
-  are left out of the fitted clouds. One moved and not seen again is not noticed. A new
-  session, or an emptied cloud, needs the board again too; a pause does not.
+  are left out of the fitted clouds, and it is said how many. So before a pause to turn
+  the board with the thing on it, show the board once more. One moved and not seen again
+  is not noticed. A new session, or an emptied cloud, needs the board again too; a pause
+  does not.
 - The result of a frame with such a pose is written anew before anybody gets it:
   the phone's screen, `--view` and the fit take it for a pose of ring markers
   (`POSE_FROM_MARKERS`). Its points go into the fitted clouds (so there is a fit,
@@ -1413,7 +1415,8 @@ lens; the laser's plane is calibrated anew after.
   nothing confirmed of its own. The engine's log, and a replay of it, are the engine's.
 - `boardless.jsonl` in the engine's folder has each frame's pose; `status` on the
   control port says how it goes (`boardless`), whether the board is still needed
-  (`needs_board`) and, where nothing can be followed, `why`.
+  (`needs_board`), how often it was moved and how many seconds of the scan that put in
+  doubt the last time (`moved`, `left_out_s`) and, where nothing can be followed, `why`.
 
 `--board-s <s>` tries it out with the board on the table: from when the map begins it
 gives poses for so many seconds and then no more (again when all is found anew), and

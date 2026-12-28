@@ -390,23 +390,39 @@ impl Refiner {
         self.saved = None;
     }
 
-    /// The board was moved some time after the frame at `since`, and nobody knows when: the frames after it are left out.
-    pub fn doubt(&mut self, since: i64) {
+    /// The board was moved some time after the frame at `since`, and nobody knows when: the frames after it are left out. What
+    /// that means for the scan, for the user.
+    pub fn doubt(&mut self, since: i64) -> Option<String> {
         let before = self.shots.len() + self.waiting.len();
-        self.waiting.retain(|w| w.shot.ts_ns <= since);
-        self.shots.retain(|s| s.ts_ns <= since);
-        let left_out = before - self.shots.len() - self.waiting.len();
-        if left_out == 0 {
-            return;
+        // by their order: a camera's clock may have begun anew since the first of them
+        if let Some(i) = self.waiting.iter().rposition(|w| w.shot.ts_ns <= since) {
+            self.waiting.truncate(i + 1);
+        } else {
+            self.waiting.clear();
+            self.shots.truncate(self.shots.iter().rposition(|s| s.ts_ns <= since).map_or(0, |i| i + 1));
         }
-        self.note(format!("the board was moved: the {left_out} frames since it was last seen in its place are left out of the scan"));
+        let left = self.shots.len() + self.waiting.len();
+        if left == before {
+            return None;
+        }
         // the next frame's turn would be told from one that is here no more
         self.last_t = None;
-        // a fit of theirs goes no further, and no file written so far holds the frames there are now
-        (self.job, self.fitted, self.fitted_shots, self.saved) = (None, None, 0, None);
+        // a fit of theirs goes no further
+        (self.job, self.fitted, self.fitted_shots) = (None, None, 0);
+        let closed = self.session.is_none() && self.saved.as_ref().is_some_and(|s| s.1 == before);
+        let what = format!("adjust: the board was moved: the {} frames since it was last seen in its place", before - left);
+        if closed {
+            // its files stay as they are, and it is written all the same: the next scan begins without it
+            self.saved = self.saved.take().map(|s| (s.0, left));
+            return Some(format!("{what} may be wrong, and the files of the scan just closed hold them"));
+        }
+        // no file written so far holds the frames there are now
+        self.saved = None;
         if let Some(s) = &mut self.saving {
             s.shots = usize::MAX;
         }
+        let few = if left < 2 { ", which leaves none: what was written at a pause still holds them" } else { "" };
+        Some(format!("{what} are left out of the scan, {left} are kept{few}"))
     }
 
     /// On the way: takes a finished fit up, begins the next.
@@ -837,18 +853,32 @@ mod tests {
         open(&mut r, &a);
         fs::write(a.join(SCAN_PLY), b"the engine's").unwrap();
         r.shots = shots[..400].to_vec();
-        r.doubt(shots[399].ts_ns);
-        assert!(r.notes.is_empty() && r.shots.len() == 400);
+        assert_eq!((r.doubt(shots[399].ts_ns), r.shots.len()), (None, 400));
         // a pause's files, still being written when the doubt comes; then as many frames again as they have
         r.after(cmd::SCAN_STOP, "", "paused");
-        r.doubt(shots[299].ts_ns);
+        let said = r.doubt(shots[299].ts_ns).unwrap();
         assert_eq!((r.shots.len(), r.last_t), (300, None));
-        assert!(r.notes[0].contains("the 100 frames since"), "{:?}", r.notes);
+        assert!(said.contains("the 100 frames since") && said.contains("300 are kept"), "{said}");
         r.shots.extend_from_slice(&shots[500..600]);
         assert!(r.close().unwrap().contains("adjusted 400 frames"));
         let points: usize = shots[..300].iter().chain(&shots[500..600]).map(|s| s.points.len()).sum();
         let said: Value = serde_json::from_slice(&fs::read(a.join(ADJUST_JSON)).unwrap()).unwrap();
         assert_eq!(said["adjusted"]["fit"]["points"], json!(points));
+        // the board seen elsewhere once the session is closed: its files are said to hold the frames, and the next scan has none
+        let said = r.doubt(shots[299].ts_ns).unwrap();
+        assert!(said.contains("the scan just closed hold them") && holds(&a).unwrap().0 == 400, "{said}");
+        r.own = true;
+        open(&mut r, &dir.join("b"));
+        assert!(r.is_empty());
+        // nothing is left after a pause
+        fs::write(dir.join("b").join(SCAN_PLY), b"the engine's").unwrap();
+        r.shots = shots[..100].to_vec();
+        r.after(cmd::SCAN_STOP, "", "paused");
+        assert!(r.doubt(shots[0].ts_ns).unwrap().contains("still holds them"));
+        // the camera's clock begun anew in between: what came before it stays
+        let anew = |s: &Arc<Shot>| Arc::new(Shot { ts_ns: s.ts_ns - shots[100].ts_ns, ..(**s).clone() });
+        r.shots = shots[..100].iter().cloned().chain(shots[100..200].iter().map(anew)).collect();
+        assert!(r.doubt(shots[149].ts_ns - shots[100].ts_ns).unwrap().contains("the 50 frames") && r.shots.len() == 150);
         let _ = fs::remove_dir_all(&dir);
     }
 
