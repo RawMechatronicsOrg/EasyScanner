@@ -14,8 +14,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from geom import STILL, Motion, centre, exp, log, ortho, project, solve_pose
-from patches import align, pyramid
+from geom import STILL, Motion, centre, exp, log, ortho, project, skew, slopes, solve_pose
+from patches import align, pyramid, slide
 
 BOARD, MAP, LOST = "board", "map", "lost"
 # px about what must not be seen where no piece of picture is taken: a piece at the coarsest level reaches so far
@@ -33,9 +33,23 @@ class Options:
     search_px: float = 14.0
     # one sighting's error, px
     noise_px: float = 0.35
-    # a point is used for poses once its place is known this well, mm
+    # how many times the picture's own noise a piece slides along its weak direction
+    slide: float = 4.0
+    # a point is used for poses once its place is known this well across its worst direction, mm
     known_mm: float = 1.0
+    worst_mm: float = 10.0
     min_points: int = 12
+    # what the gyroscope's turn is trusted to over a frame
+    turn_deg: float = 0.03
+    # a pose is given only when so many of the pieces found agree with it, and it is known so well, mm
+    agree: float = 0.4
+    sure_mm: float = 1.0
+    # the coarse search: the pyramid's level, how many pieces, how far for a frame's surprise and at most, in that level's pixels
+    level: int = 2
+    votes: int = 80
+    reach: int = 10
+    reach_most: int = 48
+    always: bool = False
     use_gyro: bool = True
     use_shutter: bool = True
 
@@ -51,6 +65,11 @@ class Out:
     ms: float = 0.0
     # how far the expected pose put the points from where they were found, px (median)
     expected_px: float = float("nan")
+    # how many known points were looked for and found alike; how well the pose is known by them, mm
+    looked: int = 0
+    found: int = 0
+    sure_mm: float = float("nan")
+    wide: int = 0
 
 
 class Points:
@@ -92,8 +111,9 @@ class Points:
         for k, v in vars(self).items():
             setattr(self, k, v[m])
 
-    def sigma(self):
-        return np.sqrt(1 / np.maximum(np.linalg.eigvalsh(self.H)[:, 0], 1e-12))
+    def sigma(self, worst=0):
+        """How well each place is known, mm: in its worst direction (0), its second (1)."""
+        return np.sqrt(1 / np.maximum(np.linalg.eigvalsh(self.H)[:, worst], 1e-12))
 
 
 class Tracker:
@@ -105,6 +125,8 @@ class Tracker:
         self.t = None
         self.speed = np.zeros(3)
         self.anchoring = True
+        # frames since the last sound pose
+        self.lost = 0
         # the lens's model may turn back before the corners, and a piece needs its margin
         v, u = np.mgrid[0 : cam.h, 0 : cam.w]
         z = cam.rays(np.stack([u.ravel(), v.ravel()], 1))
@@ -144,7 +166,20 @@ class Tracker:
     # ── finding the map's points in a picture ──
 
     def find(self, pyr, pose, motion, idx):
-        """Where the points `idx` are found, near where `pose` puts them. (indices, px, expected px)."""
+        """The points `idx` that should be seen from `pose`, looked for near where it puts them:
+        (indices, px, expected px, spread of px (n, 2, 2), whether found)."""
+        idx, px, refs = self.pieces(pose, motion, idx)
+        if not len(idx):
+            return idx, px, px, np.zeros((0, 2, 2)), np.zeros(0, bool)
+        got, alike, spread = align(refs, pyr, px)
+        ok = (alike > self.opt.alike) & (np.linalg.norm(got - px, axis=1) < self.opt.search_px)
+        at = np.clip(np.round(got), 0, [self.cam.w - 1, self.cam.h - 1]).astype(int)
+        seen = self.clear[at[:, 1], at[:, 0]] > 0
+        spread = self.opt.slide**2 * spread + self.opt.noise_px**2 * np.eye(2)
+        return idx[seen], got[seen], px[seen], spread[seen], ok[seen]
+
+    def pieces(self, pose, motion, idx):
+        """Of the points `idx` those that should be seen from `pose`: (indices, px, their pieces as `align` takes them)."""
         p = self.p
         R, t = pose
         xc = p.X[idx] @ R.T + t
@@ -153,7 +188,7 @@ class Tracker:
         inside[inside] = self.clear[np.round(px[inside, 1]).astype(int), np.round(px[inside, 0]).astype(int)] > 0
         idx, px = idx[inside], px[inside]
         if not len(idx):
-            return idx, px, px
+            return idx, px, []
         # the kept picture seen from nearest to this side
         view = p.X[idx] - centre(pose)
         view /= np.linalg.norm(view, axis=1, keepdims=True)
@@ -162,22 +197,68 @@ class Tracker:
         r = cos.argmax(1)
         near = cos[np.arange(len(idx)), r] > np.cos(np.radians(28))
         idx, px, r = idx[near], px[near], r[near]
-        if not len(idx):
-            return idx, px, px
         kf, ruv = p.kf[idx, r], p.uv[idx, r]
         refs = []
         for k in np.unique(kf):
             j = np.nonzero(kf == k)[0]
             key = self.keyframes[k]
             refs.append((j, key["pyr"], ruv[j], self.warp(key["pose"], pose, p.X[idx[j]], ruv[j])))
-        got, alike = align(refs, pyr, px)
-        ok = (alike > self.opt.alike) & (np.linalg.norm(got - px, axis=1) < self.opt.search_px)
-        at = np.clip(np.round(got), 0, [self.cam.w - 1, self.cam.h - 1]).astype(int)
-        hidden = self.clear[at[:, 1], at[:, 0]] == 0
-        ok &= ~hidden
-        self.p.missed[idx[~ok & ~hidden]] += 1
-        self.p.missed[idx[ok]] = 0
-        return idx[ok], got[ok], px[ok]
+        return idx, px, refs
+
+    def shifts(self, pyr, start, motion, reach, best=1):
+        """The poses about `start` that the most pieces agree on, coarsely: the turn is the gyroscope's, which is good to a
+        fraction of a degree, so only the camera's shift is asked for. Each piece says how alike it is at every place within
+        `reach`; a shift of the camera picks one place of each piece, and the sum decides. An edge that looks the same
+        all along it, or a zip's teeth, are no trouble: they agree with many shifts, and all together with one."""
+        o = self.opt
+        idx = np.nonzero(self.known())[0]
+        idx, px, refs = self.pieces(start, motion, idx)
+        if len(idx) < o.min_points:
+            return []
+        if len(idx) > o.votes:
+            pick = np.linspace(0, len(idx) - 1, o.votes).astype(int)
+            new = np.full(len(idx), -1)
+            new[pick] = np.arange(o.votes)
+            refs = [(new[j[new[j] >= 0]], k, uv[new[j] >= 0], A[new[j] >= 0]) for j, k, uv, A in refs]
+            idx, px = idx[pick], px[pick]
+        maps, off = slide([r for r in refs if len(r[0])], pyr, px, o.level, reach)
+        maps = np.maximum(maps - 0.5, 0)
+        xc = self.p.X[idx] @ start[0].T + start[1]
+        J = slopes(self.cam, xc) / 2**o.level
+        mm = np.median(xc[:, 2]) * 2**o.level / self.cam.f
+
+        def vote(d, maps):
+            """The sum over the pieces for the camera's shifts `d` (m, 3), mm, in its own frame."""
+            got = np.zeros(len(d), np.float32)
+            for m, j, z, c in zip(maps, J, xc[:, 2], off):
+                u = np.round(-(d @ j.T) * (z / (z - d[:, 2]))[:, None] + c).astype(int) + reach
+                ok = ((u >= 0) & (u < 2 * reach + 1)).all(1)
+                got[ok] += m[u[ok, 1], u[ok, 0]]
+            return got
+
+        def grid(n, step, deep):
+            a, b = np.arange(-n, n + 1) * step * mm, np.arange(-(n // 3), n // 3 + 1) * deep * step * mm
+            return np.stack(np.meshgrid(a, a, b, indexing="ij"), -1).reshape(-1, 3)
+
+        # far: every third pixel first, each map's best of three by three
+        k = 3 if reach > 12 else 1
+        d = grid(reach // k, k, 3)
+        d = d[d[:, 2] < 0.5 * xc[:, 2].min()]
+        got = vote(d, [cv2.dilate(m, np.ones((3, 3), np.uint8)) for m in maps] if k > 1 else maps)
+        peaks = []
+        for _ in range(best if k == 1 else 4 * best):
+            i = int(got.argmax())
+            if got[i] <= 0:
+                break
+            s, v = d[i], got[i]
+            if k > 1:
+                near = s + grid(3, 1, 1)
+                again = vote(near, maps)
+                s, v = near[again.argmax()], again.max()
+            peaks.append((v, s))
+            got[np.linalg.norm(d - d[i], axis=1) < 4 * k * mm] = 0
+        peaks.sort(key=lambda a: -a[0])
+        return [(start[0], start[1] - s) for _, s in peaks[:best]]
 
     def warp(self, kpose, pose, X, uv):
         """How the surface about X, taken to face the kept picture's camera, moves a pixel of it: (n, 2, 2)."""
@@ -196,19 +277,19 @@ class Tracker:
 
     # ── mapping ──
 
-    def sight(self, pose, motion, idx, px):
+    def sight(self, pose, motion, idx, px, spread):
         """The points `idx` seen at `px` from `pose`: their places are the better known."""
         p = self.p
         c = centre(pose)
         view = p.X[idx] - c
         dist = np.linalg.norm(view, axis=1)
         view /= dist[:, None]
-        e = np.linalg.norm(project(self.cam, pose, p.X[idx], motion) - px, axis=1)
+        r = project(self.cam, pose, p.X[idx], motion) - px
+        e2 = np.einsum("na,nab,nb->n", r, np.linalg.inv(spread + self.place_px(pose, idx)), r)
         # the same view again tells nothing new: its error is the pose's, and that is the same too
         new = np.einsum("ni,ni->n", p.last_view[idx], view) < np.cos(np.radians(0.6))
-        # a point's place moves with its first sightings; a sighting far from a known place is not of it
-        sane = e < np.maximum(3.0, 3 * self.cam.f * p.sigma()[idx] / dist)
-        j = np.nonzero(new & sane)[0]
+        # a sighting far from a known place is not of it
+        j = np.nonzero(new & (e2 < 5.0**2))[0]
         if len(j):
             k = idx[j]
             # the ray of the row it was seen by, taken back to the frame's moment
@@ -216,21 +297,26 @@ class Tracker:
             if motion.readout:
                 tau = motion.tau(px[j, 1], self.cam.h)[:, None]
                 ray = np.einsum("nij,nj->ni", exp(motion.w * tau), ray + motion.v * tau)
-            d = ray @ pose[0]
-            d /= np.linalg.norm(d, axis=1, keepdims=True)
-            w = (self.cam.f / (self.opt.noise_px * dist[j])) ** 2
-            H = w[:, None, None] * (np.eye(3) - d[:, :, None] * d[:, None, :])
+            J = slopes(self.cam, ray) @ pose[0]
+            H = J.transpose(0, 2, 1) @ np.linalg.inv(spread[j]) @ J
             p.H[k] += H
             p.b[k] += H @ c
             p.X[k] = np.linalg.solve(p.H[k], p.b[k][..., None])[..., 0]
             p.last_view[k] = view[j]
             n = np.minimum(p.seen[k], 12)
-            p.err2[k] = (p.err2[k] * n + e[j] ** 2) / (n + 1)
+            p.err2[k] = (p.err2[k] * n + e2[j]) / (n + 1)
             p.seen[k] += 1
 
+    def place_px(self, pose, idx):
+        """What the points' own places leave open, as seen from `pose`: (n, 2, 2), px2."""
+        J = slopes(self.cam, self.p.X[idx] @ pose[0].T + pose[1]) @ pose[0]
+        return J @ np.linalg.inv(self.p.H[idx]) @ J.transpose(0, 2, 1)
+
     def known(self):
+        """A point on an edge is well known across it, and serves by that."""
         p = self.p
-        return (p.seen >= 5) & (p.sigma() < self.opt.known_mm) & (p.err2 < 1.5**2)
+        w = np.linalg.eigvalsh(p.H)
+        return (p.seen >= 5) & (w[:, 1] > 1 / self.opt.known_mm**2) & (w[:, 0] > 1 / self.opt.worst_mm**2) & (p.err2 < 2.5**2)
 
     def keyframe(self, frame, pyr, pose, motion, idx, px):
         """Keeps this picture when the camera has moved on: new points in its bare places, and a new look of the known ones."""
@@ -287,7 +373,7 @@ class Tracker:
 
     def tidy(self):
         p = self.p
-        bad = ((p.err2 > 2.5**2) & (p.seen > 6)) | ((p.missed > 25) & ~self.known()) | (p.X[:, 2] > 400)
+        bad = ((p.err2 > 3.5**2) & (p.seen > 6)) | ((p.missed > 25) & ~self.known()) | (p.X[:, 2] > 400)
         if bad.any():
             p.keep(~bad)
 
@@ -308,49 +394,88 @@ class Tracker:
             if self.pose is None:
                 self.pose, self.t = pose, frame.t
             self.moved(pose, frame.t)
-            idx, px, _ = self.find(pyr, pose, motion, np.arange(len(self.p)))
-            out.pose, out.how, out.points = pose, BOARD, len(idx)
+            idx, px, _, spread, ok = self.find(pyr, pose, motion, np.arange(len(self.p)))
+            out.pose, out.how, out.points = pose, BOARD, int(ok.sum())
         elif self.pose is not None:
             if self.anchoring:
                 # the board is gone: what it mapped is the map's anchor
                 self.anchoring = False
-                self.p.anchored = self.known()
-            start = self.expect(frame.t)
-            motion = self.motion(start, frame)
-            idx, px, at = self.find(pyr, start, motion, np.arange(len(self.p)))
-            use = self.known()[idx]
-            pose, good = self.fit(start, motion, idx[use], px[use])
-            if pose is None:
-                # a frame without a pose: the hand goes on as it went
-                self.pose, self.t = start, frame.t
+                self.p.anchored = self.known() & (self.p.sigma() < self.opt.known_mm)
+            got = self.track(frame, pyr, out)
+            if got is None:
+                # a frame without a pose: the gyroscope goes on, the hand slows down
+                self.pose, self.t = self.expect(frame.t), frame.t
                 self.speed *= 0.8
+                self.lost += 1
                 out.ms = 1000 * (time.perf_counter() - t0)
                 return out
-            out.expected_px = float(np.median(np.linalg.norm(px[use] - at[use], axis=1)))
-            motion = self.motion(pose, frame)
-            e = np.linalg.norm(project(self.cam, pose, self.p.X[idx], motion) - px, axis=1)
-            out.pose, out.how, out.points, out.rms = pose, MAP, int(good.sum()), float(np.sqrt(np.mean(e[use][good] ** 2)))
+            pose, motion, found = got
+            # the points not known yet, from the pose found
+            more = self.find(pyr, pose, motion, np.nonzero(~self.known())[0])
+            idx, px, _, spread, ok = (np.concatenate(a) for a in zip(found, more))
+            if self.lost:
+                # how it moved meanwhile is not known
+                self.pose, self.t, self.speed = pose, frame.t, np.zeros(3)
+            self.lost = 0
+            out.pose, out.how = pose, MAP
             self.moved(pose, frame.t)
         else:
             return out
+        self.p.missed[idx[~ok]] += 1
+        self.p.missed[idx[ok]] = 0
+        idx, px, spread = idx[ok], px[ok], spread[ok]
         # what the board mapped is not moved by poses found from it
         free = ~self.p.anchored[idx] if not self.anchoring else np.ones(len(idx), bool)
-        self.sight(pose, motion, idx[free], px[free])
+        self.sight(pose, motion, idx[free], px[free], spread[free])
         self.keyframe(frame, pyr, pose, motion, idx, px)
         self.tidy()
         out.ms = 1000 * (time.perf_counter() - t0)
         return out
 
-    def fit(self, start, motion, idx, px):
+    def track(self, frame, pyr, out):
+        """The pose by the map: from where it is expected; if nothing sound is there, from where a coarse search puts it."""
+        start = self.expect(frame.t)
+        motion = self.motion(start, frame)
+        got = None if self.opt.always or self.lost else self.settle(frame, pyr, start, out)
+        # near first: the farther a search goes, the more places look like the right one
+        far = min(self.opt.reach * (1 + self.lost), self.opt.reach_most)
+        for reach, best in ((self.opt.reach, 1), (far, 3)):
+            if got is None and out.wide < reach:
+                out.wide = reach
+                for near in self.shifts(pyr, start, motion, reach, best):
+                    got = self.settle(frame, pyr, near, out, 30.0)
+                    if got:
+                        break
+        return got
+
+    def settle(self, frame, pyr, start, out, shift_mm=6.0):
+        """The pose found from `start` on, (pose, motion, what `find` found), or None where it is not sound."""
+        motion = self.motion(start, frame)
+        found = self.find(pyr, start, motion, np.nonzero(self.known())[0])
+        idx, px, at, spread, ok = found
+        out.looked, out.found = len(idx), int(ok.sum())
+        pose, good, sure, rms = self.fit(start, motion, idx[ok], px[ok], spread[ok], shift_mm)
+        out.points, out.rms, out.sure_mm = good, rms, sure
+        if pose is None or good < self.opt.min_points or good < self.opt.agree * out.found or sure > self.opt.sure_mm:
+            return None
+        out.expected_px = float(np.median(np.linalg.norm(px[ok] - at[ok], axis=1)))
+        return pose, self.motion(pose, frame), found
+
+    def fit(self, start, motion, idx, px, spread, shift_mm):
+        """(pose, how many agree with it, how well it is known in mm at the points seen, rms px across)."""
         if len(idx) < self.opt.min_points:
-            return None, None
+            return None, 0, float("nan"), float("nan")
         X = self.p.X[idx]
-        s = np.sqrt(self.opt.noise_px**2 + (self.cam.f * self.p.sigma()[idx] / 400) ** 2)
-        # the gyroscope's turn over a frame is better than most fits; the shift is only a guess
-        P = np.diag([1 / np.radians(0.25) ** 2] * 3 + [1 / 6.0**2] * 3)
-        pose, e, _ = solve_pose(self.cam, X, px, start, motion, s, (start, P), robust_px=2.0)
-        good = e < np.maximum(1.2, 4 * s)
-        if good.sum() < self.opt.min_points or good.mean() < 0.3:
-            return None, None
-        pose, e, _ = solve_pose(self.cam, X[good], px[good], pose, motion, s[good], (start, P), robust_px=2.5)
-        return pose, good
+        info = np.linalg.inv(spread + self.place_px(start, idx))
+        # the gyroscope's turn is better than most fits; the shift is only a guess
+        P = np.diag([1 / (np.radians(self.opt.turn_deg) ** 2 * (1 + self.lost))] * 3 + [1 / shift_mm**2] * 3)
+        pose, _, H = solve_pose(self.cam, X, px, start, motion, prior=(start, P), robust_px=2.0, info=info)
+        r = project(self.cam, pose, X, motion) - px
+        good = np.einsum("na,nab,nb->n", r, info, r) < 3.0**2
+        if good.sum() >= self.opt.min_points:
+            pose, _, H = solve_pose(self.cam, X[good], px[good], pose, motion, prior=(start, P), robust_px=2.5, info=info[good])
+        J = np.concatenate([-skew(X @ pose[0].T + pose[1]), np.tile(np.eye(3), (len(X), 1, 1))], 2)
+        sure = np.sqrt(np.einsum("nki,ij,nkj->n", J, np.linalg.inv(H), J).max())
+        # across the edges, where a piece does not slide
+        across = np.linalg.eigh(spread[good])[1][:, :, 0]
+        return pose, int(good.sum()), float(sure), float(np.sqrt(np.mean(np.einsum("na,na->n", r[good], across) ** 2)))

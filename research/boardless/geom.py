@@ -143,28 +143,37 @@ def project(cam, pose, X, motion=STILL):
     return px
 
 
-def solve_pose(cam, X, px, start, motion=STILL, sigma_px=None, prior=None, iters=12, robust_px=1.5):
+def slopes(cam, xc):
+    """How a pixel moves (undistorted) with its point of the camera's frame: (n, 2, 3), px/mm."""
+    iz = cam.f / np.maximum(xc[:, 2], 1.0)
+    J = np.zeros((len(xc), 2, 3))
+    J[:, 0, 0] = J[:, 1, 1] = iz
+    J[:, :, 2] = -xc[:, :2] / np.maximum(xc[:, 2:], 1.0) * iz[:, None]
+    return J
+
+
+def solve_pose(cam, X, px, start, motion=STILL, sigma_px=None, prior=None, iters=12, robust_px=1.5, info=None):
     """The pose that sees X at px, from `start`: Gauss-Newton on undistorted reprojection with
     Cauchy weights of scale `robust_px`. `prior` is (pose, 6x6 information in rad and mm) or None.
+    `info` (n, 2, 2), 1/px2, in the place of `sigma_px` where a piece is held better one way than the other.
     Returns pose, per-point error (px), 6x6 information (rad, mm; at 1 px of noise or `sigma_px`)."""
     R, t = np.array(start[0], float), np.array(start[1], float)
     f = cam.f
     z = cam.rays(px)
-    w0 = np.ones(len(X)) if sigma_px is None else 1 / np.square(sigma_px)
+    if info is None:
+        info = (np.ones(len(X)) if sigma_px is None else 1 / np.square(sigma_px))[:, None, None] * np.eye(2)
     lam = 1e-9
     for _ in range(iters):
         xc = motion.at_rows(X @ R.T + t, px[:, 1], cam.h) if motion.readout else X @ R.T + t
         iz = 1 / np.maximum(xc[:, 2], 1.0)
         u, v = xc[:, 0] * iz, xc[:, 1] * iz
         r = f * np.stack([u - z[:, 0], v - z[:, 1]], 1)
-        e2 = (r**2).sum(1)
-        w = w0 / (1 + e2 * w0 / robust_px**2)
-        Jp = np.zeros((len(X), 2, 3))
-        Jp[:, 0, 0] = Jp[:, 1, 1] = f * iz
-        Jp[:, 0, 2], Jp[:, 1, 2] = -f * u * iz, -f * v * iz
+        w = info / (1 + np.einsum("na,nab,nb->n", r, info, r) / robust_px**2)[:, None, None]
+        Jp = slopes(cam, xc)
         J = np.concatenate([-Jp @ skew(xc), Jp], 2)
-        H = np.einsum("nki,n,nkj->ij", J, w, J)
-        g = np.einsum("nki,n,nk->i", J, w, r)
+        wJ = w @ J
+        H = np.einsum("nki,nkj->ij", J, wJ)
+        g = np.einsum("nki,nk->i", wJ, r)
         if prior is not None:
             (R0, t0), P = prior
             dR = R @ R0.T

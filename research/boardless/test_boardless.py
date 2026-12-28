@@ -52,7 +52,7 @@ def test_a_piece_is_found_where_it_moved_to_under_other_light():
     to = np.real(np.fft.ifft2(np.fft.fft2(big) * np.exp(-2j * np.pi * (fx * shift[0] + fy * shift[1]))))
     a, b = pyramid(big.astype(np.uint8)), pyramid(np.clip(to * 0.7 + 30, 0, 255).astype(np.uint8))
     uv = rng.uniform(60, 440, (80, 2))
-    got, alike = align([(np.arange(80), a, uv, np.tile(np.eye(2), (80, 1, 1)))], b, uv)
+    got, alike, _ = align([(np.arange(80), a, uv, np.tile(np.eye(2), (80, 1, 1)))], b, uv)
     off = got - uv - shift
     assert np.abs(off.mean(0)).max() < 0.01 and off.std(0).max() < 0.03
     assert np.median(alike) > 0.98
