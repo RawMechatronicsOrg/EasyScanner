@@ -1,0 +1,185 @@
+"""The steps before the training on a made-up room, 4 x 3 x 2.5 m, one wall of it blank: python test_splat.py
+
+No graphics card is needed. The training itself is judged on each walk, by the frames it keeps back."""
+
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+import adjust
+import screens
+import seed
+from common import Work, read
+from frames import Finder
+from poses import gaps
+
+ROOM = np.array([[-2.0, 2.0], [-2.5, 0.0], [-1.5, 1.5]])      # x, y down, z
+BLANK = 1      # the wall x = 2
+WALK = {"size": [1440, 1080], "lens": {"fx": 1085.6, "fy": 1085.1, "cx": 745.3, "cy": 547.3, "dist": [0.1226, -0.2448, 0, 0, 0]},
+        "laser_plane": {"n": [-0.37341, 0.91358, 0.16104], "d": 82.743}}
+
+
+def to_wall(eye, rays):
+    """How far along each ray the room's wall is."""
+    with np.errstate(divide="ignore"):
+        return np.where(rays > 0, (ROOM[:, 1] - eye) / rays, (ROOM[:, 0] - eye) / rays).min(-1)
+
+
+def cameras(n=40):
+    """The phone held upright, its pictures' right side down, turning about twice near the middle of the room."""
+    out = []
+    for i in range(n):
+        yaw, pitch = 4 * np.pi * i / n + 0.07 * np.sin(i), 0.35 * np.sin(1.7 * i)
+        z = np.array([np.cos(pitch) * np.cos(yaw), np.sin(pitch), np.cos(pitch) * np.sin(yaw)])
+        x = np.array([0, 1.0, 0]) - z * z[1]
+        x /= np.linalg.norm(x)
+        R = np.stack([x, np.cross(z, x), z])
+        eye = np.array([-0.6 * np.cos(yaw), -1.25 + 0.35 * np.sin(2.3 * i), -0.4 * np.sin(yaw)])
+        out.append((R, -R @ eye))
+    return out
+
+
+def line_seen(work, R, t, q):
+    """The laser's line in the picture of a camera: for each column, where the plane meets the wall."""
+    eye = -R.T @ t
+    wall = to_wall(eye, (np.concatenate([q, np.ones((*q.shape[:2], 1))], 2) @ R))
+    with np.errstate(divide="ignore"):
+        off = 1 / wall - 1000 * (q @ work.n[:2] + work.n[2]) / work.d
+    u = np.arange(work.w)
+    v = np.argmax((off[:-1] > 0) & (off[1:] <= 0), 0)
+    ok = (off[v, u] > 0) & (off[v + 1, u] <= 0) & (v > 3) & (v < work.h - 5)
+    a, b = off[v, u], off[v + 1, u]
+    f = v + a / np.where(ok, a - b, 1)
+    uv = np.c_[u, f][ok]
+    n = work.normal(uv)
+    return np.c_[uv, work.d / (n @ work.n[:2] + work.n[2])], n
+
+
+def make(folder):
+    """A work folder as frames.py and poses.py leave it. COLMAP's model has a scale and a direction of its own."""
+    rng = np.random.default_rng(1)
+    for x in ("images", "line", "colmap/model"):
+        (folder / x).mkdir(parents=True)
+    (folder / "walk.json").write_text(json.dumps(WALK))
+    work, cams = Work(folder), cameras()
+    X, colour = [], []
+    for axis in range(3):
+        for side in range(2):
+            wall = 2 * axis + side
+            p = rng.uniform(ROOM[:, 0], ROOM[:, 1], (700, 3))
+            p[:, axis] = ROOM[axis, side]
+            if wall == BLANK:      # only something along its edges
+                p = p[(p[:, 1] > -0.25) | (p[:, 1] < -2.3) | (np.abs(p[:, 2]) > 1.35)]
+            X.append(p)
+            colour.append(np.full((len(p), 3), 40 * wall + 20))
+    X, colour = np.concatenate(X), np.concatenate(colour)
+    turn, unit = cv2.Rodrigues(np.array([0.7, -0.4, 1.1]))[0], 0.196
+    q = work.normal(np.stack(np.meshgrid(np.arange(1440.0), np.arange(1080.0)), -1)).reshape(1080, 1440, 2)
+    seen, images = [[] for _ in X], []
+    cv2.imwrite(str(folder / "blank.jpg"), np.full((1080, 1440, 3), 120, np.uint8))
+    for i, (R, t) in enumerate(cams):
+        px, n = line_seen(work, R, t, q)
+        np.savez(folder / "line" / f"f{i:05d}.npz", px=np.c_[px[:, :2], px[:, 2], np.full(len(px), 50)], q=n)
+        (folder / "images" / f"f{i:05d}.jpg").write_bytes((folder / "blank.jpg").read_bytes())
+        x = X @ R.T + t
+        uv = cv2.projectPoints(X, cv2.Rodrigues(R)[0], t, work.K, work.dist)[0][:, 0] + rng.normal(0, 0.3, (len(X), 2))
+        inside = np.abs(x[:, :2] / x[:, 2:]) < 0.75
+        k = np.flatnonzero((x[:, 2] > 0.2) & inside.all(1) & (uv > 5).all(1) & (uv < [1434, 1074]).all(1))
+        for j in k:
+            seen[j].append(i)
+        images.append((uv[k], k))
+    with open(folder / "colmap/model/images.txt", "w") as f:
+        for i, ((R, t), (uv, k)) in enumerate(zip(cams, images)):
+            r = cv2.Rodrigues(R @ turn.T)[0][:, 0] + rng.normal(0, 2e-3, 3)
+            a = np.linalg.norm(r)
+            v = [np.cos(a / 2), *(np.sin(a / 2) * r / a), *(t / unit + rng.normal(0, 0.01, 3))]
+            f.write(f"{i + 1} {' '.join(map(repr, map(float, v)))} 1 f{i:05d}.jpg\n")
+            f.write(" ".join(f"{a:.3f} {b:.3f} {j if len(seen[j]) > 1 else -1}" for (a, b), j in zip(uv, k)) + "\n")
+    with open(folder / "colmap/model/points3D.txt", "w") as f:
+        for j, x in enumerate(X @ turn.T / unit + rng.normal(0, 0.01, X.shape)):
+            if len(seen[j]) > 1:
+                f.write(f"{j} {x[0]} {x[1]} {x[2]} {colour[j, 0]} {colour[j, 1]} {colour[j, 2]} 0.4 " + " ".join(f"{i + 1} 0" for i in seen[j]) + "\n")
+    # a screen on the wall z = 1.5, its corners as they would be read off three frames
+    corners = np.array([[-0.5, -1.4, 1.5], [0.3, -1.4, 1.5], [0.3, -0.9, 1.5], [-0.5, -0.9, 1.5]])
+    sees = [i for i, (R, t) in enumerate(cams) if ((corners @ R.T + t)[:, 2] > 0.3).all() and (np.abs(work.flat((corners @ R.T + t)[:, :2] / (corners @ R.T + t)[:, 2:]) - [720, 540]) < [700, 520]).all()]
+    assert len(sees) >= 2
+    (folder / "screens.json").write_text(json.dumps([[{f"f{i:05d}": work.flat((cams[i][0] @ c + cams[i][1])[:2] / (cams[i][0] @ c + cams[i][1])[2]).tolist() for i in sees} for c in corners]]))
+    return work
+
+
+def test_line():
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "walk.json").write_text(json.dumps(WALK))
+        work = Work(d)
+        R, t = cameras()[3]
+        q = work.normal(np.stack(np.meshgrid(np.arange(1440.0), np.arange(1080.0)), -1)).reshape(1080, 1440, 2)
+        true, _ = line_seen(work, R, t, q)
+        x = np.random.default_rng(0).normal(90, 3, (1080, 1440, 3)).clip(0, 255).astype(np.uint8)
+        cv2.polylines(x, [np.round(true[:, :2] * 16).astype(np.int32).reshape(-1, 1, 2)], False, (170, 210, 60), 3, cv2.LINE_AA, 4)
+        got, _ = Finder(work)(x)
+        off = np.abs(got[:, 2] / np.interp(got[:, 0], true[:, 0], true[:, 2]) - 1)
+        print(f"line: {len(got)} of {len(true)} columns, the range off by {100 * np.median(off):.2f} % (median)")
+        assert len(got) > 0.9 * len(true) and np.median(off) < 0.004
+
+
+def test_room():
+    with tempfile.TemporaryDirectory() as d:
+        work = make(Path(d))
+        sys.argv = ["adjust.py", d, "--device", "cpu"]
+        adjust.main()
+        scene = read(work / "scene.npz")
+        eye = -np.einsum("nji,nj->ni", scene["R"], scene["t"])
+        true = np.array([-R.T @ t for R, t in cameras()])
+        far = lambda x: np.linalg.norm(x[:, None] - x[None], axis=2)[np.triu_indices(len(x), 5)]  # noqa: E731
+        size = np.median(far(eye) / far(true))
+        print(f"metres: {100 * size:.2f} % of the true size; screen {np.linalg.norm(np.diff(scene['screens'][0][[0, 1, 2]], axis=0), axis=1).round(3)} m")
+        assert abs(size - 1) < 0.005
+        assert np.allclose(np.linalg.norm(np.diff(scene["screens"][0][[0, 1, 2]], axis=0), axis=1), [0.8, 0.5], atol=0.03)
+        sys.argv = ["seed.py", d]
+        seed.main()
+        room = read(work / "room.npz")
+        wall = (room["C"][:, 0].astype(int) - 20) // 40
+        place = [np.median(room["X"][wall == k], 0) for k in range(6)]
+        print(f"upright: the floor at {place[3][1]:.3f} m, {place[3][1] - place[2][1]:.3f} m under the ceiling")
+        assert abs(place[3][1]) < 0.01 and abs(place[3][1] - place[2][1] - 2.5) < 0.02
+        # the blank wall: where its few points and those of the wall across from it lie, the seeds fill the plane between
+        axis = np.argmax(np.abs(place[BLANK] - place[0]) * [1, 0, 1])
+        at = np.median(room["X"][wall == BLANK][:, axis])
+        on = room["seeds"][np.abs(room["seeds"][:, axis] - at) < 0.02]
+        covered = len(np.unique(np.floor(on[:, [1, 2 - axis]] / 0.1), axis=0)) / 750      # of 25 x 30 squares of 10 cm
+        print(f"blank wall: {len(on)} points, {100 * covered:.0f} % of it covered")
+        assert covered > 0.6
+        # and nowhere do they hang in the air
+        low, high = np.array([place[0][axis], place[2][1], 0]), np.array([place[1][axis], place[3][1], 0])
+        other = 2 - axis
+        ends = np.median(room["X"][wall == 4][:, other]), np.median(room["X"][wall == 5][:, other])
+        off = np.min([np.abs(room["seeds"][:, axis] - low[0]), np.abs(room["seeds"][:, axis] - high[0]), np.abs(room["seeds"][:, 1] - low[1]), np.abs(room["seeds"][:, 1] - high[1]),
+                      np.abs(room["seeds"][:, other] - ends[0]), np.abs(room["seeds"][:, other] - ends[1])], 0)
+        print(f"seeds: {len(off)}, {100 * (off < 0.02).mean():.0f} % within 2 cm of a wall")
+        assert (off < 0.02).mean() > 0.9
+
+
+def test_screen_mask():
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "walk.json").write_text(json.dumps(WALK))
+        work = Work(d)
+        q = np.array([[-0.3, -0.2, 1.0], [0.3, -0.2, 1.0], [0.3, 0.2, 1.0], [-0.3, 0.2, 1.0]])
+        m = screens.mask(work, [q], np.eye(3), np.zeros(3))
+        assert abs(m.sum() / (0.6 * 0.4 * work.K[0, 0] * work.K[1, 1]) - 1) < 0.01
+        assert not screens.mask(work, [q], np.diag([1.0, -1, -1]), np.zeros(3)).any()      # behind the camera
+
+
+def test_gaps():
+    there = np.ones(100, bool)
+    there[40:60] = False
+    assert gaps(there) == [(34, 60), (50, 65)] and gaps(np.ones(5, bool)) == []
+
+
+if __name__ == "__main__":
+    for t in (test_gaps, test_screen_mask, test_line, test_room):
+        t()
+    print("all passed")
