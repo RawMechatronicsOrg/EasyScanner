@@ -44,7 +44,7 @@ class Gyro:
 
     def _at(self, t):
         t = np.asarray(t) + self.offset
-        i = np.clip(np.searchsorted(self.s[:, 0], t) - 1, 0, len(self.s) - 2)
+        i = np.clip(np.searchsorted(self.s[:, 0], t, "right") - 1, 0, len(self.s) - 2)
         return exp(-self.w[i] * (t - self.s[i, 0])[..., None]) @ self.q[i]
 
     def turn(self, t0, t1):

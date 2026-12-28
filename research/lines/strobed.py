@@ -4,7 +4,8 @@
 
 Then http://127.0.0.1:8770. No adb: the phone in hosted mode on the Wi-Fi. In order: the board is found and the focus
 locked on it; the flash is tried until it outshines the room; the camera is calibrated here from views the screen asks
-for; the laser plane on the bare board; the scan. The calibrations are kept in --calibrations, the phone's are left alone.
+for, and with it how the phone's sensors sit; the laser plane on the bare board; the scan. After its first seconds the scan
+needs the board no more (../boardless). The calibrations are kept in --calibrations, the phone's are left alone.
 `--config`: the engine's settings (docs/CAPTURE.md), the laser's colour among them.
 """
 
@@ -16,6 +17,7 @@ import re
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -24,6 +26,9 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+
+sys.path.append(str(Path(__file__).resolve().parents[1] / "boardless"))
+import phone as sensors  # noqa: E402
 
 CONTROL, VIEW = 8191, 8192
 VOICE = "Microsoft Irina Desktop"
@@ -220,7 +225,7 @@ class Guide:
         b = self.board
         self.detector = cv2.aruco.CharucoDetector(cv2.aruco.CharucoBoard((b["squares_x"], b["squares_y"]), b["square_mm"], b["marker_mm"], cv2.aruco.getPredefinedDictionary(b["dict"])))
         self.ui = {"step": 0, "title": "", "text": "", "alert": "", "progress": None, "view": "none", "chips": [], "buttons": [], "error": ""}
-        self.wish, self.run, self.iso, self.focus, self.scans = None, None, a.iso, None, 0
+        self.wish, self.run, self.iso, self.focus, self.scans, self.without = None, None, a.iso, None, 0, False
 
     # ── what the screen shows ──
 
@@ -285,7 +290,10 @@ class Guide:
         if self.focus is None:
             s = json.loads(http("GET", self.a.phone + "/status")[1])
             self.focus = (s.get("profile") or {}).get("focus_diopters")
-        self.run = Live(self.a, self.eyes, name, "--iso", str(self.iso), "--adjust", "live", *(x for f in flashes for x in ("--flash", f)))
+        told = Path(self.a.calibrations, "boardless.json")
+        self.without = self.a.boardless and name.startswith("scan") and told.exists()
+        extra = ["--boardless", wsl(told), *(["--board-s", str(self.a.board_s)] if self.a.board_s else [])] if self.without else []
+        self.run = Live(self.a, self.eyes, name, "--iso", str(self.iso), "--adjust", "live", *extra, *(x for f in flashes for x in ("--flash", f)))
         self.show(text="Телефон над доской, не двигайте: ловлю момент вспышки.", alert="", progress=0.02)
         t, seen, ratio = time.monotonic(), 0, None
         for h in self.frames(75):
@@ -448,9 +456,24 @@ class Guide:
         print(f"camera: {len(views)} views, rms {rms:.3f} px, {held:.3f} px on views kept back; fx {k[0, 0]:.1f} fy {k[1, 1]:.1f} cx {k[0, 2]:.1f} cy {k[1, 2]:.1f} dist {np.round(d.ravel(), 4)}", flush=True)
         if held > 1.2:
             raise RuntimeError(f"объектив не сошёлся: {held:.2f} px на проверочных кадрах")
-        Path(self.a.calibrations, "live_intrinsics.json").write_text(json.dumps({
+        lens, told = {
             "fx": k[0, 0], "fy": k[1, 1], "cx": k[0, 2], "cy": k[1, 2], "dist": [float(x) for x in d.ravel()[:5]], "calibrated": True,
-            "width": size[0], "height": size[1], "camera_id": "0", "focus_diopters": self.focus, "rms_px": float(rms)}, indent=2))
+            "width": size[0], "height": size[1], "camera_id": "0", "focus_diopters": self.focus, "rms_px": float(rms)}, None
+        if self.a.boardless:
+            # these views take the print for flat, and it is not: from every frame of the film the lens comes out several times
+            # better, and how the sensors sit with it
+            film = self.run.status().get("capture_dir")
+            self.close()
+            self.show(text="Считаю объектив и датчики по всей плёнке. Около полутора минут.", say="Теперь точнее, по всей плёнке. Это полторы минуты, телефон можно положить.")
+            try:
+                lens, told = sensors.calibrate(re.sub(r"^/mnt/(.)/", lambda m: m[1].upper() + ":/", film), log=lambda s: print("   ", s, flush=True))
+                held = lens["rms_px"]
+            except (SystemExit, OSError, KeyError, ValueError, np.linalg.LinAlgError) as e:
+                print("! the film does not tell how the sensors sit:", e, flush=True)
+                self.voice.say("Датчики по этой плёнке не нашлись. Скан будет нужен с доской в кадре.")
+        for name, o in (("live_intrinsics.json", lens), ("boardless.json", told)):
+            f = Path(self.a.calibrations, name)
+            f.write_text(json.dumps(o, indent=2, default=float)) if o else f.unlink(missing_ok=True)
         Path(self.a.calibrations, "laser_plane.json").unlink(missing_ok=True)      # it was fitted with the camera before this one
         self.lens = [["ошибка камеры", f"{held:.2f} px", held < 0.6]]
         self.show(chips=self.lens, progress=1)
@@ -518,8 +541,8 @@ class Guide:
             if not (r := self.run.ask(line)).startswith(well):
                 raise RuntimeError(f"скан не начался: {r}")
         self.show(title="Сканируем", text="Медленно ведите линию через весь предмет. Обойдите его со всех сторон.", view="scan", buttons=[["next", "Закончить скан"]],
-                  say="Скан идёт. Медленно ведите линию через весь предмет и обойдите его со всех сторон. Доска должна быть видна.")
-        sides, bad, reason, t0, s, t = [0] * 8, 0, 0, time.monotonic(), {}, 0.0
+                  say="Скан идёт. Медленно ведите линию через весь предмет и обойдите его со всех сторон. " + ("Первые секунды держите доску в кадре." if self.without else "Доска должна быть видна."))
+        sides, bad, reason, t0, s, t, free = [0] * 8, 0, 0, time.monotonic(), {}, 0.0, False
         first = None
         try:
             for h in self.frames(240):
@@ -537,14 +560,25 @@ class Guide:
                 bad = 0 if g == 0 else bad + 1
                 reason = g or reason
                 alert = GATE.get(reason, "") if bad > 12 else ""
+                b = s.get("boardless") or {}
+                if free and reason == 1 and alert:
+                    alert = "Потерял место. Вернитесь туда, где уже снимали"
+                if self.without and not free and (b.get("frames") or {}).get("board", 0) > 240 and (b.get("map_known") or 0) > 150:
+                    free = True
+                    self.voice.say("Осмотрелся. Доска больше не нужна.")
                 if bad > 75 and alert and "Секунду" not in alert:
                     self.voice.say(alert, every=9)
                 if time.monotonic() - t > 0.7:
                     t, s = time.monotonic(), self.run.status()
                 n, fit = s.get("numbers") or {}, ((s.get("adjust") or {}).get("fit") or {})
-                raw, sure = n.get("cloud_raw") or 0, n.get("cloud_points") or 0
+                raw, sure = n.get("cloud_raw") or 0, (s.get("adjust") or {}).get("confirmed") or n.get("cloud_points") or 0
                 chips = [["собрано точек", f"{raw / 1000:.0f} тыс.", raw > 0], ["подтверждено с двух сторон", f"{sure / 1000:.1f} тыс.", sure > 0.3 * raw], ["кадров принято", f"{n.get('gate_accept_pct') or 0:.0f} %", (n.get("gate_accept_pct") or 0) > 50],
                          ["скорость", f"{h[H['speed']]:.0f} мм/с" if np.isfinite(h[H["speed"]]) else "-", not h[H["speed"]] > 50]]
+                if self.without:
+                    how = {"board": "по доске", "map": "без доски", "lost": "потеряна"}.get(b.get("pose"), f"вид {b.get('views', 0)} из {b.get('views_needed', 0)}")
+                    chips.append(["поза", how, b.get("pose") in ("board", "map")])
+                    if b.get("off_mm") is not None and self.a.board_s:
+                        chips.append(["от позы по доске", f"{b['off_mm']:.1f} мм", b["off_mm"] < 1.2])
                 if fit.get("visits_apart_after_mm"):
                     chips.append(["проходы расходятся", f"{fit['visits_apart_after_mm']:.2f} мм", fit["visits_apart_after_mm"] < 0.3])
                 full = sum(min(x / 90, 1) for x in sides) / 8
@@ -723,7 +757,7 @@ def main(kind=Guide, about=__doc__, more=lambda p: None):
     p.add_argument("--config", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--calibrations", help="where they are kept (default: calibrations beside --out)")
-    p.add_argument("--host", default="$HOME/target/strobed-scan/release/easyscanner-host", help="easyscanner-host in WSL")
+    p.add_argument("--host", default="$HOME/target/boardless/release/easyscanner-host", help="easyscanner-host in WSL")
     p.add_argument("--from", dest="start", help="a step to begin with")
     p.add_argument("--iso", type=int, help="the first tried")
     p.add_argument("--show", help="a cloud to begin with, .ply")
@@ -733,6 +767,8 @@ def main(kind=Guide, about=__doc__, more=lambda p: None):
     p.add_argument("--port", type=int, default=8770)
     p.add_argument("--long-side", type=int, default=1440, help="the picture's, px")
     p.add_argument("--bitrate", type=int, help="of the film, bit/s (default: the phone's for the size)")
+    p.add_argument("--no-boardless", dest="boardless", action="store_false", help="the scan needs the board in sight all the time")
+    p.add_argument("--board-s", type=float, help="to try it: the board gives poses for so many seconds of the scan and then no more, though it is seen")
     more(p)
     a = p.parse_args()
     a.calibrations = a.calibrations or str(Path(a.out).resolve().parent / "calibrations")

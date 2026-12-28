@@ -1378,10 +1378,44 @@ show such a plane (0.40 against 0.12), an error of the lens may not. A real scan
 is judged by calipers: [`../research/lines`](../research/lines/README.md). No
 real scan has been yet.
 
+### Scanning on without the board
+
+`replay`, `live` and `serve` take `--boardless <file>`: the scan goes on where
+the board is hidden, out of the picture or taken away. On the PC only, beside
+the engine, as the fit above. `<file>` is the phone's `boardless.json`: the
+lens, and how the gyroscope and the accelerometer sit in the phone. `python
+research/boardless/phone.py <capture> --out <calibrations>` makes it from the
+film the camera is calibrated on, with a `live_intrinsics.json` of the same
+lens; the laser's plane is calibrated anew after.
+
+- While the board is seen, 25 views of it give the print's real shape: a print
+  lies up to 3 mm off flat, and taken for flat it costs half of the accuracy.
+  Then pieces of the picture about it are followed and mapped, for the scan's
+  first ten seconds or so.
+- From then on the pose comes from those pieces, each looked for in a small
+  window where the phone's own motion puts it (`core/track`; how it works and
+  how far it is to be trusted: [`../research/boardless`](../research/boardless/README.md)).
+  The board counts only where it is surer than that: seen whole and near.
+- A board turned by hand is noticed while it is seen; what stands about it is
+  then mapped anew. One turned or shoved out of sight is not.
+- The result of a frame with such a pose is written anew before anybody gets it:
+  the phone's screen, `--view` and the fit take it for a pose of ring markers
+  (`POSE_FROM_MARKERS`). Its points go into the fitted clouds (so there is a fit,
+  `live` or, in a replay, `end`, where `--adjust` says none), never into the
+  engine's own `scan.ply`. The engine's log, and a replay of it, are the engine's.
+- `boardless.jsonl` in the engine's folder has each frame's pose; `status` on the
+  control port says how it goes (`boardless`).
+
+`--board-s <s>` tries it out with the board on the table: it gives poses for so
+many seconds of the scan and then no more, and the summary tells how far the
+poses without it are from those it would have given. `replay --pace` gives the
+frames as the camera did and lets go those that come too fast: whether the PC
+keeps up.
+
 The library's modules: `capture` (the reader), `writer`
 (the writer), `yuv` (frames, the colour conversion, raw frames), `film`
 (FFmpeg), `replay`, `adjust` (the frames fitted to each other) and `refine`
-(that, kept up beside the engine), `hosted` (the hosted protocol's client), `clock` (the
+(that, kept up beside the engine), `boardless` (the scan without the board), `hosted` (the hosted protocol's client), `clock` (the
 clock reference), `record`, `annexb` (a stream's access units), `mp4` (the
 MP4 a stream's film goes into), `decode` (the live decoder),
 `stream_capture` (a stream's capture) and `live` (`live` and `serve`), and

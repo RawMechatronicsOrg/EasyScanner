@@ -85,6 +85,9 @@ every frame.
   --board-s <s>      to try --boardless: the board gives poses for so many
                      seconds of the scan and then no more, though it is seen,
                      and how far the poses without it are from its is told
+  --pace             with a log: each frame no sooner than it came to the
+                     camera, and one let go when the next is there before its
+                     turn, as a live run does: whether this PC keeps up
 
 live: a phone in hosted mode streams to this PC (easyscanner.stream.v1, the
 app 0.7 or later): POST /stream/open, the connection to its stream port, the
@@ -297,6 +300,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         sidecar_meta: false,
         adjust: When::Off,
         boardless: None,
+        pace: false,
     };
     let (mut out, mut board_s) = (None, None);
     let mut it = args.iter();
@@ -328,6 +332,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--adjust" => o.adjust = when(value("--adjust")?)?,
             "--boardless" => o.boardless = Some(boardless(value("--boardless")?, true)),
             "--board-s" => board_s = Some(number("--board-s", value("--board-s")?)?),
+            "--pace" => o.pace = true,
             s if s.starts_with("--") => return Err(format!("no option {s}")),
             s if capture.is_none() => capture = Some(PathBuf::from(s)),
             s => return Err(format!("one capture at a time ({s:?})")),
@@ -335,6 +340,9 @@ fn options(args: &[String]) -> Result<Options, String> {
     }
     o.capture = capture.ok_or("which capture?")?;
     try_out(&mut o.boardless, board_s)?;
+    if let Some(b) = &mut o.boardless {
+        b.wait = !o.pace;
+    }
     o.out = out.unwrap_or_else(|| {
         let mut name = o.capture.file_name().map(|n| n.to_os_string()).unwrap_or_else(|| "capture".into());
         name.push(".replay");

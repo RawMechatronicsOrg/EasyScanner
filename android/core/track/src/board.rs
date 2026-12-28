@@ -98,6 +98,10 @@ pub fn shape(cam: &Camera, drawn: &[V3], views: &[View]) -> Option<Shape> {
         x[n] = if found[n] { add(scale(mat_vec(&q, sub(x[n], a)), size), b) } else { drawn[n] };
     }
     let px = mat::median(&mut errors(cam, &x, &views));
+    if px > 0.8 * flat_px && flat_px < 0.5 {
+        // no bend to speak of: what was found is the noise of these views
+        return Some(Shape { x: drawn.to_vec(), found, flat_px, px: flat_px });
+    }
     // a corner the wrong way up or metres away is no print's
     let sane = used.iter().all(|n| scan_algo::geom::norm(sub(x[*n], drawn[*n])) < 15.0) && (size - 1.0).abs() < 0.02;
     (sane && px < flat_px.max(0.3)).then_some(Shape { x, found, flat_px, px })
@@ -187,7 +191,7 @@ mod tests {
             looking(rodrigues(turn), add(c, [180.0, 225.0, 0.0]))
         };
         let mut noise = Rng(8);
-        let mut seen = |p: &Pose| -> Vec<(usize, V2)> {
+        let seen = |p: &Pose, noise: &mut Rng| -> Vec<(usize, V2)> {
             (0..63).filter_map(|n| {
                 let q = cam.pixel(p.to_cam(bent[n]));
                 (q[0] > 5.0 && q[1] > 5.0 && q[0] < 955.0 && q[1] < 715.0).then(|| (n, [q[0] + noise.within(-0.2, 0.2), q[1] + noise.within(-0.2, 0.2)]))
@@ -198,7 +202,7 @@ mod tests {
         let views: Vec<View> = truth
             .iter()
             .map(|p| {
-                let mut corners = seen(p);
+                let mut corners = seen(p, &mut noise);
                 // the pose a flat board gives; and now and then a corner that is none
                 let (x, px): (Vec<V3>, Vec<V2>) = corners.iter().map(|(n, q)| (flat[*n], *q)).unzip();
                 let pose = solve_pose(&cam, &x, &px, p, &STILL, &w[..x.len()], None, 2.0).pose;
@@ -211,7 +215,7 @@ mod tests {
         assert!(found > 50 && s.px < 0.16 && s.flat_px > 0.3, "{found} {} {}", s.px, s.flat_px);
         // as it lies: the same but for a turn and a shift that lay it on its drawing
         let t = side(77);
-        let corners = seen(&t);
+        let corners = seen(&t, &mut noise);
         let Seen { pose: by_shape, px, turn_deg } = s.pose(&cam, &corners, &views[0].pose, &STILL).unwrap();
         assert!(px < 0.3 && turn_deg < 0.05, "{px} {turn_deg}");
         // ten corners of one part of it say much less of its turn
@@ -221,11 +225,17 @@ mod tests {
         let moved = |by: &Pose, truth: &Pose| [[90.0, 90.0, 0.0], [270.0, 90.0, 0.0], [180.0, 360.0, -80.0]].map(|p| by.to_board(truth.to_cam(p)));
         let here = moved(&by_shape, &t);
         for k in [3, 20, 41] {
-            let by = s.pose(&cam, &seen(&truth[k]), &views[k].pose, &STILL).unwrap().pose;
+            let by = s.pose(&cam, &seen(&truth[k], &mut noise), &views[k].pose, &STILL).unwrap().pose;
             assert!(moved(&by, &truth[k]).iter().zip(&here).all(|(a, b)| norm(sub(*a, *b)) < 0.25));
         }
         assert!(off(&by_shape, &by_shape, 360.0, 450.0) < 1e-9);
         assert!(shape(&cam, &flat, &views[..5]).is_none());
+        // a print that does lie flat is taken for flat, not for what the noise of its views makes of it
+        let level: Vec<View> = truth
+            .iter()
+            .map(|p| View { pose: *p, corners: (0..63).map(|n| (n, cam.pixel(p.to_cam(flat[n])))).filter(|(_, q)| q[0] > 0.0).map(|(n, q)| (n, q.map(|v| v + noise.within(-0.2, 0.2)))).collect() })
+            .collect();
+        assert_eq!(shape(&cam, &flat, &level).unwrap().x, flat);
     }
 
     #[test]

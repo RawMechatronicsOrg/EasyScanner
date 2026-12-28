@@ -44,7 +44,7 @@ impl<T> Samples<T> {
 
     /// The sample at or before `t`, the first or the last but one at the ends.
     pub fn before(&self, t: f64) -> usize {
-        self.t.partition_point(|x| *x < t).saturating_sub(1).min(self.t.len().saturating_sub(2))
+        self.t.partition_point(|x| *x <= t).saturating_sub(1).min(self.t.len().saturating_sub(2))
     }
 
     /// Whether they tell of all the time from `t0` to `t1`.

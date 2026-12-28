@@ -1090,3 +1090,223 @@ fn widest(m: &[f32], side: usize) -> Vec<f32> {
     row(&mut out, &across[side..]);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::tests::looking;
+    use crate::inertia::Accelerometer;
+    use scan_algo::geom::Intrinsics;
+
+    const W: usize = 960;
+    const H: usize = 720;
+    const F: f64 = 729.0;
+
+    fn camera() -> Camera {
+        Camera::new(&Intrinsics { fx: F, fy: F, cx: 480.0, cy: 360.0, dist: [0.0; 5], width: W as f64, height: H as f64 }, W, H)
+    }
+
+    /// A flat scene of 1600 x 1600 mm, a pixel a mm, the board's zero at (600, 600).
+    fn blots() -> Grey {
+        let mut r = Rng(5);
+        let coarse: Vec<f32> = (0..230 * 230).map(|_| r.within(0.0, 255.0) as f32).collect();
+        let g = Grey { w: 230, h: 230, px: coarse.iter().map(|v| *v as u8).collect() };
+        Grey { w: 1600, h: 1600, px: (0..1600 * 1600).map(|k| ((g.view().inside((k % 1600) as f32 / 7.1, (k / 1600) as f32 / 7.1) - 128.0) * 1.3 + 128.0).clamp(0.0, 255.0) as u8).collect() }
+    }
+
+    fn chequers() -> Grey {
+        Grey { w: 1600, h: 1600, px: (0..1600 * 1600).map(|k| if (k % 1600 / 45 + k / 1600 / 45) % 2 == 0 { 190 } else { 60 }).collect() }
+    }
+
+    /// The picture at `t`, its rows read one after another in `readout` s.
+    fn filmed(scene: &Grey, pose: &(dyn Fn(f64) -> Pose + Sync), t: f64, readout: f64) -> Frame {
+        let mut px = vec![0u8; W * H];
+        px.par_chunks_mut(W).enumerate().for_each(|(y, row)| {
+            let p = pose(t + readout * ((y as f64 + 0.5) / H as f64 - 0.5));
+            let c = p.camera_position();
+            for (x, o) in row.iter_mut().enumerate() {
+                let d = mat_t_vec(&p.r, [(x as f64 - 480.0) / F, (y as f64 - 360.0) / F, 1.0]);
+                let k = -c[2] / d[2];
+                *o = scene.view().at((c[0] + k * d[0] + 600.0) as f32, (c[1] + k * d[1] + 600.0) as f32).round() as u8;
+            }
+        });
+        Frame { t, readout, grey: Grey { w: W, h: H, px }, stripe: None }
+    }
+
+    /// A hand's path.
+    fn hand(t: f64) -> Pose {
+        let s = |a: f64, f: f64, p: f64| a * (f * t + p).sin();
+        let turn = [s(0.3, 1.3, 0.4) + s(0.04, 5.0, 1.0), s(0.3, 1.1, 2.2) + s(0.04, 4.3, 0.2), s(0.3, 0.9, 4.0)];
+        let c = [150.0 + s(60.0, 1.7, 1.1) + s(7.0, 8.0, 0.3), 200.0 + s(60.0, 1.4, 3.0) + s(7.0, 7.0, 2.0), -320.0 + s(40.0, 1.2, 5.0)];
+        looking(mat_mul(&rodrigues(turn), &rodrigues([0.35, 0.1, -0.2])), c)
+    }
+
+    const AXES: M3 = [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
+    const LEVER: V3 = [-5.0, 22.0, -3.0];
+
+    /// The camera's turning (rad/s, its axes) and its lens's speed (mm/s, the board's).
+    fn moving(t: f64) -> (V3, V3) {
+        let h = 1e-3;
+        let (a, b) = (hand(t - h), hand(t + h));
+        (scale(log(&mat_mul(&b.r, &transpose(&a.r))), -0.5 / h), scale(sub(b.camera_position(), a.camera_position()), 0.5 / h))
+    }
+
+    /// What a sensor says at a time where it is broken: the same as before, or nothing.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Broken {
+        Not,
+        Hangs(f64, f64),
+        Silent(f64, f64),
+    }
+
+    fn tracker(acc: Broken, gyr: Broken, until: f64) -> Tracker {
+        let (mut g, mut a) = (Gyro::new(AXES, 0.0, [0.0; 3]), Accelerometer::new(AXES, LEVER, 0.004));
+        let place = |t: f64| add(hand(t).camera_position(), mat_t_vec(&hand(t).r, LEVER));
+        let h = 1e-3;
+        let mut last = [[0.0; 3]; 2];
+        for i in 0..(until * 208.0) as usize {
+            let t = i as f64 / 208.0;
+            let w = mat_t_vec(&AXES, moving(t).0);
+            let push = scale(sub(add(place(t + h), place(t - h)), scale(place(t), 2.0)), 1.0 / (h * h));
+            let f = mat_t_vec(&AXES, add(mat_vec(&hand(t).r, sub(push, [0.0, 0.0, 9810.0])), [120.0, -80.0, 60.0]));
+            for (k, (how, v)) in [(gyr, w), (acc, f)].into_iter().enumerate() {
+                match how {
+                    Broken::Silent(from, to) if t > from && t < to => continue,
+                    Broken::Hangs(from, to) if t > from && t < to => {}
+                    _ => last[k] = v,
+                }
+                if k == 0 { g.push(t, last[0]) } else { a.push(t + 0.004, last[1]) }
+            }
+        }
+        Tracker::new(camera(), Some(g), Some(Inertia::new(a)), Options::default())
+    }
+
+    /// The board's poses from 1 to 4 s, then none: (t, how far off what is told is, how far what is believed), mm.
+    fn follow(mut k: Tracker, until: f64, readout: f64, spoil: impl Fn(&mut Frame, f64)) -> Vec<(f64, Option<f64>, f64)> {
+        let scene = blots();
+        let mut o = Vec::new();
+        for i in 0..((until - 1.0) * 30.0) as usize {
+            let t = 1.0 + i as f64 / 30.0;
+            let mut f = filmed(&scene, &hand, t, readout);
+            spoil(&mut f, t);
+            let (truth, (w, v)) = (hand(t), moving(t));
+            let motion = Motion { w, v: mat_vec(&truth.r, v), readout };
+            let got = k.step(f, (t < 4.0).then_some((truth, motion)), None);
+            let off = |p: &Pose| crate::board::off(p, &truth, 360.0, 450.0);
+            if t >= 4.0 {
+                o.push((t, got.pose.as_ref().map(off), off(&k.believed().unwrap())));
+            }
+        }
+        o
+    }
+
+    fn worst(o: &[(f64, Option<f64>, f64)]) -> f64 {
+        o.iter().filter_map(|r| r.1).fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn the_pose_is_kept_without_the_board_and_when_a_sensor_stops_or_hangs() {
+        use Broken::*;
+        for (acc, gyr, readout) in [(Not, Not, 0.0), (Not, Not, 0.03), (Hangs(5.0, 99.0), Not, 0.0), (Silent(5.0, 99.0), Not, 0.0), (Not, Hangs(5.0, 5.5), 0.0), (Hangs(5.0, 5.5), Hangs(5.0, 5.5), 0.0)] {
+            let o = follow(tracker(acc, gyr, 7.5), 6.5, readout, |_, _| {});
+            let none: Vec<f64> = o.iter().filter(|r| r.1.is_none()).map(|r| r.0).collect();
+            assert!(none.is_empty() && worst(&o) < 0.8, "{:.2} mm; none at {none:.2?}; {acc:?} {gyr:?} {readout}", worst(&o));
+        }
+    }
+
+    #[test]
+    fn a_gyroscope_silent_through_a_rolling_shutter_costs_millimetres_and_only_then() {
+        let o = follow(tracker(Broken::Not, Broken::Silent(5.0, 5.5), 8.0), 7.0, 0.03, |_, _| {});
+        // as the sensors come back a frame may be refused: what they expect is still by the last bent pose
+        assert!(o.iter().filter(|r| r.1.is_none()).count() <= 1 && worst(&o) < 8.0, "{:.2}", worst(&o));
+        let after: Vec<_> = o.into_iter().filter(|r| r.0 > 5.7).collect();
+        assert!(after.iter().all(|r| r.1.is_some()) && worst(&after) < 1.0, "{:.2?}", after);
+    }
+
+    #[test]
+    fn no_pose_is_told_in_the_dark_and_it_is_back_at_once() {
+        for readout in [0.0, 0.03] {
+            let o = follow(tracker(Broken::Not, Broken::Not, 8.0), 7.2, readout, |f, t| {
+                if (5.0..6.0).contains(&t) {
+                    f.grey.px.fill(90);
+                }
+            });
+            assert!(o.iter().filter(|r| (5.0..6.0).contains(&r.0)).all(|r| r.1.is_none()), "{o:?}");
+            assert!(o.iter().filter(|r| r.0 < 5.0 || r.0 > 6.1).all(|r| r.1.is_some()), "{o:?}");
+            assert!(worst(&o) < 0.9, "{:.2}", worst(&o));
+        }
+    }
+
+    #[test]
+    fn a_picture_shown_again_is_not_believed() {
+        let kept = std::cell::RefCell::new(Vec::new());
+        let o = follow(tracker(Broken::Not, Broken::Not, 8.0), 6.6, 0.0, |f, t| {
+            if (5.0..5.5).contains(&t) {
+                let mut k = kept.borrow_mut();
+                if k.is_empty() {
+                    *k = f.grey.px.clone();
+                }
+                f.grey.px.clone_from(&k);
+            }
+        });
+        assert!(o.iter().filter(|r| r.0 >= 5.2 && r.0 < 5.5).all(|r| r.1.is_none()) && worst(&o) < 3.0, "{o:?}");
+        assert!(o.iter().filter(|r| r.0 > 5.6).all(|r| r.1.is_some() && r.2 < 0.7), "{o:?}");
+    }
+
+    /// Learnt a scene, given the place `off` mm aside of the true one: what `alone` makes of it, and how far that is from the truth.
+    fn aside(scene: &Grey, off: f64) -> Option<f64> {
+        let mut k = Tracker::new(camera(), None, None, Options::default());
+        let at = |i: usize| looking(rodrigues([0.3, 0.0, 0.0]), [100.0 + 3.0 * i as f64, 200.0, -420.0]);
+        for i in 0..60 {
+            let p = at(i);
+            k.step(filmed(scene, &|_| p, i as f64 / 30.0, 0.0), Some((p, STILL)), None);
+        }
+        let truth = at(59);
+        let pyr = Pyramid::of(filmed(scene, &|_| truth, 0.0, 0.0).grey);
+        let clear = k.valid.clone();
+        let s = Scene { pyr: &pyr, clear: &clear, readout: 0.0, t: 2.0 };
+        let known: Vec<usize> = (0..k.points.len()).filter(|i| k.points[*i].known(&k.opt)).collect();
+        assert!(known.len() > 100, "{}", known.len());
+        let cov = mat::diag([1e-6, 1e-6, 1e-6, 900.0, 900.0, 900.0]);
+        let start = Pose { r: truth.r, t: sub(truth.t, mat_vec(&truth.r, [off, 0.0, 0.0])) };
+        let mut out = Out::default();
+        let got = k.settle(&s, &known, &start, &cov, &mut out, true).expect("a place found");
+        assert!((norm(sub(got.pose.t, truth.t)) - off).abs() < 2.0);
+        k.alone(&s, &known, got, &cov, &mut out).map(|g| norm(sub(g.pose.t, truth.t)))
+    }
+
+    #[test]
+    fn a_place_is_taken_only_when_no_other_looks_the_same() {
+        // a print's next square looks the same; a scene that does not repeat is itself in one place only
+        assert_eq!(aside(&chequers(), 0.0), None);
+        let plain = blots();
+        assert!(aside(&plain, 0.0).is_some_and(|d| d < 1.0));
+        // things that do not repeat stand on the print: of two places the right one is taken, though the other was found first
+        let (mut scene, mut r) = (chequers(), Rng(1));
+        for _ in 0..100 {
+            let (x, y) = (45 * r.below(34), 45 * r.below(34));
+            for j in y..y + 45 {
+                scene.px[j * 1600 + x..][..45].copy_from_slice(&plain.px[j * 1600 + x..][..45]);
+            }
+        }
+        assert!(aside(&scene, 90.0).is_some_and(|d| d < 1.0));
+    }
+
+    #[test]
+    fn it_forgets_and_begins_anew() {
+        let mut k = tracker(Broken::Not, Broken::Not, 3.0);
+        let scene = blots();
+        for i in 0..20 {
+            let t = 1.0 + i as f64 / 30.0;
+            k.step(filmed(&scene, &hand, t, 0.0), Some((hand(t), STILL)), None);
+        }
+        assert!(k.size().0 > 200);
+        k.forget();
+        assert_eq!((k.size(), k.believed().is_none()), ((0, 0, 0), true));
+        let f = filmed(&scene, &hand, 1.8, 0.0);
+        assert!(k.step(f, None, None).pose.is_none());
+        assert!(k.step(filmed(&scene, &hand, 1.9, 0.0), Some((hand(1.9), STILL)), None).pose.is_some());
+        // a picture of another size is no picture of this camera
+        assert!(k.step(Frame { t: 2.0, readout: 0.0, grey: Grey { w: 64, h: 64, px: vec![0; 4096] }, stripe: None }, None, None).pose.is_none());
+    }
+}

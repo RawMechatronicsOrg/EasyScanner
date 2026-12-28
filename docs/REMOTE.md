@@ -95,7 +95,9 @@ It ends with `engine end`, `--seconds`, or the phone.
 It also passes `--adjust live`: while the scan runs its frames are fitted to
 each other on the PC, and the fitted cloud is written beside the engine's
 ([Fitting a scan's frames to each other](../android/README.md#fitting-a-scans-frames-to-each-other)).
-`live -- --adjust off` leaves it out.
+`live -- --adjust off` leaves it out. With `live -- --boardless <file>` the scan
+goes on where the board is out of sight
+([Scanning on without the board](../android/README.md#scanning-on-without-the-board)).
 
 `--control <port>` of `easyscanner-host live` listens on 127.0.0.1. A
 connection sends one line and gets one line of JSON, `{"ok": …}` or
@@ -103,7 +105,7 @@ connection sends one line and gets one line of JSON, `{"ok": …}` or
 
 | Line | Answer |
 |---|---|
-| `status` | `capture_id`, `capture_dir`, `engine_dir`, `connected`, `over`; `last_second` (the counters and latencies of the stream's `HOST_STATUS`); `messages`, the engine's status lines; `numbers`, the newest result's by name; `adjust`, how the fit of the frames goes |
+| `status` | `capture_id`, `capture_dir`, `engine_dir`, `connected`, `over`; `last_second` (the counters and latencies of the stream's `HOST_STATUS`); `messages`, the engine's status lines; `numbers`, the newest result's by name; `adjust`, how the fit of the frames goes; `boardless`, with `--boardless`: where the last pose came from (`board`, `map` or `lost`), of how many points, and how large the map is |
 | `end` | Ends the stream; the capture is finished |
 | An engine command, `SCAN_START`, `EXPORT_PLY <file>`, … | The engine's own answer, once it has run |
 

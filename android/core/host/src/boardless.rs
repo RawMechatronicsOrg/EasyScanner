@@ -49,12 +49,21 @@ pub const PHONE_SCHEMA: &str = "easyscanner.boardless.v1";
 pub const LOG_JSONL: &str = "boardless.jsonl";
 
 /// The print's shape is found from so many views of it, …
-const VIEWS: usize = 40;
-/// … each turned or moved this far from the one before.
+const VIEWS: usize = 25;
+/// … each with so many of its corners, and turned or moved this far from the one before.
+const VIEW_CORNERS: usize = 15;
 const VIEW_DEG: f64 = 1.5;
 const VIEW_MM: f64 = 8.0;
 /// Threads of the tracker's own: a frame's work is then done well before the next.
 const THREADS: usize = 4;
+/// A pose of the board counts while its turn is known to this, deg: …
+const LOOSE_DEG: f64 = 0.15;
+/// … and once the map has had the board for so long, s, and is not lost, to this. On the second film of 2026-12-27 the poses the
+/// board gave this well were 0.15 mm off at the median, those it gave worse 0.4 and up to 3, and those by the map alone 0.2.
+const FIRM_DEG: f64 = 0.04;
+const FIRM_S: f64 = 10.0;
+/// A new shape is taken up, and the map begun anew by it, only while the board is in sight: seen in so many frames in a row.
+const IN_SIGHT: usize = 30;
 /// The error of a pose without the board that its own reckoning does not see (mm, 1 sigma): the map's. Its median on the strobed
 /// films of 2026-12-27.
 const MAP_MM: f64 = 0.6;
@@ -150,11 +159,15 @@ pub struct Follower {
     new_views: usize,
     finding: Option<JoinHandle<Option<Shape>>>,
     shape: Option<Arc<Shape>>,
-    /// The print was moved since: it lies otherwise now, and its shape is to be found again.
+    /// The print was moved since: it lies otherwise now, and its shape is to be found again …
     stale: bool,
+    /// … and is, but for the board to be in sight; for how many frames it has been.
+    next_shape: Option<Shape>,
+    in_sight: usize,
     scanning: bool,
-    /// When the board gave the first pose of the map, s.
+    /// When the board gave the first pose of the map, s; and whether the last frame had no pose.
     began: Option<f64>,
+    lost: bool,
     /// The board's last rotations with their times and how far they may be off, and for how many frames they have not been the
     /// camera's.
     turns: VecDeque<(f64, M3, f64)>,
@@ -204,8 +217,11 @@ impl Follower {
             finding: None,
             shape: None,
             stale: false,
+            next_shape: None,
+            in_sight: 0,
             scanning: false,
             began: None,
+            lost: false,
             turns: VecDeque::new(),
             moved: 0,
             way: VecDeque::new(),
@@ -315,16 +331,19 @@ impl Follower {
         let head = &out[..h::LEN];
         self.strobed |= given.flash_at_ns.is_some();
         let dark = self.strobed && given.flash_at_ns.is_none();
-        let lens = self.phone.camera;
-        if dark || !self.lens_ok || (f.width, f.height) != (lens.width as usize, lens.height as usize) || head[h::CALIB_ACTIVE] == 1.0 {
+        let (scanning, calibrating) = (head[h::SCAN_ON] == 1.0, head[h::CALIB_ACTIVE] == 1.0);
+        if dark || !self.lens_ok || calibrating {
             return false;
         }
-        let scanning = head[h::SCAN_ON] == 1.0;
+        let lens = self.phone.camera;
+        if (f.width, f.height) != (lens.width as usize, lens.height as usize) {
+            self.note(format!("the pictures are {} x {}, and {PHONE_JSON} is for {} x {}: only those are followed", f.width, f.height, lens.width, lens.height));
+            return false;
+        }
         if scanning && !self.scanning {
-            // what was put on the board since is not in the old map; and the board may lie otherwise
+            // what was put on the board since is not in the old map
             self.restart();
             (self.counts, self.off, self.ms) = ([0; 3], Vec::new(), Vec::new());
-            self.stale = true;
         }
         self.scanning = scanning;
         let base = *self.base.get_or_insert(ts_ns);
@@ -338,16 +357,18 @@ impl Follower {
         let Some(tracker) = &mut self.tracker else { return false };
         let began = match (self.began, &by_board) {
             (Some(b), _) => b,
-            (None, Some(_)) => *self.began.insert(t),
-            (None, None) => return false,
+            (None, Some(b)) if b.turn_deg < LOOSE_DEG => *self.began.insert(t),
+            _ => return false,
         };
         let blind = self.board_s.is_some_and(|s| t - began > s);
         let motion = |tracker: &Tracker, pose: &Pose| if readout == 0.0 { STILL } else { tracker.moving(pose, t, readout) };
-        let board = by_board.as_ref().filter(|_| !blind).map(|b| (b.pose, motion(tracker, &b.pose)));
+        let enough = if t - began > FIRM_S && !self.lost { FIRM_DEG } else { LOOSE_DEG };
+        let board = by_board.as_ref().filter(|b| !blind && b.turn_deg < enough).map(|b| (b.pose, motion(tracker, &b.pose)));
         let stripe = (self.cfg.laser.enabled && given.laser != Some(false)).then(|| stripe_mask(f, self.cfg.laser.laser_color()));
         let grey = Grey { w: f.width, h: f.height, px: f.y.chunks(f.y_stride).take(f.height).flat_map(|r| &r[..f.width]).copied().collect() };
         let o = self.pool.install(|| tracker.step(Frame { t, readout, grey, stripe }, board, None));
         let motion = o.pose.map_or(STILL, |p| motion(tracker, &p));
+        self.lost = o.how == How::Lost;
         self.counts[o.how as usize] += 1;
         self.ms.push(o.ms);
         let b = self.cfg.board;
@@ -379,7 +400,8 @@ impl Follower {
             "pose": o.how, "points": o.points, "looked": o.looked, "ms": round(o.ms, 10.0), "sure_mm": round(o.sure_mm, 100.0),
             "off_mm": off.map(|v| round(v, 100.0)),
         });
-        let mut line = json!({"ts_ns": ts_ns, "t_s": round(t, 1e6), "gate": verdict.name(), "wide": o.wide, "kept": o.kept, "px": round(rms, 1000.0)});
+        let mut line = json!({"ts_ns": ts_ns, "t_s": round(t, 1e6), "gate": verdict.name(), "wide": o.wide, "kept": o.kept, "px": round(rms, 1000.0),
+            "board_deg": by_board.map(|b| round(b.turn_deg, 1000.0))});
         if let (Some(l), Some(m)) = (line.as_object_mut(), self.last.as_object()) {
             l.extend(m.clone());
             if let Some(p) = o.pose {
@@ -426,20 +448,15 @@ impl Follower {
     /// The board's pose in this frame by the print's shape; the frame joins the views the shape is found from.
     fn by_board(&mut self, out: &[f32], t: f64, readout: f64) -> Option<Seen> {
         if self.finding.as_ref().is_some_and(|j| self.wait || j.is_finished()) {
-            match self.finding.take().and_then(|j| j.join().ok()).flatten() {
-                Some(s) => {
-                    let up = s.x.iter().zip(&s.found).filter(|(_, f)| **f).map(|(x, _)| -x[2]);
-                    let (lo, hi) = up.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), z| (a.min(z), b.max(z)));
-                    self.notes.push(format!("boardless: the print lies {lo:+.1} to {hi:+.1} mm off flat; its corners agree to {:.2} px, {:.2} if it were flat", s.px, s.flat_px));
-                    self.say(&json!({"t_s": t, "event": "the print's shape", "px": s.px, "flat_px": s.flat_px, "x": s.x, "found": s.found}));
-                    self.shape = Some(Arc::new(s));
-                    self.stale = false;
-                    // the poses are other ones from here on: by up to a few tenths of a millimetre
-                    self.restart();
-                }
-                None => self.note("the print's shape was not found from its views: more are taken".into()),
+            self.next_shape = self.finding.take().and_then(|j| j.join().ok()).flatten();
+            if self.next_shape.is_none() {
+                self.note("the print's shape was not found from its views: more are taken".into());
             }
             self.new_views = 0;
+        }
+        self.in_sight = if out[h::DETECTED] == 1.0 { self.in_sight + 1 } else { 0 };
+        if self.in_sight >= IN_SIGHT || self.shape.is_none() {
+            self.take_shape(t);
         }
         if out[h::DETECTED] != 1.0 || out[h::POSE_FROM_MARKERS] == 1.0 {
             return None;
@@ -460,12 +477,12 @@ impl Follower {
             }
             self.restart();
             self.views.clear();
-            (self.new_views, self.stale) = (0, true);
+            (self.new_views, self.stale, self.next_shape) = (0, true, None);
             return None;
         }
         // a view of one moment only: a flash's, or of a camera that hardly moves
         let still = readout == 0.0 || (out[h::CAM_SPEED] < 15.0 && out[h::CAM_TURN] < 3.0);
-        if still && corners.len() >= 20 {
+        if still && corners.len() >= VIEW_CORNERS {
             let far = self.views.back().is_none_or(|v| {
                 norm(log(&mat_mul(&start.r, &transpose(&v.pose.r)))).to_degrees() > VIEW_DEG || norm(sub(start.camera_position(), v.pose.camera_position())) > VIEW_MM
             });
@@ -477,10 +494,23 @@ impl Follower {
                 }
             }
         }
-        if (self.shape.is_none() || self.stale) && self.finding.is_none() && self.new_views >= VIEWS {
+        if (self.shape.is_none() || self.stale) && self.finding.is_none() && self.next_shape.is_none() && self.new_views >= VIEWS {
             self.find_shape();
         }
         by
+    }
+
+    /// The shape found last is the print's from here on. The poses by it are other ones, by up to a few tenths of a millimetre,
+    /// so the map begins anew.
+    fn take_shape(&mut self, t: f64) {
+        let Some(s) = self.next_shape.take() else { return };
+        let up = s.x.iter().zip(&s.found).filter(|(_, f)| **f).map(|(x, _)| -x[2]);
+        let (lo, hi) = up.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), z| (a.min(z), b.max(z)));
+        self.notes.push(format!("boardless: the print lies {lo:+.1} to {hi:+.1} mm off flat; its corners agree to {:.2} px, {:.2} if it were flat", s.px, s.flat_px));
+        self.say(&json!({"t_s": t, "event": "the print's shape", "px": s.px, "flat_px": s.flat_px, "x": s.x, "found": s.found}));
+        self.shape = Some(Arc::new(s));
+        self.stale = false;
+        self.restart();
     }
 
     fn find_shape(&mut self) {
@@ -776,4 +806,214 @@ fn stripe_mask(f: &YuvFrame, color: LaserColor) -> Mask {
         }
     }
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use easyscanner_engine::synth::{self, Block, Renderer, truth_k, truth_plane};
+    use easyscanner_engine::{Engine, cmd};
+    use scan_algo::config::{IntrinsicsFile, SavedPlane};
+    use scan_algo::geom::mat_t_vec;
+    use std::fs;
+
+    /// The sensors' axes as they sit in most phones.
+    const AXES: M3 = [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
+    const LEVER: V3 = [-5.0, 21.0, -6.0];
+    const BLOCK: Block = Block { x: [117.0, 171.0], y: [117.0, 171.0], height_mm: 40.0 };
+    const T0: i64 = 218_388_400_000_000;
+
+    fn way(t: f64) -> Pose {
+        let s = |a: f64, f: f64, p: f64| a * (f * t + p).sin();
+        synth::pose(420.0 + s(15.0, 0.8, 0.0), 0.3 + s(0.16, 0.9, 0.0), s(0.2, 0.7, 1.0), 0.1 + s(0.08, 0.5, 2.0), [s(14.0, 0.6, 0.5), s(10.0, 0.8, 2.0)])
+    }
+
+    /// What the gyroscope (rad/s) and the accelerometer (m/s2) of a phone on that way tell at `t`.
+    fn felt(t: f64) -> (V3, V3) {
+        let h = 2e-3;
+        let turn = |a: f64, b: f64| log(&mat_mul(&way(b).r, &transpose(&way(a).r)));
+        let place = |t: f64| add(way(t).camera_position(), mat_t_vec(&way(t).r, LEVER));
+        let w = scale(turn(t - h, t + h), -0.5 / h);
+        let a = scale(sub(add(place(t + h), place(t - h)), scale(place(t), 2.0)), 1.0 / (h * h));
+        let f = mat_vec(&way(t).r, sub(a, [0.0, 0.0, 9810.0]));
+        (mat_t_vec(&AXES, w), scale(mat_t_vec(&AXES, f), 1e-3))
+    }
+
+    struct Rig {
+        dir: PathBuf,
+        engine: Engine,
+        follow: Follower,
+        plain: Renderer,
+        blocked: Renderer,
+        sent: f64,
+    }
+
+    impl Rig {
+        fn new(name: &str, board_s: Option<f64>) -> Rig {
+            let dir = std::env::temp_dir().join(format!("easyscanner-boardless-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let (k, (n, d)) = (truth_k(), truth_plane());
+            let file = IntrinsicsFile {
+                fx: k.fx, fy: k.fy, cx: k.cx, cy: k.cy, dist: k.dist.to_vec(), calibrated: true, width: k.width as u32, height: k.height as u32,
+                camera_id: Some("0".into()), focus_diopters: None, rms_px: Some(0.1),
+            };
+            config::save_intrinsics(&dir, &file).unwrap();
+            config::save_plane(&dir, "0", &SavedPlane { n, d, k: Some(k) }, 0.05, 1000).unwrap();
+            let phone = json!({
+                "schema": PHONE_SCHEMA, "film": "x", "board": {},
+                "camera": {"fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "dist": k.dist, "width": k.width, "height": k.height},
+                "gyroscope": {"axes": AXES, "late_s": 0.0, "bias": [0.0, 0.0, 0.0]},
+                "accelerometer": {"axes": AXES, "lever_mm": LEVER, "late_s": 0.0},
+            });
+            fs::write(dir.join(PHONE_JSON), phone.to_string()).unwrap();
+            let b = synth::spec();
+            let cfg = json!({
+                "board": {"squares_x": b.squares_x, "squares_y": b.squares_y, "square_mm": b.square_mm, "marker_mm": b.marker_mm, "dict": b.dict},
+                "camera": {"id": "0", "timestamp_source": "realtime"}, "gate": {"max_speed_mm_s": 200, "max_turn_deg_s": 40},
+                "volume": {"height_mm": 90},
+            });
+            let engine = Engine::with_config(dir.clone(), &cfg.to_string()).unwrap();
+            let follow = Follower::new(&Options { phone: dir.join(PHONE_JSON), board_s, wait: true }, &dir, &cfg).unwrap();
+            Rig { dir, engine, follow, plain: Renderer::new(), blocked: Renderer::with_block(BLOCK), sent: -0.5 }
+        }
+
+        /// The frame at `t`, and what a reader is given of it.
+        fn frame(&mut self, t: f64, block: bool) -> Vec<f32> {
+            for (kind, at) in [(KIND_GYRO, 0), (KIND_ACCEL, 1)] {
+                let mut s = self.sent;
+                while s < t + 0.1 {
+                    let (w, a) = felt(s);
+                    self.follow.imu(kind, &[T0 + (s * 1e9) as i64], &[w, a][at].map(|v| v as f32));
+                    s += 0.005;
+                }
+            }
+            while self.sent < t + 0.1 {
+                self.sent += 0.005;
+            }
+            let yuv = if block { &self.blocked } else { &self.plain }.render(&truth_k(), &way(t), Some(truth_plane()));
+            let ts = T0 + (t * 1e9) as i64;
+            let mut out = self.engine.process(&yuv.frame(), ts).unwrap().to_vec();
+            self.engine.clear_events();
+            self.follow.frame(&yuv.frame(), ts, &FrameMeta::default(), self.engine.cloud_preview().1, &mut out);
+            out
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_scan_goes_on_where_the_board_gives_no_pose() {
+        let mut r = Rig::new("scan", Some(4.0));
+        // the bare board first: its shape is found from views of it
+        let mut t = 0.0;
+        while r.follow.shape().is_none() {
+            r.frame(t, false);
+            t += 1.0 / 30.0;
+            assert!(t < 12.0, "{:?} {}", r.follow.notes, r.follow.status());
+        }
+        assert_eq!(r.follow.status()["ready"], json!(true));
+        let arg = json!({"dir": r.dir.join("s"), "session_id": "s", "started_utc": "", "photos": false, "fresh": true});
+        assert!(r.engine.command(cmd::PHOTOS_START, &arg.to_string()).starts_with("photos on"));
+        assert!(r.engine.command(cmd::SCAN_START, "").starts_with("scanning"));
+        let (from, mut raw, mut by_map, mut accepted, mut on_block, mut held) = (t, 0.0, 0, 0, 0, 0);
+        while t < from + 7.0 {
+            let out = r.frame(t, true);
+            assert!(out[h::CLOUD_RAW] >= raw, "the points only grow in number");
+            raw = out[h::CLOUD_RAW];
+            let truth = way(t);
+            if t > from + 4.2 {
+                assert_eq!(out[h::DETECTED], 1.0, "at {t}: {}", r.follow.status());
+                assert_eq!(out[h::POSE_FROM_MARKERS], 1.0);
+                let off = board::off(&pose_of(&out), &truth, 288.0, 288.0);
+                assert!(off < 0.8, "{off:.2} mm off at {t}");
+                by_map += 1;
+                let points = layer_points(&out, layer::LASER_IN);
+                if out[h::GATE_REASON] == 0.0 {
+                    accepted += 1;
+                    // where they are is on the block or its sides
+                    let (k, (n, d), p) = (truth_k(), truth_plane(), pose_of(&out));
+                    stripe::to_laser_plane(&points, &k, n, d, |_, x| {
+                        let q = p.to_board(x);
+                        let inside = |v: f64, a: [f64; 2]| v > a[0] - 1.5 && v < a[1] + 1.5;
+                        held += 1;
+                        on_block += (inside(q[0], BLOCK.x) && inside(q[1], BLOCK.y) && -q[2] < BLOCK.height_mm + 1.5) as usize;
+                    });
+                }
+            }
+            t += 1.0 / 30.0;
+        }
+        assert!(by_map > 80 && accepted > 70 && held > 500, "{by_map} {accepted} {held}");
+        assert!(on_block as f64 > 0.97 * held as f64, "{on_block} of {held}");
+        let said = r.follow.close().unwrap();
+        assert!(said.contains("without it") && said.contains("from the board's pose at the median"), "{said}");
+        let log = fs::read_to_string(r.dir.join(LOG_JSONL)).unwrap();
+        assert!(log.lines().all(|l| serde_json::from_str::<Value>(l).is_ok()) && log.contains("the print's shape") && log.contains("\"pose\":\"map\""));
+    }
+
+    #[test]
+    fn a_board_turned_by_hand_is_noticed_and_a_camera_that_turns_is_not() {
+        let mut r = Rig::new("turned", None);
+        let mut t = 0.0;
+        while r.follow.shape().is_none() || r.follow.began.is_none() {
+            r.frame(t, false);
+            t += 1.0 / 30.0;
+        }
+        for _ in 0..20 {
+            r.frame(t, false);
+            t += 1.0 / 30.0;
+        }
+        assert!(!r.follow.stale && r.follow.began.is_some());
+        // the board turns under the camera: what the gyroscope feels is not in it
+        let seen = |t: f64, by: f64| Seen { pose: Pose { r: mat_mul(&way(t).r, &rodrigues([0.0, 0.0, by])), t: way(t).t }, px: 0.1, turn_deg: 0.05 };
+        let turned: Vec<bool> = (0..20).map(|i| t + i as f64 / 30.0 - 0.6).map(|s| r.follow.turned_by_hand(&seen(s, 0.0), s)).collect();
+        assert!(turned.iter().all(|x| !x));
+        let from = t - 0.6 + 20.0 / 30.0;
+        // no samples past the last frame's 0.1 s: up to there
+        let n = ((r.sent - from) * 30.0) as usize;
+        r.follow.turns.clear();
+        let turned: Vec<bool> = (0..20 + n).map(|i| from - 20.0 / 30.0 + i as f64 / 30.0).map(|s| r.follow.turned_by_hand(&seen(s, 0.2 * (s - from + 20.0 / 30.0)), s)).collect();
+        assert!(turned[8..].iter().filter(|x| **x).count() > 5, "{turned:?}");
+    }
+
+    #[test]
+    fn another_lens_or_another_size_is_not_followed_and_is_said() {
+        let mut r = Rig::new("lens", None);
+        let mut k = truth_k();
+        k.fx *= 1.01;
+        r.follow.phone.camera.fx = k.fx;
+        r.follow.reload();
+        let mine = r.frame(0.0, false);
+        assert!(r.follow.notes.iter().any(|n| n.contains("another than the one of boardless.json")), "{:?}", r.follow.notes);
+        assert_eq!((mine[h::DETECTED], mine[h::POSE_FROM_MARKERS]), (1.0, 0.0));
+        r.follow.phone.camera = serde_json::from_value(json!({"fx": 1.0, "fy": 1.0, "cx": 1.0, "cy": 1.0, "dist": [0, 0, 0, 0, 0], "width": 640, "height": 480})).unwrap();
+        r.follow.lens_ok = true;
+        r.frame(0.04, false);
+        assert!(r.follow.notes.iter().any(|n| n.contains("only those are followed")), "{:?}", r.follow.notes);
+        // a file of another kind
+        let p = r.dir.join("other.json");
+        fs::write(&p, json!({"schema": "x", "camera": r.follow.phone.camera.fx, "gyroscope": 1}).to_string()).unwrap();
+        assert!(Phone::read(&p).is_err() && Phone::read(&r.dir.join("none.json")).unwrap_err().contains("none.json"));
+    }
+
+    #[test]
+    fn the_stripe_is_masked_and_a_green_thing_is_not() {
+        let (w, hgt) = (320usize, 240usize);
+        let y = vec![100u8; w * hgt];
+        let (mut u, mut v) = (vec![128u8; w * hgt / 4], vec![128u8; w * hgt / 4]);
+        for j in 0..hgt / 2 {
+            // a line at x = 100, and a wide green field from x = 200 on
+            for i in [50].into_iter().chain(100..160) {
+                (u[j * w / 2 + i], v[j * w / 2 + i]) = (110, 100);
+            }
+        }
+        let f = YuvFrame { width: w, height: hgt, y: &y, y_stride: w, u: &u, v: &v, uv_stride: w / 2, uv_pixel_stride: 1 };
+        let m = stripe_mask(&f, LaserColor::Green);
+        assert!(m.near([100.0, 120.0]) && m.near([95.0, 60.0]) && !m.near([85.0, 120.0]) && !m.near([115.0, 120.0]) && !m.near([260.0, 120.0]));
+        assert!(stripe_mask(&f, LaserColor::Red).on.iter().filter(|x| **x).count() < 200);
+    }
 }

@@ -19,7 +19,9 @@
 //! `MESSAGES`, `CALIBRATION`, `COMMAND_ANSWER`, `HOST_STATUS`), the capture
 //! the host wrote, the laser plane and the cloud against the truth, and that
 //! `easyscanner-host replay` of the capture reproduces the live run: every
-//! frame's events and check as logged, the same plane, the same cloud.
+//! frame's events and check as logged, the same plane, the same cloud. And a
+//! hosted scan with `--boardless`, the camera on a smooth way and its motion
+//! sensors on the same.
 //!
 //! Needs `ffmpeg` and `ffprobe` with libx264 on the PATH, and says so and
 //! passes without them.
@@ -46,7 +48,8 @@ use easyscanner_stream::framing::{Reader, Writer};
 use easyscanner_stream::hello::{self, Expect, Hello};
 use easyscanner_stream::message::{ClockPing, Frame, ImuSample, Json, Message, Side, Still};
 use scan_algo::config::{self, IntrinsicsFile};
-use scan_algo::geom::{Pose, V3, dot, mat_vec, norm, sub};
+use scan_algo::geom::{M3, Pose, V3, add, dot, mat_mul, mat_t_vec, mat_vec, norm, quat_from_mat, scale, sub, transpose};
+use scan_algo::imu::q_log;
 use serde_json::{Map, Value, json};
 
 const BLOCK: Block = Block { x: [117.0, 171.0], y: [117.0, 171.0], height_mm: 40.0 };
@@ -116,6 +119,40 @@ fn film() -> &'static Film {
     static FILM: OnceLock<Film> = OnceLock::new();
     FILM.get_or_init(|| {
         let (views, scan_from) = views();
+        encoded(views, scan_from)
+    })
+}
+
+/// A hand's way about the block, `WALK_S` long, and a film of it.
+fn walk() -> &'static Film {
+    static FILM: OnceLock<Film> = OnceLock::new();
+    FILM.get_or_init(|| encoded((0..(WALK_S * 30.0) as usize).map(|i| (true, way(i as f64 * FRAME_NS as f64 * 1e-9))).collect(), 0))
+}
+
+const WALK_S: f64 = 17.0;
+
+fn way(t: f64) -> Pose {
+    let s = |a: f64, f: f64, p: f64| a * (f * t + p).sin();
+    pose(420.0 + s(15.0, 0.8, 0.0), 0.3 + s(0.16, 0.9, 0.0), s(0.2, 0.7, 1.0), 0.1 + s(0.08, 0.5, 2.0), [s(14.0, 0.6, 0.5), s(10.0, 0.8, 2.0)])
+}
+
+/// How the sensors sit in the phone: their axes the camera's, a quarter turn aside; the accelerometer from the lens, mm.
+const AXES: M3 = [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
+const LEVER: V3 = [-5.0, 21.0, -6.0];
+
+/// What the gyroscope (rad/s) and the accelerometer (m/s2) tell on that way.
+fn felt(t: f64) -> [[f32; 3]; 2] {
+    let h = 2e-3;
+    let place = |t: f64| add(way(t).camera_position(), mat_t_vec(&way(t).r, LEVER));
+    let w = scale(q_log(quat_from_mat(&mat_mul(&way(t + h).r, &transpose(&way(t - h).r)))), -0.5 / h);
+    let a = scale(sub(add(place(t + h), place(t - h)), scale(place(t), 2.0)), 1.0 / (h * h));
+    let f = mat_vec(&way(t).r, sub(a, [0.0, 0.0, 9810.0]));
+    [mat_t_vec(&AXES, w), scale(mat_t_vec(&AXES, f), 1e-3)].map(|v| v.map(|x| x as f32))
+}
+
+/// Encoded as a phone does it, and cut into its access units.
+fn encoded(views: Vec<(bool, Pose)>, scan_from: usize) -> Film {
+    {
         let mut c = Command::new("ffmpeg")
             .args(["-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{W}x{H}"), "-r", "30", "-i", "-"])
             .args(["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"])
@@ -166,7 +203,7 @@ fn film() -> &'static Film {
             })
             .collect();
         Film { shots, config, scan_from }
-    })
+    }
 }
 
 // ── the phone ───────────────────────────────────────────────────────────────
@@ -378,6 +415,8 @@ struct Plan {
     /// The clock of `/stream/open` (a strobe's): exchanged times with, in every `STATUS`; and the shutter
     /// a strobe needs, open 28 ms and read out in 20.
     clock: Option<String>,
+    /// The film of [`walk`], and what the sensors feel on that way.
+    walk: bool,
 }
 
 /// The phone streams the film: frames at 30 a second on its camera clock,
@@ -385,7 +424,7 @@ struct Plan {
 /// `connect` makes a connection whose `HELLO`s are done; it is called again
 /// after a drop.
 fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<BufReader<TcpStream>>, Writer<TcpStream>)) -> Got {
-    let film = film();
+    let film = if plan.walk { walk() } else { film() };
     let cam = CamClock(Instant::now());
     let got = Arc::new(Mutex::new(Got::default()));
     let stills: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -408,7 +447,7 @@ fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<Buf
     let mut imu_t = t0 - 500_000_000;
     let mut last_status = Instant::now();
     let mut strobe = plan.clock.as_ref().map(|u| (Client::new(u["http://".len()..].trim_end_matches("/clock").parse().unwrap(), "board".into()), Vec::new()));
-    let (exposure_ns, skew_ns) = if strobe.is_some() { (33_000_000, 20_000_000) } else { (4_000_000, 0) };
+    let (exposure_ns, skew_ns) = if strobe.is_some() { (33_000_000, 20_000_000) } else if plan.walk { (2, 0) } else { (4_000_000, 0) };
     let mut started = false;
     let n = plan.frames.unwrap_or(film.shots.len()).min(film.shots.len());
     if plan.leads {
@@ -425,8 +464,10 @@ fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<Buf
             let now = cam.now();
             let mut batch = Vec::new();
             while imu_t <= now {
-                batch.push(ImuSample { t_ns: imu_t, kind: 1, v: [0.001, -0.002, 0.0005] });
-                batch.push(ImuSample { t_ns: imu_t + 1_000_000, kind: 2, v: [0.0, 9.81, 0.3] });
+                let [gyro, accel] = if plan.walk { felt((imu_t - t0) as f64 * 1e-9) } else { [[0.001, -0.002, 0.0005], [0.0, 9.81, 0.3]] };
+                let late = if plan.walk { 0 } else { 1_000_000 };
+                batch.push(ImuSample { t_ns: imu_t, kind: 1, v: gyro });
+                batch.push(ImuSample { t_ns: imu_t + late, kind: 2, v: accel });
                 imu_t += 5_000_000;
             }
             if !batch.is_empty() {
@@ -937,6 +978,59 @@ fn hosted_the_host_drives_the_phone_and_leads_with_its_script() {
     assert!(fitted * 10 >= n * 9 && band < 0.9 * engine_band, "{fitted} points in {band:.3} mm, the engine's {n} in {engine_band:.3}");
     assert!(text.contains("note: adjusted "), "{text}");
     check_capture_and_replay(&capture, &engine, got, "0", &out.join("replay"));
+}
+
+/// The board gives poses for four seconds of the scan, then none; as `research/lines/strobed.py` runs it, its calibrations in a
+/// folder on the PC.
+#[test]
+fn hosted_a_scan_goes_on_without_the_board() {
+    if !ready() {
+        return;
+    }
+    walk();
+    let out = root("boardless");
+    let cal = out.join("calibrations");
+    fs::create_dir_all(&cal).unwrap();
+    fs::write(cal.join("live_intrinsics.json"), intrinsics("0").to_string()).unwrap();
+    let (n, d) = truth_plane();
+    config::save_plane(&cal, "0", &config::SavedPlane { n, d, k: Some(truth_k()) }, 0.05, 1000).unwrap();
+    let mut told = json!({"schema": "easyscanner.boardless.v1", "camera": intrinsics("0"), "gyroscope": {"axes": AXES, "late_s": 0.0, "bias": [0.0, 0.0, 0.0]},
+                          "accelerometer": {"axes": AXES, "lever_mm": LEVER, "late_s": 0.0}});
+    told["camera"]["rms_px"] = json!(0.1);
+    let phone = cal.join("boardless.json");
+    fs::write(&phone, told.to_string()).unwrap();
+    let cfg = out.join("engine.json");
+    fs::write(&cfg, json!({"gate": {"max_speed_mm_s": 200, "max_turn_deg_s": 40}, "volume": {"height_mm": 90}}).to_string()).unwrap();
+
+    let fake = FakeHosted::start(Plan { end: true, walk: true, ..Plan::default() });
+    let text = finish(host(&[
+        "live", &fake.url, "--out", out.to_str().unwrap(), "--lock", "--script", "scan", "--seconds", "60", "--no-stdin", "--config", cfg.to_str().unwrap(),
+        "--calibrations", cal.to_str().unwrap(), "--boardless", phone.to_str().unwrap(), "--board-s", "4",
+    ]));
+    assert!(text.contains("outcome done"), "{text}");
+    let said = text.lines().find(|l| l.contains("boardless: ") && l.contains("without it")).unwrap_or_else(|| panic!("{text}"));
+    eprintln!("{said}");
+    // what the phone was sent: poses all along, those without the board as those of markers, near the truth
+    let s = fake.state.lock().unwrap();
+    let got = s.got.as_ref().expect("the phone streamed");
+    let (mut by_map, mut worst) = (0, 0.0f64);
+    for (ts, o) in got.results.iter().filter(|(_, o)| o[h::POSE_FROM_MARKERS] == 1.0) {
+        let i = got.sent.iter().position(|t| t == ts).expect("a frame that was sent");
+        let cam: V3 = [o[h::CAM_X] as f64, o[h::CAM_Y] as f64, o[h::CAM_Z] as f64];
+        worst = worst.max(norm(sub(cam, walk().shots[i].pose.camera_position())));
+        by_map += 1;
+    }
+    assert!(by_map > 60, "{by_map} frames without the board");
+    assert!(worst < 2.5, "the camera {worst:.2} mm off");
+    let last = got.results.iter().rev().take(30).filter(|(_, o)| o[h::DETECTED] == 1.0).count();
+    assert!(last > 25, "{last} of the last 30 with a pose");
+    // the fitted cloud has their points, the engine's own files are as ever
+    let (_, engine) = the_capture(&out);
+    assert!(lines(&engine.join("boardless.jsonl")).iter().filter(|l| l["pose"] == "map").count() >= by_map);
+    let session = fs::read_dir(engine.join("sessions")).unwrap().flatten().next().expect("the script's session").path();
+    let (fitted, band) = scan_band(&session.join("scan_adjusted.ply"));
+    eprintln!("the block's top: {fitted} points in a band of {band:.3} mm; the camera {worst:.2} mm off at the worst of {by_map} frames");
+    assert!(fitted > 3000 && band < 0.6, "{fitted} points in {band:.3} mm");
 }
 
 #[test]

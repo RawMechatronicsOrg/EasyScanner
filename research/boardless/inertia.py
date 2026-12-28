@@ -27,7 +27,7 @@ class Accelerometer:
         ts = self.s[:, 0] - self.offset
         a, b = np.searchsorted(ts, [t0, t1], "right")
         t = np.r_[t0, ts[a:b], t1]
-        i = np.clip(np.searchsorted(ts, t) - 1, 0, len(ts) - 2)
+        i = np.clip(np.searchsorted(ts, t, "right") - 1, 0, len(ts) - 2)
         k = ((t - ts[i]) / (ts[i + 1] - ts[i]))[:, None]
         return t, (self.s[i, 1:] * (1 - k) + self.s[i + 1, 1:] * k) @ self.axes.T
 

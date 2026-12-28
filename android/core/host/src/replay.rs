@@ -114,6 +114,9 @@ pub struct Options {
     /// Carry the scan on where the board is out of sight ([`crate::boardless`]); its points are in the fit's cloud, so there is
     /// a fit then, [`When::End`] where `adjust` says none.
     pub boardless: Option<boardless::Options>,
+    /// With a log: each frame no sooner than it came to the camera, and one let go when the next is there before its turn, as a
+    /// live run does: whether this PC keeps up.
+    pub pace: bool,
 }
 
 /// How a replay of a log compares with it.
@@ -163,6 +166,8 @@ pub struct Summary {
     pub from_film: usize,
     /// Frames no file held.
     pub skipped: Vec<i64>,
+    /// Paced: frames let go, this PC behind.
+    pub behind: usize,
     pub imu_given: usize,
     /// Frames whose events say a calibration was saved or verified.
     pub saved: Vec<(i64, u32)>,
@@ -188,6 +193,9 @@ impl fmt::Display for Summary {
         writeln!(f, "{}", self.capture)?;
         for n in &self.notes {
             writeln!(f, "  note: {n}")?;
+        }
+        if self.behind > 0 {
+            writeln!(f, "  paced: {} frames let go, the next one there before their turn", self.behind)?;
         }
         match &self.log {
             Some(r) => {
@@ -378,6 +386,8 @@ struct Replay<'a> {
     exports: Vec<(String, PathBuf)>,
     /// A logged frame took a solve's outcome up: the next frame processed releases it.
     release_due: bool,
+    /// Paced: when the first frame was given, and its time.
+    pace: Option<Option<(Instant, i64)>>,
     s: Summary,
 }
 
@@ -401,7 +411,10 @@ fn resolved(p: &Path) -> PathBuf {
 
 pub fn run(o: &Options) -> Result<Summary, String> {
     let cap = Capture::open(&o.capture)?;
-    let adjust = if o.boardless.is_some() && o.adjust == When::Off { When::End } else { o.adjust };
+    let adjust = match o.adjust {
+        When::Off if o.boardless.is_some() => if o.pace { When::Live } else { When::End },
+        a => a,
+    };
     // what the engine starts with, and whether the log can be replayed at all: before anything is written
     let (start, snapshot) = match &cap.engine_log {
         Some(lines) => {
@@ -480,6 +493,7 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         sessions: Vec::new(),
         exports: Vec::new(),
         release_due: false,
+        pace: o.pace.then_some(None),
         s: Summary { capture: describe(&cap, &clock), clock, notes, out, ..Summary::default() },
         cap: &cap,
     };
@@ -689,7 +703,7 @@ impl Replay<'_> {
             }
         }
         let mut prev = open.imu.clone();
-        for line in &lines[1..] {
+        for (i, line) in lines.iter().enumerate().skip(1) {
             match line {
                 LogLine::Config(c) => {
                     let given = match &c.config {
@@ -722,7 +736,9 @@ impl Replay<'_> {
                         }
                     }
                     prev.extend(fl.imu.iter().map(|(k, t)| (*k, *t)));
-                    self.logged_frame(fl)?;
+                    let next = || lines[i + 1..].iter().find_map(|l| if let LogLine::Frame(f) = l { Some(f.ts_ns) } else { None });
+                    let late = self.pace.is_some() && self.late(fl.ts_ns, next());
+                    self.logged_frame(fl, late)?;
                 }
                 LogLine::Close(_) => break,
                 LogLine::Open(_) => {}
@@ -731,7 +747,17 @@ impl Replay<'_> {
         Ok(())
     }
 
-    fn logged_frame(&mut self, fl: &LogFrame) -> Result<(), String> {
+    /// Paced: waits for the frame's time, and whether the next one is there already.
+    fn late(&mut self, ts_ns: i64, next: Option<i64>) -> bool {
+        let Some(from) = &mut self.pace else { return false };
+        let (t0, first) = *from.get_or_insert_with(|| (Instant::now(), ts_ns));
+        let due = |ts: i64| Duration::from_nanos((ts - first).max(0) as u64);
+        std::thread::sleep(due(ts_ns).saturating_sub(t0.elapsed()));
+        next.is_some_and(|n| t0.elapsed() >= due(n))
+    }
+
+    /// `late`: decoded, and let go.
+    fn logged_frame(&mut self, fl: &LogFrame, late: bool) -> Result<(), String> {
         if !(16..=MAX_SIDE).contains(&fl.w) || !(16..=MAX_SIDE).contains(&fl.h) {
             self.s.differ(format!("frame {}: logged as {}x{}, not a frame's size: skipped", fl.ts_ns, fl.w, fl.h));
             self.s.skipped.push(fl.ts_ns);
@@ -744,6 +770,10 @@ impl Replay<'_> {
             self.s.skipped.push(fl.ts_ns);
             return Ok(());
         };
+        if late {
+            self.s.behind += 1;
+            return Ok(());
+        }
         if std::mem::take(&mut self.release_due) {
             self.wait_for_solve();
             self.engine.release_solve();

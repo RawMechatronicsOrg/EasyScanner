@@ -21,7 +21,7 @@ leaves the new calibrations on the phone in place of its own.
 | `scan.py` | Guides the scan in beeps, then compares the clouds |
 | `size.py` | A box's length, width and height in a cloud: `size.py scan.ply scan_adjusted.ply --true LxWxH` |
 | `test_size.py` | `size.py` on boxes whose sizes are known |
-| `strobed.py`, `strobed.html` | A scan in a dark room by flashes ([strobe/](../../strobe/README.md)), guided on this PC's screen, http://127.0.0.1:8770, and by voice: light, camera, laser plane, scan |
+| `strobed.py`, `strobed.html` | A scan in a dark room by flashes ([strobe/](../../strobe/README.md)), guided on this PC's screen, http://127.0.0.1:8770, and by voice: light, camera, laser plane, scan. After its first ten seconds or so the scan needs the board no more ([boardless/](../boardless/README.md)); `--no-boardless` leaves that out |
 | `room.py` | The same for a walk through a room, the laser's plane calibrated from 0.7 to 1.6 m; what comes of it is in [splat/](../splat/README.md) |
 | `test_room.py` | The far plane on lines whose place is known |
 

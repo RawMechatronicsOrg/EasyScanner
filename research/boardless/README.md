@@ -1,8 +1,9 @@
 # The pose without the board
 
 Research, not part of the app: how well the camera's pose can be had from the
-scene's own texture once the board has given the scale. Python on a PC, on
-recorded streams; what proves good is to be ported to `android/core/algo`.
+scene's own texture once the board has given the scale. It was found in Python, on
+recorded streams, and runs in a live scan on a PC in Rust (`android/core/track`,
+`easyscanner-host --boardless`); what proves good there is to be ported to the phone.
 
 The object and everything about it stand still; the phone moves.
 
@@ -15,6 +16,8 @@ The object and everything about it stand still; the phone moves.
 | `adjust.py` | The bundle adjustment of the last kept pictures and their points |
 | `gyro.py` | The gyroscope's axes, delay and bias from the board's poses; the turn between two times |
 | `cache.py`, `reference.py`, `judge.py` | A strobed film decoded once; the best poses its board can give; the tracker against them with the board hidden |
+| `native.py` | The Rust tracker driven as the Python one: `judge.py --tracker native` |
+| `phone.py` | What a live scan must be told once of the phone and its lens, from the film the camera is calibrated on |
 | `record.py`, `evaluate.py` | Takes for a phone without flashes: guides a person through five of them; runs the tracker on one with the board painted out |
 | `lens.py` | The camera's calibration from the recordings' own views of the board |
 | `board.py`, `geom.py`, `sequence.py` | The board's pose, the rolling shutter, reading a capture |
@@ -27,6 +30,7 @@ python research/boardless/reference.py <capture> --out <film>.npz --corners <fil
 python research/boardless/judge.py <cache> <film>.npz --phone <other cache> <other film>.npz --corners <film>.pkl --hide print
 ```
 
+`cargo build --release -p easyscanner-track` in `android/core` first, for `--tracker native`.
 numpy, scipy and opencv-python (4.11 or later); `synth.py` needs torch, and a GPU to be quick.
 
 ## How the tracker works
@@ -61,6 +65,43 @@ numpy, scipy and opencv-python (4.11 or later); `synth.py` needs torch, and a GP
 When a sensor stops, hangs or loses samples the last speed takes the accelerometer's
 place, and the last turn the gyroscope's, until both tell again. Through a rolling
 shutter of 30 ms that costs, while a hand shakes, up to 3 mm without the one and 6.3 without the other.
+
+## In a live scan
+
+`easyscanner-host live --boardless` ([android/README.md](../../android/README.md#scanning-on-without-the-board)),
+which [`../lines/strobed.py`](../lines/README.md) runs. Nothing of the scan's own
+film is known beforehand there: the lens and the sensors come from the film the
+camera was calibrated on an hour before, the print's shape from 25 views of it as
+they come, the map from the scan's first ten seconds. After that `--board-s 10`
+takes the board away, though it lies there and its print is texture like any
+other. The two films of 2026-12-27 through the host, against poses adjusted over
+each stretch the board lay still:
+
+LIVE_TABLE
+
+The time is one frame's in the host, on four threads (Ryzen 7 9700X, in WSL),
+the engine's 4 to 6 ms not in it; a frame comes every 33. While it is lost a frame
+takes 15 to 30, up to 100 with the PC busy. The Python tracker takes 35 to 100.
+Judged by `judge.py` over the 23 starts below the two do the same: the print
+hidden, 77.5 and 92.6 % within 1.2 mm in Rust, 76.3 and 92.5 in Python.
+
+What decided it, the print hidden, the same 23 starts:
+
+| The lens and the sensors by | The board's poses by | run4 | run3 |
+|---|---|---|---|
+| the other scan | its shape from the trial's 8 s | 77.5 | 92.6 |
+| the calibration's whole film | its shape from the trial's 8 s | 81.0 | 90.2 |
+| the calibration's whole film | its shape from that film | 63.2 | 87.2 |
+| the other scan | the print taken for flat | 60.9 | 86.6 |
+| 46 views, `strobed.py` before | the print taken for flat | 47.7 | 39.4 |
+
+A print turned by hand on the table lies otherwise: its shape is found again then.
+With the board in sight all along the poses are no better than without it: seen in
+part, or from far, it gives a pose 0.4 to 3 mm off, and the map one 0.2 mm off. So
+once there is a map the board counts only where its turn is known to 0.04 deg.
+
+The scan's cloud of the pencil case (run4), laid on the case's model, which was
+made from the same film: CLOUD_LINE
 
 ## Measured on two strobed films (2026-12-28)
 
@@ -132,9 +173,11 @@ of the six were not. Nothing is ever told from pictures of noise.
   median, on run4 with nothing hidden a fifth: what the map's points share is not in it.
 - **The turn is not searched.** Turned 2 deg wrong while lost, three of six starts
   did not come back within 6 s; at 4 deg, five.
-- **It is not live.** 35 to 80 ms a frame at the median in Python on one core, about
-  100 at the end of run4 with the print hidden: the map and the kept pictures (2 MB
-  each) only grow. The frame that finds the way back takes 0.6 to 1.6 s.
+- **Not one live scan was made with it yet**: the two films went through the host
+  again, at the camera's pace too, and a synthetic phone through all of it. The map
+  only grows: 5000 points after four minutes.
+- **A board shoved or turned out of sight** goes unnoticed, and the scan bends
+  there. Shoved without a turn it goes unnoticed in sight, too.
 - **The board was hidden, not taken away**, and the camera stayed near the table. A
   take where the board really leaves is owed, and one that walks off.
 - **The lens decides.** Found from 14 s of the same film it gives 1.2 to 1.6 mm of error; from
