@@ -86,19 +86,23 @@ def align(refs, pyr, uv0, levels=(2, 1, 0), iters=8):
     return uv, alike, spread
 
 
-def slide(refs, pyr, uv0, level, reach):
+def slide(refs, pyr, uv0, level, reach, clear):
     """How alike each piece is to the picture at every whole pixel up to `reach` about `uv0`, at `level` of the pyramid:
-    (n, 2 reach + 1, 2 reach + 1), and `uv0` there less the middle of its map."""
+    (n, 2 reach + 1, 2 reach + 1), and `uv0` there less the middle of its map. Nothing where `clear` is 0 or outside
+    the picture; `uv0` itself may be there, by up to `reach`."""
     side = 2 * reach + 1
     out = np.zeros((len(uv0), side, side), np.float32)
     c = _down(uv0, level)
     mid = np.round(c).astype(int)
-    pad = reach + HALF
+    pad = 2 * reach + HALF
     img = cv2.copyMakeBorder(pyr[level], pad, pad, pad, pad, cv2.BORDER_REFLECT_101)
+    h, w = pyr[level].shape
+    free = cv2.copyMakeBorder(cv2.resize(clear, (w, h), interpolation=cv2.INTER_NEAREST), *[2 * reach] * 4, cv2.BORDER_CONSTANT, value=0) > 0
     for idx, rp, ruv, A in refs:
         T = templates(rp, ruv, A, level)[0].astype(np.float32).reshape(-1, SIDE, SIDE)
         for i, t in zip(idx, T):
-            u, v = mid[i]
+            u, v = mid[i] + reach
             if np.linalg.norm(t) > SIDE * 1.5:
                 out[i] = cv2.matchTemplate(img[v : v + side + 2 * HALF, u : u + side + 2 * HALF].astype(np.float32), t, cv2.TM_CCOEFF_NORMED)
+                out[i] *= free[v : v + side, u : u + side]
     return out, c - mid

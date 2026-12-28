@@ -32,7 +32,7 @@ class Options:
     # how far from the expected place a point may be found, px
     search_px: float = 14.0
     # one sighting's error, px
-    noise_px: float = 0.35
+    noise_px: float = 0.5
     # how many times the picture's own noise a piece slides along its weak direction
     slide: float = 4.0
     # a point is used for poses once its place is known this well across its worst direction, mm
@@ -41,9 +41,11 @@ class Options:
     min_points: int = 12
     # what the gyroscope's turn is trusted to over a frame
     turn_deg: float = 0.03
-    # a pose is given only when so many of the pieces found agree with it, and it is known so well, mm
+    # a pose is given only when this share of the pieces found agree with it, and this share of all that were looked for,
+    # and it is known so well, mm
     agree: float = 0.4
-    sure_mm: float = 1.0
+    seen: float = 0.15
+    sure_mm: float = 0.6
     # the coarse search: the pyramid's level, how many pieces, how far for a frame's surprise and at most, in that level's pixels
     level: int = 2
     votes: int = 80
@@ -178,14 +180,17 @@ class Tracker:
         spread = self.opt.slide**2 * spread + self.opt.noise_px**2 * np.eye(2)
         return idx[seen], got[seen], px[seen], spread[seen], ok[seen]
 
-    def pieces(self, pose, motion, idx):
-        """Of the points `idx` those that should be seen from `pose`: (indices, px, their pieces as `align` takes them)."""
+    def pieces(self, pose, motion, idx, off_px=0):
+        """Of the points `idx` those that should be seen from `pose`: (indices, px, their pieces as `align` takes them).
+        With `off_px` the pose may be so far off: a point it puts outside, or where nothing may be seen, is as good as any."""
         p = self.p
         R, t = pose
         xc = p.X[idx] @ R.T + t
         px = project(self.cam, pose, p.X[idx], motion)
-        inside = (xc[:, 2] > 30) & (px[:, 0] > 8) & (px[:, 1] > 8) & (px[:, 0] < self.cam.w - 9) & (px[:, 1] < self.cam.h - 9)
-        inside[inside] = self.clear[np.round(px[inside, 1]).astype(int), np.round(px[inside, 0]).astype(int)] > 0
+        rim = 8 - off_px
+        inside = (xc[:, 2] > 30) & (px > rim).all(1) & (px[:, 0] < self.cam.w - 1 - rim) & (px[:, 1] < self.cam.h - 1 - rim)
+        if not off_px:
+            inside[inside] = self.clear[np.round(px[inside, 1]).astype(int), np.round(px[inside, 0]).astype(int)] > 0
         idx, px = idx[inside], px[inside]
         if not len(idx):
             return idx, px, []
@@ -212,7 +217,7 @@ class Tracker:
         all along it, or a zip's teeth, are no trouble: they agree with many shifts, and all together with one."""
         o = self.opt
         idx = np.nonzero(self.known())[0]
-        idx, px, refs = self.pieces(start, motion, idx)
+        idx, px, refs = self.pieces(start, motion, idx, (reach - 1) * 2**o.level)
         if len(idx) < o.min_points:
             return []
         if len(idx) > o.votes:
@@ -221,7 +226,7 @@ class Tracker:
             new[pick] = np.arange(o.votes)
             refs = [(new[j[new[j] >= 0]], k, uv[new[j] >= 0], A[new[j] >= 0]) for j, k, uv, A in refs]
             idx, px = idx[pick], px[pick]
-        maps, off = slide([r for r in refs if len(r[0])], pyr, px, o.level, reach)
+        maps, off = slide([r for r in refs if len(r[0])], pyr, px, o.level, reach, self.clear)
         maps = np.maximum(maps - 0.5, 0)
         xc = self.p.X[idx] @ start[0].T + start[1]
         J = slopes(self.cam, xc) / 2**o.level
@@ -439,10 +444,14 @@ class Tracker:
         got = None if self.opt.always or self.lost else self.settle(frame, pyr, start, out)
         # near first: the farther a search goes, the more places look like the right one
         far = min(self.opt.reach * (1 + self.lost), self.opt.reach_most)
-        for reach, best in ((self.opt.reach, 1), (far, 3)):
+        for reach in (self.opt.reach, far):
             if got is None and out.wide < reach:
                 out.wide = reach
-                for near in self.shifts(pyr, start, motion, reach, best):
+                peaks = self.shifts(pyr, start, motion, reach, 1 if reach == self.opt.reach else 3)
+                if reach > self.opt.reach:
+                    # each again from close by: the pieces are then warped as they are seen, and no place counts for its neighbours
+                    peaks = [q for p in peaks for q in self.shifts(pyr, p, motion, self.opt.reach)]
+                for near in peaks:
                     got = self.settle(frame, pyr, near, out, 30.0)
                     if got:
                         break
@@ -456,7 +465,8 @@ class Tracker:
         out.looked, out.found = len(idx), int(ok.sum())
         pose, good, sure, rms = self.fit(start, motion, idx[ok], px[ok], spread[ok], shift_mm)
         out.points, out.rms, out.sure_mm = good, rms, sure
-        if pose is None or good < self.opt.min_points or good < self.opt.agree * out.found or sure > self.opt.sure_mm:
+        o = self.opt
+        if pose is None or good < max(o.min_points, o.agree * out.found, o.seen * out.looked) or sure > o.sure_mm:
             return None
         out.expected_px = float(np.median(np.linalg.norm(px[ok] - at[ok], axis=1)))
         return pose, self.motion(pose, frame), found
