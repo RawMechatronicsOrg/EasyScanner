@@ -96,6 +96,11 @@ impl Inertia {
         Inertia { acc, state: None }
     }
 
+    /// Believes nothing any more; the next pose begins anew.
+    pub fn forget(&mut self) {
+        self.state = None;
+    }
+
     /// The time of what it believes.
     pub fn t(&self) -> Option<f64> {
         self.state.as_ref().map(|s| s.t)

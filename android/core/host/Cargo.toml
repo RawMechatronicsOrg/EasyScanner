@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 easyscanner-engine = { path = "../engine" }
 easyscanner-stream = { path = "../stream" }
+easyscanner-track = { path = "../track" }
 scan-algo = { path = "../algo" }
 rayon = "1.10"
 serde = { version = "1", features = ["derive"] }

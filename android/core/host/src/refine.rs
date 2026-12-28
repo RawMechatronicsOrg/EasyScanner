@@ -32,6 +32,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use easyscanner_engine::{FrameMeta, PhotosStartArg, YuvFrame, cmd, ev, h, layer, photo_state};
+use easyscanner_track::board::Shape;
 use scan_algo::cloud::PointCloud;
 use scan_algo::config::{self, Config};
 use scan_algo::geom::{FaceOutFrame, Intrinsics, Pose, V3, add, mat_mul, mat_vec, ray_plane, rodrigues, scale, sub, transpose};
@@ -140,6 +141,8 @@ pub struct Refiner {
     /// How many shots the last fit had, and how many times the preview changed.
     fitted_shots: usize,
     serial: u64,
+    /// The print's real shape, when [`crate::boardless`] has found it.
+    print: Option<Arc<Shape>>,
     /// The engine's open session.
     session: Option<PathBuf>,
     saving: Option<Saving>,
@@ -182,6 +185,7 @@ impl Refiner {
             fitted: None,
             fitted_shots: 0,
             serial: 0,
+            print: None,
             session: None,
             saving: None,
             saved: None,
@@ -236,6 +240,11 @@ impl Refiner {
 
     pub fn imu(&mut self, kind: i32, ts: &[i64], xyz: &[f32]) {
         self.imu.push(kind, ts, xyz);
+    }
+
+    /// The board's corners are where `print` has them: of the frames to come.
+    pub fn print(&mut self, print: Option<&Arc<Shape>>) {
+        self.print = print.cloned();
     }
 
     /// A frame the engine processed: `out` is its whole result.
@@ -304,7 +313,7 @@ impl Refiner {
                 t_ns: mid_exposure.unwrap_or(ts_ns),
                 pose,
                 f: 0.5 * (k.fx + k.fy),
-                corners: if from_board { matched(&k, &pose, &corners, &self.cfg, row) } else { Vec::new() },
+                corners: if from_board { matched(&k, &pose, &corners, &self.cfg, self.print.as_deref(), row) } else { Vec::new() },
                 sigma_mm: Some(num(h::POSE_SIGMA_MM)).filter(|s| s.is_finite()),
                 omega: None,
                 turn: None,
@@ -618,7 +627,7 @@ impl Cloud {
 }
 
 /// The points of a result's layer of `kind` (`[kind, stride, count, data…]`).
-fn layer_points(out: &[f32], kind: f32) -> Vec<[f32; 2]> {
+pub(crate) fn layer_points(out: &[f32], kind: f32) -> Vec<[f32; 2]> {
     let mut at = h::LEN;
     while let Some(&[k, stride, count]) = out.get(at..at + 3).and_then(|s| s.first_chunk::<3>()) {
         let n = stride as usize * count as usize;
@@ -633,7 +642,7 @@ fn layer_points(out: &[f32], kind: f32) -> Vec<[f32; 2]> {
 
 /// The board → camera pose a result's header gives: the camera's place and
 /// its roll, pitch and yaw in the board's frame.
-fn pose_of(head: &[f32]) -> Pose {
+pub(crate) fn pose_of(head: &[f32]) -> Pose {
     let of = |i: usize| [0, 1, 2].map(|a| head[i + a] as f64);
     let [roll, pitch, yaw] = of(h::ROLL).map(f64::to_radians);
     let to_board = mat_mul(&rodrigues([0.0, 0.0, yaw]), &mat_mul(&rodrigues([0.0, pitch, 0.0]), &rodrigues([roll, 0.0, 0.0])));
@@ -641,9 +650,10 @@ fn pose_of(head: &[f32]) -> Pose {
     Pose { r, t: scale(mat_vec(&r, of(h::CAM_X)), -1.0) }
 }
 
-/// The corners' places on the board: the result gives only their pixels, but
-/// the pose puts each within a fraction of a square of its own.
-fn matched(k: &Intrinsics, pose: &Pose, corners: &[[f32; 2]], cfg: &Config, row: impl Fn(f64) -> f32) -> Vec<Corner> {
+/// The corners' places on the board, as drawn or as `print` has them: the
+/// result gives only their pixels, but the pose puts each within a fraction
+/// of a square of its own.
+fn matched(k: &Intrinsics, pose: &Pose, corners: &[[f32; 2]], cfg: &Config, print: Option<&Shape>, row: impl Fn(f64) -> f32) -> Vec<Corner> {
     let (b, sq) = (cfg.board, cfg.board.square_mm as f64);
     corners
         .iter()
@@ -654,7 +664,11 @@ fn matched(k: &Intrinsics, pose: &Pose, corners: &[[f32; 2]], cfg: &Config, row:
             let (i, j) = ((on[0] / sq).round(), (on[1] / sq).round());
             let inner = (1.0..b.squares_x as f64).contains(&i) && (1.0..b.squares_y as f64).contains(&j);
             let near = (on[0] - i * sq).hypot(on[1] - j * sq) <= CORNER_REACH * sq;
-            (inner && near).then(|| Corner { x: [(i * sq) as f32, (j * sq) as f32, 0.0], m: [x as f32, y as f32], dt_s: row(c[1] as f64) })
+            let n = ((j - 1.0) * (b.squares_x as f64 - 1.0) + i - 1.0) as usize;
+            (inner && near).then(|| {
+                let at = print.and_then(|p| p.x.get(n)).copied().unwrap_or([i * sq, j * sq, 0.0]);
+                Corner { x: at.map(|v| v as f32), m: [x as f32, y as f32], dt_s: row(c[1] as f64) }
+            })
         })
         .collect()
 }
@@ -680,7 +694,7 @@ mod tests {
         let px = |x: f64, y: f64| k.project(pose.to_cam([x, y, 0.0])).unwrap().map(|v| v as f32);
         // two corners, one a pixel off; a point in the middle of a square; the board's own edge
         let seen = [px(36.0, 72.0), px(252.0, 252.0).map(|v| v + 1.0), px(54.0, 54.0), px(0.0, 36.0)];
-        let m = matched(&k, &back, &seen, &Config::default(), |y| y as f32);
+        let m = matched(&k, &back, &seen, &Config::default(), None, |y| y as f32);
         assert_eq!(m.iter().map(|c| c.x).collect::<Vec<_>>(), [[36.0, 72.0, 0.0], [252.0, 252.0, 0.0]]);
         assert_eq!(m[0].dt_s, seen[0][1]);
     }

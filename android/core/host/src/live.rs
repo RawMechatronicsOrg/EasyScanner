@@ -45,7 +45,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-use easyscanner_engine::{Engine, FrameMeta, KIND_ACCEL, KIND_GYRO, PhotosStartArg, cmd, ev, h};
+use easyscanner_engine::{Engine, FrameMeta, KIND_ACCEL, KIND_GYRO, PhotosStartArg, YuvFrame, cmd, ev, h};
 use easyscanner_stream::clock::{self, Exchange, Fit, RefClock};
 use easyscanner_stream::framing::{Reader, Writer};
 use easyscanner_stream::hello::{self, Expect, HandshakeError, Hello};
@@ -55,6 +55,7 @@ use easyscanner_stream::message::{CALIBRATION_FILES, Cloud, Dot, Frame, FrameOut
 use serde_json::{Map, Value, json};
 
 use crate::annexb::{self, Codec, ParamSets, Picture};
+use crate::boardless::{self, Follower};
 use crate::capture::{CalibrationInfo, Clocks, Device, ImuInfo, RecordInfo, Writer as CaptureApp};
 use crate::decode::{self, Decoded, Feed, LiveDecoder};
 use crate::hosted::Phone;
@@ -97,6 +98,9 @@ pub struct LiveOptions {
     pub script: Vec<Step>,
     /// Fit the scan's frames to each other beside the engine ([`crate::refine`]).
     pub adjust: When,
+    /// Carry the scan on where the board is out of sight ([`crate::boardless`]); its points are in the fit's cloud, so there is
+    /// a fit then, [`When::Live`] where `adjust` says none.
+    pub boardless: Option<boardless::Options>,
     /// Hosted: the scan takes photo keyframes, the phone's stills asked
     /// for with `STILL_REQUEST`.
     pub photos: bool,
@@ -130,6 +134,7 @@ impl LiveOptions {
             config: None,
             script: vec![Step::Calib, Step::Plane, Step::Scan],
             adjust: When::Off,
+            boardless: None,
             photos: false,
             strobe: None,
             readout_ns: None,
@@ -438,6 +443,8 @@ struct Seen {
     messages: Value,
     /// How the fit of the frames goes, when there is one.
     adjust: Value,
+    /// How the pose without the board goes, when it is looked for.
+    boardless: Value,
     /// The newest result's header.
     header: Vec<f32>,
 }
@@ -772,21 +779,20 @@ impl Stream {
         cap.notes.extend(notes);
 
         // the engine: new, its log open before anything else
-        let refine;
+        let adjust = if o.boardless.is_some() && o.adjust == When::Off { When::Live } else { o.adjust };
+        let mut cfg = json!({});
         let mut engine = match role {
             Role::Hosted => {
-                let mut cfg = hosted_config(o.config.as_ref(), &hj);
-                if o.adjust != When::Off {
+                cfg = hosted_config(o.config.as_ref(), &hj);
+                if adjust != When::Off {
                     Refiner::needs(&mut cfg);
                 }
-                refine = Refiner::new(o.adjust, &engine_dir, &cfg)?;
                 Engine::with_config(engine_dir.clone(), &cfg.to_string())?
             }
-            Role::PhoneLed => {
-                refine = Refiner::new(o.adjust, &engine_dir, &json!({}))?;
-                Engine::new(engine_dir.clone())?
-            }
+            Role::PhoneLed => Engine::new(engine_dir.clone())?,
         };
+        let refine = Refiner::new(adjust, &engine_dir, &cfg)?;
+        let follow = o.boardless.as_ref().map(|b| Follower::new(b, &engine_dir, &cfg)).transpose()?;
         let open = json!({"path": capture_dir.join(crate::capture::ENGINE_LOG), "app_version": format!("easyscanner-host {VERSION}")});
         let a = engine.command_from(cmd::LOG_OPEN, &open.to_string(), "host");
         if a != "ok" {
@@ -852,7 +858,7 @@ impl Stream {
             .name("stream-engine".into())
             .spawn(move || {
                 // a panic of the engine's ends the stream, failed, its capture written
-                let r = panic::catch_unwind(AssertUnwindSafe(|| run_engine(&eng_sh, engine, refine, plan))).unwrap_or_else(|p| {
+                let r = panic::catch_unwind(AssertUnwindSafe(|| run_engine(&eng_sh, engine, follow, refine, plan))).unwrap_or_else(|p| {
                     eng_sh.input(Input::Failed(format!("the engine failed: {}", panic_text(&*p))));
                     EngineReport::default()
                 });
@@ -1030,7 +1036,7 @@ impl Stream {
             "stream_id": self.sh.stream_id, "capture_id": self.sh.capture_id,
             "capture_dir": self.sh.capture_dir, "engine_dir": self.sh.engine_dir,
             "connected": self.is_connected(), "over": self.is_done(),
-            "last_second": seen.second, "messages": seen.messages, "numbers": numbers, "adjust": seen.adjust,
+            "last_second": seen.second, "messages": seen.messages, "numbers": numbers, "adjust": seen.adjust, "boardless": seen.boardless,
         })
     }
 
@@ -1823,6 +1829,7 @@ struct EngineReport {
 struct Driver<'a> {
     sh: &'a Shared,
     e: Engine,
+    follow: Option<Follower>,
     refine: Option<Refiner>,
     plan: Plan,
     /// The phone's session folders and export files, and the engine's.
@@ -1839,11 +1846,12 @@ struct Driver<'a> {
     r: EngineReport,
 }
 
-fn run_engine(sh: &Shared, e: Engine, refine: Option<Refiner>, plan: Plan) -> EngineReport {
+fn run_engine(sh: &Shared, e: Engine, follow: Option<Follower>, refine: Option<Refiner>, plan: Plan) -> EngineReport {
     let steps = plan.script.iter().map(|&s| (s, None)).collect();
     let mut d = Driver {
         sh,
         e,
+        follow,
         refine,
         plan,
         sessions: Vec::new(),
@@ -1892,6 +1900,9 @@ impl Driver<'_> {
             let ts: Vec<i64> = of.iter().map(|s| s.t_ns).collect();
             let xyz: Vec<f32> = of.iter().flat_map(|s| s.v).collect();
             self.e.imu_samples(kind, &ts, &xyz);
+            if let Some(b) = &mut self.follow {
+                b.imu(kind, &ts, &xyz);
+            }
             if let Some(r) = &mut self.refine {
                 r.imu(kind, &ts, &xyz);
             }
@@ -1904,7 +1915,7 @@ impl Driver<'_> {
             return;
         };
         let t0 = Instant::now();
-        let out = match self.e.process_with(&f.frame(), r.ts_ns, &r.meta, "film") {
+        let mut out = match self.e.process_with(&f.frame(), r.ts_ns, &r.meta, "film") {
             Ok(o) => o.to_vec(),
             Err(err) => {
                 self.e.clear_events();
@@ -1919,6 +1930,7 @@ impl Driver<'_> {
         let events = out[h::EVENTS] as u32;
         self.e.clear_events();
         self.r.processed += 1;
+        self.followed(&f.frame(), &r, &mut out);
         lock(&self.sh.seen).header = out[..h::LEN].to_vec();
         if let Some(v) = self.sh.view.get() {
             let (w, h, planes) = r.f.halved();
@@ -2036,6 +2048,28 @@ impl Driver<'_> {
                     return;
                 }
             }
+        }
+    }
+
+    /// The result written anew where the pose without the board is there. An
+    /// extra too: if it fails, the engine's result stands.
+    fn followed(&mut self, f: &YuvFrame, r: &Ready, out: &mut Vec<f32>) {
+        let Some(b) = &mut self.follow else { return };
+        let dots = self.refine.as_ref().and_then(Refiner::preview).map_or_else(|| self.e.cloud_preview().1, |p| p.1);
+        let mut anew = out.clone();
+        if let Err(p) = panic::catch_unwind(AssertUnwindSafe(|| b.frame(f, r.ts_ns, &r.meta, dots, &mut anew))) {
+            self.r.notes.push(format!("boardless: failed, off from here on: {}", panic_text(&*p)));
+            self.follow = None;
+            return;
+        }
+        *out = anew;
+        for n in b.notes.drain(..) {
+            eprintln!("{n}");
+            self.r.notes.push(n);
+        }
+        lock(&self.sh.seen).boardless = b.status();
+        if let Some(r) = &mut self.refine {
+            r.print(b.shape());
         }
     }
 
@@ -2162,8 +2196,13 @@ impl Driver<'_> {
                 }
                 if let Err(e) = self.e.configure(&cfg.to_string()) {
                     self.r.notes.push(format!("the phone's configuration: {e}"));
-                } else if let Some(r) = &mut self.refine {
-                    r.configure(&cfg);
+                } else {
+                    if let Some(b) = &mut self.follow {
+                        b.configure(&cfg);
+                    }
+                    if let Some(r) = &mut self.refine {
+                        r.configure(&cfg);
+                    }
                 }
                 self.messages();
             }
@@ -2278,6 +2317,10 @@ impl Driver<'_> {
         let a = self.run(cmd::LOG_CLOSE, "", "host");
         if a != "ok" {
             self.r.notes.push(format!("the engine's log: {a}"));
+        }
+        if let Some(mut b) = self.follow.take() {
+            let said = b.close();
+            self.r.notes.extend(b.notes.into_iter().chain(said));
         }
         // a session the engine closed by itself, and what there is to say
         let said = self.fitted(|r| r.close().into_iter().chain(std::mem::take(&mut r.notes)).collect::<Vec<_>>());

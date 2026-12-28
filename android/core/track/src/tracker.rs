@@ -332,6 +332,10 @@ impl Tracker {
         }
     }
 
+    pub fn camera(&self) -> &Camera {
+        &self.cam
+    }
+
     /// Where it believes the camera to be, told or not.
     pub fn believed(&self) -> Option<Pose> {
         self.pose
@@ -342,7 +346,22 @@ impl Tracker {
         (self.points.len(), self.points.iter().filter(|p| p.known(&self.opt)).count(), self.keyframes.len())
     }
 
+    /// Forgets the map and the way, not the sensors: to begin anew from the board's next pose.
+    pub fn forget(&mut self) {
+        (self.points, self.keyframes) = (Vec::new(), Vec::new());
+        (self.pose, self.last_turn, self.speed) = (None, None, [0.0; 3]);
+        (self.lost, self.asked, self.carried) = (0, 0, false);
+        if let Some(i) = &mut self.inertia {
+            i.forget();
+        }
+    }
+
     // ── motion ──
+
+    /// The camera's motion at `t`, while it is at `pose`, as far as it is known.
+    pub fn moving(&self, pose: &Pose, t: f64, readout: f64) -> Motion {
+        Motion { w: self.rate(t), v: mat_vec(&pose.r, self.speed), readout }
+    }
 
     /// How fast the camera turns, rad/s about its axes: by the gyroscope, or as it last did.
     fn rate(&self, t: f64) -> V3 {
@@ -350,10 +369,7 @@ impl Tracker {
     }
 
     fn motion(&self, pose: &Pose, s: &Scene) -> Motion {
-        if s.readout == 0.0 {
-            return STILL;
-        }
-        Motion { w: self.rate(s.t), v: mat_vec(&pose.r, self.speed), readout: s.readout }
+        if s.readout == 0.0 { STILL } else { self.moving(pose, s.t, s.readout) }
     }
 
     /// The pose at `t` before its picture is looked at, and its covariance. There is a pose to go on from.

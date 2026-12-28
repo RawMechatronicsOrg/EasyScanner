@@ -14,12 +14,14 @@
 //! system.
 //!
 //! - [`tracker`]: the map and the pose of each picture;
+//! - [`board`]: the real shape of the print, which gives the first poses;
 //! - [`patches`], [`image`]: finding pieces of kept pictures in a new one;
 //! - [`gyro`], [`inertia`]: what the phone's sensors tell between pictures;
 //! - [`adjust`]: the kept pictures and the points adjusted together;
 //! - [`geom`], [`mat`]: the camera, poses, small matrices.
 
 pub mod adjust;
+pub mod board;
 pub mod geom;
 pub mod gyro;
 pub mod image;

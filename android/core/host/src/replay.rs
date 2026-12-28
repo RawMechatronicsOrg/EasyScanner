@@ -43,6 +43,7 @@ use scan_algo::imu_record::Record;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::boardless::{self, Follower};
 use crate::capture::{CAPTURE_JSON, Capture, LogCmd, LogFrame, LogLine, RUN_JSON};
 use crate::film::Film;
 use crate::refine::{Refiner, When};
@@ -110,6 +111,9 @@ pub struct Options {
     pub sidecar_meta: bool,
     /// Fit the scan's frames to each other beside the engine ([`crate::refine`]).
     pub adjust: When,
+    /// Carry the scan on where the board is out of sight ([`crate::boardless`]); its points are in the fit's cloud, so there is
+    /// a fit then, [`When::End`] where `adjust` says none.
+    pub boardless: Option<boardless::Options>,
 }
 
 /// How a replay of a log compares with it.
@@ -360,6 +364,7 @@ struct Replay<'a> {
     cap: &'a Capture,
     out: PathBuf,
     engine: Engine,
+    follow: Option<Follower>,
     refine: Option<Refiner>,
     source: Source,
     clips: Clips,
@@ -396,6 +401,7 @@ fn resolved(p: &Path) -> PathBuf {
 
 pub fn run(o: &Options) -> Result<Summary, String> {
     let cap = Capture::open(&o.capture)?;
+    let adjust = if o.boardless.is_some() && o.adjust == When::Off { When::End } else { o.adjust };
     // what the engine starts with, and whether the log can be replayed at all: before anything is written
     let (start, snapshot) = match &cap.engine_log {
         Some(lines) => {
@@ -410,7 +416,7 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         }
         None => {
             let mut cfg = script_config(&cap, o.config.clone().unwrap_or_else(|| json!({})));
-            if o.adjust != When::Off {
+            if adjust != When::Off {
                 Refiner::needs(&mut cfg);
             }
             (Some(cfg.to_string()), false)
@@ -435,7 +441,9 @@ pub fn run(o: &Options) -> Result<Summary, String> {
     // what the writer had to give up, in its own words
     notes.extend(cap.meta.record.notes.iter().map(|n| format!("{CAPTURE_JSON}: {n}")));
     notes.extend(cap.run.iter().flat_map(|r| r.notes.iter()).map(|n| format!("{RUN_JSON}: {n}")));
-    let refine = Refiner::new(o.adjust, &engine_dir, &start.as_deref().map_or(json!({}), |s| serde_json::from_str(s).unwrap_or(json!({}))))?;
+    let given = start.as_deref().map_or(json!({}), |s| serde_json::from_str(s).unwrap_or(json!({})));
+    let refine = Refiner::new(adjust, &engine_dir, &given)?;
+    let follow = o.boardless.as_ref().map(|b| Follower::new(b, &engine_dir, &given)).transpose()?;
     // configured before it reads the calibrations, so it reads them once, for the capture's camera
     let mut engine = match &start {
         Some(cfg) => match Engine::with_config(engine_dir.clone(), cfg) {
@@ -460,6 +468,7 @@ pub fn run(o: &Options) -> Result<Summary, String> {
     let mut r = Replay {
         out: out.clone(),
         engine,
+        follow,
         refine,
         source: o.source,
         clips,
@@ -479,6 +488,10 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         None => r.script(&o.script)?,
     }
     r.engine.command_from(cmd::LOG_CLOSE, "", "host");
+    if let Some(mut b) = r.follow.take() {
+        let said = b.close();
+        r.s.notes.extend(b.notes.into_iter().chain(said));
+    }
     // a session the engine closed by itself, or a log that ends in one
     if let Some(mut f) = r.refine.take() {
         r.s.notes.extend(f.close());
@@ -572,6 +585,9 @@ impl Replay<'_> {
         let ts: Vec<i64> = recs[a..b].iter().map(|r| r.t_ns).collect();
         let xyz: Vec<f32> = recs[a..b].iter().flat_map(|r| r.v).collect();
         self.engine.imu_samples(kind, &ts, &xyz);
+        if let Some(b) = &mut self.follow {
+            b.imu(kind, &ts, &xyz);
+        }
         if let Some(r) = &mut self.refine {
             r.imu(kind, &ts, &xyz);
         }
@@ -588,11 +604,19 @@ impl Replay<'_> {
     /// One frame through the engine, as the phone's JNI call does it: the
     /// result's events read, then cleared. Returns the result's header.
     fn step(&mut self, ts_ns: i64, f: &I420, src: &'static str, meta: &FrameMeta) -> Result<Vec<f32>, String> {
-        let out = self.engine.process_with(&f.frame(), ts_ns, meta, src)?;
-        if let Some(r) = &mut self.refine {
-            r.frame(&f.frame(), ts_ns, meta, out);
-        }
+        let mut out = self.engine.process_with(&f.frame(), ts_ns, meta, src)?.to_vec();
+        // what is said of the frame, and compared with a log, is the engine's own
         let o = out[..h::LEN].to_vec();
+        if let Some(b) = &mut self.follow {
+            let dots = self.refine.as_ref().and_then(Refiner::preview).map_or_else(|| self.engine.cloud_preview().1, |p| p.1);
+            b.frame(&f.frame(), ts_ns, meta, dots, &mut out);
+            if let Some(r) = &mut self.refine {
+                r.print(b.shape());
+            }
+        }
+        if let Some(r) = &mut self.refine {
+            r.frame(&f.frame(), ts_ns, meta, &out);
+        }
         self.engine.clear_events();
         let e = o[h::EVENTS] as u32;
         if e & (ev::INTRINSICS_SAVED | ev::INTRINSICS_VERIFIED | ev::PLANE_SAVED | ev::IMU_CALIB_SAVED) != 0 {
@@ -673,8 +697,14 @@ impl Replay<'_> {
                         v => v.to_string(),
                     };
                     let ok = self.engine.configure(&given).is_ok();
-                    if let (true, Some(r)) = (ok, &mut self.refine) {
-                        r.configure(&serde_json::from_str(&given).unwrap_or(Value::Null));
+                    if ok {
+                        let given = serde_json::from_str(&given).unwrap_or(Value::Null);
+                        if let Some(b) = &mut self.follow {
+                            b.configure(&given);
+                        }
+                        if let Some(r) = &mut self.refine {
+                            r.configure(&given);
+                        }
                     }
                     let r = self.s.log.as_mut().expect("set above");
                     r.configs += 1;

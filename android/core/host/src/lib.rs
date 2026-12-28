@@ -7,6 +7,8 @@
 //! - [`adjust`]: a scan's frames fitted to each other by the laser's lines,
 //!   on a PC only;
 //! - [`refine`]: that fit kept up beside the engine, from the engine's results;
+//! - [`boardless`]: the scan carried on where the board is out of sight, on a
+//!   PC only;
 //! - [`capture`]: a capture's files, read by the format's rules;
 //! - [`yuv`]: frames as the engine takes them, the colour conversion a
 //!   decoded film needs, and the raw frame files;
@@ -31,6 +33,7 @@
 
 pub mod adjust;
 pub mod annexb;
+pub mod boardless;
 pub mod capture;
 pub mod clock;
 pub mod control;

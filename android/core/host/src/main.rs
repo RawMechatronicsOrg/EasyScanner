@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use easyscanner_host::boardless;
 use easyscanner_host::live::{self, HostedOptions, LiveOptions, ServeOptions};
 use easyscanner_host::net::{self, Net};
 use easyscanner_host::record::{self, RecordOptions, Until};
@@ -75,6 +76,15 @@ every frame.
                      scan_adjusted.ply, scan_adjusted_laser.ply (the laser
                      plane fitted too, where the part allows it) and
                      adjust.json beside the engine's own scan.ply
+  --boardless <file> carry the scan on where the board is out of sight, by the
+                     scene's own texture: <file> is the phone's
+                     boardless.json (research/boardless/phone.py). The board
+                     must be seen for the scan's first ten seconds or so. Its
+                     points go into the fitted clouds, not the engine's own;
+                     --adjust is end where it is not given, live's live
+  --board-s <s>      to try --boardless: the board gives poses for so many
+                     seconds of the scan and then no more, though it is seen,
+                     and how far the poses without it are from its is told
 
 live: a phone in hosted mode streams to this PC (easyscanner.stream.v1, the
 app 0.7 or later): POST /stream/open, the connection to its stream port, the
@@ -147,6 +157,8 @@ live and serve:
   --quiet            no line a second
   --adjust <when>    as replay's; live also sends the phone the fitted
                      cloud's preview in place of the engine's
+  --boardless <file>, --board-s <s>
+                     as replay's
 
 The film is decoded with ffmpeg and ffprobe, which must be on the PATH.
 Log level: EASYSCANNER_LOG=error|warn|info|debug (default warn).";
@@ -284,8 +296,9 @@ fn options(args: &[String]) -> Result<Options, String> {
         force: false,
         sidecar_meta: false,
         adjust: When::Off,
+        boardless: None,
     };
-    let mut out = None;
+    let (mut out, mut board_s) = (None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
@@ -313,12 +326,15 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--force" => o.force = true,
             "--sidecar-meta" => o.sidecar_meta = true,
             "--adjust" => o.adjust = when(value("--adjust")?)?,
+            "--boardless" => o.boardless = Some(boardless(value("--boardless")?, true)),
+            "--board-s" => board_s = Some(number("--board-s", value("--board-s")?)?),
             s if s.starts_with("--") => return Err(format!("no option {s}")),
             s if capture.is_none() => capture = Some(PathBuf::from(s)),
             s => return Err(format!("one capture at a time ({s:?})")),
         }
     }
     o.capture = capture.ok_or("which capture?")?;
+    try_out(&mut o.boardless, board_s)?;
     o.out = out.unwrap_or_else(|| {
         let mut name = o.capture.file_name().map(|n| n.to_os_string()).unwrap_or_else(|| "capture".into());
         name.push(".replay");
@@ -369,8 +385,23 @@ fn record_options(args: &[String]) -> Result<RecordOptions, String> {
     Ok(o)
 }
 
+fn boardless(phone: String, wait: bool) -> boardless::Options {
+    boardless::Options { phone: PathBuf::from(phone), board_s: None, wait }
+}
+
+/// `--board-s`, given with `--boardless` in either order.
+fn try_out(o: &mut Option<boardless::Options>, board_s: Option<f64>) -> Result<(), String> {
+    match (o, board_s) {
+        (Some(o), Some(s)) if s.is_finite() && s > 0.0 => o.board_s = Some(s),
+        (Some(_), Some(s)) => return Err(format!("--board-s {s}: a time above 0")),
+        (None, Some(_)) => return Err("--board-s is for a --boardless".into()),
+        (_, None) => {}
+    }
+    Ok(())
+}
+
 /// The options `live` and `serve` share; false when `a` is not one of them.
-fn common(a: &str, value: &mut dyn FnMut(&str) -> Result<String, String>, o: &mut LiveOptions) -> Result<bool, String> {
+fn common(a: &str, value: &mut dyn FnMut(&str) -> Result<String, String>, o: &mut LiveOptions, board_s: &mut Option<f64>) -> Result<bool, String> {
     match a {
         "--out" => o.out = PathBuf::from(value("--out")?),
         "--chunk-s" => {
@@ -383,6 +414,8 @@ fn common(a: &str, value: &mut dyn FnMut(&str) -> Result<String, String>, o: &mu
         "--max-side" => o.max_side = Some(number("--max-side", value("--max-side")?)?),
         "--quiet" => o.print = false,
         "--adjust" => o.adjust = when(value("--adjust")?)?,
+        "--boardless" => o.boardless = Some(boardless(value("--boardless")?, false)),
+        "--board-s" => *board_s = Some(number("--board-s", value("--board-s")?)?),
         "--config" => {
             let p = value("--config")?;
             let text = std::fs::read_to_string(&p).map_err(|e| format!("{p}: {e}"))?;
@@ -406,12 +439,13 @@ fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions),
     let mut o = LiveOptions::new(PathBuf::new());
     let mut h = HostedOptions { lock: None, open: json!({}), seconds: None, stdin: true, control: None, view: None };
     let (mut strobe, mut pulses, mut measure) = (None::<String>, Vec::new(), true);
+    let mut board_s = None;
     let mut out = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
         out |= a == "--out";
-        if common(a, &mut value, &mut o)? {
+        if common(a, &mut value, &mut o, &mut board_s)? {
             continue;
         }
         let mut open_num = |key: &str, flag: &str, h: &mut HostedOptions| -> Result<(), String> {
@@ -461,6 +495,7 @@ fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions),
     if !out {
         return Err("--out: where the capture goes".into());
     }
+    try_out(&mut o.boardless, board_s)?;
     match strobe {
         Some(url) => {
             let mut s = strobe::Options::new(&url);
@@ -484,6 +519,7 @@ fn serve_options(args: &[String]) -> Result<(std::net::SocketAddr, LiveOptions, 
     let mut so = ServeOptions { stdin: true, ..ServeOptions::default() };
     let (mut bind, mut port) = (None::<std::net::IpAddr>, easyscanner_stream::life::HOST_PORT);
     let mut allow: Vec<Net> = Vec::new();
+    let mut board_s = None;
     let mut out = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -492,7 +528,7 @@ fn serve_options(args: &[String]) -> Result<(std::net::SocketAddr, LiveOptions, 
         if a == "--config" {
             return Err("serve: each engine's configuration is its phone's CONFIG; --config is live's".into());
         }
-        if common(a, &mut value, &mut o)? {
+        if common(a, &mut value, &mut o, &mut board_s)? {
             continue;
         }
         match a.as_str() {
@@ -508,6 +544,7 @@ fn serve_options(args: &[String]) -> Result<(std::net::SocketAddr, LiveOptions, 
     if !out {
         return Err("--out: where the captures go".into());
     }
+    try_out(&mut o.boardless, board_s)?;
     let bind = bind.unwrap_or_else(|| {
         net::lan_address().unwrap_or_else(|| {
             eprintln!("easyscanner-host serve: no route to a LAN found: listening on every interface");
