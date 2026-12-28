@@ -95,6 +95,10 @@ EXPORT_PLY <file>, … or its code), run by the host.
   --key-frame-s <s>, --imu-hz <n>, --exposure-ns <n>, --iso <n>
                      the /stream/open body (the phone's defaults otherwise)
   --calibration      the phone keeps the calibrations this engine saves
+  --calibrations <folder>
+                     the calibration files are this folder's, not the
+                     phone's: read at the start, written as the engine saves
+                     them; the phone's stay as they are
   --no-results       the phone draws no results
   --script <steps>   calib, plane, scan, comma-separated (default all three,
                      as replay's); none: only commands typed
@@ -116,6 +120,8 @@ EXPORT_PLY <file>, … or its code), run by the host.
   --control <port>   take `status`, `end` and engine commands from programs
                      on this PC, on 127.0.0.1:<port>: one line in, one line
                      of JSON out (docs/REMOTE.md)
+  --view <port>      show them the newest frame, what the engine draws in it
+                     and the cloud, on 127.0.0.1:<port>
   --no-stdin         not from the standard input
 
 serve: listens for phones that stream on their own (phone-led: the app's
@@ -398,7 +404,7 @@ fn number<T: std::str::FromStr>(name: &str, v: String) -> Result<T, String> {
 fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions), String> {
     let mut phone: Option<String> = None;
     let mut o = LiveOptions::new(PathBuf::new());
-    let mut h = HostedOptions { lock: None, open: json!({}), seconds: None, stdin: true, control: None };
+    let mut h = HostedOptions { lock: None, open: json!({}), seconds: None, stdin: true, control: None, view: None };
     let (mut strobe, mut pulses, mut measure) = (None::<String>, Vec::new(), true);
     let mut out = false;
     let mut it = args.iter();
@@ -434,8 +440,10 @@ fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions),
             "--strobe" => strobe = Some(value("--strobe")?),
             "--flash" => pulses.push(strobe::Pulse::parse(&value("--flash")?).map_err(|e| format!("--flash {e}"))?),
             "--no-measure" => measure = false,
+            "--calibrations" => o.calibrations = Some(PathBuf::from(value("--calibrations")?)),
             "--readout-ns" => o.readout_ns = Some(number("--readout-ns", value("--readout-ns")?)?),
             "--control" => h.control = Some(number("--control", value("--control")?)?),
+            "--view" => h.view = Some(number("--view", value("--view")?)?),
             "--no-stdin" => h.stdin = false,
             "--script" => {
                 let v = value("--script")?;

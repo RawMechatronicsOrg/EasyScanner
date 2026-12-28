@@ -49,6 +49,24 @@ pub struct Decoded {
 }
 
 impl Decoded {
+    /// The frame at half its size, its planes one after the other.
+    pub fn halved(&self) -> (usize, usize, Vec<u8>) {
+        let (w, h) = (self.w / 4 * 2, self.h / 4 * 2);
+        let (cw, ch) = (self.w.div_ceil(2), self.h.div_ceil(2));
+        let mut out = Vec::with_capacity(w * h * 3 / 2);
+        let (y, uv) = self.planes.split_at((self.w * self.h).min(self.planes.len()));
+        for r in 0..h {
+            let (a, b) = (&y[2 * r * self.w..], &y[(2 * r + 1) * self.w..]);
+            out.extend((0..w).map(|c| ((a[2 * c] as u16 + a[2 * c + 1] as u16 + b[2 * c] as u16 + b[2 * c + 1] as u16 + 2) / 4) as u8));
+        }
+        for p in uv.chunks_exact(cw * ch).take(2) {
+            for r in 0..h / 2 {
+                out.extend((0..w / 2).map(|c| p[2 * r * cw + 2 * c]));
+            }
+        }
+        (w, h, out)
+    }
+
     /// The frame in the camera's colours, as the engine takes it.
     pub fn to_camera(&self) -> Option<I420> {
         let mut f = I420::from_planes(self.w, self.h, &self.planes)?;

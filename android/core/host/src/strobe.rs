@@ -71,6 +71,9 @@ const MIN_LIGHT: f64 = 1.5;
 const PACE_NS: f64 = 1_000_000.0;
 /// The shutter's reported times may waver by this much.
 const SAME_SHUTTER_NS: i64 = 100_000;
+/// The laser is held on this long before its pulses begin: the driver in a cheap module takes 21 ms to
+/// start, sleeps again after 41 to 64 ms without its supply, and lights within 1 ms while awake.
+const WAKE: Duration = Duration::from_millis(60);
 /// A frame whose pulse the board was told anew within this of may have lost it.
 const DOUBT_NS: i64 = 1_000_000;
 
@@ -697,6 +700,13 @@ impl Board {
         r.json().map_err(|e| format!("the strobe at {}: {e}", self.addr))
     }
 
+    /// The laser on, for the train that follows to take over.
+    fn wake(&mut self, t: &Train) -> Result<(), String> {
+        self.ask("POST", &format!("/strobe?owner={}&period_ns={}&hold_ms=500&{LASER}=steady", self.owner, t.period_ns))?;
+        std::thread::sleep(WAKE);
+        Ok(())
+    }
+
     fn run(&mut self, t: &Train) -> Result<Reply, String> {
         serde_json::from_value(self.ask("POST", &t.path(self.owner))?).map_err(|e| format!("the strobe's answer: {e}"))
     }
@@ -717,11 +727,14 @@ impl Strobe {
         let thread = std::thread::Builder::new()
             .name("strobe".into())
             .spawn(move || {
+                let mut awake = false;
                 while !s.load(Ordering::SeqCst) {
                     let next = held(&c).next();
                     if let Some(t) = next {
                         // the frames go on meanwhile
-                        let r = board.run(&t);
+                        let laser = t.pulses.iter().any(|(p, _)| p.output == LASER);
+                        let r = if laser && !awake { board.wake(&t).and_then(|()| board.run(&t)) } else { board.run(&t) };
+                        awake = laser && r.is_ok();
                         let failed = r.is_err();
                         match r {
                             Ok(r) => held(&c).posted(&t, &r),
