@@ -41,14 +41,18 @@ class Options:
     min_points: int = 12
     # what the gyroscope's turn is trusted to over a frame
     turn_deg: float = 0.03
-    # a pose is given only when this share of the pieces found agree with it, and this share of all that were looked for,
-    # and it is known so well, mm
-    agree: float = 0.4
-    seen: float = 0.15
+    # a pose is given only when so many points and this share of the pieces found agree with it, and this share of all that
+    # were looked for, and it is known so well, mm. Near where it is expected a wrong pose has not half of that
+    least: int = 20
+    agree: float = 0.25
+    seen: float = 0.08
     sure_mm: float = 0.6
-    # the same where it may be anywhere: two squares along a chequered print a fifth of the pieces agree as well
+    # and where it may be anywhere: two squares along a chequered print a fifth of the pieces agree as well
+    back_agree: float = 0.4
     back_seen: float = 0.3
     back_sure_mm: float = 0.4
+    # the map learns only from a pose that this share of the pieces found agree with
+    learn: float = 0.4
     # the coarse search: the pyramid's level, how many pieces, how far for a frame's surprise and at most, in that level's pixels
     level: int = 2
     votes: int = 80
@@ -428,6 +432,9 @@ class Tracker:
             self.lost = 0
             out.pose, out.how = pose, MAP
             self.moved(pose, frame.t)
+            if out.points < self.opt.learn * out.found:
+                out.ms = 1000 * (time.perf_counter() - t0)
+                return out
         else:
             return out
         self.p.missed[idx[~ok]] += 1
@@ -491,8 +498,8 @@ class Tracker:
         pose, good, sure, rms = self.fit(start, motion, idx[ok], px[ok], spread[ok], shift_mm)
         out.points, out.rms, out.sure_mm = good, rms, sure
         o = self.opt
-        seen, most = (o.back_seen, o.back_sure_mm) if anywhere else (o.seen, o.sure_mm)
-        if pose is None or good < max(o.min_points, o.agree * out.found, seen * out.looked) or sure > most:
+        agree, seen, most = (o.back_agree, o.back_seen, o.back_sure_mm) if anywhere else (o.agree, o.seen, o.sure_mm)
+        if pose is None or good < max(o.least, agree * out.found, seen * out.looked) or sure > most:
             return None
         out.expected_px = float(np.median(np.linalg.norm(px[ok] - at[ok], axis=1)))
         return pose, self.motion(pose, frame), found
