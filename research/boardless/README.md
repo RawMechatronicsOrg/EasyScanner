@@ -60,7 +60,7 @@ numpy, scipy and opencv-python (4.11 or later); `synth.py` needs torch, and a GP
 
 When a sensor stops, hangs or loses samples the last speed takes the accelerometer's
 place, and the last turn the gyroscope's, until both tell again. Through a rolling
-shutter of 30 ms that costs, while a hand shakes, up to 3 mm without the one and 4 without the other.
+shutter of 30 ms that costs, while a hand shakes, up to 3 mm without the one and 6 without the other.
 
 ## Measured on two strobed films (2026-12-28)
 

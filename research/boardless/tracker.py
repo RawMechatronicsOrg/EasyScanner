@@ -235,7 +235,9 @@ class Tracker:
         """The pose found at `t`, known by its picture to `cov`."""
         dt = t - self.t
         if dt > 0 and not self.lost:
-            self.last_turn = log(pose[0] @ self.pose[0].T) / dt
+            # half of the old: a pose's error turns the next one the other way through the shutter, and would grow from frame to frame
+            new = log(pose[0] @ self.pose[0].T) / dt
+            self.last_turn = new if self.last_turn is None else 0.5 * self.last_turn + 0.5 * new
         if self.carried:
             if self.lost > self.opt.adrift:
                 self.inertia.again(pose, t, cov)
