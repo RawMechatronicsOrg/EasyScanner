@@ -74,10 +74,13 @@ class Gyro:
             at = lambda t: np.stack([np.interp(t + off, ts, total[:, k]) for k in range(3)], 1)  # noqa: E731
             g = at(t1) - at(t0)
             R, b = self.R, np.zeros(3)
-            for _ in range(4):
-                R = ortho(cam.T @ (g - b * span) + hold)
-                b = ((g - cam @ R) * span).sum(0) / (span**2).sum()
-            e = np.linalg.norm(cam - (g - b * span) @ R.T, axis=1)
+            # a board turned by hand meanwhile, or a pose found wrong, tells nothing of the gyroscope
+            k = np.ones(len(g), bool)
+            for _ in range(8):
+                R = ortho(cam[k].T @ (g - b * span)[k] + hold)
+                b = ((g - cam @ R) * span)[k].sum(0) / (span[k] ** 2).sum()
+                e = np.linalg.norm(cam - (g - b * span) @ R.T, axis=1)
+                k = e <= 3 * np.median(e)
             return np.sqrt(np.median(e**2)), R, b
 
         grid = np.arange(-0.06, 0.0601, 0.004)
