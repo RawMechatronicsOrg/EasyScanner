@@ -61,11 +61,29 @@ def gyroscope(seq, ref, span=None):
     return g, rms
 
 
+def in_world_of(ref, known):
+    """`ref`'s poses told in the world of `known`, an earlier fit of the same film: each lays its corners on the
+    drawing by the ones it saw, which is a millimetre apart."""
+    _, i, j = np.intersect1d(ref["ts"], known["ts"], return_indices=True)
+    Rt, tt, Rg, tg = ref["R"][i], ref["T"][i], known["R"][j], known["T"][j]
+    U, _, V = np.linalg.svd(np.einsum("nki,nkj->ij", Rg, Rt))
+    A = U @ np.diag([1, 1, np.linalg.det(U @ V)]) @ V
+    # where the volume's middle goes: the turn's error does not reach it
+    m = np.array([180.0, 225, -50])
+    b = np.median(np.einsum("nki,nk->ni", Rg, Rt @ m + tt - tg), 0) - A @ m
+    R = ref["R"] @ A.T
+    return ref | dict(R=R, T=ref["T"] - R @ b)
+
+
 def trial(a):
-    cache, reference, start, given_s, blind_s, how, name, sets, out, gyro = a
+    cache, reference, knows, start, given_s, blind_s, how, name, sets, out, gyro = a
     cv2.setNumThreads(1)
     seq, ref = open_cache(cache), dict(np.load(reference))
-    cam = camera(ref, seq.cam.w, seq.cam.h)
+    known = dict(np.load(knows)) if knows else ref
+    if knows:
+        ref = in_world_of(ref, known)
+    give = {int(ts): (R, T) for ts, R, T in zip(known["ts"], known["R"], known["T"])}
+    cam = camera(known, seq.cam.w, seq.cam.h)
     at = {int(ts): k for k, ts in enumerate(ref["ts"])}
     g = Gyro(seq.gyro, *gyro)
     mod = importlib.import_module(name)
@@ -88,7 +106,8 @@ def trial(a):
             # where the board is not seen, the last place it was seen at; the frame does not count then
             last = hide(true, f.thing) if true else last if last is not None else np.full_like(f.grey, 255)
             f.grey = np.where(last > 0, noise[rng.integers(200) :, rng.integers(200) :][: cam.h, : cam.w], f.grey)
-        o = tr.step(f, (true, STILL) if true and not blind else None, last)
+        board = give.get(f.ts_ns)
+        o = tr.step(f, (board, STILL) if board and not blind else None, last)
         if o.pose is None or true is None:
             e, turn = np.nan, np.nan
         else:
@@ -130,14 +149,15 @@ def main():
     p.add_argument("--blind", type=float, default=30)
     p.add_argument("--hide", default="none")
     p.add_argument("--tracker", default="tracker")
+    p.add_argument("--knows", help="a reference of the film's first seconds (reference.py --until): the lens and the board's poses the tracker is given come from it, the gyroscope's calibration too")
     p.add_argument("--set", nargs="*", default=[])
     p.add_argument("--out")
     p.add_argument("--workers", type=int, default=7)
     a = p.parse_args()
     seq, ref = open_cache(a.cache), dict(np.load(a.reference))
-    g, rms = gyroscope(seq, ref)
+    g, rms = gyroscope(seq, dict(np.load(a.knows)) if a.knows else ref)
     print(f"gyroscope {rms:.3f} deg rms, {1000 * g.offset:+.2f} ms, bias {np.degrees(g.bias).round(2)} deg/s")
-    jobs = [(a.cache, a.reference, float(s), a.given, a.blind, a.hide, a.tracker, dict(x.split("=", 1) for x in a.set), a.out, (g.R, g.offset, g.bias)) for s in a.trials.split(",")]
+    jobs = [(a.cache, a.reference, a.knows, float(s), a.given, a.blind, a.hide, a.tracker, dict(x.split("=", 1) for x in a.set), a.out, (g.R, g.offset, g.bias)) for s in a.trials.split(",")]
     t0 = time.time()
     with ProcessPoolExecutor(min(a.workers, len(jobs))) as ex:
         got = list(ex.map(trial, jobs))
