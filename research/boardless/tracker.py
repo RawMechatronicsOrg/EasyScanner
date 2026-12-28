@@ -243,10 +243,7 @@ class Tracker:
                 self.inertia.again(pose, t, cov)
             elif self.inertia.surprise(pose, cov) > ASTRAY:
                 # the board's pose, for one by the map is not taken then: the phone was knocked, or the board. Corrected by it the
-                # filter would believe in another gravity, and refuse every true pose once the board is gone. Its speed is the knock's
-                # too: the last two poses tell a better one
-                if not self.lost and dt > 0:
-                    self.speed = (centre(pose) - centre(self.pose)) / dt
+                # filter would believe in another gravity, and refuse every true pose once the board is gone
                 self.inertia.again(pose, t, cov, self.speed, self.rate(t))
             else:
                 self.inertia.correct(pose, fused(self.inertia.doubt(), cov))

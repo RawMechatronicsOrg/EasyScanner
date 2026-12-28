@@ -346,20 +346,29 @@ pub(crate) fn object<T: serde::de::DeserializeOwned>(arg: &str) -> Result<T, Str
 /// taken in a row, so the first one free is found by doubling and halving,
 /// in a few looks however many there are.
 pub(crate) fn unused(p: PathBuf) -> PathBuf {
-    if !p.exists() {
+    unused_by(p, |p| p.exists())
+}
+
+/// [`unused`] for a cloud the engine is asked to export: the fitted one beside it may be there without it.
+pub(crate) fn unused_export(p: PathBuf) -> PathBuf {
+    unused_by(p, |p| p.exists() || p.with_file_name(crate::refine::exported(p)[2].clone()).exists())
+}
+
+fn unused_by(p: PathBuf, taken: impl Fn(&Path) -> bool) -> PathBuf {
+    if !taken(&p) {
         return p;
     }
     let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let nth = |i: u64| if i < 2 { p.clone() } else { p.with_file_name(format!("{name}-{i}")) };
     // `lo` taken (1 is `p` itself), `hi` free
     let mut hi = 2;
-    while nth(hi).exists() {
+    while taken(&nth(hi)) {
         hi *= 2;
     }
     let mut lo = hi / 2;
     while hi - lo > 1 {
         let mid = lo + (hi - lo) / 2;
-        if nth(mid).exists() {
+        if taken(&nth(mid)) {
             lo = mid;
         } else {
             hi = mid;
@@ -885,7 +894,7 @@ impl Replay<'_> {
                 }
                 let dir = self.out.join("exports");
                 fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-                let new = unused(dir.join(base_name(arg)));
+                let new = unused_export(dir.join(base_name(arg)));
                 self.exports.push((arg.to_string(), new.clone()));
                 Ok(new.display().to_string())
             }

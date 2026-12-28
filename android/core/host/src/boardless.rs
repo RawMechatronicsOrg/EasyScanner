@@ -64,10 +64,15 @@ const LEARN_S: f64 = 10.0;
 const LOOSE_DEG: f64 = 0.15;
 /// The same through a rolling shutter: the speed is found with the pose, and leaves it looser.
 const LOOSE_ROLLING_DEG: f64 = 0.4;
-/// Or where poses of the board as sure as this, deg, say so often in a row that the map is so far off, mm.
+/// Or where poses of the board as sure as this, deg, say so often in a row that the map is so far off, mm …
 const FIRM_DEG: f64 = 0.04;
+const FIRM_ROLLING_DEG: f64 = 0.12;
 const DRIFT_FRAMES: usize = 15;
 const DRIFT_MM: f64 = 1.0;
+/// … and so far off it is no drift: the board was moved while nobody saw it.
+const ELSEWHERE_MM: f64 = 4.0;
+/// A flash not told of for so long, ns, flashes no more.
+const DARK_NS: i64 = 3_000_000_000;
 /// The map serves once it has so many points whose places are known.
 const ENOUGH: usize = 150;
 /// How well the way so far tells the speed for the board's pose through a rolling shutter, mm/s.
@@ -266,8 +271,10 @@ struct Follower {
     meta: FrameMeta,
     /// The last frame's time that was followed, s.
     last_t: Option<f64>,
-    /// When in its exposure a frame was last lit by a flash, and how long.
+    /// When in its exposure a frame was last lit by a flash, and how long. Forgotten when the strobe stops.
     flash: Option<(i64, i64)>,
+    /// The time of the last frame a flash was told of, ns.
+    flash_ts: Option<i64>,
     views: VecDeque<View>,
     new_views: usize,
     finding: Option<JoinHandle<Option<Shape>>>,
@@ -287,6 +294,8 @@ struct Follower {
     lost: bool,
     /// The map's points, and how many of them serve for a pose.
     map: (usize, usize),
+    /// It has served: a few points fewer do not call the board back.
+    served: bool,
     /// How long the board has given poses since, s.
     learnt: f64,
     /// How far the last surest poses of the board were from the map's, mm; and for how many frames the board is asked for it.
@@ -336,6 +345,7 @@ impl Follower {
             meta: FrameMeta::default(),
             last_t: None,
             flash: None,
+            flash_ts: None,
             views: VecDeque::new(),
             new_views: 0,
             finding: None,
@@ -349,6 +359,7 @@ impl Follower {
             began: None,
             lost: false,
             map: (0, 0),
+            served: false,
             learnt: 0.0,
             drift: VecDeque::new(),
             anchor: 0,
@@ -451,15 +462,24 @@ impl Follower {
         if head[h::EVENTS] as u32 & (ev::INTRINSICS_SAVED | ev::PLANE_SAVED) != 0 {
             self.reload();
         }
-        // a strobe whose clock is in doubt does not say which flash lit this frame, but one did, when they always do
+        // a strobe whose clock is in doubt does not say which flash lit this frame, but one did
         let flash = given.flash_at_ns.zip(given.flash_ns);
-        if flash.is_some() && self.flash.is_none() {
+        if flash.is_some() && self.flash_ts.is_none() {
             // the first flash: what was seen of the print before, by the room's light and with the hand's blur in it, is worse
             self.views.clear();
             (self.new_views, self.next_shape, self.finding, self.stale) = (0, None, None, true);
         }
-        self.flash = flash.or(self.flash);
-        let unsure = self.flash.is_some() && given.flash_at_ns.is_none();
+        if flash.is_some() {
+            (self.flash, self.flash_ts) = (flash, Some(ts_ns));
+        } else if self.flash.is_some() && self.flash_ts.is_some_and(|q| (ts_ns - q).abs() > DARK_NS) {
+            self.flash = None;
+            self.note("the strobe lights no frame any more: they are taken as the room's light shows them".into());
+        }
+        // of a frame it knows, it also says whether the laser was lit; one it knows and did not light is dark
+        let unsure = self.flash.is_some() && flash.is_none() && given.laser.is_none();
+        if self.flash.is_some() && flash.is_none() && !unsure {
+            return None;
+        }
         let meta = match self.flash.filter(|_| unsure) {
             Some((at, long)) => FrameMeta { flash_at_ns: Some(at), flash_ns: Some(long), ..self.meta },
             None => self.meta,
@@ -498,7 +518,7 @@ impl Follower {
         if self.shape.is_none() || out[h::PLANE_ACTIVE] == 1.0 {
             return None;
         }
-        let loose = if readout == 0.0 { LOOSE_DEG } else { LOOSE_ROLLING_DEG };
+        let (loose, firm) = if readout == 0.0 { (LOOSE_DEG, FIRM_DEG) } else { (LOOSE_ROLLING_DEG, FIRM_ROLLING_DEG) };
         let sure = by_board.filter(|b| b.turn_deg < loose);
         let began = match (self.began, &sure) {
             (Some(b), _) => b,
@@ -506,11 +526,13 @@ impl Follower {
             _ => return None,
         };
         let blind = self.board_s.is_some_and(|s| t - began > s);
-        let ask = self.learnt < LEARN_S || self.lost || self.anchor > 0 || self.map.1 < ENOUGH;
+        let ask = self.stale || self.learnt < LEARN_S || self.lost || self.anchor > 0 || self.map.1 < ENOUGH;
         let board = sure.filter(|_| ask && !blind).map(|b| (b.pose, b.motion));
         if board.is_some() {
-            // a gap is no learning
-            self.learnt += (t - self.way.back().map_or(t, |w| w.0)).clamp(0.0, 0.1);
+            // a gap is no learning, nor is what the board says by the shape it had before it was moved
+            if !self.stale {
+                self.learnt += (t - self.way.back().map_or(t, |w| w.0)).clamp(0.0, 0.1);
+            }
             self.anchor = self.anchor.saturating_sub(1);
         }
         let tracker = self.tracker.as_mut()?;
@@ -525,6 +547,7 @@ impl Follower {
         let (points, known, _) = tracker.size();
         self.map = (points, known);
         self.lost = o.how == How::Lost;
+        self.served |= !self.needs_board();
         self.counts[o.how as usize] += 1;
         self.ms.push(o.ms);
         let b = self.cfg.board;
@@ -533,10 +556,13 @@ impl Follower {
             _ => None,
         };
         self.off.extend(off);
-        if let Some(d) = off.filter(|_| !blind && by_board.is_some_and(|b| b.turn_deg < FIRM_DEG)) {
+        let mut elsewhere = false;
+        if let Some(d) = off.filter(|_| !blind && by_board.is_some_and(|b| b.turn_deg < firm)) {
             self.drift.push_back(d);
             if self.drift.len() >= DRIFT_FRAMES {
-                if median(&mut self.drift.iter().copied().collect::<Vec<_>>()) > DRIFT_MM {
+                let mid = median(&mut self.drift.iter().copied().collect::<Vec<_>>());
+                elsewhere = mid > ELSEWHERE_MM;
+                if mid > DRIFT_MM {
                     self.anchor = DRIFT_FRAMES;
                     self.drift.clear();
                 } else {
@@ -580,12 +606,26 @@ impl Follower {
             }
         }
         self.say(&line);
+        if elsewhere {
+            self.moved_board(t);
+        }
         own
     }
 
     /// Whether the board must be shown for the scan to go on without it later.
     fn needs_board(&self) -> bool {
-        self.shape.is_none() || self.began.is_none() || self.learnt < LEARN_S || self.map.1 < ENOUGH
+        // to try it out the board may be taken away sooner
+        let learn = self.board_s.map_or(LEARN_S, |s| LEARN_S.min(s - 0.2));
+        self.fresh || self.stale || !self.served && (self.shape.is_none() || self.began.is_none() || self.learnt < learn || self.map.1 < ENOUGH)
+    }
+
+    /// A hand moved the board: it lies otherwise, and what stands about it is elsewhere.
+    fn moved_board(&mut self, t: f64) {
+        self.say(&json!({"t_s": t, "event": "the board was turned by hand"}));
+        self.note("the board was turned by hand: what stands about it is mapped anew".into());
+        self.restart();
+        self.views.clear();
+        (self.new_views, self.stale, self.next_shape, self.finding) = (0, true, None, None);
     }
 
     /// A line of the log.
@@ -602,6 +642,7 @@ impl Follower {
             t.forget();
         }
         (self.began, self.learnt, self.lost, self.anchor, self.good, self.map) = (None, 0.0, false, 0, 0, (0, 0));
+        self.served = false;
         self.way.clear();
         self.drift.clear();
         self.last = Value::Null;
@@ -640,7 +681,11 @@ impl Follower {
             return None;
         }
         let drawn = !layer_points(out, layer::CORNERS).is_empty();
-        self.idle = if drawn && self.tracker.is_some() { 0 } else { self.idle + 1 };
+        if drawn && self.tracker.is_some() {
+            (self.idle, self.why) = (0, None);
+        } else {
+            self.idle += 1;
+        }
         if self.idle >= IDLE {
             self.amiss(if drawn { "no motion sensors come with the pictures" } else { "the engine does not draw the board's corners (draw.corners)" }.into());
         }
@@ -658,12 +703,12 @@ impl Follower {
         let by = self.shape.as_ref().and_then(|s| s.pose(cam, &corners, &start, &m, speed));
         if by.is_some_and(|b| self.turned_by_hand(&b, t)) {
             if self.moved == MOVED_FRAMES {
-                self.say(&json!({"t_s": t, "event": "the board was turned by hand"}));
-                self.note("the board was turned by hand: what stands about it is mapped anew".into());
+                self.moved_board(t);
+            } else {
+                self.restart();
+                self.views.clear();
+                self.new_views = 0;
             }
-            self.restart();
-            self.views.clear();
-            (self.new_views, self.stale, self.next_shape, self.finding) = (0, true, None, None);
             return None;
         }
         if corners.len() >= VIEW_CORNERS {
@@ -1067,6 +1112,9 @@ mod tests {
         block: bool,
         /// How far the board has been turned under the camera, rad, at a time.
         turned: Box<dyn Fn(f64) -> f64>,
+        /// The floor about the board, which does not turn with it, 256 x 256 of 6 mm; and whether something covers the board.
+        room: Option<Vec<u8>>,
+        covered: bool,
         t: f64,
         /// The points of the results, counted one by one.
         kept: usize,
@@ -1112,6 +1160,8 @@ mod tests {
                 sees: true,
                 block: false,
                 turned: Box::new(|_| 0.0),
+                room: None,
+                covered: false,
                 t: 0.0,
                 kept: 0,
             }
@@ -1146,6 +1196,35 @@ mod tests {
             Pose { r: mat_mul(&p.r, &q), t: add(p.t, mat_vec(&p.r, sub(c, mat_vec(&q, c)))) }
         }
 
+        /// The room drawn about the board, and over it where that is covered.
+        fn floor(&self, y: &mut [u8], stride: usize, t: f64) {
+            let Some(room) = &self.room else { return };
+            let k = truth_k();
+            for (j, row) in y.chunks_mut(stride).enumerate() {
+                let at = t + if self.skew == 0 { 0.0 } else { 1e-9 * (self.skew as f64 * j as f64 / k.height + 5e5) };
+                let (p, q) = (way(at), self.truth(at));
+                let (c, d) = (p.camera_position(), q.camera_position());
+                for (i, o) in row.iter_mut().enumerate() {
+                    let ray = [(i as f64 - k.cx) / k.fx, (j as f64 - k.cy) / k.fy, 1.0];
+                    // on the board as it lies now?
+                    let r = mat_t_vec(&q.r, ray);
+                    let s = -d[2] / r[2];
+                    if (-8.0..296.0).contains(&(d[0] + s * r[0])) && (-8.0..296.0).contains(&(d[1] + s * r[1])) {
+                        if self.covered {
+                            *o = 120;
+                        }
+                        continue;
+                    }
+                    let r = mat_t_vec(&p.r, ray);
+                    let s = -c[2] / r[2];
+                    let (u, v) = ((c[0] + s * r[0]) / 6.0 + 512.0, (c[1] + s * r[1]) / 6.0 + 512.0);
+                    let (a, b) = (u.fract(), v.fract());
+                    let g = |i: usize, j: usize| room[(v as usize + j) % 256 * 256 + (u as usize + i) % 256] as f64;
+                    *o = ((g(0, 0) * (1.0 - a) + g(1, 0) * a) * (1.0 - b) + (g(0, 1) * (1.0 - a) + g(1, 1) * a) * b) as u8;
+                }
+            }
+        }
+
         /// The next frame, and what a reader is given of it.
         fn next(&mut self) -> Vec<f32> {
             let t = self.t;
@@ -1171,7 +1250,9 @@ mod tests {
                 let sh = synth::Shutter { exposure_ns: 1_000_000, skew_ns: self.skew, reversed: false };
                 who.render_moving(&truth_k(), &|s| Pose::lerp(&table[((s * 1600.0) as usize).min(63)], &table[((s * 1600.0) as usize).min(63) + 1], (s * 1600.0).fract()), Some(truth_plane()), sh)
             };
-            let f = yuv.frame();
+            let mut luma = yuv.frame().y.to_vec();
+            self.floor(&mut luma, yuv.frame().y_stride, t);
+            let f = YuvFrame { y: &luma, ..yuv.frame() };
             let ts = T0 + (t * 1e9) as i64;
             let grey = [vec![128u8; f.y.len()], vec![128u8; f.u.len()], vec![128u8; f.v.len()]];
             let blind = YuvFrame { y: &grey[0], u: &grey[1], v: &grey[2], ..yuv.frame() };
@@ -1289,7 +1370,7 @@ mod tests {
         r.until(12.0, |f| f.shape.is_some());
         r.block = true;
         r.start("s");
-        for i in 0..150 {
+        for i in 0..240 {
             r.sees = i < 60;
             r.next();
         }
@@ -1301,7 +1382,59 @@ mod tests {
             assert_eq!(out[h::POSE_FROM_MARKERS], 0.0);
         }
         assert!(r.fit.status()["frames"].as_u64().unwrap() >= shots);
+        r.say(cmd::SCAN_STOP, "");
+        let said = r.say(cmd::PHOTOS_STOP, "");
+        assert!(r.dir.join("s").join(ADJUSTED_PLY).is_file(), "{said}");
+        r.start("t");
+        r.next();
+        assert!(r.fit.status()["frames"].as_u64().unwrap() < 3, "the next scan has nothing of it");
         assert!(r.b.notes.iter().any(|n| n.contains("failed, off from here on") && n.contains("on purpose")) && r.b.status()["why"] == json!("it failed"));
+    }
+
+    #[test]
+    fn what_was_scanned_is_kept_when_other_settings_come() {
+        let mut r = Rig::new("config", None);
+        r.until(12.0, |f| f.shape.is_some());
+        r.block = true;
+        let dir = r.start("s");
+        for i in 0..200 {
+            r.sees = i < 60;
+            r.next();
+        }
+        // another board: the engine closes its session by itself, and says so in its next result
+        let mut c = r.cfg.clone();
+        c["board"]["square_mm"] = json!(36.5);
+        r.engine.configure(&c.to_string()).unwrap();
+        r.b.configure(&c);
+        r.fit.configure(&c);
+        for _ in 0..3 {
+            r.next();
+        }
+        assert!(dir.join(ADJUSTED_PLY).is_file(), "{:?}", r.fit.notes);
+    }
+
+    /// Two scans of one stream, both beyond the board, each exported to the name the phone gives.
+    #[test]
+    fn scans_and_exports_of_one_name_keep_their_own_files() {
+        let mut r = Rig::new("two", None);
+        r.until(12.0, |f| f.shape.is_some());
+        let mut names = Vec::new();
+        for name in ["a", "b"] {
+            (r.block, r.sees) = (true, true);
+            let dir = r.start(name);
+            for i in 0..230 {
+                r.sees = i < 60;
+                r.next();
+            }
+            r.say(cmd::SCAN_STOP, "");
+            let to = crate::replay::unused_export(r.dir.join("scan.ply"));
+            let said = r.say(cmd::EXPORT_PLY, to.to_str().unwrap());
+            let of = to.with_file_name(crate::refine::exported(&to)[0].clone());
+            assert!(of.is_file() && !names.contains(&of), "{said} {of:?}");
+            names.push(of);
+            r.say(cmd::PHOTOS_STOP, "");
+            assert!(dir.join(ADJUSTED_PLY).is_file());
+        }
     }
 
     #[test]
@@ -1324,7 +1457,9 @@ mod tests {
             assert!(r.off(&out).is_some_and(|d| d < 0.8), "{}", r.b.status());
         }
         r.say(cmd::PHOTOS_STOP, "");
+        assert_eq!(r.b.status()["needs_board"], json!(true), "it was given for ten seconds or more: not here");
         r.start("t");
+        assert_eq!(r.b.status()["needs_board"], json!(true), "at once, before a frame has come");
         let out = r.next();
         assert_eq!((out[h::DETECTED], &r.b.status()["pose"], &r.b.status()["needs_board"], &r.b.status()["map_points"]), (0.0, &Value::Null, &json!(true), &json!(0)));
     }
@@ -1360,6 +1495,10 @@ mod tests {
             r.next();
         }
         assert!(r.b.notes.iter().any(|n| n.contains("no motion sensors")) && r.b.status()["why"].as_str().unwrap().contains("no motion sensors"), "{:?}", r.b.notes);
+        // they come after all
+        r.sent = Some(r.t);
+        r.until(12.0, |f| f.began.is_some());
+        assert_eq!(r.b.status()["why"], Value::Null);
         // the corners are not drawn
         let mut r = Rig::new("why2", None);
         let mut c = r.cfg.clone();
@@ -1432,6 +1571,95 @@ mod tests {
                 assert_eq!(out[h::GATE_REASON], 0.0, "{i}");
             }
         }
+        // the strobe knows of a frame, and lights it not: it is dark, and nothing is lost by it
+        for i in 0..60 {
+            let dark = i % 2 == 0;
+            r.meta = if dark { FrameMeta { flash_at_ns: None, flash_ns: None, laser: Some(false), ..lit } } else { lit };
+            let counts = r.f().counts;
+            let out = r.next();
+            assert!(if dark { r.f().counts == counts } else { out[h::GATE_REASON] == 0.0 }, "{i}");
+        }
+        // it stops, and the room's light goes on
+        r.meta = FrameMeta { exposure_ns: Some(1_000_000), skew_ns: Some(1_000), duration_ns: Some(33_333_333), ..FrameMeta::default() };
+        for _ in 0..100 {
+            r.next();
+        }
+        let out = r.next();
+        assert!(out[h::GATE_REASON] == 0.0 && r.off(&out).unwrap() < 0.8 && r.b.notes.iter().any(|n| n.contains("lights no frame any more")), "{:?}", r.b.notes);
+        // and it flashes again: the print's shape is known as well as before
+        r.meta = lit;
+        for _ in 0..5 {
+            r.next();
+        }
+        assert!(!r.f().stale && r.f().flash.is_some());
+    }
+
+    /// Something covers the board while a hand turns it; or it is only nudged, less than is taken for a turn. By a flash and
+    /// through a rolling shutter.
+    fn moved_unseen(skew: i64, deg: f64, covered: bool) {
+        let mut r = Rig::new(&format!("unseen{skew}{deg}"), None);
+        let mut x = easyscanner_track::rng::Rng(3);
+        r.room = Some((0..256 * 256).map(|_| x.within(20.0, 235.0) as u8).collect());
+        r.skew = skew;
+        if skew > 0 {
+            r.meta = FrameMeta { exposure_ns: Some(1_000_000), skew_ns: Some(skew), duration_ns: Some(33_333_333), ..FrameMeta::default() };
+        }
+        r.until(14.0, |f| f.shape.is_some());
+        r.block = true;
+        r.start("s");
+        let from = r.t;
+        r.turned = Box::new(move |t| deg.to_radians() * ((t - from - 11.5) / 0.8).clamp(0.0, 1.0));
+        let (mut wrong, mut late) = (0, 0);
+        while r.t < from + 18.0 {
+            let s = r.t - from;
+            let over = covered && s > 11.0 && s < 12.6;
+            (r.covered, r.sees) = (over, !over);
+            let out = r.next();
+            if s < 11.0 {
+                assert!(s < 1.0 || r.off(&out).is_some_and(|d| d < 1.5), "{skew} {deg} at {s:.1}: {:?} {}", r.off(&out), r.b.status());
+            } else if s > 12.6 && r.off(&out).is_some_and(|d| d > 2.0) {
+                (wrong, late) = (wrong + 1, if s > 15.0 { late + 1 } else { late });
+            }
+        }
+        assert!(wrong < 70 && late == 0, "{skew} {deg}: {wrong} frames wrong, {late} of them late; {:?}", r.b.notes);
+    }
+
+    #[test]
+    fn a_board_turned_under_a_cover_is_noticed_by_a_flash() {
+        moved_unseen(0, 25.0, true);
+    }
+
+    #[test]
+    fn a_board_turned_under_a_cover_is_noticed_through_a_rolling_shutter() {
+        moved_unseen(29_650_000, 25.0, true);
+    }
+
+    #[test]
+    fn a_nudged_board_is_noticed_through_a_rolling_shutter() {
+        moved_unseen(29_650_000, 3.0, false);
+    }
+
+    /// Turned, and then held still over: its new shape is not known, whatever the old one's poses teach.
+    #[test]
+    fn a_turned_board_is_needed_until_its_new_shape_is_known() {
+        let mut r = Rig::new("stale", None);
+        r.until(12.0, |f| f.began.is_some());
+        for _ in 0..330 {
+            r.next();
+        }
+        r.f().fresh = false;
+        assert_eq!(r.b.status()["needs_board"], json!(false), "{}", r.b.status());
+        let t = r.t;
+        r.f().moved_board(t);
+        let still = r.f().views.len();
+        for _ in 0..20 {
+            r.next();
+        }
+        // no view comes any more, as of a camera held still
+        r.f().learnt = LEARN_S;
+        r.f().views.clear();
+        r.f().new_views = 0;
+        assert_eq!((still, &r.b.status()["needs_board"], &r.b.status()["views"]), (0, &json!(true), &json!(0)));
     }
 
     #[test]
@@ -1464,6 +1692,7 @@ mod tests {
     fn a_board_turned_by_hand_is_noticed_and_all_is_mapped_anew() {
         let mut r = Rig::new("turned", None);
         r.until(12.0, |f| f.began.is_some());
+        r.start("s");
         for _ in 0..60 {
             r.next();
         }
@@ -1478,6 +1707,7 @@ mod tests {
         }
         let log = { r.f().log.as_mut().unwrap().flush().unwrap(); fs::read_to_string(r.dir.join(LOG_JSONL)).unwrap() };
         assert!(log.contains("the board was turned by hand") && wrong < 12, "{wrong}");
+        r.until(20.0, |f| !f.needs_board());
         r.sees = false;
         for _ in 0..30 {
             let out = r.next();

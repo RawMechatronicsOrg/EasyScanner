@@ -144,6 +144,9 @@ pub struct Refiner {
     serial: u64,
     /// The print's real shape, when [`crate::boardless`] has found it.
     print: Option<Arc<Shape>>,
+    /// Frames the engine had no pose for may be among the shots ([`crate::boardless`]): it is a scan whether the engine has one
+    /// or not.
+    own: bool,
     /// The engine's open session.
     session: Option<PathBuf>,
     saving: Option<Saving>,
@@ -187,6 +190,7 @@ impl Refiner {
             fitted_shots: 0,
             serial: 0,
             print: None,
+            own: false,
             session: None,
             saving: None,
             saved: None,
@@ -331,6 +335,7 @@ impl Refiner {
             if from_board && shot.corners.len() < 4 && self.shots.is_empty() && self.waiting.is_empty() {
                 self.note("the engine's results hold no board corners (draw.corners is off?): the frames cannot be fitted to the board".into());
             }
+            self.own |= self.print.is_some();
             self.waiting.push_back(Waiting { shot, t, before: self.last_t.replace(t) });
         }
         self.settle(Some(t));
@@ -376,6 +381,7 @@ impl Refiner {
     fn clear(&mut self) {
         self.shots.clear();
         self.waiting.clear();
+        self.own = false;
         self.last_t = None;
         // a fit under way is of the old scan: left to finish, its answer dropped
         self.job = None;
@@ -446,7 +452,7 @@ impl Refiner {
                 let said = self.close();
                 let a = serde_json::from_str::<PhotosStartArg>(arg).ok();
                 let written = self.saved.as_ref().is_some_and(|s| s.1 == self.shots.len());
-                if self.own() && written && a.as_ref().is_some_and(|a| a.fresh) {
+                if self.own && written && a.as_ref().is_some_and(|a| a.fresh) {
                     // the engine may keep points it never confirmed, and so never wrote: the scan they are of is written here
                     self.clear();
                     self.cloud_raw = 0;
@@ -471,13 +477,10 @@ impl Refiner {
                 self.saving.as_ref().map(|s| format!("adjusting {} frames", s.shots))
             }
             cmd::PHOTOS_STOP => self.close(),
-            cmd::EXPORT_PLY if answer.starts_with("exported") || self.own() => {
+            cmd::EXPORT_PLY if answer.starts_with("exported") || self.own => {
                 self.settle(None);
                 let path = Path::new(arg);
-                // a second export of one name is `scan.ply-2`: its files are its own too
-                let name = path.file_name()?.to_string_lossy();
-                let stem = name.strip_suffix(".ply").unwrap_or(&name);
-                let names = [format!("{stem}_adjusted.ply"), format!("{stem}_adjusted_laser.ply"), format!("{stem}_adjust.json")];
+                let names = exported(path);
                 let dir = path.parent()?;
                 Some(self.pool.install(|| write(&self.shots, &self.cfg, dir, &names)).unwrap_or_else(|e| e))
             }
@@ -491,7 +494,7 @@ impl Refiner {
         let dir = self.session.take()?;
         self.save(dir.clone());
         let said = self.finish();
-        if !self.own() || self.shots.len() < 2 || self.saved.as_ref().is_some_and(|s| s.0 == dir && s.1 == self.shots.len()) {
+        if !self.own || self.shots.len() < 2 || self.saved.as_ref().is_some_and(|s| s.0 == dir && s.1 == self.shots.len()) {
             return said;
         }
         // the engine has nothing of its own to keep, and removes the session's folder: that may have come between
@@ -502,11 +505,6 @@ impl Refiner {
     /// It holds no frame.
     pub fn is_empty(&self) -> bool {
         self.shots.is_empty() && self.waiting.is_empty()
-    }
-
-    /// The scan has frames the engine had no pose for ([`crate::boardless`]): it is a scan whether the engine has one or not.
-    fn own(&self) -> bool {
-        self.print.is_some()
     }
 
     /// Begins to write the session's files, unless they hold these shots already.
@@ -521,7 +519,7 @@ impl Refiner {
             self.notes.push(said);
         }
         // nothing confirmed, or nothing scanned into it yet: the engine wrote none, and may remove the folder
-        if !(dir.join(SCAN_PLY).is_file() || self.own()) || self.shots.len() < 2 {
+        if !(dir.join(SCAN_PLY).is_file() || self.own) || self.shots.len() < 2 {
             return;
         }
         let (shots, cfg, pool, to) = (self.shots.clone(), self.cfg.clone(), self.pool.clone(), dir.clone());
@@ -546,6 +544,14 @@ impl Refiner {
             Err(_) => "the fit failed: the adjusted cloud was NOT written".into(),
         })
     }
+}
+
+/// The names of the fitted clouds and of their report beside an export of the engine's. A second export of one name is
+/// `scan.ply-2`: its files are its own too.
+pub(crate) fn exported(path: &Path) -> [String; 3] {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let stem = name.strip_suffix(".ply").unwrap_or(&name);
+    [format!("{stem}_adjusted.ply"), format!("{stem}_adjusted_laser.ply"), format!("{stem}_adjust.json")]
 }
 
 /// The scan fitted from the start, with the laser plane as it is and fitted

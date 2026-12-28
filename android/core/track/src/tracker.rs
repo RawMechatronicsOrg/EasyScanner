@@ -413,11 +413,7 @@ impl Tracker {
                     i.again(pose, t, cov, None);
                 } else if i.surprise(pose, cov) > ASTRAY {
                     // the board's pose, for one by the map is not taken then: the phone was knocked, or the board. Corrected by it
-                    // the filter would believe in another gravity, and refuse every true pose once the board is gone. Its speed is the
-                    // knock's too: the last two poses tell a better one
-                    if self.lost == 0 && dt > 0.0 {
-                        self.speed = scale(sub(pose.camera_position(), here.camera_position()), 1.0 / dt);
-                    }
+                    // the filter would believe in another gravity, and refuse every true pose once the board is gone
                     i.again(pose, t, cov, Some((self.speed, rate)));
                 } else {
                     let both = fused(&i.doubt(), cov);
@@ -1259,7 +1255,8 @@ mod tests {
 
     #[test]
     fn a_knock_just_before_the_board_goes_is_got_over() {
-        for by in [2e4, 5e4, 1.6e5] {
+        // to the end of what the sensor can say, eight times gravity
+        for by in [2e4, 5e4, 7.8e4] {
             let o = follow(knocked(Broken::Not, Broken::Not, 8.0, Some((3.8, by))), 7.0, 0.0, |_, _| {});
             assert!(o.iter().filter(|r| r.1.is_none()).count() < 3 && worst(&o) < 0.9, "{by:e}: {:.2} {:?}", worst(&o), o.iter().filter(|r| r.1.is_none()).map(|r| r.0).collect::<Vec<_>>());
         }

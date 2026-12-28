@@ -320,7 +320,8 @@ class Guide:
         if not file.exists() or not lens.exists():
             return False
         a, b = json.loads(file.read_text(encoding="utf8"))["camera"], json.loads(lens.read_text(encoding="utf8"))
-        same = all(abs(a[k] - b[k]) < 0.002 * a["width"] for k in ("fx", "fy", "cx", "cy")) and np.allclose(a["dist"], b["dist"], atol=1e-3)
+        # as near as the host asks (scan_algo::geom::Intrinsics::same_model)
+        same = all(abs(a[k] - b[k]) <= 0.002 * b[of] for k, of in (("fx", "fx"), ("fy", "fy"), ("cx", "width"), ("cy", "height"))) and np.allclose(a["dist"], b["dist"], rtol=0, atol=1e-3)
         if not same:
             print("! boardless.json is of another lens than live_intrinsics.json: the scan needs the board in sight", flush=True)
         return same
@@ -584,10 +585,15 @@ class Guide:
                 reason = g or reason
                 alert = GATE.get(reason, "") if bad > 12 else ""
                 b = s.get("boardless") or {}
+                if self.without and b.get("why"):
+                    # nothing can be followed, or no more: the engine alone goes on
+                    self.without = free = False
+                    print("! the scan needs the board in sight:", b["why"], flush=True)
+                    self.voice.say("Дальше без доски не получится. Держите её в кадре до конца скана.")
                 if self.without and b and free == b.get("needs_board", True):
-                    # the board turned by hand, or another scan: all is to be learnt again
+                    # needed again: a hand turned the board, and all is to be learnt anew, the print's shape first
                     free = not free
-                    self.voice.say("Осмотрелся. Доска больше не нужна." if free else "Покажите доску снова, секунд на десять.")
+                    self.voice.say("Осмотрелся. Доска больше не нужна." if free else "Доску повернули. Поводите телефоном над ней ещё секунд пятнадцать.")
                 if free and reason == 1 and alert:
                     alert = "Потерял место. Вернитесь туда, где уже снимали"
                 if bad > 75 and alert and "Секунду" not in alert:
@@ -601,8 +607,8 @@ class Guide:
                 if self.without:
                     how = {"board": "по доске", "map": "без доски", "lost": "потеряна"}.get(b.get("pose"), "по доске" if g == 0 else "-")
                     chips.append(["поза", how, b.get("pose") in ("board", "map")])
-                    need = f"форма листа: {b.get('views', 0)} из {b.get('views_needed', 0)}" if not b.get("ready") else f"ещё {10 - (b.get('learnt_s') or 0):.0f} с" if not free else "не нужна"
-                    chips.append(["доска в кадре", "нужна всё время" if b.get("why") else need, free])
+                    need = f"форма листа: {b.get('views', 0)} из {b.get('views_needed', 0)}" if b.get("views", 0) < b.get("views_needed", 0) else f"ещё {10 - (b.get('learnt_s') or 0):.0f} с"
+                    chips.append(["доска в кадре", "не нужна" if free else need, free])
                     if b.get("off_mm") is not None and self.a.board_s:
                         chips.append(["от позы по доске", f"{b['off_mm']:.1f} мм", b["off_mm"] < 1.2])
                 if fit.get("visits_apart_after_mm"):

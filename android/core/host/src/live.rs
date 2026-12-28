@@ -60,7 +60,7 @@ use crate::capture::{CalibrationInfo, Clocks, Device, ImuInfo, RecordInfo, Write
 use crate::decode::{self, Decoded, Feed, LiveDecoder};
 use crate::hosted::Phone;
 use crate::refine::{Refiner, When};
-use crate::replay::{Step, base_name, object, unused};
+use crate::replay::{Step, base_name, object, unused, unused_export};
 use crate::stream_capture::{Filed, Notes, StreamCapture};
 use crate::strobe::{self, Strobe};
 use crate::writer::{CaptureWriter, NewCapture, utc};
@@ -2085,6 +2085,8 @@ impl Driver<'_> {
         let fitted = self.fitted(|r| (r.after(code, arg, &answer), r.is_empty()));
         if let Some(b) = &mut self.follow {
             b.after(code, arg, &answer, fitted.as_ref().is_none_or(|f| f.1));
+            // who asks next is told of this scan, not of the frame before the command
+            lock(&self.sh.seen).boardless = b.status();
         }
         match fitted.and_then(|f| f.0) {
             Some(said) => {
@@ -2299,7 +2301,7 @@ impl Driver<'_> {
                 }
                 let dir = self.sh.engine_dir.join("exports");
                 fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-                let new = unused(dir.join(base_name(arg)));
+                let new = unused_export(dir.join(base_name(arg)));
                 self.exports.push((arg.to_string(), new.clone()));
                 Ok(new.display().to_string())
             }

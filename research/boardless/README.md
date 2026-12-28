@@ -74,28 +74,36 @@ film is known beforehand there: the lens and the sensors come from the film the
 camera was calibrated on, 2 and 5 minutes before these scans, the focus locked; the
 print's shape from 25 views of it as they come; the map from ten seconds of the
 board's poses. From then on the board is asked only where the way was lost, or where
-it is seen whole and near and says a second long that the map is over 1 mm off.
+it is seen whole and near and says half a second long that the map is over 1 mm off.
 
 The two films of 2026-12-27 through the host. The error is against the board's own
 poses, adjusted over each stretch it lay still:
 
-| Frames by the map alone | run3, 83 s | run4, 240 s, the board turned by hand at 135 s |
+| Frames by the map alone | run3, 83 s | run4, 212 s, the board turned by hand at 135 s |
 |---|---|---|
 | Error, median / 95 % / worst, mm | 0.16 / 0.30 / 0.53 | 0.23 / 0.86 / 1.8 |
 | Within 1.2 mm | 100 % | 99.8 % |
 | The same against poses with the other scan's lens | 0.31 / 0.47 / 0.78, 100 % | 0.62 / 1.1 / 3.9, 98.0 % |
 | … with the lens of the film itself | | 0.57 / 1.3 / 2.5, 94.0 % |
-| Without a pose | none | 89 of 7013 frames, all while the board was being turned |
+| Without a pose | none | 168 of 7003 frames, while the board was being turned and until it was found again |
 | The tracker's time at the camera's pace, median / 99 % / worst, ms | 3.5 / 14 / 35 | 4.1 / 17 / 38 |
 
 **The first two rows are kind:** the reference there has the tracker's own lens, so an
 error of the lens is in both and cancels. The three lenses differ by 0.15 % in the
 focal length; the rows below them say what that is worth.
 
-It does not matter to these numbers whether the board is in sight or not. With the
-picture taken from the engine 12 s into the scan, as if the board had been carried
-off, run3 is the same to 0.01 mm, and run4, up to where the board is turned, 0.20 /
-0.44 / 1.6. (Turned out of sight it is not noticed: from there on that run is lost.)
+**The print helps here though nobody asks it for a pose:** it lies there all the time,
+and is texture like any other. With noise in its place in the tracker's picture and
+nothing for the engine to see, from 12 s into the scan on, so that only the case and
+the table about the board were left:
+
+| As if the board had been carried off | run3 | run4, up to where the board was turned |
+|---|---|---|
+| Error, median / 95 % / worst, mm | 0.50 / 0.99 / 1.67 | 0.47 / 1.48 / 3.57 |
+| Within 1.2 mm | 98.0 % | 93.3 % |
+| Without a pose | 11 of 2781 frames | |
+
+These are the ones to expect of a board really taken away; no such take was made yet.
 
 The pictures come from a file here, at the camera's pace, and a frame is let go when
 the next is there before its turn: 3 and 5 % were, more than half of them where the replay
@@ -210,8 +218,9 @@ of the six were not. Nothing is ever told from pictures of noise.
 - **Not one live scan was made with it yet**: the two films went through the host
   again, at the camera's pace too, and a synthetic phone through all of it. The map
   only grows, about 2000 points in the two minutes between run4's two beginnings.
-- **A board shoved or turned out of sight** goes unnoticed, and the scan bends
-  there. Shoved without a turn it goes unnoticed in sight, too.
+- **A board shoved or turned out of sight** goes unnoticed until it is seen again whole
+  and near and lies over 4 mm from its place, and the scan is bent up to there. By less
+  than 4 mm it is taken for the map's own drift.
 - **The board was hidden, not taken away**, and the camera stayed near the table. A
   take where the board really leaves is owed, and one that walks off.
 - **The lens decides.** Found from 14 s of the same film it gives 1.2 to 1.6 mm of error; from

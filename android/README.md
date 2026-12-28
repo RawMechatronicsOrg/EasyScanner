@@ -1389,16 +1389,18 @@ film the camera is calibrated on, with a `live_intrinsics.json` of the same
 lens; the laser's plane is calibrated anew after.
 
 - While the board is seen, 25 views of it from different sides give the print's real
-  shape: a print lies up to 3 mm off flat, and by the poses of a flat one a quarter
-  fewer frames were within 1.2 mm. Then pieces of the picture about it are followed
+  shape: a print lies up to 3 mm off flat, and by the poses of a flat one a fifth
+  fewer frames were within 1.2 mm on one film, 6 % fewer on the other. Then pieces of the picture about it are followed
   and mapped, while the board gives ten more seconds of poses.
 - From then on the pose comes from those pieces, each looked for in a small
   window where the phone's own motion puts it (`core/track`; how it works and
   how far it is to be trusted: [`../research/boardless`](../research/boardless/README.md)).
-  The board is asked only where the way was lost.
-- A board turned by hand is noticed while it is seen; its shape and what stands about
-  it are then found anew, and that needs the board in sight again. One turned or
-  shoved out of sight is not noticed. A new session, or an emptied cloud, needs the
+  The board is asked only where the way was lost, or where it is seen whole and near
+  and says half a second long that the map is over 1 mm off.
+- A board moved by hand is noticed while it is seen, or once it is seen again whole and
+  near and lies over 4 mm from its place; its shape and what stands about it are then
+  found anew, and that needs the board in sight again, the camera moving over it. One
+  moved and not seen again is not noticed. A new session, or an emptied cloud, needs the
   board again too; a pause does not.
 - The result of a frame with such a pose is written anew before anybody gets it:
   the phone's screen, `--view` and the fit take it for a pose of ring markers
