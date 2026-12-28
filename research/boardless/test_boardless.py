@@ -253,6 +253,16 @@ def test_after_a_hole_the_sensors_carry_it_again_with_the_lenss_own_speed():
         assert np.linalg.norm(tr.last_turn + moving(pose, tr.t - 1 / 30)[0]) < 0.1
 
 
+def test_a_knock_just_before_the_board_goes_is_got_over():
+    def knock(s):
+        s = s.copy()
+        s[(s[:, 0] > 3.8) & (s[:, 0] < 3.815), 1] += 5e4
+        return s
+
+    _, (t, e, _) = follow(knock, until=6.5)
+    assert np.isnan(e).sum() < 3 and np.nanmax(e) < 0.9
+
+
 def test_the_tracker_gives_no_pose_in_the_dark_and_is_back_at_once():
     def dark(f, t):
         if 5 <= t < 6:

@@ -79,7 +79,7 @@ every frame.
   --boardless <file> carry the scan on where the board is out of sight, by the
                      scene's own texture: <file> is the phone's
                      boardless.json (research/boardless/phone.py). The board
-                     must be seen for the scan's first ten seconds or so. Its
+                     must be seen for the scan's first ten seconds and more. Its
                      points go into the fitted clouds, not the engine's own;
                      --adjust is end where it is not given, live's live
   --board-s <s>      to try --boardless: the board gives poses for so many

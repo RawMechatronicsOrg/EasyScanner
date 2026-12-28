@@ -291,7 +291,8 @@ class Guide:
             s = json.loads(http("GET", self.a.phone + "/status")[1])
             self.focus = (s.get("profile") or {}).get("focus_diopters")
         told = Path(self.a.calibrations, "boardless.json")
-        self.without = self.a.boardless and name.startswith("scan") and told.exists()
+        self.without = self.a.boardless and name.startswith("scan") and self.told(told)
+        self.iso = self.iso or self.kept().get("iso") or 400
         extra = ["--boardless", wsl(told), *(["--board-s", str(self.a.board_s)] if self.a.board_s else [])] if self.without else []
         self.run = Live(self.a, self.eyes, name, "--iso", str(self.iso), "--adjust", "live", *extra, *(x for f in flashes for x in ("--flash", f)))
         self.show(text="Телефон над доской, не двигайте: ловлю момент вспышки.", alert="", progress=0.02)
@@ -313,6 +314,25 @@ class Guide:
                 return ratio, False
         raise RuntimeError("вспышка не поймана: " + self.run.text()[-500:])
 
+    def told(self, file):
+        """Whether the file on the phone's sensors is there, and of the lens the engine has."""
+        lens = file.with_name("live_intrinsics.json")
+        if not file.exists() or not lens.exists():
+            return False
+        a, b = json.loads(file.read_text(encoding="utf8"))["camera"], json.loads(lens.read_text(encoding="utf8"))
+        same = all(abs(a[k] - b[k]) < 0.002 * a["width"] for k in ("fx", "fy", "cx", "cy")) and np.allclose(a["dist"], b["dist"], atol=1e-3)
+        if not same:
+            print("! boardless.json is of another lens than live_intrinsics.json: the scan needs the board in sight", flush=True)
+        return same
+
+    def kept(self, **more):
+        """What this guide found and wants to know the next time, beside the calibrations."""
+        f = Path(self.a.calibrations, "guide.json")
+        k = json.loads(f.read_text(encoding="utf8")) if f.exists() else {}
+        if more:
+            f.write_text(json.dumps(k | more, indent=2))
+        return k | more
+
     def light(self):
         self.iso = self.iso or 400
         self.show(1, "Выключите свет", "Светить будут сами вспышки. Монитор отверните или приглушите.", say="Теперь выключите свет. Светить будут сами вспышки.")
@@ -332,6 +352,7 @@ class Guide:
                 self.pause(5)
                 continue
             if 140 <= white <= 225:
+                self.kept(iso=self.iso)
                 return
             self.iso = int(np.clip(self.iso * ((185 / 255) / max(white / 255, 0.08)) ** 2.2 if white < 246 else self.iso / 3, 100, 3200))
         raise RuntimeError("не удалось подобрать яркость")
@@ -466,6 +487,8 @@ class Guide:
             self.close()
             self.show(text="Считаю объектив и датчики по всей плёнке. Около полутора минут.", say="Теперь точнее, по всей плёнке. Это полторы минуты, телефон можно положить.")
             try:
+                if not film:
+                    raise ValueError("the host did not say where the film is")
                 lens, told = sensors.calibrate(re.sub(r"^/mnt/(.)/", lambda m: m[1].upper() + ":/", film), log=lambda s: print("   ", s, flush=True))
                 held = lens["rms_px"]
             except (SystemExit, OSError, KeyError, ValueError, np.linalg.LinAlgError) as e:
@@ -561,11 +584,12 @@ class Guide:
                 reason = g or reason
                 alert = GATE.get(reason, "") if bad > 12 else ""
                 b = s.get("boardless") or {}
+                if self.without and b and free == b.get("needs_board", True):
+                    # the board turned by hand, or another scan: all is to be learnt again
+                    free = not free
+                    self.voice.say("Осмотрелся. Доска больше не нужна." if free else "Покажите доску снова, секунд на десять.")
                 if free and reason == 1 and alert:
                     alert = "Потерял место. Вернитесь туда, где уже снимали"
-                if self.without and not free and (b.get("frames") or {}).get("board", 0) > 240 and (b.get("map_known") or 0) > 150:
-                    free = True
-                    self.voice.say("Осмотрелся. Доска больше не нужна.")
                 if bad > 75 and alert and "Секунду" not in alert:
                     self.voice.say(alert, every=9)
                 if time.monotonic() - t > 0.7:
@@ -575,8 +599,10 @@ class Guide:
                 chips = [["собрано точек", f"{raw / 1000:.0f} тыс.", raw > 0], ["подтверждено с двух сторон", f"{sure / 1000:.1f} тыс.", sure > 0.3 * raw], ["кадров принято", f"{n.get('gate_accept_pct') or 0:.0f} %", (n.get("gate_accept_pct") or 0) > 50],
                          ["скорость", f"{h[H['speed']]:.0f} мм/с" if np.isfinite(h[H["speed"]]) else "-", not h[H["speed"]] > 50]]
                 if self.without:
-                    how = {"board": "по доске", "map": "без доски", "lost": "потеряна"}.get(b.get("pose"), f"вид {b.get('views', 0)} из {b.get('views_needed', 0)}")
+                    how = {"board": "по доске", "map": "без доски", "lost": "потеряна"}.get(b.get("pose"), "по доске" if g == 0 else "-")
                     chips.append(["поза", how, b.get("pose") in ("board", "map")])
+                    need = f"форма листа: {b.get('views', 0)} из {b.get('views_needed', 0)}" if not b.get("ready") else f"ещё {10 - (b.get('learnt_s') or 0):.0f} с" if not free else "не нужна"
+                    chips.append(["доска в кадре", "нужна всё время" if b.get("why") else need, free])
                     if b.get("off_mm") is not None and self.a.board_s:
                         chips.append(["от позы по доске", f"{b['off_mm']:.1f} мм", b["off_mm"] < 1.2])
                 if fit.get("visits_apart_after_mm"):

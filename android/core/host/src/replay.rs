@@ -43,7 +43,7 @@ use scan_algo::imu_record::Record;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::boardless::{self, Follower};
+use crate::boardless::{self, Boardless};
 use crate::capture::{CAPTURE_JSON, Capture, LogCmd, LogFrame, LogLine, RUN_JSON};
 use crate::film::Film;
 use crate::refine::{Refiner, When};
@@ -372,7 +372,7 @@ struct Replay<'a> {
     cap: &'a Capture,
     out: PathBuf,
     engine: Engine,
-    follow: Option<Follower>,
+    follow: Option<Boardless>,
     refine: Option<Refiner>,
     source: Source,
     clips: Clips,
@@ -456,7 +456,7 @@ pub fn run(o: &Options) -> Result<Summary, String> {
     notes.extend(cap.run.iter().flat_map(|r| r.notes.iter()).map(|n| format!("{RUN_JSON}: {n}")));
     let given = start.as_deref().map_or(json!({}), |s| serde_json::from_str(s).unwrap_or(json!({})));
     let refine = Refiner::new(adjust, &engine_dir, &given)?;
-    let follow = o.boardless.as_ref().map(|b| Follower::new(b, &engine_dir, &given)).transpose()?;
+    let follow = o.boardless.as_ref().map(|b| Boardless::new(b, &engine_dir, &given)).transpose()?;
     // configured before it reads the calibrations, so it reads them once, for the capture's camera
     let mut engine = match &start {
         Some(cfg) => match Engine::with_config(engine_dir.clone(), cfg) {
@@ -502,9 +502,8 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         None => r.script(&o.script)?,
     }
     r.engine.command_from(cmd::LOG_CLOSE, "", "host");
-    if let Some(mut b) = r.follow.take() {
-        let said = b.close();
-        r.s.notes.extend(b.notes.into_iter().chain(said));
+    if let Some(b) = r.follow.take() {
+        r.s.notes.extend(b.close());
     }
     // a session the engine closed by itself, or a log that ends in one
     if let Some(mut f) = r.refine.take() {
@@ -623,7 +622,7 @@ impl Replay<'_> {
         let o = out[..h::LEN].to_vec();
         if let Some(b) = &mut self.follow {
             let dots = self.refine.as_ref().and_then(Refiner::preview).map_or_else(|| self.engine.cloud_preview().1, |p| p.1);
-            b.frame(&f.frame(), ts_ns, meta, dots, &mut out);
+            b.frame(&f.frame(), ts_ns, meta, dots, self.refine.as_ref().and_then(Refiner::confirmed), &mut out);
             if let Some(r) = &mut self.refine {
                 r.print(b.shape());
             }
@@ -672,6 +671,9 @@ impl Replay<'_> {
     fn refined(&mut self, code: i32, arg: &str, answer: &str) {
         if let Some(said) = self.refine.as_mut().and_then(|r| r.after(code, arg, answer)) {
             self.s.notes.push(said);
+        }
+        if let Some(b) = &mut self.follow {
+            b.after(code, arg, answer, self.refine.as_ref().is_none_or(Refiner::is_empty));
         }
     }
 

@@ -13,8 +13,9 @@
 //!   whatever was fitted on the way: the same capture gives the same file.
 //!
 //! It writes beside the engine's own files, never over them, and only where
-//! the engine wrote a scan itself; at a pause on a thread of its own, so the
-//! stream goes on:
+//! the engine wrote a scan itself, or where frames without the board are in it
+//! ([`crate::boardless`]); at a pause on a thread of its own, so the stream
+//! goes on:
 //!
 //! ```text
 //! scan_adjusted.ply        the frames fitted, the laser plane as calibrated
@@ -416,6 +417,11 @@ impl Refiner {
         }
     }
 
+    /// How many points of the fitted cloud are confirmed, where there is a fit on the way.
+    pub fn confirmed(&self) -> Option<usize> {
+        self.fitted.as_ref().map(|f| f.confirmed)
+    }
+
     /// The fitted scan's preview and how many times it has changed; `None`
     /// before the first fit of a scan.
     pub fn preview(&self) -> Option<(u64, &[Vec<[f32; 3]>])> {
@@ -438,7 +444,14 @@ impl Refiner {
             cmd::PHOTOS_START if answer.starts_with("photos on") => {
                 // the engine closed the one before it, if it was open
                 let said = self.close();
-                self.session = serde_json::from_str::<PhotosStartArg>(arg).ok().map(|a| a.dir);
+                let a = serde_json::from_str::<PhotosStartArg>(arg).ok();
+                let written = self.saved.as_ref().is_some_and(|s| s.1 == self.shots.len());
+                if self.own() && written && a.as_ref().is_some_and(|a| a.fresh) {
+                    // the engine may keep points it never confirmed, and so never wrote: the scan they are of is written here
+                    self.clear();
+                    self.cloud_raw = 0;
+                }
+                self.session = a.map(|a| a.dir);
                 said
             }
             cmd::CLOUD_CLEAR => {
@@ -458,7 +471,7 @@ impl Refiner {
                 self.saving.as_ref().map(|s| format!("adjusting {} frames", s.shots))
             }
             cmd::PHOTOS_STOP => self.close(),
-            cmd::EXPORT_PLY if answer.starts_with("exported") => {
+            cmd::EXPORT_PLY if answer.starts_with("exported") || self.own() => {
                 self.settle(None);
                 let path = Path::new(arg);
                 // a second export of one name is `scan.ply-2`: its files are its own too
@@ -476,8 +489,24 @@ impl Refiner {
     /// anything else happens. What was done.
     pub fn close(&mut self) -> Option<String> {
         let dir = self.session.take()?;
+        self.save(dir.clone());
+        let said = self.finish();
+        if !self.own() || self.shots.len() < 2 || self.saved.as_ref().is_some_and(|s| s.0 == dir && s.1 == self.shots.len()) {
+            return said;
+        }
+        // the engine has nothing of its own to keep, and removes the session's folder: that may have come between
         self.save(dir);
         self.finish()
+    }
+
+    /// It holds no frame.
+    pub fn is_empty(&self) -> bool {
+        self.shots.is_empty() && self.waiting.is_empty()
+    }
+
+    /// The scan has frames the engine had no pose for ([`crate::boardless`]): it is a scan whether the engine has one or not.
+    fn own(&self) -> bool {
+        self.print.is_some()
     }
 
     /// Begins to write the session's files, unless they hold these shots already.
@@ -492,7 +521,7 @@ impl Refiner {
             self.notes.push(said);
         }
         // nothing confirmed, or nothing scanned into it yet: the engine wrote none, and may remove the folder
-        if !dir.join(SCAN_PLY).is_file() || self.shots.len() < 2 {
+        if !(dir.join(SCAN_PLY).is_file() || self.own()) || self.shots.len() < 2 {
             return;
         }
         let (shots, cfg, pool, to) = (self.shots.clone(), self.cfg.clone(), self.pool.clone(), dir.clone());
@@ -526,6 +555,7 @@ fn write(shots: &[Arc<Shot>], cfg: &Config, dir: &Path, [ply, laser_ply, report]
         return Err("nothing to adjust".into());
     }
     let failed = |e: std::io::Error| format!("the adjusted cloud was NOT written: {e}");
+    fs::create_dir_all(dir).map_err(failed)?;
     let mut said = json!({"schema": "easyscanner.adjust.v1"});
     let mut line = String::new();
     for (name, key, laser_plane) in [(ply, "adjusted", false), (laser_ply, "adjusted_laser", true)] {

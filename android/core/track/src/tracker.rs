@@ -411,6 +411,14 @@ impl Tracker {
             if let Some(i) = &mut self.inertia {
                 if self.lost > self.opt.adrift {
                     i.again(pose, t, cov, None);
+                } else if i.surprise(pose, cov) > ASTRAY {
+                    // the board's pose, for one by the map is not taken then: the phone was knocked, or the board. Corrected by it
+                    // the filter would believe in another gravity, and refuse every true pose once the board is gone. Its speed is the
+                    // knock's too: the last two poses tell a better one
+                    if self.lost == 0 && dt > 0.0 {
+                        self.speed = scale(sub(pose.camera_position(), here.camera_position()), 1.0 / dt);
+                    }
+                    i.again(pose, t, cov, Some((self.speed, rate)));
                 } else {
                     let both = fused(&i.doubt(), cov);
                     i.correct(pose, &both);
@@ -1007,6 +1015,10 @@ impl Tracker {
         if board.is_none() && self.pose.is_none() || (f.grey.w, f.grey.h) != (self.cam.w, self.cam.h) {
             return;
         }
+        // a picture out of its turn tells nothing of the way
+        if !f.t.is_finite() || self.pose.is_some() && f.t <= self.t {
+            return;
+        }
         let mut clear = self.valid.clone();
         if let Some(m) = blocked {
             clear.clear(m, RIM);
@@ -1160,6 +1172,11 @@ mod tests {
     }
 
     fn tracker(acc: Broken, gyr: Broken, until: f64) -> Tracker {
+        knocked(acc, gyr, until, None)
+    }
+
+    /// `knock`: when a few samples of the accelerometer are wrong, and by how much, mm/s2.
+    fn knocked(acc: Broken, gyr: Broken, until: f64, knock: Option<(f64, f64)>) -> Tracker {
         let (mut g, mut a) = (Gyro::new(AXES, 0.0, [0.0; 3]), Accelerometer::new(AXES, LEVER, 0.004));
         let place = |t: f64| add(hand(t).camera_position(), mat_t_vec(&hand(t).r, LEVER));
         let h = 1e-3;
@@ -1168,7 +1185,10 @@ mod tests {
             let t = i as f64 / 208.0;
             let w = mat_t_vec(&AXES, moving(t).0);
             let push = scale(sub(add(place(t + h), place(t - h)), scale(place(t), 2.0)), 1.0 / (h * h));
-            let f = mat_t_vec(&AXES, add(mat_vec(&hand(t).r, sub(push, [0.0, 0.0, 9810.0])), [120.0, -80.0, 60.0]));
+            let mut f = mat_t_vec(&AXES, add(mat_vec(&hand(t).r, sub(push, [0.0, 0.0, 9810.0])), [120.0, -80.0, 60.0]));
+            if let Some((_, by)) = knock.filter(|(at, _)| t > *at && t < at + 0.015) {
+                f[0] += by;
+            }
             for (k, (how, v)) in [(gyr, w), (acc, f)].into_iter().enumerate() {
                 match how {
                     Broken::Silent(from, to) if t > from && t < to => continue,
@@ -1234,6 +1254,36 @@ mod tests {
             assert!(o.iter().filter(|r| (5.0..6.0).contains(&r.0)).all(|r| r.1.is_none()), "{o:?}");
             assert!(o.iter().filter(|r| r.0 < 5.0 || r.0 > 6.1).all(|r| r.1.is_some()), "{o:?}");
             assert!(worst(&o) < 0.9, "{:.2}", worst(&o));
+        }
+    }
+
+    #[test]
+    fn a_knock_just_before_the_board_goes_is_got_over() {
+        for by in [2e4, 5e4, 1.6e5] {
+            let o = follow(knocked(Broken::Not, Broken::Not, 8.0, Some((3.8, by))), 7.0, 0.0, |_, _| {});
+            assert!(o.iter().filter(|r| r.1.is_none()).count() < 3 && worst(&o) < 0.9, "{by:e}: {:.2} {:?}", worst(&o), o.iter().filter(|r| r.1.is_none()).map(|r| r.0).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn a_picture_out_of_its_turn_changes_nothing() {
+        let run = |odd: Option<f64>| {
+            let (mut k, scene) = (tracker(Broken::Not, Broken::Not, 4.0), blots());
+            for i in 0..45 {
+                let t = 1.0 + i as f64 / 30.0;
+                let o = k.step(filmed(&scene, &hand, t, 0.0), (i < 40).then_some((hand(t), STILL)), None);
+                assert!(o.pose.is_some());
+                if let Some(back) = odd {
+                    let f = Frame { t: t - back, ..filmed(&scene, &hand, t, 0.0) };
+                    assert!(k.step(f, (i < 40).then_some((hand(t), STILL)), None).pose.is_none());
+                }
+            }
+            k.believed().unwrap()
+        };
+        let plain = run(None);
+        for back in [0.0, 0.01, 0.5, f64::NAN] {
+            let p = run(Some(back));
+            assert_eq!((p.r, p.t), (plain.r, plain.t), "{back}");
         }
     }
 

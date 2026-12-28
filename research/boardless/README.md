@@ -71,52 +71,69 @@ shutter of 30 ms that costs, while a hand shakes, up to 3 mm without the one and
 `easyscanner-host live --boardless` ([android/README.md](../../android/README.md#scanning-on-without-the-board)),
 which [`../lines/strobed.py`](../lines/README.md) runs. Nothing of the scan's own
 film is known beforehand there: the lens and the sensors come from the film the
-camera was calibrated on an hour before, the print's shape from 25 views of it as
-they come, the map from the scan's first ten seconds. After that `--board-s 10`
-takes the board away, though it lies there and its print is texture like any
-other. The two films of 2026-12-27 through the host, against poses adjusted over
-each stretch the board lay still:
+camera was calibrated on, 2 and 5 minutes before these scans, the focus locked; the
+print's shape from 25 views of it as they come; the map from ten seconds of the
+board's poses. From then on the board is asked only where the way was lost, or where
+it is seen whole and near and says a second long that the map is over 1 mm off.
 
-| Without the board, at the camera's pace | run3, 90 s | run4, 210 s, the board turned by hand at 135 s |
+The two films of 2026-12-27 through the host. The error is against the board's own
+poses, adjusted over each stretch it lay still:
+
+| Frames by the map alone | run3, 83 s | run4, 240 s, the board turned by hand at 135 s |
 |---|---|---|
-| Error, median / 95 % / worst, mm | 0.15 / 0.29 / 0.49 | 0.21 / 0.73 / 1.9 |
-| Within 1.2 mm | 100 % | 99.9 % |
-| Without a pose | none | 100 of 6500 frames, all but a few while the board was being turned |
-| The tracker's time, median / 99 % / worst, ms | 2.6 / 9 / 14 | 3.2 / 11 / 21 |
+| Error, median / 95 % / worst, mm | 0.16 / 0.30 / 0.53 | 0.23 / 0.86 / 1.8 |
+| Within 1.2 mm | 100 % | 99.8 % |
+| The same against poses with the other scan's lens | 0.31 / 0.47 / 0.78, 100 % | 0.62 / 1.1 / 3.9, 98.0 % |
+| … with the lens of the film itself | | 0.57 / 1.3 / 2.5, 94.0 % |
+| Without a pose | none | LOST_LINE |
+| The tracker's time at the camera's pace, median / 99 % / worst, ms | TIME3 | TIME4 |
+
+**The first two rows are kind:** the reference there has the tracker's own lens, so an
+error of the lens is in both and cancels. The three lenses differ by 0.15 % in the
+focal length; the rows below them say what that is worth.
+
+It does not matter to these numbers whether the board is in sight or not. With the
+picture taken from the engine 12 s into the scan, as if the board had been carried
+off, run3 is the same to 0.01 mm, and run4, up to where the board is turned, 0.20 /
+0.44 / 1.6. (Turned out of sight it is not noticed: from there on that run is lost.)
 
 The pictures come from a file here, at the camera's pace, and a frame is let go when
-the next is there before its turn: 2 and 3 % were, more than half of them where the
-replay opens the next file of the film, which a live run does not. The time is one frame's in the host, on four threads (Ryzen 7 9700X, in WSL),
-the engine's 4 to 6 ms not in it; a frame comes every 33. While it is lost a frame
-takes 15 to 30, up to 100 with the PC busy. The Python tracker takes 35 to 100.
-Judged by `judge.py` over the 23 starts below the two do the same: the print
-hidden, 77.5 and 92.6 % within 1.2 mm in Rust, 76.3 and 92.5 in Python.
+the next is there before its turn: PACE_LINE. The time is one frame's in the host,
+on four threads (Ryzen 7 9700X, in WSL), the engine's 4 to 6 ms not in it; a frame
+comes every 33. While it is lost a frame takes 15 to 30, up to 100 with the PC busy.
+The Python tracker takes 35 to 100. Judged by `judge.py` over the 23 starts below the
+two do the same: the print hidden, 77.5 and 92.6 % within 1.2 mm in Rust, 76.3 and
+92.5 in Python.
 
-What decided it, the print hidden, the same 23 starts:
+What decided it, the print hidden, the same 23 starts, % within 1.2 mm:
 
-| The lens and the sensors by | The board's poses by | run4 | run3 |
-|---|---|---|---|
-| the other scan | its shape from the trial's 8 s | 77.5 | 92.6 |
-| the calibration's whole film | its shape from the trial's 8 s | 81.0 | 90.2 |
-| the calibration's whole film | its shape from that film | 63.2 | 87.2 |
-| the other scan | the print taken for flat | 60.9 | 86.6 |
-| 46 views, `strobed.py` before | the print taken for flat | 47.7 | 39.4 |
+| The lens by | The sensors by | The board's poses by | run4 | run3 |
+|---|---|---|---|---|
+| the other scan | the other scan | its shape from the trial's 8 s | 77.5 | 92.6 |
+| the calibration's whole film | that film | its shape from the trial's 8 s | 81.0 | 90.2 |
+| the calibration's whole film | that film | its shape from that film | 63.2 | 87.2 |
+| the other scan | the other scan | the print taken for flat | 60.9 | 86.6 |
+| 46 views, as `strobed.py` did before | the other scan | the print taken for flat | 47.7 | 39.4 |
 
-A print turned by hand on the table lies otherwise: its shape is found again then.
-With the board in sight all along the poses are no better than without it: seen in
-part, or from far, it gives a pose 0.4 to 3 mm off, and the map one 0.2 mm off. So
-once there is a map the board counts only where its turn is known to 0.04 deg.
+A print turned by hand on the table lies otherwise, so its shape is found again then.
+The board seen in part, or from far, gives a pose 0.4 to 3 mm off: going on with it
+once there was a map left run4 1.3 mm off at its end.
 
-The scan's cloud of the pencil case (run4), laid on the case's model, which was
-made from the same film: the points' distance from it at the median, and how many
-points:
+The scan's cloud of the pencil case (run4), laid on the case's model by ICP: the
+points' distance from it at the median, and how many points. The model was made from
+the same film, so this says that nothing is bent, not that the size is right:
 
 | | mm | Points |
 |---|---|---|
 | The engine's own, the board in sight | 0.52 | 107 000 |
 | The same frames fitted (`--adjust`) | 0.20 | 201 000 |
-| `--boardless`, the board in sight | 0.17 | 431 000 |
-| `--boardless`, the board given for 10 s and for 10 s again once it was turned | 0.16 | 430 000 |
+| `--boardless`, the board in sight | 0.17 | 429 000 |
+| `--boardless`, the engine without the board from 12 s on, up to where it was turned | 0.18 | 197 000 |
+
+Without a flash the picture is read row after row while the hand moves. The board's
+pose and the speed are then found together from each picture alone; on the synthetic
+camera, at a hand's pace and 30 ms from the first row to the last, that holds to 0.6 mm
+at the median. **No real film without a flash was tried.**
 
 ## Measured on two strobed films (2026-12-28)
 
@@ -190,7 +207,7 @@ of the six were not. Nothing is ever told from pictures of noise.
   did not come back within 6 s; at 4 deg, five.
 - **Not one live scan was made with it yet**: the two films went through the host
   again, at the camera's pace too, and a synthetic phone through all of it. The map
-  only grows: 5000 points after four minutes.
+  only grows, about 2000 points in the two minutes between run4's two beginnings.
 - **A board shoved or turned out of sight** goes unnoticed, and the scan bends
   there. Shoved without a turn it goes unnoticed in sight, too.
 - **The board was hidden, not taken away**, and the camera stayed near the table. A
@@ -259,6 +276,5 @@ Worth going on with when, on every take but `close`, 95 % of the frames are
 within 1.2 mm (the number of the scan gate's limit, `gate.max_sigma_mm`, though that is a sigma and this the worst of 27 points) half a minute after
 the board was last used, and `leave` comes back within the same.
 
-Next: a take with the board really taken away; a run in the PC's live scan, for which
-the tracker has to be about twice as fast; the scale held by the laser's stripe
-where the map leaves what the board saw.
+Next: a live scan with the board really taken away; the scale held by the laser's
+stripe where the map leaves what the board saw.

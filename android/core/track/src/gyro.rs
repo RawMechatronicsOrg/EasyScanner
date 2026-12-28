@@ -47,8 +47,11 @@ impl<T> Samples<T> {
         self.t.partition_point(|x| *x <= t).saturating_sub(1).min(self.t.len().saturating_sub(2))
     }
 
-    /// Whether they tell of all the time from `t0` to `t1`.
+    /// Whether they tell of all the time from `t0` to `t1`, which is not before it.
     pub fn unbroken(&self, t0: f64, t1: f64) -> bool {
+        if t0.is_nan() || t1.is_nan() || t1 < t0 {
+            return false;
+        }
         let (a, b) = (self.t.partition_point(|x| *x <= t0), self.t.partition_point(|x| *x < t1));
         a > 0 && b < self.t.len() && self.t[a - 1..=b].windows(2).all(|w| w[1] - w[0] < HOLE_S)
     }

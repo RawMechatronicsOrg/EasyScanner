@@ -1388,27 +1388,31 @@ research/boardless/phone.py <capture> --out <calibrations>` makes it from the
 film the camera is calibrated on, with a `live_intrinsics.json` of the same
 lens; the laser's plane is calibrated anew after.
 
-- While the board is seen, 25 views of it give the print's real shape: a print
-  lies up to 3 mm off flat, and taken for flat it costs half of the accuracy.
-  Then pieces of the picture about it are followed and mapped, for the scan's
-  first ten seconds or so.
+- While the board is seen, 25 views of it from different sides give the print's real
+  shape: a print lies up to 3 mm off flat, and by the poses of a flat one a quarter
+  fewer frames were within 1.2 mm. Then pieces of the picture about it are followed
+  and mapped, while the board gives ten more seconds of poses.
 - From then on the pose comes from those pieces, each looked for in a small
   window where the phone's own motion puts it (`core/track`; how it works and
   how far it is to be trusted: [`../research/boardless`](../research/boardless/README.md)).
-  The board counts only where it is surer than that: seen whole and near.
-- A board turned by hand is noticed while it is seen; what stands about it is
-  then mapped anew. One turned or shoved out of sight is not.
+  The board is asked only where the way was lost.
+- A board turned by hand is noticed while it is seen; its shape and what stands about
+  it are then found anew, and that needs the board in sight again. One turned or
+  shoved out of sight is not noticed. A new session, or an emptied cloud, needs the
+  board again too; a pause does not.
 - The result of a frame with such a pose is written anew before anybody gets it:
   the phone's screen, `--view` and the fit take it for a pose of ring markers
   (`POSE_FROM_MARKERS`). Its points go into the fitted clouds (so there is a fit,
   `live` or, in a replay, `end`, where `--adjust` says none), never into the
-  engine's own `scan.ply`. The engine's log, and a replay of it, are the engine's.
+  engine's own `scan.ply`; the fitted ones are written though the engine has
+  nothing confirmed of its own. The engine's log, and a replay of it, are the engine's.
 - `boardless.jsonl` in the engine's folder has each frame's pose; `status` on the
-  control port says how it goes (`boardless`).
+  control port says how it goes (`boardless`), whether the board is still needed
+  (`needs_board`) and, where nothing can be followed, `why`.
 
-`--board-s <s>` tries it out with the board on the table: it gives poses for so
-many seconds of the scan and then no more, and the summary tells how far the
-poses without it are from those it would have given. `replay --pace` gives the
+`--board-s <s>` tries it out with the board on the table: from when the map begins it
+gives poses for so many seconds and then no more (again when all is found anew), and
+the summary tells how far the poses without it are from those it would have given. `replay --pace` gives the
 frames as the camera did and lets go those that come too fast: whether the PC
 keeps up.
 

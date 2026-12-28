@@ -105,7 +105,7 @@ connection sends one line and gets one line of JSON, `{"ok": …}` or
 
 | Line | Answer |
 |---|---|
-| `status` | `capture_id`, `capture_dir`, `engine_dir`, `connected`, `over`; `last_second` (the counters and latencies of the stream's `HOST_STATUS`); `messages`, the engine's status lines; `numbers`, the newest result's by name; `adjust`, how the fit of the frames goes; `boardless`, with `--boardless`: where the last pose came from (`board`, `map` or `lost`), of how many points, and how large the map is |
+| `status` | `capture_id`, `capture_dir`, `engine_dir`, `connected`, `over`; `last_second` (the counters and latencies of the stream's `HOST_STATUS`); `messages`, the engine's status lines; `numbers`, the newest result's by name; `adjust`, how the fit of the frames goes; `boardless`, with `--boardless`: where the last pose came from (`board`, `map` or `lost`), of how many points, how large the map is, whether the board must still be shown (`needs_board`), and `why` where nothing can be followed |
 | `end` | Ends the stream; the capture is finished |
 | An engine command, `SCAN_START`, `EXPORT_PLY <file>`, … | The engine's own answer, once it has run |
 

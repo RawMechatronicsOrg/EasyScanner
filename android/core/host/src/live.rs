@@ -55,7 +55,7 @@ use easyscanner_stream::message::{CALIBRATION_FILES, Cloud, Dot, Frame, FrameOut
 use serde_json::{Map, Value, json};
 
 use crate::annexb::{self, Codec, ParamSets, Picture};
-use crate::boardless::{self, Follower};
+use crate::boardless::{self, Boardless};
 use crate::capture::{CalibrationInfo, Clocks, Device, ImuInfo, RecordInfo, Writer as CaptureApp};
 use crate::decode::{self, Decoded, Feed, LiveDecoder};
 use crate::hosted::Phone;
@@ -792,7 +792,7 @@ impl Stream {
             Role::PhoneLed => Engine::new(engine_dir.clone())?,
         };
         let refine = Refiner::new(adjust, &engine_dir, &cfg)?;
-        let follow = o.boardless.as_ref().map(|b| Follower::new(b, &engine_dir, &cfg)).transpose()?;
+        let follow = o.boardless.as_ref().map(|b| Boardless::new(b, &engine_dir, &cfg)).transpose()?;
         let open = json!({"path": capture_dir.join(crate::capture::ENGINE_LOG), "app_version": format!("easyscanner-host {VERSION}")});
         let a = engine.command_from(cmd::LOG_OPEN, &open.to_string(), "host");
         if a != "ok" {
@@ -1829,7 +1829,7 @@ struct EngineReport {
 struct Driver<'a> {
     sh: &'a Shared,
     e: Engine,
-    follow: Option<Follower>,
+    follow: Option<Boardless>,
     refine: Option<Refiner>,
     plan: Plan,
     /// The phone's session folders and export files, and the engine's.
@@ -1846,7 +1846,7 @@ struct Driver<'a> {
     r: EngineReport,
 }
 
-fn run_engine(sh: &Shared, e: Engine, follow: Option<Follower>, refine: Option<Refiner>, plan: Plan) -> EngineReport {
+fn run_engine(sh: &Shared, e: Engine, follow: Option<Boardless>, refine: Option<Refiner>, plan: Plan) -> EngineReport {
     let steps = plan.script.iter().map(|&s| (s, None)).collect();
     let mut d = Driver {
         sh,
@@ -2051,18 +2051,11 @@ impl Driver<'_> {
         }
     }
 
-    /// The result written anew where the pose without the board is there. An
-    /// extra too: if it fails, the engine's result stands.
+    /// The result written anew where the pose without the board is there.
     fn followed(&mut self, f: &YuvFrame, r: &Ready, out: &mut Vec<f32>) {
         let Some(b) = &mut self.follow else { return };
         let dots = self.refine.as_ref().and_then(Refiner::preview).map_or_else(|| self.e.cloud_preview().1, |p| p.1);
-        let mut anew = out.clone();
-        if let Err(p) = panic::catch_unwind(AssertUnwindSafe(|| b.frame(f, r.ts_ns, &r.meta, dots, &mut anew))) {
-            self.r.notes.push(format!("boardless: failed, off from here on: {}", panic_text(&*p)));
-            self.follow = None;
-            return;
-        }
-        *out = anew;
+        b.frame(f, r.ts_ns, &r.meta, dots, self.refine.as_ref().and_then(Refiner::confirmed), out);
         for n in b.notes.drain(..) {
             eprintln!("{n}");
             self.r.notes.push(n);
@@ -2089,7 +2082,11 @@ impl Driver<'_> {
 
     fn run(&mut self, code: i32, arg: &str, from: &str) -> String {
         let answer = self.e.command_from(code, arg, from);
-        match self.fitted(|r| r.after(code, arg, &answer)).flatten() {
+        let fitted = self.fitted(|r| (r.after(code, arg, &answer), r.is_empty()));
+        if let Some(b) = &mut self.follow {
+            b.after(code, arg, &answer, fitted.as_ref().is_none_or(|f| f.1));
+        }
+        match fitted.and_then(|f| f.0) {
             Some(said) => {
                 self.r.notes.push(said.clone());
                 format!("{answer}; {said}")
@@ -2191,6 +2188,9 @@ impl Driver<'_> {
         match c {
             Control::Config(j) => {
                 let mut cfg = Value::Object(j.object().clone());
+                if self.follow.is_some() {
+                    Refiner::needs(&mut cfg);
+                }
                 for n in clamp_config(&mut cfg) {
                     self.r.notes.push(format!("the phone's configuration: {n}"));
                 }
@@ -2318,9 +2318,8 @@ impl Driver<'_> {
         if a != "ok" {
             self.r.notes.push(format!("the engine's log: {a}"));
         }
-        if let Some(mut b) = self.follow.take() {
-            let said = b.close();
-            self.r.notes.extend(b.notes.into_iter().chain(said));
+        if let Some(b) = self.follow.take() {
+            self.r.notes.extend(b.close());
         }
         // a session the engine closed by itself, and what there is to say
         let said = self.fitted(|r| r.close().into_iter().chain(std::mem::take(&mut r.notes)).collect::<Vec<_>>());
