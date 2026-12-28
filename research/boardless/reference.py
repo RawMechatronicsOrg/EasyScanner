@@ -5,7 +5,8 @@
 A print does not lie flat and a lens calibrated in half a minute is rough: both bend the board's own pose
 by a millimetre. Here every frame's pose, the lens and the real place of each corner of the board are found
 at once (a bundle adjustment), from the frames a flash lit, each one moment for the whole picture.
-`--until` uses the film's first seconds only: what a scanner would know of its board and lens by then.
+`--until` uses the film's first seconds only: what a scanner would know of its board and lens by then. A few
+seconds tell the lens badly: `--lens` takes it from another film of the same phone, as a scanner would.
 """
 
 import argparse
@@ -68,10 +69,10 @@ def _jac(Y, c):
     return JY, Jc
 
 
-def adjust(seen, board, cam, log=print, most=1200):
+def adjust(seen, board, cam, log=print, most=1200, hold=False):
     """The lens and the corners from `most` frames spread over the film, then every frame's pose by them.
-    A dict of arrays, by frame: ts, t, R, T, rms, nin; and cam (9), X (corners, 3), seen (corners)."""
-    part = bundle(seen[:: max(1, len(seen) // most)], board, cam, log)
+    With `hold` the lens is `cam`'s. A dict of arrays, by frame: ts, t, R, T, rms, nin; and cam (9), X (corners, 3), seen (corners)."""
+    part = bundle(seen[:: max(1, len(seen) // most)], board, cam, log, hold)
     X, good = part["X"], part["seen"]
     bp = BoardPose(camera(part, cam.w, cam.h), board, max_rms=1e3)
     out = {k: [] for k in ("ts", "t", "R", "T", "rms", "nin")}
@@ -90,7 +91,7 @@ def adjust(seen, board, cam, log=print, most=1200):
     return {k: np.array(v) for k, v in out.items()} | {k: part[k] for k in ("cam", "X", "seen")}
 
 
-def bundle(seen, board, cam, log=print):
+def bundle(seen, board, cam, log=print, hold=False):
     X0 = np.array(board.cv().getChessboardCorners(), float)
     keep, R, T = [], [], []
     for s in seen:
@@ -121,7 +122,7 @@ def bundle(seen, board, cam, log=print):
         return (by @ a.reshape(len(a), -1)).reshape(n, *a.shape[1:])
 
     # the print is where it was drawn, give or take: this holds the size and the place, which the pictures do not tell
-    prior = np.r_[np.zeros(9), np.full(3 * M, 0.1)]
+    prior = np.r_[np.full(9, 1e18 if hold else 0.0), np.full(3 * M, 0.1)]
     at = error(R, T, c, X)
     for it in range(24):
         Yr, Y, e = at
@@ -183,9 +184,11 @@ def main():
     p.add_argument("--until", type=float)
     p.add_argument("--out", type=Path)
     p.add_argument("--corners", type=Path, help="a file to keep the corners found in, so the next run need not look")
+    p.add_argument("--lens", help="a file of this program, whose lens is taken as it is")
     a = p.parse_args()
     seq = sequence.load(a.capture)
-    ref = adjust(look(seq, a.start, a.until, a.corners), seq.board, seq.cam)
+    cam = camera(np.load(a.lens), seq.cam.w, seq.cam.h) if a.lens else seq.cam
+    ref = adjust(look(seq, a.start, a.until, a.corners), seq.board, cam, hold=bool(a.lens))
     if a.out:
         a.out.parent.mkdir(parents=True, exist_ok=True)
         np.savez(a.out, **ref)
