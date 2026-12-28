@@ -1011,7 +1011,10 @@ fn hosted_a_strobe_is_run_in_step_with_the_frames() {
     assert!(lit.len() > 60, "{} of {} frames told lit", lit.len(), frames.len());
     let asked = asked.lock().unwrap();
     assert_eq!(asked.last().unwrap().1, "/stop?");
-    let trains: Vec<&(i64, String)> = asked.iter().filter(|a| a.1.starts_with("/strobe?")).collect();
+    let (woken, trains): (Vec<&(i64, String)>, Vec<_>) = asked.iter().filter(|a| a.1.starts_with("/strobe?")).partition(|a| a.1.ends_with("&d=steady"));
+    // the laser is woken once, before its first pulses
+    assert_eq!(woken.len(), 1, "{asked:?}");
+    assert!(woken[0].0 < trains[0].0 && trains[0].0 - woken[0].0 < 1_000_000, "{asked:?}");
     assert!((6..=16).contains(&trains.len()), "{} trains", trains.len());
 
     // each lit frame against the train the board ran then: both clocks are this process's

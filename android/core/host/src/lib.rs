@@ -47,5 +47,6 @@ pub mod replay;
 pub mod sha256;
 pub mod stream_capture;
 pub mod strobe;
+pub mod view;
 pub mod writer;
 pub mod yuv;

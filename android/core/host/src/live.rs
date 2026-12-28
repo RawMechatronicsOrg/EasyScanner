@@ -104,6 +104,8 @@ pub struct LiveOptions {
     pub strobe: Option<strobe::Options>,
     /// How long the camera takes from its first row to its last, in place of what the phone reports.
     pub readout_ns: Option<i64>,
+    /// The calibration files are this folder's, not the phone's: read from it at the start, written to it as the engine saves them.
+    pub calibrations: Option<PathBuf>,
     /// A line a second on the standard output.
     pub print: bool,
     /// A stream with no connection this long ends ([`life::GIVE_UP`]).
@@ -131,6 +133,7 @@ impl LiveOptions {
             photos: false,
             strobe: None,
             readout_ns: None,
+            calibrations: None,
             print: true,
             give_up: life::GIVE_UP,
             max_queued_frames: 30,
@@ -420,7 +423,10 @@ struct Shared {
     asked_stills: Mutex<BTreeSet<String>>,
     seen: Mutex<Seen>,
     strobe: OnceLock<Strobe>,
+    /// Set once somebody looks.
+    view: OnceLock<Mutex<View>>,
     readout_ns: Option<i64>,
+    calibrations: Option<PathBuf>,
     done: Mutex<Option<StreamSummary>>,
     done_cv: Condvar,
 }
@@ -434,6 +440,22 @@ struct Seen {
     adjust: Value,
     /// The newest result's header.
     header: Vec<f32>,
+}
+
+/// The newest frame as a screen on this PC shows it ([`crate::view`]).
+#[derive(Default)]
+struct View {
+    ts_ns: i64,
+    w: usize,
+    h: usize,
+    /// Half the frame's size, YUV 4:2:0, its colours as the stream has them.
+    planes: Vec<u8>,
+    /// The engine's result: its header and what it draws, in the frame's own pixels.
+    floats: Vec<f32>,
+    /// Counts the clouds.
+    cloud: u64,
+    /// x, y, z (mm) and level of each dot.
+    dots: Vec<f32>,
 }
 
 /// The numbers of a result's header a status gives, by name.
@@ -796,7 +818,9 @@ impl Stream {
             asked_stills: Mutex::new(BTreeSet::new()),
             seen: Mutex::new(Seen::default()),
             strobe: OnceLock::new(),
+            view: OnceLock::new(),
             readout_ns: o.readout_ns,
+            calibrations: o.calibrations.clone(),
             done: Mutex::new(None),
             done_cv: Condvar::new(),
         });
@@ -1008,6 +1032,33 @@ impl Stream {
             "connected": self.is_connected(), "over": self.is_done(),
             "last_second": seen.second, "messages": seen.messages, "numbers": numbers, "adjust": seen.adjust,
         })
+    }
+
+    /// The newest frame at half its size with the engine's result, when it is
+    /// newer than `after`: a line of JSON (`ts_ns`, `w`, `h`, `header`,
+    /// `floats`), the floats of the result ([`easyscanner_engine::frame_out`]),
+    /// the YUV 4:2:0 planes. The first call has frames kept from then on.
+    pub fn view_frame(&self, after: i64) -> Option<Vec<u8>> {
+        let v = lock(self.sh.view.get_or_init(Mutex::default));
+        if v.ts_ns <= after || v.planes.is_empty() {
+            return None;
+        }
+        let mut b = format!("{}\n", json!({"ts_ns": v.ts_ns, "w": v.w, "h": v.h, "header": h::LEN, "floats": v.floats.len()})).into_bytes();
+        b.extend(v.floats.iter().flat_map(|f| f.to_le_bytes()));
+        b.extend_from_slice(&v.planes);
+        Some(b)
+    }
+
+    /// The newest preview of the cloud, when it is not number `have`: a line of
+    /// JSON (`cloud`, `dots`), then x, y, z (mm, the board's) and level of each dot, as floats.
+    pub fn view_cloud(&self, have: u64) -> Option<Vec<u8>> {
+        let v = lock(self.sh.view.get_or_init(Mutex::default));
+        if v.cloud == have {
+            return None;
+        }
+        let mut b = format!("{}\n", json!({"cloud": v.cloud, "dots": v.dots.len() / 4})).into_bytes();
+        b.extend(v.dots.iter().flat_map(|f| f.to_le_bytes()));
+        Some(b)
     }
 
     /// The stream is over and its capture written.
@@ -1869,6 +1920,11 @@ impl Driver<'_> {
         self.e.clear_events();
         self.r.processed += 1;
         lock(&self.sh.seen).header = out[..h::LEN].to_vec();
+        if let Some(v) = self.sh.view.get() {
+            let (w, h, planes) = r.f.halved();
+            let mut v = lock(v);
+            (v.ts_ns, v.w, v.h, v.planes, v.floats) = (r.ts_ns, w, h, planes, out.clone());
+        }
         let kept = self.refine.is_some().then(|| out.clone());
         let sent = self.sh.send(Message::Result(FrameOut { ts_ns: r.ts_ns, header_len: h::LEN as u32, floats: out }));
         let sent_us = self.sh.clock.now_us();
@@ -1893,6 +1949,11 @@ impl Driver<'_> {
         if serial != self.preview_serial {
             self.preview_serial = serial;
             let dots: Vec<Dot> = levels.iter().enumerate().flat_map(|(l, v)| v.iter().map(move |p| Dot { p: *p, level: l as u8 })).collect();
+            if let Some(v) = self.sh.view.get() {
+                let mut v = lock(v);
+                v.cloud += 1;
+                v.dots = dots.iter().flat_map(|d| [d.p[0], d.p[1], d.p[2], d.level as f32]).collect();
+            }
             cloud = self.sh.send(Message::Cloud(Cloud { ts_ns: r.ts_ns, dots }));
         }
         {
@@ -2033,6 +2094,14 @@ impl Driver<'_> {
             },
             Err(_) => Value::Null,
         };
+        if let Some(dir) = &self.sh.calibrations {
+            let (from, to) = (self.sh.engine_dir.join(name), dir.join(name));
+            let kept = if content.is_null() { fs::remove_file(&to) } else { fs::create_dir_all(dir).and_then(|()| fs::copy(from, &to).map(drop)) };
+            if let Err(e) = kept {
+                self.r.notes.push(format!("{}: {e}", to.display()));
+            }
+            return;
+        }
         if let Some(j) = Json::from_value(json!({"name": name, "content": content})) {
             self.sh.send(Message::Calibration(j));
         }
@@ -2270,6 +2339,8 @@ pub struct HostedOptions {
     pub stdin: bool,
     /// Take them from programs on this PC too, on this port of 127.0.0.1 ([`crate::control`]).
     pub control: Option<u16>,
+    /// Show them the newest frame and the cloud, on this port of 127.0.0.1 ([`crate::view`]).
+    pub view: Option<u16>,
 }
 
 /// `easyscanner-host live`: a phone in hosted mode streams to this PC, which
@@ -2299,7 +2370,11 @@ pub fn live(url: &str, o: &LiveOptions, ho: &HostedOptions) -> Result<StreamSumm
     }
     let mut notes = Vec::new();
     // the calibration files byte for byte where the phone serves them, else the HELLO's
-    let calibration = if caps.serves_calibration() { Some(phone.calibration_files(&mut notes)?) } else { None };
+    let calibration = match &o.calibrations {
+        Some(dir) => Some(crate::hosted::CALIBRATION_FILES.iter().filter_map(|n| Some((n.to_string(), fs::read(dir.join(n)).ok()?))).collect()),
+        None if caps.serves_calibration() => Some(phone.calibration_files(&mut notes)?),
+        None => None,
+    };
     let mut open = ho.open.clone();
     let strobe = match &o.strobe {
         Some(s) => {
@@ -2437,6 +2512,14 @@ fn run_hosted(
             return Err(e);
         }
         c => c.and_then(Result::ok),
+    };
+    let _view = match ho.view.map(|p| crate::view::serve(p, stream.clone())) {
+        Some(Err(e)) => {
+            stream.end("the view port cannot be opened");
+            stream.wait(Duration::from_secs(60));
+            return Err(e);
+        }
+        v => v.and_then(Result::ok),
     };
     let input = ho.stdin.then(stdin_lines);
     if ho.stdin {
