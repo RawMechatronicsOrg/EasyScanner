@@ -45,11 +45,20 @@ def templates(pyr, uv, A, level):
     return t - t.mean(1, keepdims=True), g - g.mean(2, keepdims=True)
 
 
+def information(steep):
+    """What a piece as steep as that tells of its place (n, 2, 2; 1/px2). A corner is found to a quarter of a pixel;
+    an edge as well across, but along it by a pixel or worse: it slides. Measured on the strobed film of 2026-12-27
+    (0.24 px where the slopes' sum is over 10000, 0.6 at 650, 1.2 at 50)."""
+    l, V = np.linalg.eigh(steep)
+    return np.einsum("nik,nk,njk->nij", V, 1 / (0.25**2 + 250 / (np.maximum(l, 0) + 100)), V)
+
+
 _IN = (np.abs(_DX) <= HALF) & (np.abs(_DY) <= HALF)
 
 
 def align(refs, pyr, uv0, levels=(2, 1, 0), iters=8):
-    """`refs`: [(indices, pyramid, uv, A)] by kept picture. Where each piece is found from `uv0` on, and how alike (-1..1)."""
+    """`refs`: [(indices, pyramid, uv, A)] by kept picture. Where each piece is found from `uv0` on, how alike (-1..1),
+    and how steep the piece is (n, 2, 2): the sums of its slopes' products."""
     n = len(uv0)
     uv = np.array(uv0, float)
     alike = np.full(n, -1.0)
@@ -81,4 +90,4 @@ def align(refs, pyr, uv0, levels=(2, 1, 0), iters=8):
             P -= P.mean(1, keepdims=True)
             alike = (P * T).sum(1) / np.maximum(np.linalg.norm(P, axis=1) * tn, 1e-3)
             alike[tn <= SIDE * 1.5] = -1
-    return uv, alike
+    return uv, alike, H

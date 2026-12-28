@@ -13,6 +13,7 @@ The object and everything about it stand still; the phone moves.
 | `record.py` | The recordings to judge it by: guides a person through five takes, in beeps, and checks each |
 | `evaluate.py` | Runs the tracker on a recording with the board painted out, and measures it against the board's pose |
 | `tracker.py`, `patches.py` | The base tracker |
+| `adjust.py` | The bundle adjustment of its last kept pictures and their points |
 | `gyro.py` | The gyroscope's axes, delay and bias from the board's poses; the turn between two times |
 | `lens.py` | The camera's calibration from the recordings' own views of the board |
 | `board.py`, `geom.py`, `sequence.py` | The reference pose, the rolling shutter, reading a capture |
@@ -38,13 +39,42 @@ numpy and opencv-python (4.11 or later); `synth.py` needs torch, and a GPU to be
    new view.
 3. The pose is fitted to what was found, each point through the row it was seen
    by (20 ms of rolling shutter), points that disagree weighing little.
-4. New points are mapped from the poses found. Those the board mapped are never
-   moved by them, so coming back over them takes the drift off.
+4. A picture is kept when the camera has turned 2 deg or moved 12 mm. The last 12
+   kept and the points they saw are then adjusted together, each two neighbours'
+   turn held by the gyroscope. The pictures the board gave the pose of do not move,
+   so coming back to what they saw takes the drift off.
+5. A sighting counts by its piece (a corner is known both ways, an edge only
+   across), and by how well its point has been found so far: a shadow's edge or a
+   round outline moves with the camera.
+6. The fit says how far off it may be. Past 2 mm the frame is lost: no pose is
+   given and nothing is mapped from it, but the next frame is looked for from there.
 
 No frame is searched whole, and no point is matched against all others. There
-is no loop closing beyond step 4, no bundle adjustment, no way back once lost.
+is no way back once the points are out of the 14 px.
 
-## Measured on synthetic recordings (2026-12-25)
+## Measured on a strobed film (2026-12-28)
+
+`judge.py` on run4, seven starts, 8 s of the board and then none; a share of the
+frames within 1.2 mm / lost, %. Before: the map frozen when the board goes.
+
+| Hidden, s without | Before | Now |
+|---|---|---|
+| nothing, 15 | 95.6 / 2.0 | 97.9 / 2.0 |
+| 80 % of the print, 12 | 74.2 / 11.1 | 86.1 / 10.1 |
+| the whole print, 12 | 45.2 / 38.6 | 73.8 / 17.2 |
+
+The board of run4 was turned by hand from 130.2 to 135 s: the start at 110 is no
+still scene after 20 s, and the 2 % lost with nothing hidden are that. Those
+moments had also spoilt the gyroscope's calibration (0.46 deg/s of bias), which
+is found robustly now: 0.03 deg over a quarter of a second, 0.3 over 12 s.
+
+What is left with the print hidden: two jerks (up to 316 and 231 mm/s) after which
+the points are not found again, and drift of 2 to 3 mm where the camera leaves what
+it mapped. The fit's own reckoning tells a lost pose from a good one but is no
+measure: with nothing hidden the error is 2.9 times what it says at the median. The
+settings were chosen on this film; a second one has not been tried.
+
+## Measured on synthetic recordings (2026-12-25, the tracker before the adjustment)
 
 960x720, 30 fps, 8 ms exposure, 20 ms shutter, noise; 30 s, the last 22 without
 the board. The error is how far a point of the working volume would be put from

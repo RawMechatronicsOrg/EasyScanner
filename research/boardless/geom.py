@@ -145,26 +145,28 @@ def project(cam, pose, X, motion=STILL):
 
 def solve_pose(cam, X, px, start, motion=STILL, sigma_px=None, prior=None, iters=12, robust_px=1.5):
     """The pose that sees X at px, from `start`: Gauss-Newton on undistorted reprojection with
-    Cauchy weights of scale `robust_px`. `prior` is (pose, 6x6 information in rad and mm) or None.
+    Cauchy weights of scale `robust_px`. `sigma_px` is each point's error (n), or its information (n, 2, 2; 1/px2)
+    where one direction is known better than the other. `prior` is (pose, 6x6 information in rad and mm) or None.
     Returns pose, per-point error (px), 6x6 information (rad, mm; at 1 px of noise or `sigma_px`)."""
     R, t = np.array(start[0], float), np.array(start[1], float)
     f = cam.f
     z = cam.rays(px)
-    w0 = np.ones(len(X)) if sigma_px is None else 1 / np.square(sigma_px)
+    s = np.ones(len(X)) if sigma_px is None else np.asarray(sigma_px)
+    W0 = s if s.ndim == 3 else (1 / np.square(s))[:, None, None] * np.eye(2)
     lam = 1e-9
     for _ in range(iters):
         xc = motion.at_rows(X @ R.T + t, px[:, 1], cam.h) if motion.readout else X @ R.T + t
         iz = 1 / np.maximum(xc[:, 2], 1.0)
         u, v = xc[:, 0] * iz, xc[:, 1] * iz
         r = f * np.stack([u - z[:, 0], v - z[:, 1]], 1)
-        e2 = (r**2).sum(1)
-        w = w0 / (1 + e2 * w0 / robust_px**2)
+        W = W0 / (1 + np.einsum("ni,nij,nj->n", r, W0, r) / robust_px**2)[:, None, None]
         Jp = np.zeros((len(X), 2, 3))
         Jp[:, 0, 0] = Jp[:, 1, 1] = f * iz
         Jp[:, 0, 2], Jp[:, 1, 2] = -f * u * iz, -f * v * iz
         J = np.concatenate([-Jp @ skew(xc), Jp], 2)
-        H = np.einsum("nki,n,nkj->ij", J, w, J)
-        g = np.einsum("nki,n,nk->i", J, w, r)
+        WJ = W @ J
+        H = np.einsum("nki,nkj->ij", J, WJ)
+        g = np.einsum("nki,nk->i", WJ, r)
         if prior is not None:
             (R0, t0), P = prior
             dR = R @ R0.T
