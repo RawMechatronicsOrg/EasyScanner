@@ -1255,7 +1255,7 @@ mod tests {
 
     #[test]
     fn a_knock_just_before_the_board_goes_is_got_over() {
-        // to the end of what the sensor can say, eight times gravity
+        // to the end of what the sensor can say, eight times gravity. By a flash: through a rolling shutter it may be lost for seconds
         for by in [2e4, 5e4, 7.8e4] {
             let o = follow(knocked(Broken::Not, Broken::Not, 8.0, Some((3.8, by))), 7.0, 0.0, |_, _| {});
             assert!(o.iter().filter(|r| r.1.is_none()).count() < 3 && worst(&o) < 0.9, "{by:e}: {:.2} {:?}", worst(&o), o.iter().filter(|r| r.1.is_none()).map(|r| r.0).collect::<Vec<_>>());

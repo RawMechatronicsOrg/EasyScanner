@@ -1940,10 +1940,14 @@ impl Driver<'_> {
         let kept = self.refine.is_some().then(|| out.clone());
         let sent = self.sh.send(Message::Result(FrameOut { ts_ns: r.ts_ns, header_len: h::LEN as u32, floats: out }));
         let sent_us = self.sh.clock.now_us();
+        let doubt = self.follow.as_mut().and_then(Boardless::doubt);
         // the phone has its result: the fit costs it no time
         if let Some(out) = kept
             && let Some(status) = self.fitted(|fit| {
                 fit.frame(&f.frame(), r.ts_ns, &r.meta, &out);
+                if let Some(since) = doubt {
+                    fit.doubt(since);
+                }
                 fit.status()
             })
         {

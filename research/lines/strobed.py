@@ -48,7 +48,7 @@ class Stop(Exception):
 
 
 class Voice(threading.Thread):
-    """Says the newest thing asked for; what waits longer than that is dropped."""
+    """Says the newest thing asked for; what waits longer than that is dropped, but for the newest of what is said only once."""
 
     def __init__(self):
         super().__init__(daemon=True)
@@ -57,22 +57,25 @@ class Voice(threading.Thread):
 
     def run(self):
         while True:
-            text = self.q.get()
+            waits = [self.q.get()]
             while not self.q.empty():
-                text = self.q.get()
+                waits.append(self.q.get())
+            text, once = waits[-1]
+            if not once:
+                text = " ".join([t for t, once in waits if once][-1:] + [text])
             script = ("[Console]::InputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
                       f"try {{ $s.SelectVoice('{VOICE}') }} catch {{}}; $s.Rate = 1; $s.Speak([Console]::In.ReadToEnd())")
             subprocess.run(["powershell.exe", "-NoProfile", "-Command", script], input=text.encode("utf8"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def say(self, text, every=0):
-        """`every`: not again within so many seconds."""
+    def say(self, text, every=0, once=False):
+        """`every`: not again within so many seconds; `once`: it is not said again, and a newer thing does not take its place."""
         now = time.monotonic()
         if every and now - self.last.get(text, -1e9) < every:
             return
         self.last[text] = now
         print(f">> {text}", flush=True)
         if not self.muted:
-            self.q.put(text)
+            self.q.put((text, once))
 
 
 def http(method, url, body=None, limit=20):
@@ -564,8 +567,9 @@ class Guide:
         for line, well in (("PHOTOS_START " + json.dumps(session), "photos on"), ("SCAN_START", "scanning")):
             if not (r := self.run.ask(line)).startswith(well):
                 raise RuntimeError(f"скан не начался: {r}")
+        stuck = (self.run.status().get("boardless") or {}).get("why")         # what it cannot go on without the board for
         self.show(title="Сканируем", text="Медленно ведите линию через весь предмет. Обойдите его со всех сторон.", view="scan", buttons=[["next", "Закончить скан"]],
-                  say="Скан идёт. Медленно ведите линию через весь предмет и обойдите его со всех сторон. " + ("Первые секунды держите доску в кадре." if self.without else "Доска должна быть видна."))
+                  say="Скан идёт. Медленно ведите линию через весь предмет и обойдите его со всех сторон. " + ("Первые секунды держите доску в кадре." if self.without and not stuck else "Доска должна быть видна."))
         sides, bad, reason, t0, s, t, free = [0] * 8, 0, 0, time.monotonic(), {}, 0.0, False
         first = None
         try:
@@ -585,15 +589,17 @@ class Guide:
                 reason = g or reason
                 alert = GATE.get(reason, "") if bad > 12 else ""
                 b = s.get("boardless") or {}
-                if self.without and b.get("why"):
-                    # nothing can be followed, or no more: the engine alone goes on
-                    self.without = free = False
-                    print("! the scan needs the board in sight:", b["why"], flush=True)
-                    self.voice.say("Дальше без доски не получится. Держите её в кадре до конца скана.")
-                if self.without and b and free == b.get("needs_board", True):
-                    # needed again: a hand turned the board, and all is to be learnt anew, the print's shape first
+                if self.without and b and b.get("why") != stuck:
+                    # nothing can be followed, or no more: the engine alone goes on. Or it can again
+                    if b.get("why") and not stuck:
+                        free = False
+                        print("! the scan needs the board in sight:", b["why"], flush=True)
+                        self.voice.say("Дальше без доски не получится. Держите её в кадре.", once=True)
+                    stuck = b.get("why")
+                if self.without and b and not stuck and free == b.get("needs_board", True):
+                    # needed again: a hand moved the board, and all is to be learnt anew, the print's shape first
                     free = not free
-                    self.voice.say("Осмотрелся. Доска больше не нужна." if free else "Доску повернули. Поводите телефоном над ней ещё секунд пятнадцать.")
+                    self.voice.say("Осмотрелся. Доска больше не нужна." if free else "Доску сдвинули. Поводите телефоном над ней, пока не скажу.", once=True)
                 if free and reason == 1 and alert:
                     alert = "Потерял место. Вернитесь туда, где уже снимали"
                 if bad > 75 and alert and "Секунду" not in alert:
@@ -604,7 +610,7 @@ class Guide:
                 raw, sure = n.get("cloud_raw") or 0, (s.get("adjust") or {}).get("confirmed") or n.get("cloud_points") or 0
                 chips = [["собрано точек", f"{raw / 1000:.0f} тыс.", raw > 0], ["подтверждено с двух сторон", f"{sure / 1000:.1f} тыс.", sure > 0.3 * raw], ["кадров принято", f"{n.get('gate_accept_pct') or 0:.0f} %", (n.get("gate_accept_pct") or 0) > 50],
                          ["скорость", f"{h[H['speed']]:.0f} мм/с" if np.isfinite(h[H["speed"]]) else "-", not h[H["speed"]] > 50]]
-                if self.without:
+                if self.without and not stuck:
                     how = {"board": "по доске", "map": "без доски", "lost": "потеряна"}.get(b.get("pose"), "по доске" if g == 0 else "-")
                     chips.append(["поза", how, b.get("pose") in ("board", "map")])
                     need = f"форма листа: {b.get('views', 0)} из {b.get('views_needed', 0)}" if b.get("views", 0) < b.get("views_needed", 0) else f"ещё {10 - (b.get('learnt_s') or 0):.0f} с"

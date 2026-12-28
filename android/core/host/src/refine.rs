@@ -390,6 +390,25 @@ impl Refiner {
         self.saved = None;
     }
 
+    /// The board was moved some time after the frame at `since`, and nobody knows when: the frames after it are left out.
+    pub fn doubt(&mut self, since: i64) {
+        let before = self.shots.len() + self.waiting.len();
+        self.waiting.retain(|w| w.shot.ts_ns <= since);
+        self.shots.retain(|s| s.ts_ns <= since);
+        let left_out = before - self.shots.len() - self.waiting.len();
+        if left_out == 0 {
+            return;
+        }
+        self.note(format!("the board was moved: the {left_out} frames since it was last seen in its place are left out of the scan"));
+        // the next frame's turn would be told from one that is here no more
+        self.last_t = None;
+        // a fit of theirs goes no further, and no file written so far holds the frames there are now
+        (self.job, self.fitted, self.fitted_shots, self.saved) = (None, None, 0, None);
+        if let Some(s) = &mut self.saving {
+            s.shots = usize::MAX;
+        }
+    }
+
     /// On the way: takes a finished fit up, begins the next.
     fn follow(&mut self) {
         if !self.live {
@@ -500,6 +519,11 @@ impl Refiner {
         // the engine has nothing of its own to keep, and removes the session's folder: that may have come between
         self.save(dir);
         self.finish()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn times(&self) -> Vec<i64> {
+        self.shots.iter().map(|s| s.ts_ns).chain(self.waiting.iter().map(|w| w.shot.ts_ns)).collect()
     }
 
     /// It holds no frame.
@@ -801,6 +825,30 @@ mod tests {
         assert_eq!(holds(&b).unwrap().0, 300);
         assert_eq!(r.after(cmd::CHECKPOINT, "", "paused"), None);
         assert_eq!(holds(&c), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The board was moved while nobody saw it: the frames since are in no file, those written before as well.
+    #[test]
+    fn frames_in_doubt_are_left_out_of_every_file() {
+        let shots = adjust::tests::simulate(0, adjust::tests::FOUR).shots;
+        let (mut r, dir) = refiner("doubt");
+        let a = dir.join("a");
+        open(&mut r, &a);
+        fs::write(a.join(SCAN_PLY), b"the engine's").unwrap();
+        r.shots = shots[..400].to_vec();
+        r.doubt(shots[399].ts_ns);
+        assert!(r.notes.is_empty() && r.shots.len() == 400);
+        // a pause's files, still being written when the doubt comes; then as many frames again as they have
+        r.after(cmd::SCAN_STOP, "", "paused");
+        r.doubt(shots[299].ts_ns);
+        assert_eq!((r.shots.len(), r.last_t), (300, None));
+        assert!(r.notes[0].contains("the 100 frames since"), "{:?}", r.notes);
+        r.shots.extend_from_slice(&shots[500..600]);
+        assert!(r.close().unwrap().contains("adjusted 400 frames"));
+        let points: usize = shots[..300].iter().chain(&shots[500..600]).map(|s| s.points.len()).sum();
+        let said: Value = serde_json::from_slice(&fs::read(a.join(ADJUST_JSON)).unwrap()).unwrap();
+        assert_eq!(said["adjusted"]["fit"]["points"], json!(points));
         let _ = fs::remove_dir_all(&dir);
     }
 

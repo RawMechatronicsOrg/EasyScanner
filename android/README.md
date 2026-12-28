@@ -1397,11 +1397,14 @@ lens; the laser's plane is calibrated anew after.
   how far it is to be trusted: [`../research/boardless`](../research/boardless/README.md)).
   The board is asked only where the way was lost, or where it is seen whole and near
   and says half a second long that the map is over 1 mm off.
-- A board moved by hand is noticed while it is seen, or once it is seen again whole and
-  near and lies over 4 mm from its place; its shape and what stands about it are then
-  found anew, and that needs the board in sight again, the camera moving over it. One
-  moved and not seen again is not noticed. A new session, or an emptied cloud, needs the
-  board again too; a pause does not.
+- A board moved by hand is noticed while it is seen, or once it is seen again and lies
+  over 4 mm from its place, further where its pose is less sure. Its shape and what stands
+  about it are then found anew, and that needs the board in sight again, the camera moving
+  over it. **The scan goes on for what moved with the board**; for a thing that stayed
+  begin a new one. So a board to be taken away goes while the camera does not see it. Of
+  one moved out of sight nobody knows when: the frames since it was last seen in its place
+  are left out of the fitted clouds. One moved and not seen again is not noticed. A new
+  session, or an emptied cloud, needs the board again too; a pause does not.
 - The result of a frame with such a pose is written anew before anybody gets it:
   the phone's screen, `--view` and the fit take it for a pose of ring markers
   (`POSE_FROM_MARKERS`). Its points go into the fitted clouds (so there is a fit,

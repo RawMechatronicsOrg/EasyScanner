@@ -69,8 +69,11 @@ const FIRM_DEG: f64 = 0.04;
 const FIRM_ROLLING_DEG: f64 = 0.12;
 const DRIFT_FRAMES: usize = 15;
 const DRIFT_MM: f64 = 1.0;
-/// … and so far off it is no drift: the board was moved while nobody saw it.
+/// … and so far off it is no drift: the board was moved while nobody saw it. The print lies otherwise since, and by its old shape
+/// no pose is that sure any more, so every one is asked, and has to be further off by so much for each deg its turn is not known to.
+/// On the films, the board where it was, so many in a row came to 0.63 of that at most.
 const ELSEWHERE_MM: f64 = 4.0;
+const ELSEWHERE_MM_DEG: f64 = 20.0;
 /// A flash not told of for so long, ns, flashes no more.
 const DARK_NS: i64 = 3_000_000_000;
 /// The map serves once it has so many points whose places are known.
@@ -240,6 +243,11 @@ impl Boardless {
         self.follower.as_ref()?.shape.as_ref()
     }
 
+    /// The board was seen moved, and may have been since after this frame's time, ns: those frames are no part of the scan. Told once.
+    pub fn doubt(&mut self) -> Option<i64> {
+        self.follower.as_mut()?.doubt.take()
+    }
+
     /// How it goes, for a program that watches.
     pub fn status(&self) -> Value {
         self.follower.as_ref().map_or_else(|| json!({"pose": Value::Null, "ready": false, "needs_board": true, "why": "it failed"}), Follower::status)
@@ -301,6 +309,11 @@ struct Follower {
     /// How far the last surest poses of the board were from the map's, mm; and for how many frames the board is asked for it.
     drift: VecDeque<f64>,
     anchor: usize,
+    /// How far all of them were, 1 being too far for a board that was not moved; the time of the last frame, ns, where it was in
+    /// its place; and since when it may not have been, once it is seen elsewhere.
+    aside: VecDeque<f64>,
+    agreed: Option<i64>,
+    doubt: Option<i64>,
     /// The board's last rotations with their times and how far they may be off, and for how many frames they have not been the
     /// camera's.
     turns: VecDeque<(f64, M3, f64)>,
@@ -362,6 +375,9 @@ impl Follower {
             served: false,
             learnt: 0.0,
             drift: VecDeque::new(),
+            aside: VecDeque::new(),
+            agreed: None,
+            doubt: None,
             anchor: 0,
             turns: VecDeque::new(),
             moved: 0,
@@ -557,18 +573,27 @@ impl Follower {
         };
         self.off.extend(off);
         let mut elsewhere = false;
-        if let Some(d) = off.filter(|_| !blind && by_board.is_some_and(|b| b.turn_deg < firm)) {
-            self.drift.push_back(d);
-            if self.drift.len() >= DRIFT_FRAMES {
-                let mid = median(&mut self.drift.iter().copied().collect::<Vec<_>>());
-                elsewhere = mid > ELSEWHERE_MM;
-                if mid > DRIFT_MM {
-                    self.anchor = DRIFT_FRAMES;
-                    self.drift.clear();
-                } else {
-                    self.drift.pop_front();
+        if let (Some(d), Some(q)) = (off.filter(|_| !blind), by_board) {
+            let middle = |of: &VecDeque<f64>| median(&mut of.iter().copied().collect::<Vec<_>>());
+            if q.turn_deg < firm {
+                self.drift.push_back(d);
+                if self.drift.len() >= DRIFT_FRAMES {
+                    if middle(&self.drift) > DRIFT_MM {
+                        self.anchor = DRIFT_FRAMES;
+                        self.drift.clear();
+                    } else {
+                        self.drift.pop_front();
+                    }
                 }
             }
+            self.aside.push_back(d / ELSEWHERE_MM.max(ELSEWHERE_MM_DEG * q.turn_deg));
+            if self.aside.len() >= DRIFT_FRAMES {
+                elsewhere = middle(&self.aside) > 1.0;
+                self.aside.pop_front();
+            }
+        }
+        if o.how == How::Board || !blind && sure.is_some() && off.is_some_and(|d| d < 0.5 * ELSEWHERE_MM) {
+            self.agreed = Some(ts_ns);
         }
         let rms = if o.how == How::Board { by_board.map_or(f64::NAN, |b| b.px) } else { o.rms };
         let mut own = Some(0);
@@ -607,22 +632,24 @@ impl Follower {
         }
         self.say(&line);
         if elsewhere {
-            self.moved_board(t);
+            self.moved_board(t, self.agreed);
         }
         own
     }
 
     /// Whether the board must be shown for the scan to go on without it later.
     fn needs_board(&self) -> bool {
-        // to try it out the board may be taken away sooner
-        let learn = self.board_s.map_or(LEARN_S, |s| LEARN_S.min(s - 0.2));
-        self.fresh || self.stale || !self.served && (self.shape.is_none() || self.began.is_none() || self.learnt < learn || self.map.1 < ENOUGH)
+        // to try it out it may be taken away sooner, and gives nothing more then
+        let over = self.board_s.zip(self.began).zip(self.last_t).is_some_and(|((s, began), t)| t - began > s);
+        self.fresh || self.stale || !self.served && (self.shape.is_none() || self.began.is_none() || self.learnt < LEARN_S && !over || self.map.1 < ENOUGH)
     }
 
-    /// A hand moved the board: it lies otherwise, and what stands about it is elsewhere.
-    fn moved_board(&mut self, t: f64) {
+    /// A hand moved the board: it lies otherwise, and what stands about it is elsewhere. `since`: the last frame's time, ns, it was
+    /// in its place for sure.
+    fn moved_board(&mut self, t: f64, since: Option<i64>) {
         self.say(&json!({"t_s": t, "event": "the board was turned by hand"}));
-        self.note("the board was turned by hand: what stands about it is mapped anew".into());
+        self.note("the board was moved by hand: what stands about it is mapped anew, and the scan goes on for what moved with it".into());
+        self.doubt = since;
         self.restart();
         self.views.clear();
         (self.new_views, self.stale, self.next_shape, self.finding) = (0, true, None, None);
@@ -645,6 +672,7 @@ impl Follower {
         self.served = false;
         self.way.clear();
         self.drift.clear();
+        self.aside.clear();
         self.last = Value::Null;
     }
 
@@ -703,7 +731,9 @@ impl Follower {
         let by = self.shape.as_ref().and_then(|s| s.pose(cam, &corners, &start, &m, speed));
         if by.is_some_and(|b| self.turned_by_hand(&b, t)) {
             if self.moved == MOVED_FRAMES {
-                self.moved_board(t);
+                // it was seen to begin
+                let began = self.base.map(|b| b + ((t - 2.0 * MOVED_S) * 1e9) as i64);
+                self.moved_board(t, began.max(self.agreed));
             } else {
                 self.restart();
                 self.views.clear();
@@ -1261,6 +1291,9 @@ mod tests {
             self.b.frame(&f, ts, &self.meta, self.engine.cloud_preview().1, None, &mut out);
             self.fit.print(self.b.shape());
             self.fit.frame(&f, ts, &self.meta, &out);
+            if let Some(since) = self.b.doubt() {
+                self.fit.doubt(since);
+            }
             if out[h::SCAN_ON] == 1.0 && out[h::GATE_REASON] == 0.0 {
                 self.kept += layer_points(&out, layer::LASER_IN).len();
             }
@@ -1594,49 +1627,117 @@ mod tests {
         assert!(!r.f().stale && r.f().flash.is_some());
     }
 
-    /// Something covers the board while a hand turns it; or it is only nudged, less than is taken for a turn. By a flash and
-    /// through a rolling shutter.
-    fn moved_unseen(skew: i64, deg: f64, covered: bool) {
-        let mut r = Rig::new(&format!("unseen{skew}{deg}"), None);
+    /// A rig in a room, its frames read in `skew` ns, once the print's shape is known.
+    fn in_a_room(name: &str, skew: i64, told: i64) -> Rig {
+        let mut r = Rig::new(name, None);
         let mut x = easyscanner_track::rng::Rng(3);
         r.room = Some((0..256 * 256).map(|_| x.within(20.0, 235.0) as u8).collect());
         r.skew = skew;
         if skew > 0 {
-            r.meta = FrameMeta { exposure_ns: Some(1_000_000), skew_ns: Some(skew), duration_ns: Some(33_333_333), ..FrameMeta::default() };
+            r.meta = FrameMeta { exposure_ns: Some(1_000_000), skew_ns: Some(told), duration_ns: Some(33_333_333), ..FrameMeta::default() };
         }
         r.until(14.0, |f| f.shape.is_some());
+        r
+    }
+
+    /// Something covers the board while a hand turns it; or it is only nudged, less than is taken for a turn. By a flash and
+    /// through a rolling shutter. `bent`: the print lies otherwise after it, by so many of what it did on the film of 2026-12-27,
+    /// 0.66 mm in height and 0.5 along the table (rms).
+    fn moved_unseen(skew: i64, deg: f64, covered: bool, bent: f64) {
+        let mut r = in_a_room(&format!("unseen{skew}{deg}{bent}"), skew, skew);
         r.block = true;
         r.start("s");
         let from = r.t;
         r.turned = Box::new(move |t| deg.to_radians() * ((t - from - 11.5) / 0.8).clamp(0.0, 1.0));
-        let (mut wrong, mut late) = (0, 0);
+        let (mut wrong, mut late, mut bad) = (0, 0, Vec::new());
         while r.t < from + 18.0 {
             let s = r.t - from;
             let over = covered && s > 11.0 && s < 12.6;
             (r.covered, r.sees) = (over, !over);
+            if bent > 0.0 && s > 11.5 && s < 11.5 + DT {
+                let mut x = (**r.f().shape.as_ref().unwrap()).clone();
+                for x in &mut x.x {
+                    let (u, v) = (x[0] / 45.0, x[1] / 45.0);
+                    *x = add(*x, scale([0.7 * (1.3 * v + 1.0).sin(), 0.7 * (1.2 * u).cos(), 1.3 * (1.1 * u + 0.4).sin() * (0.9 * v + 0.6).cos()], bent));
+                }
+                r.f().shape = Some(Arc::new(x));
+            }
             let out = r.next();
+            if out[h::GATE_REASON] == 0.0 && r.off(&out).is_some_and(|d| d > 4.0) {
+                bad.push(T0 + ((r.t - DT) * 1e9) as i64);
+            }
             if s < 11.0 {
                 assert!(s < 1.0 || r.off(&out).is_some_and(|d| d < 1.5), "{skew} {deg} at {s:.1}: {:?} {}", r.off(&out), r.b.status());
-            } else if s > 12.6 && r.off(&out).is_some_and(|d| d > 2.0) {
+            } else if s > 12.6 && r.off(&out).is_some_and(|d| d > 2.0 + bent) {
+                // by the old shape the board's own poses are off, too, until the new one is there
                 (wrong, late) = (wrong + 1, if s > 15.0 { late + 1 } else { late });
             }
         }
         assert!(wrong < 70 && late == 0, "{skew} {deg}: {wrong} frames wrong, {late} of them late; {:?}", r.b.notes);
+        // what was taken at the wrong place until then is no part of the scan, and what came before is
+        let kept = r.fit.times();
+        assert!(!bad.iter().any(|t| kept.contains(t)), "{skew} {deg}: of {} frames at a wrong place some are kept", bad.len());
+        let before = kept.iter().filter(|t| ((**t - T0) as f64 * 1e-9) < from + 11.0).count();
+        assert!(before > 250 && kept.len() > before, "{before} of {}", kept.len());
     }
 
     #[test]
     fn a_board_turned_under_a_cover_is_noticed_by_a_flash() {
-        moved_unseen(0, 25.0, true);
+        moved_unseen(0, 25.0, true, 0.0);
     }
 
     #[test]
     fn a_board_turned_under_a_cover_is_noticed_through_a_rolling_shutter() {
-        moved_unseen(29_650_000, 25.0, true);
+        moved_unseen(29_650_000, 25.0, true, 0.0);
     }
 
     #[test]
     fn a_nudged_board_is_noticed_through_a_rolling_shutter() {
-        moved_unseen(29_650_000, 3.0, false);
+        moved_unseen(29_650_000, 3.0, false, 0.0);
+    }
+
+    /// By the shape it had, none of the board's poses is as sure as before.
+    #[test]
+    fn a_turned_board_whose_print_lies_otherwise_is_noticed_by_a_flash() {
+        moved_unseen(0, 25.0, true, 1.0);
+    }
+
+    #[test]
+    fn a_turned_board_whose_print_lies_otherwise_is_noticed_through_a_rolling_shutter() {
+        moved_unseen(29_650_000, 25.0, true, 1.0);
+    }
+
+    /// The A23 tells 20.09 ms of a readout that is 29.65.
+    #[test]
+    fn a_board_that_lies_still_is_not_taken_for_moved_though_the_readout_is_told_wrong() {
+        let mut r = in_a_room("still", 29_650_000, 20_090_000);
+        r.block = true;
+        r.start("s");
+        let mut far = 0;
+        for _ in 0..25 * 30 {
+            let out = r.next();
+            far += r.off(&out).is_none_or(|d| d > 4.0) as usize;
+        }
+        assert!(far < 10 && !r.b.notes.iter().any(|n| n.contains("moved by hand")), "{far} {:?}", r.b.notes);
+        assert_eq!(r.b.status()["needs_board"], json!(false));
+    }
+
+    /// `--board-s`: an arm over the board for a moment within those seconds, which are not made up for.
+    #[test]
+    fn a_trials_seconds_are_over_though_the_board_was_hidden_for_a_few_of_them() {
+        for hidden in [0.0, 0.7] {
+            let mut r = Rig::new(&format!("trial{hidden}"), Some(4.0));
+            r.until(12.0, |f| f.shape.is_some());
+            r.start("s");
+            let from = r.t;
+            while r.t < from + 6.0 {
+                let s = r.t - from;
+                r.sees = !(s > 2.0 && s < 2.0 + hidden);
+                r.next();
+                assert!(s > 3.9 || r.b.status()["needs_board"] == json!(true), "{s:.2} {}", r.b.status());
+            }
+            assert_eq!(r.b.status()["needs_board"], json!(false), "{}", r.b.status());
+        }
     }
 
     /// Turned, and then held still over: its new shape is not known, whatever the old one's poses teach.
@@ -1650,7 +1751,7 @@ mod tests {
         r.f().fresh = false;
         assert_eq!(r.b.status()["needs_board"], json!(false), "{}", r.b.status());
         let t = r.t;
-        r.f().moved_board(t);
+        r.f().moved_board(t, None);
         let still = r.f().views.len();
         for _ in 0..20 {
             r.next();

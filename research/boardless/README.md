@@ -99,27 +99,27 @@ the table about the board were left:
 
 | As if the board had been carried off | run3 | run4, up to where the board was turned |
 |---|---|---|
-| Error, median / 95 % / worst, mm | 0.50 / 0.99 / 1.67 | 0.47 / 1.48 / 3.57 |
-| Within 1.2 mm | 98.0 % | 93.3 % |
-| Without a pose | 11 of 2781 frames | |
+| Error, median / 95 % / worst, mm | 0.50 / 0.99 / 1.67 | 0.46 / 1.43 / 3.22 |
+| Within 1.2 mm | 98.0 % | 93.7 % |
+| Without a pose | 11 of 2781 frames | one frame; from the turn on, all |
 
 These are the ones to expect of a board really taken away; no such take was made yet.
 
 The pictures come from a file here, at the camera's pace, and a frame is let go when
 the next is there before its turn: 3 and 5 % were, more than half of them where the replay
-opens the next file of the film, which a live run does not. With every core busy with
-something else 16 % were, and the error was the same. The time is one frame's in the host,
+opens the next file of the film, which a live run does not. With other work
+on half of the computer's 16 threads 10 % were, and the error was the same. The time is one frame's in the host,
 on four threads (Ryzen 7 9700X, in WSL), the engine's 4 to 6 ms not in it; a frame
 comes every 33. While it is lost a frame takes 15 to 30, up to 100 with the PC busy.
 The Python tracker takes 35 to 100. Judged by `judge.py` over the 23 starts below the
-two do the same: the print hidden, 77.5 and 92.6 % within 1.2 mm in Rust, 76.3 and
+two do the same: the print hidden, 77.8 and 92.6 % within 1.2 mm in Rust, 76.3 and
 92.5 in Python.
 
 What decided it, the print hidden, the same 23 starts, % within 1.2 mm:
 
 | The lens by | The sensors by | The board's poses by | run4 | run3 |
 |---|---|---|---|---|
-| the other scan | the other scan | its shape from the trial's 8 s | 77.5 | 92.6 |
+| the other scan | the other scan | its shape from the trial's 8 s | 77.5 (77.8 now) | 92.6 |
 | the calibration's whole film | that film | its shape from the trial's 8 s | 81.0 | 90.2 |
 | the calibration's whole film | that film | its shape from that film | 63.2 | 87.2 |
 | the other scan | the other scan | the print taken for flat | 60.9 | 86.6 |
@@ -218,9 +218,13 @@ of the six were not. Nothing is ever told from pictures of noise.
 - **Not one live scan was made with it yet**: the two films went through the host
   again, at the camera's pace too, and a synthetic phone through all of it. The map
   only grows, about 2000 points in the two minutes between run4's two beginnings.
-- **A board shoved or turned out of sight** goes unnoticed until it is seen again whole
-  and near and lies over 4 mm from its place, and the scan is bent up to there. By less
-  than 4 mm it is taken for the map's own drift.
+- **A board shoved or turned out of sight** goes unnoticed until it is seen again over
+  4 mm from its place; the frames since it was last seen there are then left out of the
+  scan, the good ones among them too. By less than 4 mm it is taken for the map's own
+  drift, which came to 3.0 mm at most over half a second, the print hidden for two minutes.
+  Only the synthetic camera had such a move; on run4 the hand was seen.
+- **A knock on the phone in the last twentieth of a second the board is seen**, without a
+  flash, can cost seconds without a pose: the sensors' speed is kept, and it is the wrong one.
 - **The board was hidden, not taken away**, and the camera stayed near the table. A
   take where the board really leaves is owed, and one that walks off.
 - **The lens decides.** Found from 14 s of the same film it gives 1.2 to 1.6 mm of error; from
