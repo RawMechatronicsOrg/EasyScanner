@@ -46,6 +46,9 @@ class Options:
     agree: float = 0.4
     seen: float = 0.15
     sure_mm: float = 0.6
+    # the same where it may be anywhere: two squares along a chequered print a fifth of the pieces agree as well
+    back_seen: float = 0.3
+    back_sure_mm: float = 0.4
     # the coarse search: the pyramid's level, how many pieces, how far for a frame's surprise and at most, in that level's pixels
     level: int = 2
     votes: int = 80
@@ -332,8 +335,9 @@ class Tracker:
             if turned < 7 and np.linalg.norm(c - centre(last["pose"])) < 35 and len(idx) > 0.5 * self.opt.points:
                 return
         k = len(self.keyframes)
-        self.keyframes.append({"pyr": pyr, "pose": pose, "i": frame.i})
         p = self.p
+        sure = idx[self.known()[idx]]
+        self.keyframes.append({"pyr": pyr, "pose": pose, "i": frame.i, "middle": p.X[sure].mean(0) if len(sure) >= self.opt.min_points else None})
         if len(idx):
             view = p.X[idx] - c
             view /= np.linalg.norm(view, axis=1, keepdims=True)
@@ -447,17 +451,38 @@ class Tracker:
         for reach in (self.opt.reach, far):
             if got is None and out.wide < reach:
                 out.wide = reach
+                if self.lost > 6 and self.lost % 4 and reach > self.opt.reach:
+                    start = self.elsewhere(start)
                 peaks = self.shifts(pyr, start, motion, reach, 1 if reach == self.opt.reach else 3)
                 if reach > self.opt.reach:
                     # each again from close by: the pieces are then warped as they are seen, and no place counts for its neighbours
                     peaks = [q for p in peaks for q in self.shifts(pyr, p, motion, self.opt.reach)]
+                anywhere = reach > self.opt.reach or self.lost > 3
                 for near in peaks:
-                    got = self.settle(frame, pyr, near, out, 30.0)
+                    got = self.settle(frame, pyr, near, out, 30.0, anywhere)
                     if got:
                         break
         return got
 
-    def settle(self, frame, pyr, start, out, shift_mm=6.0):
+    def elsewhere(self, start):
+        """Long lost: another place to search about at each call, with the gyroscope's turn."""
+        places = self.places(start[0])
+        return (start[0], places[self.lost % len(places)]) if places else start
+
+    def places(self, R):
+        """Shifts for a camera turned by R, each putting what a kept picture showed in the same spot of the picture again,
+        as far away as it was, or a third farther or nearer; first those of the pictures taken the most as it looks now."""
+        kept = [k for k in self.keyframes if k["middle"] is not None]
+        kept.sort(key=lambda k: -np.trace(R @ k["pose"][0].T))
+        places = []
+        for far in (1, 1.35, 0.74):
+            for k in kept:
+                t = far * (k["pose"][0] @ k["middle"] + k["pose"][1]) - R @ k["middle"]
+                if all(np.linalg.norm(t - q) > 40 for q in places):
+                    places.append(t)
+        return places
+
+    def settle(self, frame, pyr, start, out, shift_mm=6.0, anywhere=False):
         """The pose found from `start` on, (pose, motion, what `find` found), or None where it is not sound."""
         motion = self.motion(start, frame)
         found = self.find(pyr, start, motion, np.nonzero(self.known())[0])
@@ -466,7 +491,8 @@ class Tracker:
         pose, good, sure, rms = self.fit(start, motion, idx[ok], px[ok], spread[ok], shift_mm)
         out.points, out.rms, out.sure_mm = good, rms, sure
         o = self.opt
-        if pose is None or good < max(o.min_points, o.agree * out.found, o.seen * out.looked) or sure > o.sure_mm:
+        seen, most = (o.back_seen, o.back_sure_mm) if anywhere else (o.seen, o.sure_mm)
+        if pose is None or good < max(o.min_points, o.agree * out.found, seen * out.looked) or sure > most:
             return None
         out.expected_px = float(np.median(np.linalg.norm(px[ok] - at[ok], axis=1)))
         return pose, self.motion(pose, frame), found
