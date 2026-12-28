@@ -1,0 +1,1076 @@
+//! The map and the pose of each picture.
+//!
+//! While the board gives poses, pieces of the picture are followed and their
+//! places in space found: a map in the board's frame, so its scale is the
+//! board's. Without the board the next pose is expected from the gyroscope
+//! (the turn) and the accelerometer (the shift), each mapped point is looked
+//! for only where that puts it, and the pose is fitted to where they are
+//! found, each through the row it was seen by. Where nothing sound is found,
+//! a coarse search asks a few pieces which shift of the camera they agree on.
+//! Whenever the camera has moved on a little the picture is kept, and the
+//! last kept pictures and the points they saw are adjusted together. The
+//! pictures the board gave the pose of do not move: they hold the map's place
+//! and size, and coming back to what they saw takes off the drift.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use rayon::prelude::*;
+use scan_algo::geom::{IDENTITY, M3, Pose, V3, add, dot, mat_mul, mat_t_vec, mat_vec, norm, rodrigues, scale, sub, transpose};
+use serde::{Deserialize, Serialize};
+
+use crate::adjust::{self, Sighting, Turn};
+use crate::geom::{Camera, M2, Motion, STILL, V2, distance, fused, log, ortho, project, skew, slopes, solve_pose, square};
+use crate::gyro::Gyro;
+use crate::image::{Crop, Grey, Mask, Pyramid, corners};
+use crate::inertia::Inertia;
+use crate::mat::{self, M, median, percentile};
+use crate::patches::{self, Piece, align, information, slide};
+use crate::rng::Rng;
+
+/// Pixels about what must not be seen where no piece of picture is taken: a piece at the coarsest level reaches so far …
+const RIM: usize = 26;
+/// … and about the laser's stripe, which is thin: at the finest level.
+const STRIPE_RIM: usize = 7;
+/// How far from the place a coarse search gives the camera may be, mm.
+const COARSE_MM: f64 = 30.0;
+/// A pose so many sigmas from where the sensors put it is not the camera's: a picture shown twice, say. The true ones of
+/// the strobed films are within 2.3 of them.
+const ASTRAY: f64 = 4.0;
+/// Looks a point keeps.
+const REFS: usize = 6;
+/// The coarse search's level of the pyramid, how many pieces it asks, and how far, in that level's pixels, for a frame's
+/// surprise and at most.
+const LEVEL: usize = 2;
+const VOTES: usize = 80;
+const REACH: usize = 10;
+const REACH_MOST: usize = 48;
+
+/// A pose's covariance, as [`solve_pose`] counts it.
+fn doubt(turn_deg: f64, shift_mm: f64) -> M<6, 6> {
+    let (a, b) = (turn_deg.to_radians().powi(2), shift_mm * shift_mm);
+    mat::diag([a, a, a, b, b, b])
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Options {
+    /// So many points are followed in a picture.
+    pub points: usize,
+    /// At most so many known ones, spread over the picture, are looked for to fit the pose.
+    pub most: usize,
+    /// Pieces less alike than this are not the point (occluded, blurred, glare).
+    pub alike: f64,
+    /// How far from the expected place a point may be found, px: three sigma of what is not known of it, between these.
+    pub near_px: f64,
+    pub search_px: f64,
+    /// A point is used for poses once its place is known this well, mm: across an edge it lies on, and along it.
+    pub known_mm: f64,
+    pub along_mm: f64,
+    pub min_points: usize,
+    /// So many of the last kept pictures move when the map is adjusted; those before them stay …
+    pub window: usize,
+    /// … and so many sightings a point keeps from those that stay.
+    pub sightings: usize,
+    /// A pose that may be further off than this is no pose.
+    pub lost_mm: f64,
+    /// A pose is one only when so many points agree with it, this share of the pieces found and this share of all looked
+    /// for. Near where it is expected a wrong pose has not half of that.
+    pub least: usize,
+    pub agree: f64,
+    pub seen: f64,
+    /// With fewer points than this, and less than this share of those looked for, a pose is followed but not told: half of
+    /// those more than 5 mm off are such, and one in two hundred of the good ones.
+    pub tell: usize,
+    pub tell_seen: f64,
+    /// And where it may be anywhere: two squares along a chequered print a fifth of the pieces agree as well.
+    pub back_agree: f64,
+    pub back_seen: f64,
+    pub back_mm: f64,
+    /// And no other place about it may have more than this of its share: a print's next square has two thirds.
+    pub rival: f64,
+    /// How far off the turn may be once the way was lost, deg.
+    pub back_deg: f64,
+    /// The map learns only from a pose that this share of the pieces found agree with.
+    pub learn: f64,
+    /// So many frames without a pose, and what the sensors tell of the place is no better than any guess.
+    pub adrift: usize,
+    /// Without an accelerometer: the error over a frame of the gyroscope's turn, and of the last speed's shift.
+    pub turn_deg: f64,
+    pub shift_mm: f64,
+    /// A picture is kept once the camera has turned or moved so far from the last one.
+    pub keep_deg: f64,
+    pub keep_mm: f64,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            points: 350,
+            most: 10_000,
+            alike: 0.75,
+            near_px: 3.0,
+            search_px: 14.0,
+            known_mm: 1.0,
+            along_mm: 10.0,
+            min_points: 12,
+            window: 12,
+            sightings: 16,
+            lost_mm: 2.0,
+            least: 20,
+            agree: 0.25,
+            seen: 0.08,
+            tell: 80,
+            tell_seen: 0.35,
+            back_agree: 0.4,
+            back_seen: 0.3,
+            back_mm: 1.5,
+            rival: 0.85,
+            back_deg: 1.5,
+            learn: 0.4,
+            adrift: 20,
+            turn_deg: 0.05,
+            shift_mm: 6.0,
+            keep_deg: 2.0,
+            keep_mm: 12.0,
+        }
+    }
+}
+
+/// Where a pose came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum How {
+    Board,
+    Map,
+    #[default]
+    Lost,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Out {
+    /// `None` where none is told.
+    pub pose: Option<Pose>,
+    pub how: How,
+    /// How many points agree with the pose, and how well, px.
+    pub points: usize,
+    pub rms: f64,
+    pub ms: f64,
+    /// How far off the pose may be by its own reckoning, mm; a lost frame's is why it is lost.
+    pub sure_mm: f64,
+    /// How far the expected pose put the points from where they were found, px (median).
+    pub expected_px: f64,
+    /// How many known points were looked for and found alike, and how far a coarse search went, in its pixels.
+    pub looked: usize,
+    pub found: usize,
+    pub wide: usize,
+    /// The picture was kept.
+    pub kept: bool,
+}
+
+/// A picture to find the pose of.
+pub struct Frame {
+    /// The middle of the exposure of its middle row, s of the camera's clock.
+    pub t: f64,
+    /// From its first row to its last, s; 0 where a flash lit all of it at once.
+    pub readout: f64,
+    pub grey: Grey,
+    /// Where the laser's stripe is: it moves with the camera, not with the scene.
+    pub stripe: Option<Mask>,
+}
+
+/// A look of a point: in which kept picture and what of it, where, from which side and how far.
+#[derive(Clone)]
+struct Look {
+    kf: usize,
+    of: Arc<Crop>,
+    uv: V2,
+    dir: V3,
+    far: f64,
+}
+
+/// A point in the board's frame, with the information its sightings gave (1/mm2) and the pictures it is found by.
+struct Point {
+    /// Its own number, for good.
+    id: usize,
+    x: V3,
+    h: M3,
+    b: V3,
+    /// From how many sides it was seen between two adjustments, and how many kept pictures saw it.
+    seen: usize,
+    pics: usize,
+    missed: usize,
+    /// By how much its information is cut, for it is found worse than its piece promises: a shadow's edge or a round thing's
+    /// outline moves as the camera does.
+    rough: f64,
+    last_view: V3,
+    looks: Vec<Look>,
+}
+
+impl Point {
+    fn views(&self) -> usize {
+        self.seen.max(self.pics)
+    }
+
+    fn sigma(&self) -> f64 {
+        (1.0 / mat::eigen3(&self.h)[0].max(1e-12)).sqrt()
+    }
+
+    /// A point on an edge is well known across it, and serves by that.
+    fn known(&self, o: &Options) -> bool {
+        if self.views() < 5 {
+            return false;
+        }
+        let w = mat::eigen3(&self.h);
+        w[1] > 1.0 / (o.known_mm * o.known_mm) && w[0] > 1.0 / (o.along_mm * o.along_mm)
+    }
+}
+
+/// How unlike the view along `view`, `far` off, is to a look: 1 at 28 degrees aside or 1.6 times as near.
+fn unlike(l: &Look, view: V3, far: f64) -> f64 {
+    (1.0 - dot(l.dir, view)) / 0.117 + ((far / l.far).ln() / 0.45).powi(2)
+}
+
+struct Keyframe {
+    pose: Pose,
+    t: f64,
+    board: bool,
+    /// What it saw: the points' numbers, along which rays, and how well each is known.
+    saw: Vec<(usize, V2, M2)>,
+    /// The middle of the known points it saw.
+    middle: Option<V3>,
+}
+
+/// A point looked for in a picture.
+#[derive(Clone, Copy, Debug)]
+struct Found {
+    i: usize,
+    px: V2,
+    /// Where it was expected.
+    at: V2,
+    w: M2,
+    ok: bool,
+}
+
+/// A pose, with the motion it was found by, its covariance by the picture alone and what was looked for.
+#[derive(Clone)]
+struct Settled {
+    pose: Pose,
+    motion: Motion,
+    cov: M<6, 6>,
+    found: Vec<Found>,
+}
+
+/// What is searched: the picture and where of it pieces may be taken and looked for.
+struct Scene<'a> {
+    pyr: &'a Pyramid,
+    clear: &'a Mask,
+    readout: f64,
+    t: f64,
+}
+
+pub struct Tracker {
+    cam: Camera,
+    pub opt: Options,
+    pub gyro: Option<Gyro>,
+    pub inertia: Option<Inertia>,
+    /// Whether the sensors brought it from the last picture to this one, both of them and all the way.
+    carried: bool,
+    /// Frames since the last pose, a doubtful one too.
+    lost: usize,
+    /// How many places a long search has been to.
+    asked: usize,
+    points: Vec<Point>,
+    born: usize,
+    keyframes: Vec<Keyframe>,
+    pose: Option<Pose>,
+    t: f64,
+    /// The lens's, mm/s in the board's frame.
+    speed: V3,
+    /// How the camera last turned, a rotation vector a second.
+    last_turn: Option<V3>,
+    /// Where the lens's model holds and a piece has its margin.
+    valid: Mask,
+}
+
+impl Tracker {
+    /// `inertia` needs a gyroscope.
+    pub fn new(cam: Camera, gyro: Option<Gyro>, inertia: Option<Inertia>, opt: Options) -> Tracker {
+        // the lens's model may turn back before the corners
+        let mut bad = Mask::new(cam.w, cam.h, false);
+        let w = bad.w;
+        bad.on.par_chunks_mut(w).enumerate().for_each(|(j, row)| {
+            for (i, b) in row.iter_mut().enumerate() {
+                let px = [2.0 * i as f64 + 0.5, 2.0 * j as f64 + 0.5];
+                let z = cam.ray(px);
+                *b = distance(cam.pixel([300.0 * z[0], 300.0 * z[1], 300.0]), px) >= 0.05;
+            }
+        });
+        let mut valid = Mask::new(cam.w, cam.h, true);
+        valid.clear(&bad, 10);
+        let (vw, vh) = (valid.w, valid.h);
+        for (k, v) in valid.on.iter_mut().enumerate() {
+            let (x, y) = (k % vw, k / vw);
+            *v &= x >= 5 && y >= 5 && x + 5 < vw && y + 5 < vh;
+        }
+        Tracker {
+            cam,
+            opt,
+            inertia: inertia.filter(|_| gyro.is_some()),
+            gyro,
+            carried: false,
+            lost: 0,
+            asked: 0,
+            points: Vec::new(),
+            born: 0,
+            keyframes: Vec::new(),
+            pose: None,
+            t: 0.0,
+            speed: [0.0; 3],
+            last_turn: None,
+            valid,
+        }
+    }
+
+    /// Where it believes the camera to be, told or not.
+    pub fn believed(&self) -> Option<Pose> {
+        self.pose
+    }
+
+    /// How many points it has, those known well enough for a pose, and how many pictures it keeps.
+    pub fn size(&self) -> (usize, usize, usize) {
+        (self.points.len(), self.points.iter().filter(|p| p.known(&self.opt)).count(), self.keyframes.len())
+    }
+
+    // ── motion ──
+
+    /// How fast the camera turns, rad/s about its axes: by the gyroscope, or as it last did.
+    fn rate(&self, t: f64) -> V3 {
+        self.gyro.as_ref().and_then(|g| g.rate(t)).unwrap_or_else(|| self.last_turn.map_or([0.0; 3], |w| scale(w, -1.0)))
+    }
+
+    fn motion(&self, pose: &Pose, s: &Scene) -> Motion {
+        if s.readout == 0.0 {
+            return STILL;
+        }
+        Motion { w: self.rate(s.t), v: mat_vec(&pose.r, self.speed), readout: s.readout }
+    }
+
+    /// The pose at `t` before its picture is looked at, and its covariance. There is a pose to go on from.
+    fn expect(&mut self, t: f64) -> (Pose, M<6, 6>) {
+        let here = self.pose.expect("a pose to go on from");
+        let rate = self.rate(t);
+        self.carried = false;
+        if let (Some(g), Some(i)) = (&self.gyro, &mut self.inertia)
+            && i.tells(g, t)
+        {
+            i.advance(g, t);
+            self.carried = true;
+            self.speed = i.speed(rate);
+            return (i.pose().expect("it tells"), i.doubt());
+        }
+        let dt = t - self.t;
+        let (mut r, mut turn) = (here.r, self.opt.turn_deg);
+        if let Some(g) = self.gyro.as_ref().filter(|g| g.covers(self.t, t)) {
+            r = ortho(&mat_mul(&g.turn(self.t, t), &r));
+        } else if let Some(w) = self.last_turn {
+            (r, turn) = (ortho(&mat_mul(&rodrigues(scale(w, dt)), &r)), 0.5);
+        }
+        let c = add(here.camera_position(), scale(self.speed, dt));
+        let pose = Pose { r, t: scale(mat_vec(&r, c), -1.0) };
+        (pose, mat::scaled(&doubt(turn, self.opt.shift_mm), 1.0 + self.lost as f64))
+    }
+
+    /// The pose found at `t`, known by its picture to `cov`.
+    fn moved(&mut self, pose: &Pose, t: f64, cov: &M<6, 6>) {
+        let here = self.pose.expect("a pose to go on from");
+        let dt = t - self.t;
+        if dt > 0.0 && self.lost == 0 {
+            // half of the old: a pose's error turns the next one the other way through the shutter, and would grow from frame to frame
+            let new = scale(log(&mat_mul(&pose.r, &transpose(&here.r))), 1.0 / dt);
+            self.last_turn = Some(self.last_turn.map_or(new, |w| add(scale(w, 0.5), scale(new, 0.5))));
+        }
+        let rate = self.rate(t);
+        if self.carried {
+            if let Some(i) = &mut self.inertia {
+                if self.lost > self.opt.adrift {
+                    i.again(pose, t, cov, None);
+                } else {
+                    let both = fused(&i.doubt(), cov);
+                    i.correct(pose, &both);
+                }
+                self.speed = i.speed(rate);
+            }
+        } else {
+            if self.lost > 0 {
+                // how it moved meanwhile is not known
+                self.speed = [0.0; 3];
+            } else if dt > 0.0 {
+                let v = scale(sub(pose.camera_position(), here.camera_position()), 1.0 / dt);
+                // a hand's speed changes little in a frame; the pose's own noise over one frame is as large
+                self.speed = add(scale(self.speed, 0.5), scale(v, 0.5));
+            }
+            if let Some(i) = &mut self.inertia {
+                i.again(pose, t, cov, Some((self.speed, rate)));
+            }
+        }
+        (self.pose, self.t, self.lost) = (Some(*pose), t, 0);
+    }
+
+    // ── finding the map's points in a picture ──
+
+    /// What a pose's doubt `cov` and the point's own place leave open of where it is seen, px2.
+    fn unsure(&self, pose: &Pose, cov: Option<&M<6, 6>>, p: &Point) -> M2 {
+        let (jc, j) = slopes(self.cam.f(), pose.to_cam(p.x));
+        let own = mat::around(&mat::mul(&j, &pose.r), &mat::inv(&p.h));
+        cov.map_or(own, |c| mat::add(&own, &mat::around(&jc, c)))
+    }
+
+    /// Of the points `idx` those that should be seen from `pose`, `most` of them, each with its place and its piece. The pose
+    /// may be `off` pixels off: a point it puts outside, or where nothing may be seen, is then as good as any.
+    fn pieces(&self, s: &Scene, pose: &Pose, motion: &Motion, idx: &[usize], off: f64, most: usize) -> Vec<(usize, V2, Piece)> {
+        let rim = 8.0 - off;
+        let (w, h) = (self.cam.w as f64 - 1.0 - rim, self.cam.h as f64 - 1.0 - rim);
+        let mut seen: Vec<(usize, V2)> = idx
+            .iter()
+            .filter_map(|&i| {
+                let x = self.points[i].x;
+                (pose.to_cam(x)[2] > 30.0).then_some(())?;
+                let px = project(&self.cam, pose, x, motion);
+                let inside = px[0] > rim && px[1] > rim && px[0] < w && px[1] < h && (off > 0.0 || s.clear.near(px));
+                inside.then_some((i, px))
+            })
+            .collect();
+        if seen.len() > most {
+            let n = seen.len() - 1;
+            seen = (0..most).map(|k| seen[k * n / (most - 1).max(1)]).collect();
+        }
+        let c = pose.camera_position();
+        let least = 28f64.to_radians().cos();
+        seen.into_iter()
+            .filter_map(|(i, px)| {
+                // the kept picture seen from nearest to this side
+                let p = &self.points[i];
+                let view = sub(p.x, c);
+                let far = norm(view);
+                let view = scale(view, 1.0 / far);
+                let l = p.looks.iter().min_by(|a, b| unlike(a, view, far).total_cmp(&unlike(b, view, far)))?;
+                (dot(l.dir, view) > least).then_some(())?;
+                Some((i, px, Piece { of: l.of.clone(), uv: l.uv, warp: self.warp(&self.keyframes[l.kf].pose, pose, p.x, l.uv) }))
+            })
+            .collect()
+    }
+
+    /// How the surface about `x`, taken to face the camera of its kept picture, moves a pixel of that at `uv`.
+    fn warp(&self, kept: &Pose, pose: &Pose, x: V3, uv: V2) -> M2 {
+        let r = mat_mul(&pose.r, &transpose(&kept.r));
+        let t = sub(pose.t, mat_vec(&r, kept.t));
+        let z = kept.to_cam(x)[2];
+        let at = |d: V2| {
+            let q = self.cam.ray([uv[0] + d[0], uv[1] + d[1]]);
+            self.cam.pixel(add(mat_vec(&r, [q[0] * z, q[1] * z, z]), t))
+        };
+        let (o, a, b) = (at([0.0, 0.0]), at([4.0, 0.0]), at([0.0, 4.0]));
+        let m = [[(a[0] - o[0]) / 4.0, (b[0] - o[0]) / 4.0], [(a[1] - o[1]) / 4.0, (b[1] - o[1]) / 4.0]];
+        let size = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+        if size > 0.3 && size < 3.3 { m } else { mat::eye() }
+    }
+
+    /// The points `idx` that should be seen from `pose`, known to `cov`, looked for near where it puts them.
+    fn find(&self, s: &Scene, pose: &Pose, motion: &Motion, idx: &[usize], cov: &M<6, 6>, most: usize) -> Vec<Found> {
+        let o = &self.opt;
+        let pieces = self.pieces(s, pose, motion, idx, 0.0, most);
+        patches::each(&pieces, |(i, px, piece)| {
+            let got = align(piece, s.pyr, *px);
+            let open = mat::eigen2(&self.unsure(pose, Some(cov), &self.points[*i])).0[1];
+            let reach = (3.0 * open.sqrt()).clamp(o.near_px, o.search_px);
+            let ok = got.alike > o.alike && distance(got.uv, *px) < reach;
+            s.clear.near(clamped(got.uv, &self.cam)).then(|| Found { i: *i, px: got.uv, at: *px, w: information(&got.steep), ok })
+        })
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// The poses about `start` that the most pieces agree on, coarsely: the turn is the gyroscope's, which is good to a
+    /// fraction of a degree, so only the camera's shift is asked for. Each piece says how alike it is at every place within
+    /// `reach`; a shift of the camera picks one place of each piece, and the sum decides. An edge that looks the same all along
+    /// it, or a zip's teeth, are no trouble: they agree with many shifts, and all together with one.
+    fn shifts(&self, s: &Scene, start: &Pose, motion: &Motion, reach: usize, known: &[usize], best: usize) -> Vec<Pose> {
+        let one = (1usize << LEVEL) as f64;
+        let pieces = self.pieces(s, start, motion, known, (reach - 1) as f64 * one, VOTES);
+        if pieces.len() < self.opt.min_points {
+            return Vec::new();
+        }
+        let side = 2 * reach + 1;
+        struct Voter {
+            map: Vec<f32>,
+            wide: Vec<f32>,
+            j: M<2, 3>,
+            z: f64,
+            off: V2,
+        }
+        // far: every third pixel first, each map's best of three by three
+        let k = if reach > 12 { 3 } else { 1 };
+        let voters: Vec<Voter> = pieces
+            .par_iter()
+            .map(|(i, px, piece)| {
+                let m = slide(piece, s.pyr, *px, LEVEL, reach, s.clear);
+                let map: Vec<f32> = m.alike.iter().map(|v| (v - 0.5).max(0.0)).collect();
+                let x = start.to_cam(self.points[*i].x);
+                let wide = if k > 1 { widest(&map, side) } else { Vec::new() };
+                Voter { map, wide, j: mat::scaled(&slopes(self.cam.f(), x).1, 1.0 / one), z: x[2], off: m.off }
+            })
+            .collect();
+        let mut deep: Vec<f64> = voters.iter().map(|v| v.z).collect();
+        let nearest = deep.iter().copied().fold(f64::INFINITY, f64::min);
+        let mm = median(&mut deep) * one / self.cam.f();
+        // the sum over the pieces for the camera's shift `d`, mm, in its own frame
+        let vote = |d: V3, wide: bool| -> f32 {
+            let mut got = 0.0;
+            for v in &voters {
+                let k = v.z / (v.z - d[2]);
+                let at = |r: usize| (v.off[r] - k * dot(v.j[r], d)).round() + reach as f64;
+                let (x, y) = (at(0), at(1));
+                if x >= 0.0 && y >= 0.0 && x < side as f64 && y < side as f64 {
+                    got += if wide { &v.wide } else { &v.map }[y as usize * side + x as usize];
+                }
+            }
+            got
+        };
+        let grid = |n: isize, step: f64, deep: f64| {
+            let line = move |n: isize| -n..=n;
+            line(n).flat_map(move |x| line(n).flat_map(move |y| line(n / 3).map(move |z| [x as f64 * step * mm, y as f64 * step * mm, z as f64 * deep * step * mm])))
+        };
+        let far: Vec<V3> = grid((reach / k) as isize, k as f64, 3.0).filter(|d| d[2] < 0.5 * nearest).collect();
+        let mut got: Vec<f32> = far.par_iter().with_min_len(256).map(|d| vote(*d, k > 1)).collect();
+        let mut peaks: Vec<(f32, V3)> = Vec::new();
+        for _ in 0..if k == 1 { best } else { 4 * best } {
+            let Some(i) = (0..got.len()).max_by(|&a, &b| got[a].total_cmp(&got[b])).filter(|&i| got[i] > 0.0) else { break };
+            let (mut v, mut d) = (got[i], far[i]);
+            if k > 1 {
+                v = 0.0;
+                for q in grid(3, 1.0, 1.0) {
+                    let q = add(far[i], q);
+                    let a = if q[2] < 0.5 * nearest { vote(q, false) } else { 0.0 };
+                    if a > v {
+                        (v, d) = (a, q);
+                    }
+                }
+            }
+            peaks.push((v, d));
+            for (g, q) in got.iter_mut().zip(&far) {
+                if norm(sub(*q, far[i])) < 4.0 * k as f64 * mm {
+                    *g = 0.0;
+                }
+            }
+        }
+        peaks.sort_by(|a, b| b.0.total_cmp(&a.0));
+        peaks.into_iter().take(best).map(|(_, d)| Pose { r: start.r, t: sub(start.t, d) }).collect()
+    }
+
+    // ── the pose by the map ──
+
+    /// From where it is expected; if nothing sound is there, from where a coarse search puts it.
+    fn track(&mut self, s: &Scene, known: &[usize], out: &mut Out) -> Option<Settled> {
+        let (expected, cov) = self.expect(s.t);
+        let mut start = expected;
+        let motion = self.motion(&start, s);
+        // the sensors know for a while where it is; the last speed does not
+        let adrift = self.lost > if self.carried { self.opt.adrift } else { 0 };
+        let mut got = if adrift { None } else { self.settle(s, known, &start, &cov, out, false) };
+        let mut rough = [[0.0; 6]; 6];
+        for i in 0..3 {
+            rough[i][..3].copy_from_slice(&cov[i][..3]);
+            rough[3 + i][3 + i] = COARSE_MM * COARSE_MM;
+            if self.lost > 6 {
+                // what led it astray may have turned it too
+                rough[i][i] += self.opt.back_deg.to_radians().powi(2);
+            }
+        }
+        // near first: the farther a search goes, the more places look like the right one
+        for reach in [REACH, (REACH * (1 + self.lost)).min(REACH_MOST)] {
+            if got.is_some() || out.wide >= reach {
+                continue;
+            }
+            out.wide = reach;
+            let far = reach > REACH;
+            if far && self.lost > 6 && !self.lost.is_multiple_of(4) {
+                start = self.elsewhere(&start);
+            }
+            let anywhere = far || adrift || self.lost > 3;
+            let mut peaks = self.shifts(s, &start, &motion, reach, known, if far { 3 } else { 1 });
+            if far {
+                // each again from close by: the pieces are then warped as they are seen, and no place counts for its neighbours
+                peaks = peaks.iter().flat_map(|p| self.shifts(s, p, &motion, REACH, known, 1)).collect();
+            }
+            for near in &peaks {
+                got = self.settle(s, known, near, &rough, out, anywhere);
+                if anywhere && let Some(g) = got.take() {
+                    got = self.alone(s, known, g, &rough, out);
+                }
+                if got.is_some() {
+                    break;
+                }
+            }
+        }
+        if let (Some(g), Some(i), true, false) = (&got, &self.inertia, self.carried, adrift)
+            && i.surprise(&g.pose, &g.cov) > ASTRAY
+        {
+            got = None;
+        }
+        match &got {
+            None => (self.pose, self.t) = (Some(expected), s.t),
+            Some(_) => self.asked = 0,
+        }
+        got
+    }
+
+    /// The best of the places about the one found (`got`, `out`), or `None` where two are about as good: a print looks nearly
+    /// the same a square or two aside.
+    fn alone(&self, s: &Scene, known: &[usize], mut got: Settled, rough: &M<6, 6>, out: &mut Out) -> Option<Settled> {
+        let (pose, motion) = (got.pose, got.motion);
+        let share = |o: &Out| o.points as f64 / o.looked as f64;
+        let (mut best, mut second) = (share(out), 0.0);
+        let mut deep: Vec<f64> = got.found.iter().map(|f| pose.to_cam(self.points[f.i].x)[2]).collect();
+        // a search reaches so far, mm; three by three of them, side by side
+        let side = ((2 * REACH_MOST) << LEVEL) as f64 * median(&mut deep) / self.cam.f();
+        const ABOUT: [(f64, f64); 9] = [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)];
+        let near: Vec<Pose> = ABOUT
+            .par_iter()
+            .flat_map_iter(|(x, y)| {
+                let at = Pose { r: pose.r, t: add(pose.t, [side * x, side * y, 0.0]) };
+                self.shifts(s, &at, &motion, REACH_MOST, known, 2).into_iter().flat_map(|far| self.shifts(s, &far, &motion, REACH, known, 1)).collect::<Vec<_>>()
+            })
+            .collect();
+        for start in &near {
+            if norm(sub(start.t, got.pose.t)) < 15.0 {
+                continue;
+            }
+            let mut o = Out::default();
+            let Some(other) = self.settle(s, known, start, rough, &mut o, true) else { continue };
+            if norm(sub(other.pose.t, got.pose.t)) < 15.0 {
+                continue;
+            }
+            if share(&o) > best {
+                (got, second, best) = (other, best, share(&o));
+                *out = Out { wide: out.wide, ..o };
+            } else {
+                second = second.max(share(&o));
+            }
+        }
+        (second < self.opt.rival * best).then_some(got)
+    }
+
+    /// Long lost: another place to search about at each call, with the gyroscope's turn.
+    fn elsewhere(&mut self, start: &Pose) -> Pose {
+        let places = self.places(&start.r);
+        self.asked += 1;
+        if places.is_empty() { *start } else { Pose { r: start.r, t: places[(self.asked - 1) % places.len()] } }
+    }
+
+    /// Shifts for a camera turned by `r`, each putting what a kept picture showed in the same spot of the picture again, as far
+    /// away as it was, or a third farther or nearer; first those of the pictures taken the most as it looks now.
+    fn places(&self, r: &M3) -> Vec<V3> {
+        let alike = |k: &Keyframe| (0..3).map(|i| dot(r[i], k.pose.r[i])).sum::<f64>();
+        let mut kept: Vec<(&Keyframe, V3)> = self.keyframes.iter().filter_map(|k| Some((k, k.middle?))).collect();
+        kept.sort_by(|a, b| alike(b.0).total_cmp(&alike(a.0)));
+        let mut places: Vec<V3> = Vec::new();
+        for far in [1.0, 1.35, 0.74] {
+            for (k, m) in &kept {
+                let t = sub(scale(k.pose.to_cam(*m), far), mat_vec(r, *m));
+                if places.iter().all(|q| norm(sub(t, *q)) > 40.0) {
+                    places.push(t);
+                }
+            }
+        }
+        places
+    }
+
+    /// The pose found from `start`, known to `cov`, on; `None` where too little agrees with it. `out.sure_mm` says how far off
+    /// it may be.
+    fn settle(&self, s: &Scene, known: &[usize], start: &Pose, cov: &M<6, 6>, out: &mut Out, anywhere: bool) -> Option<Settled> {
+        let o = &self.opt;
+        let motion = self.motion(start, s);
+        let found = self.find(s, start, &motion, known, cov, o.most);
+        let ok: Vec<&Found> = found.iter().filter(|f| f.ok).collect();
+        (out.looked, out.found, out.points, out.sure_mm) = (found.len(), ok.len(), 0, f64::NAN);
+        let fit = self.fit(start, cov, &motion, &ok)?;
+        out.sure_mm = fit.sure_mm;
+        out.points = fit.good.iter().filter(|g| **g).count();
+        let (agree, seen) = if anywhere { (o.back_agree, o.back_seen) } else { (o.agree, o.seen) };
+        let need = (o.least as f64).max(agree * out.found as f64).max(seen * out.looked as f64);
+        if (out.points as f64) < need || anywhere && fit.sure_mm.is_nan() | (fit.sure_mm > o.back_mm) {
+            return None;
+        }
+        let motion = self.motion(&fit.pose, s);
+        out.expected_px = median(&mut ok.iter().map(|f| distance(f.px, f.at)).collect::<Vec<_>>());
+        let e2 = ok.iter().zip(&fit.good).filter(|(_, g)| **g).map(|(f, _)| distance(project(&self.cam, &fit.pose, self.points[f.i].x, &motion), f.px).powi(2)).sum::<f64>();
+        out.rms = (e2 / out.points as f64).sqrt();
+        Some(Settled { pose: fit.pose, motion, cov: fit.by_picture, found })
+    }
+
+    fn fit(&self, start: &Pose, cov: &M<6, 6>, motion: &Motion, seen: &[&Found]) -> Option<Fit> {
+        if seen.len() < self.opt.min_points {
+            return None;
+        }
+        // a sighting's error: of its piece, as often worse as the point has proved, and of the point's place as seen from here
+        let s: Vec<M2> = seen
+            .iter()
+            .map(|f| {
+                let p = &self.points[f.i];
+                mat::add(&mat::scaled(&mat::inv(&f.w), p.rough), &self.unsure(start, None, p))
+            })
+            .collect();
+        let w: Vec<M2> = s.iter().map(mat::inv).collect();
+        let x: Vec<V3> = seen.iter().map(|f| self.points[f.i].x).collect();
+        let px: Vec<V2> = seen.iter().map(|f| f.px).collect();
+        let prior = mat::inv(cov);
+        let first = solve_pose(&self.cam, &x, &px, start, motion, &w, Some((start, &prior)), 2.0);
+        let good: Vec<bool> = first.error.iter().zip(&s).map(|(e, s)| *e < (3.0 * mat::eigen2(s).0[1].sqrt()).max(1.2)).collect();
+        if good.iter().filter(|g| **g).count() < self.opt.min_points {
+            return None;
+        }
+        fn of<T: Copy>(v: &[T], good: &[bool]) -> Vec<T> {
+            v.iter().zip(good).filter(|(_, g)| **g).map(|(v, _)| *v).collect()
+        }
+        let last = solve_pose(&self.cam, &of(&x, &good), &of(&px, &good), &first.pose, motion, &of(&w, &good), Some((start, &prior)), 2.5);
+        let (sure_mm, by_picture) = self.sure(&last.pose, &mat::sub(&last.info, &prior), cov, motion, &x, &px, &w, &good);
+        Some(Fit { pose: last.pose, good, sure_mm, by_picture })
+    }
+
+    /// How far off the pose puts what it was fitted to, mm, and its covariance by the picture alone: from the fit's
+    /// information `h`, made honest by how well the points agree, and for the first what was expected with it. Three times what
+    /// that gives: the errors of near points and of near frames are alike, and against the board's poses the error is three
+    /// times as large at the median.
+    #[allow(clippy::too_many_arguments)]
+    fn sure(&self, pose: &Pose, h: &M<6, 6>, cov: &M<6, 6>, motion: &Motion, x: &[V3], px: &[V2], w: &[M2], good: &[bool]) -> (f64, M<6, 6>) {
+        let f = self.cam.f();
+        let y: Vec<V3> = x.iter().map(|x| pose.to_cam(*x)).collect();
+        let mut e: Vec<f64> = (0..x.len())
+            .map(|i| {
+                let (z, iz) = (self.ray(motion, y[i], px[i]), 1.0 / y[i][2].max(1.0));
+                square([f * (y[i][0] * iz - z[0]), f * (y[i][1] * iz - z[1])], &w[i])
+            })
+            .collect();
+        let worse = (median(&mut e) / 1.386).max(1.0);
+        let by_picture = mat::scaled(&mat::inv(&mat::add(h, &mat::diag([1e-6; 6]))), worse);
+        let both = fused(cov, &by_picture);
+        let mut off: Vec<f64> = y
+            .iter()
+            .zip(good)
+            .filter(|(_, g)| **g)
+            .map(|(y, _)| {
+                let mut j = [[0.0; 6]; 3];
+                mat::put(&mut j, 0, 0, &mat::scaled(&skew(*y), -1.0));
+                mat::put(&mut j, 0, 3, &IDENTITY);
+                mat::eigen3(&mat::around(&j, &both))[2].max(0.0).sqrt()
+            })
+            .collect();
+        // what no number of points takes off a picture's pose: their places share an error
+        (3.0 * percentile(&mut off, 90.0), mat::add(&by_picture, &doubt(0.06, 0.3)))
+    }
+
+    // ── mapping ──
+
+    /// The ray (x/z, y/z) a point at `y` in the camera's frame was seen along at `px`, taken from its row's moment to the frame's.
+    fn ray(&self, motion: &Motion, y: V3, px: V2) -> V2 {
+        let z = self.cam.ray(px);
+        if motion.readout == 0.0 {
+            return z;
+        }
+        let tau = motion.tau(px[1], self.cam.h);
+        let at = scale([z[0], z[1], 1.0], y[2]);
+        let r = mat_vec(&rodrigues(scale(motion.w, tau)), add(at, scale(motion.v, tau)));
+        [r[0] / r[2], r[1] / r[2]]
+    }
+
+    /// New points seen from `pose`: their places are the better known, until the map's next adjustment.
+    fn sight(&mut self, pose: &Pose, motion: &Motion, seen: &[Found]) {
+        let (c, f) = (pose.camera_position(), self.cam.f());
+        for s in seen {
+            let p = &self.points[s.i];
+            let view = sub(p.x, c);
+            let far = norm(view);
+            let view = scale(view, 1.0 / far);
+            // the same view again tells nothing new: its error is the pose's, and that is the same too
+            if dot(p.last_view, view) >= 0.6f64.to_radians().cos() {
+                continue;
+            }
+            // a point's place moves with its first sightings; a sighting far from a known place is not of it
+            let e = distance(project(&self.cam, pose, p.x, motion), s.px);
+            if e >= (3.0 * f * p.sigma() / far).max(3.0) {
+                continue;
+            }
+            let y = pose.to_cam(p.x);
+            let z = self.ray(motion, y, s.px);
+            let iz = 1.0 / y[2].max(1.0);
+            let r = [f * (y[0] * iz - z[0]), f * (y[1] * iz - z[1])];
+            let j = mat::mul(&slopes(f, y).1, &pose.r);
+            let jw = mat::mul(&mat::tr(&j), &mat::scaled(&s.w, 1.0 / p.rough));
+            let h = mat::mul(&jw, &j);
+            let (hx, jr) = (mat_vec(&h, p.x), mat::vec_mul(&jw, &r));
+            let p = &mut self.points[s.i];
+            p.b = sub(add(p.b, hx), jr);
+            p.h = mat::add(&p.h, &h);
+            if let Some(x) = mat::solve_vec(&p.h, &p.b) {
+                p.x = x;
+            }
+            p.last_view = view;
+            p.seen += 1;
+        }
+    }
+
+    /// The last kept pictures and the points they saw, found again from all the sightings these points have. The board's
+    /// pictures stay: they hold the map's place and size. The last picture's pose is given back.
+    fn adjust(&mut self) -> Pose {
+        let last = self.keyframes.len() - 1;
+        let mut free: Vec<usize> = (0..=last).rev().filter(|&k| !self.keyframes[k].board).take(self.opt.window).collect();
+        free.reverse();
+        // the points they saw that are still in the map, by their numbers
+        let mut slot = vec![usize::MAX; self.born];
+        let by = if free.is_empty() { vec![last] } else { free.clone() };
+        for k in &by {
+            self.keyframes[*k].saw.iter().for_each(|s| slot[s.0] = usize::MAX - 1);
+        }
+        let mut at: Vec<usize> = Vec::new();
+        for (i, p) in self.points.iter().enumerate() {
+            if slot[p.id] == usize::MAX - 1 {
+                slot[p.id] = at.len();
+                at.push(i);
+            }
+        }
+        if at.is_empty() {
+            return self.keyframes[last].pose;
+        }
+        let mut is_free = vec![false; last + 1];
+        free.iter().for_each(|k| is_free[*k] = true);
+        // every sighting by a picture that moves, and a few of each point's others, spread over them, so that the work does
+        // not grow with the film
+        let (mut moving, mut still): (Vec<Vec<Sighting>>, Vec<Vec<Sighting>>) = (vec![Vec::new(); at.len()], vec![Vec::new(); at.len()]);
+        for (k, q) in self.keyframes.iter().enumerate() {
+            let to = if is_free[k] { &mut moving } else { &mut still };
+            for (id, z, w) in &q.saw {
+                if let Some(v) = to.get_mut(slot[*id]) {
+                    v.push(Sighting { k, z: *z, w: *w });
+                }
+            }
+        }
+        let few = self.opt.sightings as f64;
+        let mut points: Vec<adjust::Point> = at
+            .par_iter()
+            .with_min_len(64)
+            .zip(moving)
+            .zip(still)
+            .map(|((&i, moving), still)| {
+                let p = &self.points[i];
+                let step = (still.len() as f64 / few).max(1.0);
+                let mut seen: Vec<Sighting> = still.into_iter().enumerate().filter(|(n, _)| ((n + 1) as f64 / step).floor() > (*n as f64 / step).floor()).map(|(_, s)| s).collect();
+                seen.extend(moving);
+                seen.iter_mut().for_each(|s| s.w = mat::scaled(&s.w, 1.0 / p.rough));
+                adjust::Point { x: p.x, seen, h: [[0.0; 3]; 3], error: Vec::new() }
+            })
+            .collect();
+        let mut poses: Vec<Pose> = self.keyframes.iter().map(|k| k.pose).collect();
+        let turns: Vec<Turn> = free
+            .iter()
+            .filter(|&&b| b > 0)
+            .filter_map(|&b| {
+                let (t0, t1) = (self.keyframes[b - 1].t, self.keyframes[b].t);
+                let g = self.gyro.as_ref().filter(|g| g.covers(t0, t1))?;
+                // it drifts
+                Some(Turn { a: b - 1, b, by: g.turn(t0, t1), w: (0.04 + 0.04 * (t1 - t0)).to_radians().powi(-2) })
+            })
+            .collect();
+        // hardly held where they are: a point seen from one side only has no depth of its own
+        adjust::adjust(self.cam.f(), &mut poses, &free, &mut points, 1.0 / (120.0 * 120.0), &turns, 3);
+        for k in free {
+            self.keyframes[k].pose = poses[k];
+        }
+        for (i, mut q) in at.into_iter().zip(points) {
+            let p = &mut self.points[i];
+            let n = q.error.len();
+            (p.x, p.h, p.b, p.pics) = (q.x, q.h, mat_vec(&q.h, q.x), n);
+            // how well each point is found, from the middle one of its errors; the first few say little. Squared once more: a
+            // rough point's errors are alike from picture to picture, so many of them do not make up for it
+            if n > 0 {
+                q.error.sort_unstable_by(f64::total_cmp);
+                let mid = (q.error[(n - 1) / 2] / 1.18).powi(2) * p.rough;
+                p.rough = ((n as f64 * mid + 4.0 * 2.0) / (n as f64 + 4.0)).max(1.0).powi(2);
+            }
+        }
+        self.keyframes[last].pose
+    }
+
+    /// Keeps this picture when the camera has moved on: what it saw goes into the map's adjustment, new points are taken in its
+    /// bare places, and a new look of the known ones. The pose, adjusted.
+    fn keyframe(&mut self, s: &Scene, pose: &Pose, motion: &Motion, seen: &[Found], board: bool, out: &mut Out) -> Pose {
+        let c = pose.camera_position();
+        if let Some(l) = self.keyframes.last() {
+            let turned = norm(log(&mat_mul(&pose.r, &transpose(&l.pose.r)))).to_degrees();
+            if turned < self.opt.keep_deg && norm(sub(c, l.pose.camera_position())) < self.opt.keep_mm {
+                return *pose;
+            }
+        }
+        out.kept = true;
+        let k = self.keyframes.len();
+        let saw = seen.iter().map(|f| (self.points[f.i].id, self.ray(motion, pose.to_cam(self.points[f.i].x), f.px), f.w)).collect();
+        let sure: Vec<V3> = seen.iter().map(|f| &self.points[f.i]).filter(|p| p.known(&self.opt)).map(|p| p.x).collect();
+        let middle = (sure.len() >= self.opt.min_points).then(|| scale(sure.iter().fold([0.0; 3], |s, x| add(s, *x)), 1.0 / sure.len() as f64));
+        self.keyframes.push(Keyframe { pose: *pose, t: s.t, board, saw, middle });
+        let pose = self.adjust();
+        let c = pose.camera_position();
+        for f in seen {
+            let p = &mut self.points[f.i];
+            let view = sub(p.x, c);
+            let far = norm(view);
+            let view = scale(view, 1.0 / far);
+            // 9 degrees aside, or a sixth nearer or farther, than any look it has
+            if p.views() >= 5 && p.looks.len() < REFS && p.looks.iter().all(|l| unlike(l, view, far) > 0.105) {
+                p.looks.push(Look { kf: k, of: Arc::new(Crop::of(s.pyr, f.px)), uv: f.px, dir: view, far });
+            }
+        }
+        let want = self.opt.points as isize - seen.len() as isize;
+        if want < 20 {
+            return pose;
+        }
+        let want = want as usize;
+        let mut clear = s.clear.clone();
+        seen.iter().for_each(|f| clear.clear_about(f.px, 14.0));
+        // spread over the picture: the best few of each of 8 x 6 tiles
+        let (tw, th) = (self.cam.w / 8, self.cam.h / 6);
+        let mut uv: Vec<V2> = (0..48usize)
+            .into_par_iter()
+            .flat_map_iter(|i| corners(&s.pyr.0[0], &clear, [i % 8 * tw, i / 8 * th, tw, th], (want / 40).max(2), 12.0))
+            .collect();
+        // any of them, when there are more than are wanted
+        let mut rng = Rng(k as u64);
+        for i in 0..want.min(uv.len()) {
+            let j = i + rng.below(uv.len() - i);
+            uv.swap(i, j);
+        }
+        uv.truncate(want);
+        let f = self.cam.f();
+        for px in uv {
+            // nothing is known of the depth but that the scene is about the board's face and what stands on it
+            let z = self.cam.ray(px);
+            let ray = mat_t_vec(&pose.r, [z[0], z[1], 1.0]);
+            let down = if ray[2] > 0.15 { (-25.0 - c[2]) / ray[2] } else { 450.0 };
+            let depth = down.clamp(120.0, 1200.0);
+            let (x, d) = (add(c, scale(ray, depth)), scale(ray, 1.0 / norm(ray)));
+            let (across, along) = ((f / (0.25 * depth)).powi(2), 1.0 / (120.0 * 120.0));
+            let h: M3 = std::array::from_fn(|i| std::array::from_fn(|j| across * (if i == j { 1.0 } else { 0.0 } - d[i] * d[j]) + along * d[i] * d[j]));
+            let id = self.born;
+            self.born += 1;
+            let look = Look { kf: k, of: Arc::new(Crop::of(s.pyr, px)), uv: px, dir: d, far: norm(sub(x, c)) };
+            self.points.push(Point { id, x, h, b: mat_vec(&h, x), seen: 1, pics: 1, missed: 0, rough: 4.0, last_view: d, looks: vec![look] });
+            // the picture a piece is taken from has it at its place, as well as a corner is found
+            let ray = self.ray(motion, pose.to_cam(x), px);
+            self.keyframes[k].saw.push((id, ray, mat::diag([16.0; 2])));
+        }
+        pose
+    }
+
+    fn tidy(&mut self) {
+        let o = &self.opt;
+        self.points.retain(|p| !(p.rough > 625.0 && p.pics > 5 || p.missed > 25 && !p.known(o) || p.x[2] > 400.0));
+    }
+
+    // ── a frame ──
+
+    /// `board`: the pose and the motion where the board's pose is given to it; `blocked`: what it must not see.
+    pub fn step(&mut self, f: Frame, board: Option<(Pose, Motion)>, blocked: Option<&Mask>) -> Out {
+        let t0 = Instant::now();
+        let mut out = Out { rms: f64::NAN, sure_mm: f64::NAN, expected_px: f64::NAN, ..Out::default() };
+        self.pose_of(f, board, blocked, &mut out);
+        out.ms = t0.elapsed().as_secs_f64() * 1000.0;
+        out
+    }
+
+    fn pose_of(&mut self, f: Frame, board: Option<(Pose, Motion)>, blocked: Option<&Mask>, out: &mut Out) {
+        if board.is_none() && self.pose.is_none() || (f.grey.w, f.grey.h) != (self.cam.w, self.cam.h) {
+            return;
+        }
+        let mut clear = self.valid.clone();
+        if let Some(m) = blocked {
+            clear.clear(m, RIM);
+        }
+        if let Some(m) = &f.stripe {
+            clear.clear(m, STRIPE_RIM);
+        }
+        let pyr = Pyramid::of(f.grey);
+        let s = Scene { pyr: &pyr, clear: &clear, readout: f.readout, t: f.t };
+        let (pose, motion, found) = if let Some((pose, motion)) = board {
+            if self.pose.is_none() {
+                (self.pose, self.t) = (Some(pose), f.t);
+            } else {
+                self.expect(f.t);
+            }
+            self.moved(&pose, f.t, &doubt(0.03, 0.15));
+            let all: Vec<usize> = (0..self.points.len()).collect();
+            let found = self.find(&s, &pose, &motion, &all, &doubt(0.25, 6.0), usize::MAX);
+            (out.pose, out.how, out.points) = (Some(pose), How::Board, found.iter().filter(|f| f.ok).count());
+            (pose, motion, found)
+        } else {
+            let (known, new): (Vec<usize>, Vec<usize>) = (0..self.points.len()).partition(|&i| self.points[i].known(&self.opt));
+            let Some(mut got) = self.track(&s, &known, out) else {
+                // the sensors carry it on, or the hand slows down
+                self.speed = scale(self.speed, 0.8);
+                self.lost += 1;
+                return;
+            };
+            self.moved(&got.pose, f.t, &got.cov);
+            if out.sure_mm > self.opt.lost_mm || (out.points as f64) < (self.opt.tell as f64).min(self.opt.tell_seen * out.looked as f64) {
+                // not a pose to give or to map from, but a better guess of where to look next than none
+                return;
+            }
+            (out.pose, out.how) = (Some(got.pose), How::Map);
+            if (out.points as f64) < self.opt.learn * out.found as f64 {
+                return;
+            }
+            // the points not known yet, from the pose found
+            got.found.extend(self.find(&s, &got.pose, &got.motion, &new, &got.cov, usize::MAX));
+            (got.pose, got.motion, got.found)
+        };
+        for f in &found {
+            let p = &mut self.points[f.i];
+            p.missed = if f.ok { 0 } else { p.missed + 1 };
+        }
+        let seen: Vec<Found> = found.into_iter().filter(|f| f.ok).collect();
+        // between two adjustments only the points still little seen are placed by the poses found
+        let new: Vec<Found> = seen.iter().filter(|f| self.points[f.i].pics < 6).copied().collect();
+        self.sight(&pose, &motion, &new);
+        let pose = self.keyframe(&s, &pose, &motion, &seen, board.is_some(), out);
+        (out.pose, self.pose) = (Some(pose), Some(pose));
+        if let Some(i) = self.inertia.as_mut().filter(|i| i.t() == Some(f.t)) {
+            i.put(&pose);
+        }
+        self.tidy();
+    }
+}
+
+struct Fit {
+    pose: Pose,
+    good: Vec<bool>,
+    sure_mm: f64,
+    by_picture: M<6, 6>,
+}
+
+fn clamped(px: V2, cam: &Camera) -> V2 {
+    let c = |v: f64, n: usize| if v.is_nan() { 0.0 } else { v.clamp(0.0, n as f64 - 1.0) };
+    [c(px[0], cam.w), c(px[1], cam.h)]
+}
+
+/// Each place's greatest of three by three.
+fn widest(m: &[f32], side: usize) -> Vec<f32> {
+    let row = |o: &mut [f32], a: &[f32]| o.iter_mut().zip(a).for_each(|(o, a)| *o = o.max(*a));
+    let mut across = m.to_vec();
+    for (o, a) in across.chunks_exact_mut(side).zip(m.chunks_exact(side)) {
+        row(&mut o[1..], a);
+        row(o, &a[1..]);
+    }
+    let mut out = across.clone();
+    row(&mut out[side..], &across);
+    row(&mut out, &across[side..]);
+    out
+}

@@ -1,6 +1,6 @@
 """A tracker on a strobed film with the board hidden from it, against the board's best poses.
 
-  python judge.py CACHE REFERENCE.npz --phone OTHER_CACHE OTHER.npz [--trials 18,60,100] [--given 8] [--blind 40] [--hide none|print|share=0.7] [--tracker NAME]
+  python judge.py CACHE REFERENCE.npz --phone OTHER_CACHE OTHER.npz [--trials 18,60,100] [--given 8] [--blind 40] [--hide none|print|share=0.7] [--tracker tracker|native]
 
 CACHE is a folder of cache.py, REFERENCE a file of reference.py. A trial gives the tracker the board's poses
 for `--given` seconds from its start, then nothing but pictures and the inertial sensors for `--blind` seconds,
