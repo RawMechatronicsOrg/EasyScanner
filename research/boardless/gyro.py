@@ -31,13 +31,13 @@ class Gyro:
         self.q = q
 
     def _at(self, t):
-        t = t + self.offset
-        i = int(np.clip(np.searchsorted(self.s[:, 0], t) - 1, 0, len(self.s) - 2))
-        return exp(-self.w[i] * (t - self.s[i, 0])) @ self.q[i]
+        t = np.asarray(t) + self.offset
+        i = np.clip(np.searchsorted(self.s[:, 0], t) - 1, 0, len(self.s) - 2)
+        return exp(-self.w[i] * (t - self.s[i, 0])[..., None]) @ self.q[i]
 
     def turn(self, t0, t1):
-        """R of the camera at t1 from the one at t0."""
-        return self._at(t1) @ self._at(t0).T
+        """R of the camera at t1 (one time or many) from the one at t0."""
+        return self._at(t1) @ np.swapaxes(self._at(t0), -1, -2)
 
     def rate(self, t, half=0.012):
         """rad/s about the camera's axes, over 2 x half s."""
@@ -48,7 +48,7 @@ class Gyro:
 
     def calibrate(self, times, rotations, gap=0.25):
         """Axes, delay and bias from the camera's rotations at `times` (the board's): pairs `gap` s apart.
-        The rms (deg) of the pairs, or None when the camera turned too little about two axes to tell."""
+        The median error (deg) of the pairs, or None when the camera turned too little about two axes to tell."""
         times = np.asarray(times)
         pairs = []
         for i, t in enumerate(times):
@@ -73,12 +73,14 @@ class Gyro:
         def fit(off):
             at = lambda t: np.stack([np.interp(t + off, ts, total[:, k]) for k in range(3)], 1)  # noqa: E731
             g = at(t1) - at(t0)
-            R, b = self.R, np.zeros(3)
-            for _ in range(4):
-                R = ortho(cam.T @ (g - b * span) + hold)
-                b = ((g - cam @ R) * span).sum(0) / (span**2).sum()
-            e = np.linalg.norm(cam - (g - b * span) @ R.T, axis=1)
-            return np.sqrt(np.median(e**2)), R, b
+            R, b, w = self.R, np.zeros(3), np.ones((len(g), 1))
+            for _ in range(8):
+                R = ortho((w * cam).T @ (g - b * span) + hold)
+                b = (w * (g - cam @ R) * span).sum(0) / (w * span**2).sum()
+                e = np.linalg.norm(cam - (g - b * span) @ R.T, axis=1)
+                # a board that somebody moves turns as the camera does not: such pairs have no say
+                w = 1 / (1 + (e / (2 * np.median(e) + 1e-9)) ** 2)[:, None] ** 2
+            return np.median(e), R, b
 
         grid = np.arange(-0.06, 0.0601, 0.004)
         best = min(grid, key=lambda o: fit(o)[0])
