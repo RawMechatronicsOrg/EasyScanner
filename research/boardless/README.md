@@ -77,9 +77,16 @@ takes the board away, though it lies there and its print is texture like any
 other. The two films of 2026-12-27 through the host, against poses adjusted over
 each stretch the board lay still:
 
-LIVE_TABLE
+| Without the board, at the camera's pace | run3, 90 s | run4, 210 s, the board turned by hand at 135 s |
+|---|---|---|
+| Error, median / 95 % / worst, mm | 0.15 / 0.29 / 0.49 | 0.21 / 0.73 / 1.9 |
+| Within 1.2 mm | 100 % | 99.9 % |
+| Without a pose | none | 100 of 6500 frames, all but a few while the board was being turned |
+| The tracker's time, median / 99 % / worst, ms | 2.6 / 9 / 14 | 3.2 / 11 / 21 |
 
-The time is one frame's in the host, on four threads (Ryzen 7 9700X, in WSL),
+The pictures come from a file here, at the camera's pace, and a frame is let go when
+the next is there before its turn: 2 and 3 % were, more than half of them where the
+replay opens the next file of the film, which a live run does not. The time is one frame's in the host, on four threads (Ryzen 7 9700X, in WSL),
 the engine's 4 to 6 ms not in it; a frame comes every 33. While it is lost a frame
 takes 15 to 30, up to 100 with the PC busy. The Python tracker takes 35 to 100.
 Judged by `judge.py` over the 23 starts below the two do the same: the print
@@ -101,7 +108,15 @@ part, or from far, it gives a pose 0.4 to 3 mm off, and the map one 0.2 mm off. 
 once there is a map the board counts only where its turn is known to 0.04 deg.
 
 The scan's cloud of the pencil case (run4), laid on the case's model, which was
-made from the same film: CLOUD_LINE
+made from the same film: the points' distance from it at the median, and how many
+points:
+
+| | mm | Points |
+|---|---|---|
+| The engine's own, the board in sight | 0.52 | 107 000 |
+| The same frames fitted (`--adjust`) | 0.20 | 201 000 |
+| `--boardless`, the board in sight | 0.17 | 431 000 |
+| `--boardless`, the board given for 10 s and for 10 s again once it was turned | 0.16 | 430 000 |
 
 ## Measured on two strobed films (2026-12-28)
 
