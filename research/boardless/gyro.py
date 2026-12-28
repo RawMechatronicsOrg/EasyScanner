@@ -73,11 +73,13 @@ class Gyro:
         def fit(off):
             at = lambda t: np.stack([np.interp(t + off, ts, total[:, k]) for k in range(3)], 1)  # noqa: E731
             g = at(t1) - at(t0)
-            R, b = self.R, np.zeros(3)
-            for _ in range(4):
-                R = ortho(cam.T @ (g - b * span) + hold)
-                b = ((g - cam @ R) * span).sum(0) / (span**2).sum()
-            e = np.linalg.norm(cam - (g - b * span) @ R.T, axis=1)
+            R, b, w = self.R, np.zeros(3), np.ones((len(g), 1))
+            for _ in range(8):
+                R = ortho((w * cam).T @ (g - b * span) + hold)
+                b = (w * (g - cam @ R) * span).sum(0) / (w * span**2).sum()
+                e = np.linalg.norm(cam - (g - b * span) @ R.T, axis=1)
+                # a board moved by hand turns without the phone: a few such pairs would decide the bias
+                w = 1 / (1 + (e / (2 * np.median(e) + 1e-6)) ** 2)[:, None] ** 2
             return np.sqrt(np.median(e**2)), R, b
 
         grid = np.arange(-0.06, 0.0601, 0.004)

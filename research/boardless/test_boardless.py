@@ -8,6 +8,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from adjust import adjust  # noqa: E402
 from geom import STILL, Camera, Motion, centre, exp, log, project, solve_pose, volume_error  # noqa: E402
 from gyro import NOMINAL, Gyro  # noqa: E402
 from patches import align, pyramid  # noqa: E402
@@ -52,7 +53,7 @@ def test_a_piece_is_found_where_it_moved_to_under_other_light():
     to = np.real(np.fft.ifft2(np.fft.fft2(big) * np.exp(-2j * np.pi * (fx * shift[0] + fy * shift[1]))))
     a, b = pyramid(big.astype(np.uint8)), pyramid(np.clip(to * 0.7 + 30, 0, 255).astype(np.uint8))
     uv = rng.uniform(60, 440, (80, 2))
-    got, alike = align([(np.arange(80), a, uv, np.tile(np.eye(2), (80, 1, 1)))], b, uv)
+    got, alike, _ = align([(np.arange(80), a, uv, np.tile(np.eye(2), (80, 1, 1)))], b, uv)
     off = got - uv - shift
     assert np.abs(off.mean(0)).max() < 0.01 and off.std(0).max() < 0.03
     assert np.median(alike) > 0.98
@@ -73,6 +74,28 @@ def test_the_gyroscopes_axes_delay_and_bias_are_found():
     assert abs(g.offset - lag) < 0.0006
     assert np.linalg.norm(log(g.R @ R_ci.T)) < 2e-3 and np.linalg.norm(g.bias - bias) < 2e-4
     assert np.linalg.norm(log(g.turn(3.0, 3.4) @ (q[3400] @ q[3000].T).T)) < 1e-3
+    # the board turned by hand for half a second: the phone's gyroscope felt nothing of it
+    moved = [q[i] @ exp([0, 0, np.radians(60) * np.clip((i - 6000) / 500, 0, 1)]) for i in range(500, 11500, 33)]
+    g = Gyro(np.c_[ts + lag, rate(ts) @ R_ci + bias])
+    g.calibrate(fine[500:11500:33], moved)
+    assert abs(g.offset - lag) < 0.0006 and np.linalg.norm(g.bias - bias) < 5e-4
+
+
+def test_the_adjustment_finds_poses_and_places_back():
+    rng = np.random.default_rng(0)
+    n, m = 150, 10
+    X = rng.uniform([-150, -150, -60], [150, 150, 20], (n, 3))
+    R = np.array([exp([0.3, 0.02 * i, 0.03 * i]) for i in range(m)])
+    T = np.array([-r @ [-60 + 12.0 * i, 20, -350] for i, r in enumerate(R)])
+    k, p = (a.ravel() for a in np.meshgrid(np.arange(m), np.arange(n), indexing="ij"))
+    Y = np.einsum("nij,nj->ni", R[k], X[p]) + T[k]
+    z, W, free, hold = Y[:, :2] / Y[:, 2:], np.repeat(np.eye(2)[None] * 4, m * n, 0), np.arange(3, m), np.repeat(np.eye(3)[None] * 1e-6, n, 0)
+    R1, T1 = R.copy(), T.copy()
+    R1[free], T1[free] = exp(rng.normal(0, 0.01, (len(free), 3))) @ R[free], T[free] + rng.normal(0, 3, (len(free), 3))
+    turns = [(a - 1, a, R[a] @ R[a - 1].T, 1e6) for a in free]
+    for tied in ((), turns):
+        R2, T2, X2, _, e = adjust(CAM.f, R1, T1, free, X + rng.normal(0, 5, X.shape), hold, z, W, k, p, tied, iters=8)
+        assert np.abs(X2 - X).max() < 1e-3 and np.abs(T2 - T).max() < 1e-3 and np.abs(R2 - R).max() < 1e-5 and e.max() < 1e-3
 
 
 def test_the_error_is_what_a_scanned_point_would_be_off():

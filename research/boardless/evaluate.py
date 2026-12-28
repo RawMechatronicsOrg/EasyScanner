@@ -1,6 +1,6 @@
 """How far the pose goes without the board.
 
-  python evaluate.py CAPTURE [--blind-from 8] [--out DIR] [--no-gyro] [--no-shutter] [--set noise_px=0.3 ...]
+  python evaluate.py CAPTURE [--blind-from 8] [--out DIR] [--no-gyro] [--no-shutter] [--set search_px=20 ...]
 
 The board's place in the picture is painted out for the tracker all along; until --blind-from seconds it
 is given the board's poses, to map the scene by, and after that nothing. The error is what a scan would
@@ -110,7 +110,7 @@ def run(seq, blind_from=8.0, opt=None, log=lambda *_: None, found=None, see_boar
         e = float(volume_error(o.pose, true, probes).max()) if o.pose is not None and true is not None else np.nan
         eb = float(volume_error(r[0], true, probes).max()) if r and seq.truth else np.nan
         rows.append((f.i, f.t - t[0], o.how, o.points, o.rms, e, o.ms, o.expected_px, eb, r[1] if r else np.nan))
-    return rows, dict(gyro_rms_deg=fit, gyro_offset_ms=1000 * gyro.offset if fit else None, mapped=int(tr.known().sum()), anchored=int(tr.p.anchored.sum()), keyframes=len(tr.keyframes)), tr
+    return rows, dict(gyro_rms_deg=fit, gyro_offset_ms=1000 * gyro.offset if fit else None, mapped=int(tr.known().sum()), keyframes=len(tr.keyframes)), tr
 
 
 def summary(rows, blind_from):
