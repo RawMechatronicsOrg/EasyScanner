@@ -39,6 +39,8 @@ class Options:
     known_mm: float = 1.0
     worst_mm: float = 10.0
     min_points: int = 12
+    # known points looked for in a frame, of those in view: more cost more and tell no more
+    look: int = 200
     # what the gyroscope's turn is trusted to over a frame
     turn_deg: float = 0.03
     # a pose is given only when so many points and this share of the pieces found agree with it, and this share of all that
@@ -58,7 +60,6 @@ class Options:
     votes: int = 80
     reach: int = 10
     reach_most: int = 48
-    always: bool = False
     use_gyro: bool = True
     use_shutter: bool = True
 
@@ -174,10 +175,10 @@ class Tracker:
 
     # ── finding the map's points in a picture ──
 
-    def find(self, pyr, pose, motion, idx):
+    def find(self, pyr, pose, motion, idx, most=10**6):
         """The points `idx` that should be seen from `pose`, looked for near where it puts them:
         (indices, px, expected px, spread of px (n, 2, 2), whether found)."""
-        idx, px, refs = self.pieces(pose, motion, idx)
+        idx, px, refs = self.pieces(pose, motion, idx, 0, most)
         if not len(idx):
             return idx, px, px, np.zeros((0, 2, 2)), np.zeros(0, bool)
         got, alike, spread = align(refs, pyr, px)
@@ -187,8 +188,8 @@ class Tracker:
         spread = self.opt.slide**2 * spread + self.opt.noise_px**2 * np.eye(2)
         return idx[seen], got[seen], px[seen], spread[seen], ok[seen]
 
-    def pieces(self, pose, motion, idx, off_px=0):
-        """Of the points `idx` those that should be seen from `pose`: (indices, px, their pieces as `align` takes them).
+    def pieces(self, pose, motion, idx, off_px=0, most=10**6):
+        """Of the points `idx` those that should be seen from `pose`, `most` of them: (indices, px, their pieces as `align` takes them).
         With `off_px` the pose may be so far off: a point it puts outside, or where nothing may be seen, is as good as any."""
         p = self.p
         R, t = pose
@@ -199,6 +200,9 @@ class Tracker:
         if not off_px:
             inside[inside] = self.clear[np.round(px[inside, 1]).astype(int), np.round(px[inside, 0]).astype(int)] > 0
         idx, px = idx[inside], px[inside]
+        if len(idx) > most:
+            pick = np.linspace(0, len(idx) - 1, most).astype(int)
+            idx, px = idx[pick], px[pick]
         if not len(idx):
             return idx, px, []
         # the kept picture seen from nearest to this side
@@ -224,16 +228,10 @@ class Tracker:
         all along it, or a zip's teeth, are no trouble: they agree with many shifts, and all together with one."""
         o = self.opt
         idx = np.nonzero(self.known())[0]
-        idx, px, refs = self.pieces(start, motion, idx, (reach - 1) * 2**o.level)
+        idx, px, refs = self.pieces(start, motion, idx, (reach - 1) * 2**o.level, o.votes)
         if len(idx) < o.min_points:
             return []
-        if len(idx) > o.votes:
-            pick = np.linspace(0, len(idx) - 1, o.votes).astype(int)
-            new = np.full(len(idx), -1)
-            new[pick] = np.arange(o.votes)
-            refs = [(new[j[new[j] >= 0]], k, uv[new[j] >= 0], A[new[j] >= 0]) for j, k, uv, A in refs]
-            idx, px = idx[pick], px[pick]
-        maps, off = slide([r for r in refs if len(r[0])], pyr, px, o.level, reach, self.clear)
+        maps, off = slide(refs, pyr, px, o.level, reach, self.clear)
         maps = np.maximum(maps - 0.5, 0)
         xc = self.p.X[idx] @ start[0].T + start[1]
         J = slopes(self.cam, xc) / 2**o.level
@@ -452,7 +450,7 @@ class Tracker:
         """The pose by the map: from where it is expected; if nothing sound is there, from where a coarse search puts it."""
         start = self.expect(frame.t)
         motion = self.motion(start, frame)
-        got = None if self.opt.always or self.lost else self.settle(frame, pyr, start, out)
+        got = None if self.lost else self.settle(frame, pyr, start, out)
         # near first: the farther a search goes, the more places look like the right one
         far = min(self.opt.reach * (1 + self.lost), self.opt.reach_most)
         for reach in (self.opt.reach, far):
@@ -492,7 +490,7 @@ class Tracker:
     def settle(self, frame, pyr, start, out, shift_mm=6.0, anywhere=False):
         """The pose found from `start` on, (pose, motion, what `find` found), or None where it is not sound."""
         motion = self.motion(start, frame)
-        found = self.find(pyr, start, motion, np.nonzero(self.known())[0])
+        found = self.find(pyr, start, motion, np.nonzero(self.known())[0], self.opt.look)
         idx, px, at, spread, ok = found
         out.looked, out.found = len(idx), int(ok.sum())
         pose, good, sure, rms = self.fit(start, motion, idx[ok], px[ok], spread[ok], shift_mm)

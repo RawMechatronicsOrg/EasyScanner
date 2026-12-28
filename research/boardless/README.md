@@ -37,12 +37,19 @@ numpy and opencv-python (4.11 or later); `synth.py` needs torch, and a GPU to be
    puts it, by its own piece of the first picture it was seen in, warped to the
    new view.
 3. The pose is fitted to what was found, each point through the row it was seen
-   by (20 ms of rolling shutter), points that disagree weighing little.
+   by (20 ms of rolling shutter), points that disagree weighing little, and a
+   piece on an edge counting across the edge only. The turn is held to the
+   gyroscope's (0.03 deg a frame).
+   A pose is given only when enough of the pieces agree with it (`settle`).
+   When they do not, 80 pieces are slid over the picture at a quarter of its size
+   and vote for the camera's shift, three unknowns (`shifts`): first within 40 px,
+   then within up to 192 px, then about the places of the kept pictures, one a
+   frame, for as long as it takes. What is found so far away has to agree better.
 4. New points are mapped from the poses found. Those the board mapped are never
    moved by them, so coming back over them takes the drift off.
 
 No frame is searched whole, and no point is matched against all others. There
-is no loop closing beyond step 4, no bundle adjustment, no way back once lost.
+is no loop closing beyond step 4 and no bundle adjustment.
 
 ## Measured on synthetic recordings (2026-12-25)
 
@@ -90,5 +97,5 @@ within 1.2 mm (the scan gate's limit, `gate.max_sigma_mm`) half a minute after
 the board was last used, and `leave` comes back within the same.
 
 Next, in this order: the scale held by the laser's stripe where the map leaves
-what the board saw; learned features (XFeat, ALIKED with LightGlue) for finding
-the way back once lost, and against this tracker on the same takes.
+what the board saw; learned features (XFeat, ALIKED with LightGlue) against this
+tracker on the same takes.

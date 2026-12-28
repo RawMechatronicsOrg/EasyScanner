@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from geom import STILL, Camera, Motion, centre, exp, log, project, solve_pose, volume_error  # noqa: E402
 from gyro import NOMINAL, Gyro  # noqa: E402
-from patches import align, pyramid  # noqa: E402
+from patches import align, pyramid, slide  # noqa: E402
 
 CAM = Camera(np.array([[729.0, 0, 480], [0, 725.5, 360], [0, 0, 1]]), np.array([0.162, -0.375, 0, 0, 0]), 960, 720)
 
@@ -58,6 +58,19 @@ def test_a_piece_is_found_where_it_moved_to_under_other_light():
     assert np.median(alike) > 0.98
 
 
+def test_a_piece_far_from_where_it_is_expected_is_found_coarsely_and_not_where_nothing_may_be_seen():
+    rng = np.random.default_rng(2)
+    big = cv2.GaussianBlur(rng.uniform(0, 255, (500, 600)).astype(np.float32), (0, 0), 6)
+    big = np.clip((big - big.mean()) * 12 + 120, 0, 255).astype(np.uint8)
+    a, b = pyramid(big), pyramid(np.roll(big, (-24, 40), (0, 1)))
+    uv = rng.uniform([60, 90], [500, 440], (30, 2))
+    refs, clear = [(np.arange(30), a, uv, np.tile(np.eye(2), (30, 1, 1)))], np.full(big.shape, 255, np.uint8)
+    maps, off = slide(refs, b, uv, 2, 12, clear)
+    best = np.array([np.unravel_index(m.argmax(), m.shape)[::-1] for m in maps]) - 12
+    assert (np.abs(best - off - [10, -6]) < 1).all()
+    assert (slide(refs, b, uv, 2, 12, 0 * clear)[0] == 0).all()
+
+
 def test_the_gyroscopes_axes_delay_and_bias_are_found():
     R_ci, bias, lag = exp([0.01, -0.02, 0.015]) @ NOMINAL, np.array([0.004, -0.003, 0.002]), 0.007
     rate = lambda t: np.stack([0.3 * np.sin(1.3 * t), 0.25 * np.sin(1.9 * t + 1), 0.2 * np.cos(0.8 * t)], -1)  # noqa: E731
@@ -73,6 +86,11 @@ def test_the_gyroscopes_axes_delay_and_bias_are_found():
     assert abs(g.offset - lag) < 0.0006
     assert np.linalg.norm(log(g.R @ R_ci.T)) < 2e-3 and np.linalg.norm(g.bias - bias) < 2e-4
     assert np.linalg.norm(log(g.turn(3.0, 3.4) @ (q[3400] @ q[3000].T).T)) < 1e-3
+    # the board turned by a hand for half a second, the phone still: the bias stays
+    times = np.arange(500, 11500, 33)
+    turned = [q[i] @ exp([0, 0, np.clip((i - 6000) / 500, 0, 1)]) for i in times]
+    g.calibrate(fine[times], turned)
+    assert np.linalg.norm(g.bias - bias) < 5e-4
 
 
 def test_the_error_is_what_a_scanned_point_would_be_off():
