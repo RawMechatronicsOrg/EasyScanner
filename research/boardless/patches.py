@@ -1,9 +1,12 @@
 """Finding small pieces of an earlier picture in a new one, near where they are expected.
 
-Each point keeps the picture it was first seen in. Its piece there is warped as the expected pose sees
-it, then slid over the new picture (inverse compositional Lucas-Kanade, coarse to fine, brightness and
-contrast free). Always against that first picture, never the previous frame's: small errors do not add up.
+Each point keeps a few pictures it was seen in, from different sides. Its piece in one of them is warped as the
+expected pose sees it, then slid over the new picture (inverse compositional Lucas-Kanade, coarse to fine,
+brightness and contrast free). Always against such a kept picture, never the previous frame's: small errors do
+not add up.
 """
+
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -30,16 +33,34 @@ def _sample(img, x, y):
     return cv2.remap(img, x.astype(np.float32), y.astype(np.float32), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101).astype(np.float32)
 
 
-def templates(pyr, uv, A, level):
-    """The pieces about `uv` of a kept picture, as a view that maps its pixels by A (n, 2, 2) sees them; and their slopes."""
-    B = np.linalg.inv(A)
-    c = _down(uv, level)
+@dataclass
+class Pieces:
+    """Pieces of kept pictures: the pyramids by number, each piece's own `of` them and its place `uv` there, and how a view
+    to be searched maps that picture's pixels, `A` (n, 2, 2)."""
+
+    pyramids: dict
+    of: np.ndarray
+    uv: np.ndarray
+    A: np.ndarray
+
+    def __len__(self):
+        return len(self.uv)
+
+
+def templates(pieces, level):
+    """The pieces as the view to be searched sees them, and their slopes."""
+    B = np.linalg.inv(pieces.A)
+    c = _down(pieces.uv, level)
     x = c[:, :1] + B[:, 0, :1] * _DX + B[:, 0, 1:] * _DY
     y = c[:, 1:] + B[:, 1, :1] * _DX + B[:, 1, 1:] * _DY
-    t = _sample(pyr[level], x, y).reshape(-1, SIDE + 2, SIDE + 2)
+    n = len(pieces)
+    t = np.zeros((n, (SIDE + 2) ** 2), np.float32)
+    order = np.argsort(pieces.of, kind="stable")
+    for i in np.split(order, np.nonzero(np.diff(pieces.of[order]))[0] + 1):
+        t[i] = _sample(pieces.pyramids[pieces.of[i[0]]][level], x[i], y[i])
+    t = t.reshape(-1, SIDE + 2, SIDE + 2)
     gx = 0.5 * (t[:, 1:-1, 2:] - t[:, 1:-1, :-2])
     gy = 0.5 * (t[:, 2:, 1:-1] - t[:, :-2, 1:-1])
-    n = len(uv)
     t = t[:, 1:-1, 1:-1].reshape(n, -1)
     g = np.stack([gx.reshape(n, -1), gy.reshape(n, -1)], 1)
     return t - t.mean(1, keepdims=True), g - g.mean(2, keepdims=True)
@@ -56,17 +77,15 @@ def information(steep):
 _IN = (np.abs(_DX) <= HALF) & (np.abs(_DY) <= HALF)
 
 
-def align(refs, pyr, uv0, levels=(2, 1, 0), iters=8):
-    """`refs`: [(indices, pyramid, uv, A)] by kept picture. Where each piece is found from `uv0` on, how alike (-1..1),
-    and how steep the piece is (n, 2, 2): the sums of its slopes' products."""
+def align(pieces, pyr, uv0, levels=(2, 1, 0), iters=8):
+    """Where each piece is found from `uv0` on, how alike (-1..1), and how steep the piece is (n, 2, 2): the sums of
+    its slopes' products."""
     n = len(uv0)
     uv = np.array(uv0, float)
     alike = np.full(n, -1.0)
     dx, dy = _DX[_IN], _DY[_IN]
     for level in levels:
-        T, G = np.zeros((n, SIDE * SIDE), np.float32), np.zeros((n, 2, SIDE * SIDE), np.float32)
-        for idx, rp, ruv, A in refs:
-            T[idx], G[idx] = templates(rp, ruv, A, level)
+        T, G = templates(pieces, level)
         tn = np.linalg.norm(T, axis=1)
         H = np.einsum("nap,nbp->nab", G, G) + 1e-3 * np.eye(2)
         Hi = np.linalg.inv(H)
@@ -93,7 +112,7 @@ def align(refs, pyr, uv0, levels=(2, 1, 0), iters=8):
     return uv, alike, H
 
 
-def slide(refs, pyr, uv0, level, reach, clear):
+def slide(pieces, pyr, uv0, level, reach, clear):
     """How alike each piece is to the picture at every whole pixel up to `reach` about `uv0`, at `level` of the pyramid:
     (n, 2 reach + 1, 2 reach + 1), and `uv0` there less the middle of its map. Nothing where `clear` is 0 or outside
     the picture; `uv0` itself may be there, by up to `reach`."""
@@ -105,11 +124,9 @@ def slide(refs, pyr, uv0, level, reach, clear):
     img = cv2.copyMakeBorder(pyr[level], pad, pad, pad, pad, cv2.BORDER_REFLECT_101)
     h, w = pyr[level].shape
     free = cv2.copyMakeBorder(cv2.resize(clear, (w, h), interpolation=cv2.INTER_NEAREST), *[2 * reach] * 4, cv2.BORDER_CONSTANT, value=0) > 0
-    for idx, rp, ruv, A in refs:
-        T = templates(rp, ruv, A, level)[0].astype(np.float32).reshape(-1, SIDE, SIDE)
-        for i, t in zip(idx, T):
-            u, v = mid[i] + reach
-            if np.linalg.norm(t) > SIDE * 1.5:
-                out[i] = cv2.matchTemplate(img[v : v + side + 2 * HALF, u : u + side + 2 * HALF].astype(np.float32), t, cv2.TM_CCOEFF_NORMED)
-                out[i] *= free[v : v + side, u : u + side]
+    for i, t in enumerate(templates(pieces, level)[0].astype(np.float32).reshape(-1, SIDE, SIDE)):
+        u, v = mid[i] + reach
+        if np.linalg.norm(t) > SIDE * 1.5:
+            out[i] = cv2.matchTemplate(img[v : v + side + 2 * HALF, u : u + side + 2 * HALF].astype(np.float32), t, cv2.TM_CCOEFF_NORMED)
+            out[i] *= free[v : v + side, u : u + side]
     return out, c - mid

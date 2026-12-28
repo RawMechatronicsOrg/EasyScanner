@@ -1,10 +1,13 @@
 """A tracker on a strobed film with the board hidden from it, against the board's best poses.
 
-  python judge.py CACHE REFERENCE.npz [--trials 18,60,100] [--given 8] [--blind 40] [--hide none|print|share=0.7] [--tracker NAME]
+  python judge.py CACHE REFERENCE.npz --phone OTHER_CACHE OTHER.npz [--trials 18,60,100] [--given 8] [--blind 40] [--hide none|print|share=0.7] [--tracker NAME]
 
 CACHE is a folder of cache.py, REFERENCE a file of reference.py. A trial gives the tracker the board's poses
 for `--given` seconds from its start, then nothing but pictures and the inertial sensors for `--blind` seconds,
 or until somebody turns the board: what stands about it and what stands on it are then two scenes.
+It knows what a scanner would: with `--phone` the lens and how the sensors sit are those of another film of the same
+phone, and the board's poses are fitted to the given seconds alone. Without, all of it comes from the whole film's
+reference, the blind part's too: kinder than life by a tenth of the frames, for comparing trackers only.
 What is hidden is noise to it, new in every frame so that its edge is no feature, and it is told where: `print` the whole printed area but for the thing that
 stands on it, `share=0.7` that share of the print's squares, `none` nothing (the print is texture, and its
 geometry is not told). The error is what a scanned point would be off: the worst of 27 points over the board.
@@ -28,7 +31,7 @@ from cache import open_cache
 from geom import STILL, project, volume_error
 from gyro import Gyro
 from inertia import Accelerometer
-from reference import camera
+from reference import adjust, camera, look
 
 HEIGHT = 100.0
 LIMIT = 1.2  # mm: the scan gate's
@@ -98,11 +101,12 @@ def in_world_of(ref, known):
 
 
 def trial(a):
-    cache, reference, knows, start, given_s, until, how, name, sets, out, gyro, acc = a
+    cache, reference, phone, corners, start, given_s, until, how, name, sets, out, gyro, acc = a
     cv2.setNumThreads(1)
     seq, ref = open_cache(cache), dict(np.load(reference))
-    known = dict(np.load(knows)) if knows else ref
-    if knows:
+    known = ref
+    if phone:
+        known = adjust(look(seq, start, start + given_s, corners), seq.board, camera(np.load(phone), seq.cam.w, seq.cam.h), log=lambda *_: None, hold=True)
         ref = in_world_of(ref, known)
     give = {int(ts): (R, T) for ts, R, T in zip(known["ts"], known["R"], known["T"])}
     cam = camera(known, seq.cam.w, seq.cam.h)
@@ -149,13 +153,15 @@ def trial(a):
 
 
 def summary(rows):
+    # where the reference has no pose there is no error to tell, but whether there was a pose is told by all
+    every = [r[4] == "lost" for r in rows if r[2]]
     b = [r for r in rows if r[2] and r[3]]
     e = np.array([r[7] for r in b])
     ok = np.isfinite(e)
     q = lambda v, p: float(np.percentile(v, p)) if len(v) else float("nan")  # noqa: E731
     lost = ~ok
     return dict(
-        frames=len(b), lost=float(lost.mean()) if len(b) else 1.0, good=float((e[ok] < LIMIT).sum() / max(len(b), 1)), median=q(e[ok], 50), p95=q(e[ok], 95),
+        frames=len(b), lost=float(lost.mean()) if len(b) else 1.0, blind=len(every), lost_of_all=float(np.mean(every)) if every else 1.0, good=float((e[ok] < LIMIT).sum() / max(len(b), 1)), median=q(e[ok], 50), p95=q(e[ok], 95),
         worst=q(e[ok], 100), end=q(e[-60:][ok[-60:]], 50), spells=int((np.diff(np.r_[0, lost.astype(int)]) == 1).sum()),
         points=q([r[5] for r in b if np.isfinite(r[7])], 50), rms_px=q([r[6] for r in b if np.isfinite(r[7])], 50), ms=q([r[9] for r in b], 50),
         expected_px=q([r[10] for r in b if np.isfinite(r[10])], 50),
@@ -171,22 +177,27 @@ def main():
     p.add_argument("--blind", type=float, default=30)
     p.add_argument("--hide", default="none")
     p.add_argument("--tracker", default="tracker")
-    p.add_argument("--knows", help="a reference of the film's first seconds (reference.py --until): the lens and the board's poses the tracker is given come from it, the gyroscope's calibration too")
+    p.add_argument("--phone", nargs=2, metavar=("CACHE", "REFERENCE"), help="another film of the same phone and its reference: the lens and the sensors' calibration come from it")
+    p.add_argument("--corners", help="the film's corners as reference.py --corners kept them, so that a trial need not look for them")
     p.add_argument("--no-accelerometer", action="store_true")
     p.add_argument("--set", nargs="*", default=[])
     p.add_argument("--out")
     p.add_argument("--workers", type=int, default=7)
     a = p.parse_args()
     seq, ref = open_cache(a.cache), dict(np.load(a.reference))
-    told = dict(np.load(a.knows)) if a.knows else ref
-    g, rms = gyroscope(seq, told)
+    by, told = (open_cache(a.phone[0]), dict(np.load(a.phone[1]))) if a.phone else (seq, ref)
+    g, rms = gyroscope(by, told)
+    if rms is None:
+        raise SystemExit("the gyroscope: the camera turned too little to calibrate it by")
     print(f"gyroscope {rms:.3f} deg, {1000 * g.offset:+.2f} ms, bias {np.degrees(g.bias).round(2)} deg/s")
     acc = None
-    if seq.acc is not None and not a.no_accelerometer:
-        x, mm = accelerometer(seq, told, g)
+    if by.acc is not None and seq.acc is not None and not a.no_accelerometer:
+        x, mm = accelerometer(by, told, g)
+        if mm is None:
+            raise SystemExit("the accelerometer: too few seconds of the board's poses to calibrate it by")
         acc = x.axes, x.lever, x.offset
         print(f"accelerometer {mm:.3f} mm, {1000 * x.offset:+.2f} ms, {x.lever.round(1)} mm from the lens")
-    turned = board_turned(ref, g)
+    turned = board_turned(ref, Gyro(seq.gyro, g.R, g.offset, g.bias))
     jobs = []
     for s in map(float, a.trials.split(",")):
         until = s + a.given + a.blind
@@ -194,14 +205,14 @@ def main():
         if len(cut):
             until = float(cut[0])
             print(f"the board is turned by hand at {until:.1f} s: the trial from {s:g} s ends there")
-        jobs.append((a.cache, a.reference, a.knows, s, a.given, until, a.hide, a.tracker, dict(x.split("=", 1) for x in a.set), a.out, (g.R, g.offset, g.bias), acc))
+        jobs.append((a.cache, a.reference, a.phone and a.phone[1], a.corners, s, a.given, until, a.hide, a.tracker, dict(x.split("=", 1) for x in a.set), a.out, (g.R, g.offset, g.bias), acc))
     t0 = time.time()
     with ProcessPoolExecutor(min(a.workers, len(jobs))) as ex:
         got = list(ex.map(trial, jobs))
     print(f"{a.tracker}, hidden: {a.hide}, {a.given:g} s of the board then {a.blind:g} s without; {time.time() - t0:.0f} s")
-    print("film start frames  lost %  <1.2mm %  median   95 %  worst    end  lost times  points  rms px  ms  expected px")
+    print("film start frames  lost %  <1.2mm %  median   95 %  worst    end  lost times  points  rms px  ms  expected px  lost % of all, judged or not")
     for r in got:
-        print(f"{r['film']:>5}{r['start']:5.0f}{r['frames']:7d}{100 * r['lost']:8.1f}{100 * r['good']:10.1f}{r['median']:8.2f}{r['p95']:7.2f}{r['worst']:7.1f}{r['end']:7.2f}{r['spells']:12d}{r['points']:8.0f}{r['rms_px']:8.2f}{r['ms']:4.0f}{r['expected_px']:8.1f}")
+        print(f"{r['film']:>5}{r['start']:5.0f}{r['frames']:7d}{100 * r['lost']:8.1f}{100 * r['good']:10.1f}{r['median']:8.2f}{r['p95']:7.2f}{r['worst']:7.1f}{r['end']:7.2f}{r['spells']:12d}{r['points']:8.0f}{r['rms_px']:8.2f}{r['ms']:4.0f}{r['expected_px']:8.1f}{100 * r['lost_of_all']:8.1f}")
     n = np.array([r["frames"] for r in got], float)
     print(f"  all{int(n.sum()):12d}{100 * np.average([r['lost'] for r in got], weights=n):8.1f}{100 * np.average([r['good'] for r in got], weights=n):10.1f}")
     if a.out:

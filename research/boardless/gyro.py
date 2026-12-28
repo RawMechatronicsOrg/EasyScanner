@@ -9,6 +9,12 @@ from geom import exp, log, ortho
 NOMINAL = np.array([[0, -1, 0], [-1, 0, 0], [0, 0, -1.0]])
 
 
+def unbroken(ts, t0, t1, hole=0.05):
+    """Whether the samples at `ts` tell of all the time from t0 to t1: a sensor may stop, or lose some, for longer than `hole`."""
+    a, b = np.searchsorted(ts, t0, "right") - 1, np.searchsorted(ts, t1)
+    return a >= 0 and b < len(ts) and bool((np.diff(ts[a : b + 1]) < hole).all())
+
+
 class Gyro:
     def __init__(self, samples, R_ci=NOMINAL, offset=0.0, bias=(0, 0, 0)):
         """`samples` (n, 4): s of the camera's clock, rad/s; `offset`: t_gyro = t_camera + offset."""
@@ -43,8 +49,9 @@ class Gyro:
         """rad/s about the camera's axes, over 2 x half s."""
         return -log(self.turn(t - half, t + half)) / (2 * half)
 
-    def covers(self, t):
-        return len(self.s) > 2 and self.s[0, 0] < t + self.offset < self.s[-1, 0]
+    def covers(self, t0, t1=None):
+        """Whether it tells of the time t0, or of all from t0 to t1."""
+        return unbroken(self.s[:, 0], t0 + self.offset, (t0 if t1 is None else t1) + self.offset)
 
     def calibrate(self, times, rotations, gap=0.25):
         """Axes, delay and bias from the camera's rotations at `times` (the board's): pairs `gap` s apart.

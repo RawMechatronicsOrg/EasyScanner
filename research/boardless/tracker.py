@@ -19,7 +19,7 @@ import numpy as np
 from adjust import adjust, look, slopes
 from geom import STILL, Motion, centre, exp, log, ortho, project, skew, solve_pose
 from inertia import Inertia, fused
-from patches import align, information, pyramid, slide
+from patches import Pieces, align, information, pyramid, slide
 
 BOARD, MAP, LOST = "board", "map", "lost"
 # px about what must not be seen where no piece of picture is taken: a piece at the coarsest level reaches so far
@@ -37,6 +37,9 @@ def doubt(turn_deg, shift_mm):
 BOARD_DOUBT, LEAST_DOUBT = doubt(0.03, 0.15), doubt(0.06, 0.3)
 # how far from the place a coarse search gives the camera may be, mm
 COARSE_MM = 30.0
+# a pose so many sigmas from where the sensors put it is not the camera's: a picture shown twice, say. The true ones of the
+# strobed films are within 1.8 of them
+ASTRAY = 4.0
 
 
 @dataclass
@@ -62,10 +65,18 @@ class Options:
     least: int = 20
     agree: float = 0.25
     seen: float = 0.08
+    # with fewer points than this, and less than this share of those looked for, a pose is followed but not told: half of
+    # those more than 5 mm off are such, and one in two hundred of the good ones
+    tell: int = 80
+    tell_seen: float = 0.35
     # and where it may be anywhere: two squares along a chequered print a fifth of the pieces agree as well
     back_agree: float = 0.4
     back_seen: float = 0.3
     back_mm: float = 1.5
+    # and no other place about it may have more than this of its share: a print's next square has two thirds
+    rival: float = 0.85
+    # how far off the turn may be once the way was lost, deg
+    back_deg: float = 1.5
     # the map learns only from a pose that this share of the pieces found agree with
     learn: float = 0.4
     # the coarse search: the pyramid's level, how many pieces, how far for a frame's surprise and at most, in that level's pixels
@@ -161,6 +172,10 @@ class Points:
         cos[self.kf[idx] < 0] = -2
         return (1 - cos) / 0.117 + (np.log(far[:, None] / self.far[idx]) / 0.45) ** 2, cos
 
+    def views(self):
+        """From how many sides each was seen: between two adjustments, and by the pictures kept."""
+        return np.maximum(self.seen, self.pics)
+
     def sigma(self):
         return np.sqrt(1 / np.maximum(np.linalg.eigvalsh(self.H)[:, 0], 1e-12))
 
@@ -169,9 +184,11 @@ class Tracker:
     def __init__(self, cam, gyro, opt=None, acc=None):
         """`acc`: an `inertia.Accelerometer` that knows its place in the phone, or None."""
         self.cam, self.gyro, self.opt = cam, gyro, opt or Options()
-        self.inertia = Inertia(gyro, acc) if acc else None
-        # frames since the last sound pose
-        self.lost = 0
+        self.inertia = Inertia(gyro, acc) if acc and gyro and self.opt.use_gyro else None
+        # whether the sensors brought it from the last picture to this one, both of them and all the way
+        self.carried = False
+        # frames since the last pose, a doubtful one too; and how many places a long search has been to
+        self.lost = self.asked = 0
         self.p = Points()
         self.keyframes = []
         self.pose = None
@@ -186,8 +203,8 @@ class Tracker:
     # ── motion ──
 
     def turning(self, *times):
-        """Whether the gyroscope tells of all these times."""
-        return bool(self.opt.use_gyro and self.gyro and all(self.gyro.covers(t) for t in times))
+        """Whether the gyroscope tells of this time, or of all between two."""
+        return bool(self.opt.use_gyro and self.gyro and self.gyro.covers(*times))
 
     def rate(self, t):
         return self.gyro.rate(t) if self.turning(t) else np.zeros(3)
@@ -199,8 +216,10 @@ class Tracker:
 
     def expect(self, t):
         """The pose at `t` before its picture is looked at, and its covariance."""
-        if self.inertia:
+        self.carried = bool(self.inertia) and self.inertia.tells(t)
+        if self.carried:
             self.inertia.advance(t)
+            self.speed = self.inertia.v
             return self.inertia.pose(), self.inertia.doubt()
         R, turn = self.pose[0], self.opt.turn_deg
         if self.turning(self.t, t):
@@ -212,20 +231,23 @@ class Tracker:
 
     def moved(self, pose, t, cov):
         """The pose found at `t`, known by its picture to `cov`."""
-        if self.inertia:
+        if self.carried:
             if self.lost > self.opt.adrift:
-                self.inertia.again(pose)
+                self.inertia.again(pose, t)
             self.inertia.correct(pose, fused(self.inertia.doubt(), cov))
             self.speed = self.inertia.v
-        elif self.lost:
-            # how it moved meanwhile is not known
-            self.speed = np.zeros(3)
-        elif t > self.t:
-            dt = t - self.t
-            v = (centre(pose) - centre(self.pose)) / dt
-            # a hand's speed changes little in a frame; the pose's own noise over one frame is as large
-            self.speed = 0.5 * self.speed + 0.5 * v
-            self.last_turn = log(pose[0] @ self.pose[0].T) / dt
+        else:
+            if self.lost:
+                # how it moved meanwhile is not known
+                self.speed = np.zeros(3)
+            elif t > self.t:
+                dt = t - self.t
+                v = (centre(pose) - centre(self.pose)) / dt
+                # a hand's speed changes little in a frame; the pose's own noise over one frame is as large
+                self.speed = 0.5 * self.speed + 0.5 * v
+                self.last_turn = log(pose[0] @ self.pose[0].T) / dt
+            if self.inertia:
+                self.inertia.again(pose, t)
         self.pose, self.t, self.lost = pose, t, 0
 
     last_turn = None
@@ -253,27 +275,24 @@ class Tracker:
             pick = np.linspace(0, len(idx) - 1, most).astype(int)
             idx, px = idx[pick], px[pick]
         if not len(idx):
-            return idx, px, []
+            return idx, px, None
         # the kept picture seen from nearest to this side
         unlike, cos = p.unlike(idx, centre(pose))
         r = unlike.argmin(1)
         near = cos[np.arange(len(idx)), r] > np.cos(np.radians(28))
         idx, px, r = idx[near], px[near], r[near]
-        kf, ruv = p.kf[idx, r], p.uv[idx, r]
-        refs = []
-        for k in np.unique(kf):
-            j = np.nonzero(kf == k)[0]
-            key = self.keyframes[k]
-            refs.append((j, key["pyr"], ruv[j], self.warp(key["pose"], pose, p.X[idx[j]], ruv[j])))
-        return idx, px, refs
+        of, uv = p.kf[idx, r], p.uv[idx, r]
+        used, at = np.unique(of, return_inverse=True)
+        R, T = (np.array([self.keyframes[k]["pose"][i] for k in used]).reshape(-1, *shape)[at] for i, shape in ((0, (3, 3)), (1, (3,))))
+        return idx, px, Pieces({k: self.keyframes[k]["pyr"] for k in used}, of, uv, self.warp(R, T, pose, p.X[idx], uv))
 
     def find(self, pyr, pose, motion, idx, cov):
         """The points `idx` that should be seen from `pose`, known to `cov`, looked for near where it puts them:
         (indices, px, expected px, information (n, 2, 2), whether found)."""
-        idx, px, refs = self.pieces(pose, motion, idx)
+        idx, px, pieces = self.pieces(pose, motion, idx)
         if not len(idx):
             return idx, px, px, np.zeros((0, 2, 2)), np.zeros(0, bool)
-        got, alike, steep = align(refs, pyr, px)
+        got, alike, steep = align(pieces, pyr, px)
         reach = np.clip(3 * np.sqrt(np.linalg.eigvalsh(self.unsure(pose, cov, idx))[:, 1]), self.opt.near_px, self.opt.search_px)
         ok = (alike > self.opt.alike) & (np.linalg.norm(got - px, axis=1) < reach)
         at = np.clip(np.round(got), 0, [self.cam.w - 1, self.cam.h - 1]).astype(int)
@@ -286,10 +305,10 @@ class Tracker:
         `reach`; a shift of the camera picks one place of each piece, and the sum decides. An edge that looks the same
         all along it, or a zip's teeth, are no trouble: they agree with many shifts, and all together with one."""
         o = self.opt
-        idx, px, refs = self.pieces(start, motion, known, (reach - 1) * 2**o.level, o.votes)
+        idx, px, pieces = self.pieces(start, motion, known, (reach - 1) * 2**o.level, o.votes)
         if len(idx) < o.min_points:
             return []
-        maps, off = slide(refs, pyr, px, o.level, reach, self.clear)
+        maps, off = slide(pieces, pyr, px, o.level, reach, self.clear)
         maps = np.maximum(maps - 0.5, 0)
         xc = self.p.X[idx] @ start[0].T + start[1]
         J = slopes(self.cam.f, np.eye(3)[None], xc, np.zeros(len(xc), int))[1] / 2**o.level
@@ -328,16 +347,17 @@ class Tracker:
         peaks.sort(key=lambda a: -a[0])
         return [(start[0], start[1] - s) for _, s in peaks[:best]]
 
-    def warp(self, kpose, pose, X, uv):
-        """How the surface about X, taken to face the kept picture's camera, moves a pixel of it: (n, 2, 2)."""
-        R = pose[0] @ kpose[0].T
-        t = pose[1] - R @ kpose[1]
-        z = (X @ kpose[0].T + kpose[1])[:, 2]
+    def warp(self, kR, kT, pose, X, uv):
+        """How the surface about each of X, taken to face the camera (kR, kT) of its kept picture, moves a pixel of that at
+        `uv`: (n, 2, 2)."""
+        R = pose[0] @ kR.transpose(0, 2, 1)
+        t = pose[1] - np.einsum("nij,nj->ni", R, kT)
+        z = np.einsum("nj,nj->n", kR[:, 2], X) + kT[:, 2]
         out = np.zeros((len(X), 2, 2))
         at = []
         for d in ((0, 0), (4, 0), (0, 4)):
             q = np.c_[self.cam.rays(uv + np.array(d, float)), np.ones(len(X))] * z[:, None]
-            at.append(self.cam.pixels(q @ R.T + t))
+            at.append(self.cam.pixels(np.einsum("nij,nj->ni", R, q) + t))
         out[:, :, 0], out[:, :, 1] = (at[1] - at[0]) / 4, (at[2] - at[0]) / 4
         size = np.linalg.det(out)
         bad = ~((size > 0.3) & (size < 3.3))
@@ -400,7 +420,7 @@ class Tracker:
     def known(self):
         """A point on an edge is well known across it, and serves by that."""
         w = np.linalg.eigvalsh(self.p.H)
-        return (self.p.seen >= 5) & (w[:, 1] > 1 / self.opt.known_mm**2) & (w[:, 0] > 1 / self.opt.along_mm**2)
+        return (self.p.views() >= 5) & (w[:, 1] > 1 / self.opt.known_mm**2) & (w[:, 0] > 1 / self.opt.along_mm**2)
 
     def adjust(self):
         """The last kept pictures and the points they saw, found again from all the sightings these points have.
@@ -458,7 +478,7 @@ class Tracker:
             far = np.linalg.norm(view, axis=1)
             view /= far[:, None]
             # 9 degrees aside, or a sixth nearer or farther, than any look it has
-            fresh = (p.unlike(idx, c)[0].min(1) > 0.105) & (p.seen[idx] >= 5)
+            fresh = (p.unlike(idx, c)[0].min(1) > 0.105) & (p.views()[idx] >= 5)
             for j in np.nonzero(fresh)[0]:
                 a = idx[j]
                 s = np.nonzero(p.kf[a] < 0)[0]
@@ -522,10 +542,8 @@ class Tracker:
             pose, motion = board
             if self.pose is None:
                 self.pose, self.t = pose, frame.t
-                if self.inertia:
-                    self.inertia.start(pose, frame.t)
-            elif self.inertia:
-                self.inertia.advance(frame.t)
+            else:
+                self.expect(frame.t)
             self.moved(pose, frame.t, BOARD_DOUBT)
             idx, px, _, W, ok = self.find(pyr, pose, motion, np.arange(len(self.p)), doubt(0.25, 6.0))
             out.pose, out.how, out.points = pose, BOARD, int(ok.sum())
@@ -536,14 +554,14 @@ class Tracker:
                 # the sensors carry it on, or the hand slows down
                 self.speed = self.speed * 0.8
                 self.lost += 1
-            elif out.sure_mm > self.opt.lost_mm:
-                # not a pose to give or to map from, but a better guess of where to look next than none
-                self.moved(got[0], frame.t, got[2])
-            if got is None or out.sure_mm > self.opt.lost_mm:
                 out.ms = 1000 * (time.perf_counter() - t0)
                 return out
             pose, motion, cov, found = got
             self.moved(pose, frame.t, cov)
+            if out.sure_mm > self.opt.lost_mm or out.points < min(self.opt.tell, self.opt.tell_seen * out.looked):
+                # not a pose to give or to map from, but a better guess of where to look next than none
+                out.ms = 1000 * (time.perf_counter() - t0)
+                return out
             out.pose, out.how = pose, MAP
             if out.points < self.opt.learn * out.found:
                 out.ms = 1000 * (time.perf_counter() - t0)
@@ -560,7 +578,7 @@ class Tracker:
         new = self.p.pics[idx] < 6
         self.sight(pose, motion, idx[new], px[new], W[new])
         out.pose = self.pose = self.keyframe(frame, pyr, pose, motion, idx, px, W, board is not None)
-        if self.inertia:
+        if self.inertia and self.inertia.t == frame.t:
             self.inertia.put(self.pose)
         self.tidy()
         out.ms = 1000 * (time.perf_counter() - t0)
@@ -572,11 +590,14 @@ class Tracker:
         start, cov = expected = self.expect(frame.t)
         motion = self.motion(start, frame)
         # the sensors know for a while where it is; the last speed does not
-        adrift = self.lost > (o.adrift if self.inertia else 0)
+        adrift = self.lost > (o.adrift if self.carried else 0)
         got = None if adrift else self.settle(frame, pyr, known, start, cov, out)
         rough = cov.copy()
         rough[3:, :3] = rough[:3, 3:] = 0
         rough[3:, 3:] = COARSE_MM**2 * np.eye(3)
+        if self.lost > 6:
+            # what led it astray may have turned it too
+            rough[:3, :3] += np.radians(o.back_deg) ** 2 * np.eye(3)
         # near first: the farther a search goes, the more places look like the right one
         for reach in (o.reach, min(o.reach * (1 + self.lost), o.reach_most)):
             if got is None and out.wide < reach:
@@ -584,22 +605,55 @@ class Tracker:
                 far = reach > o.reach
                 if far and self.lost > 6 and self.lost % 4:
                     start = self.elsewhere(start)
+                anywhere = far or adrift or self.lost > 3
                 peaks = self.shifts(pyr, start, motion, reach, known, 3 if far else 1)
                 if far:
                     # each again from close by: the pieces are then warped as they are seen, and no place counts for its neighbours
                     peaks = [q for p in peaks for q in self.shifts(pyr, p, motion, o.reach, known)]
                 for near in peaks:
-                    got = self.settle(frame, pyr, known, near, rough, out, far or adrift or self.lost > 3)
+                    got = self.settle(frame, pyr, known, near, rough, out, anywhere)
+                    if got and anywhere:
+                        got = self.alone(frame, pyr, known, got, rough, out)
                     if got:
                         break
+        if got and self.carried and not adrift and self.inertia.surprise(got[0], got[2]) > ASTRAY:
+            got = None
         if got is None:
             self.pose, self.t = expected[0], frame.t
+        else:
+            self.asked = 0
         return got
+
+    def alone(self, frame, pyr, known, got, rough, out):
+        """The best of the places about the one found (`got`, `out`), or None where two are about as good: a print looks nearly
+        the same a square or two aside."""
+        pose, motion = got[0], got[1]
+        best, second, deep = out.points / out.looked, 0.0, np.median((self.p.X[got[3][0]] @ pose[0].T + pose[1])[:, 2])
+        # a search reaches so far, mm; three by three of them, side by side
+        side = 2 * self.opt.reach_most * 2**self.opt.level * deep / self.cam.f
+        for x, y in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+            at = pose[0], pose[1] + side * np.array([x, y, 0.0])
+            for far in self.shifts(pyr, at, motion, self.opt.reach_most, known, 2):
+                for near in self.shifts(pyr, far, motion, self.opt.reach, known):
+                    if np.linalg.norm(near[1] - got[0][1]) < 15:
+                        continue
+                    o = Out(out.i, out.t, None, LOST)
+                    other = self.settle(frame, pyr, known, near, rough, o, True)
+                    if not other or np.linalg.norm(other[0][1] - got[0][1]) < 15:
+                        continue
+                    share = o.points / o.looked
+                    if share > best:
+                        got, best, second = other, share, best
+                        out.looked, out.found, out.points, out.rms, out.sure_mm, out.expected_px = o.looked, o.found, o.points, o.rms, o.sure_mm, o.expected_px
+                    else:
+                        second = max(second, share)
+        return got if second < self.opt.rival * best else None
 
     def elsewhere(self, start):
         """Long lost: another place to search about at each call, with the gyroscope's turn."""
         places = self.places(start[0])
-        return (start[0], places[self.lost % len(places)]) if places else start
+        self.asked += 1
+        return (start[0], places[(self.asked - 1) % len(places)]) if places else start
 
     def places(self, R):
         """Shifts for a camera turned by R, each putting what a kept picture showed in the same spot of the picture again,

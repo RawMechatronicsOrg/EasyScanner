@@ -1,6 +1,6 @@
 """How far the pose goes without the board.
 
-  python evaluate.py CAPTURE [--blind-from 8] [--out DIR] [--no-gyro] [--no-shutter] [--set search_px=20 ...]
+  python evaluate.py CAPTURE [--blind-from 8] [--out DIR] [--no-gyro] [--no-accelerometer] [--no-shutter] [--set search_px=20 ...]
 
 The board's place in the picture is painted out for the tracker all along; until --blind-from seconds it
 is given the board's poses, to map the scene by, and after that nothing. The error is what a scan would
@@ -25,6 +25,7 @@ import sequence
 from board import BoardPose
 from geom import STILL, Motion, centre, volume_error
 from gyro import Gyro
+from inertia import Accelerometer
 from tracker import BOARD, LOST, MAP, Options, Tracker
 
 HEIGHT = 100.0
@@ -79,7 +80,7 @@ def reference(seq, use_shutter=True, found=None):
     return bp, t, first, through
 
 
-def run(seq, blind_from=8.0, opt=None, log=lambda *_: None, found=None, see_board=False):
+def run(seq, blind_from=8.0, opt=None, log=lambda *_: None, found=None, see_board=False, use_acc=True):
     opt = opt or Options()
     bp, t, first, through = reference(seq, opt.use_shutter, found)
     gyro, fit, ref = None, None, first
@@ -93,8 +94,14 @@ def run(seq, blind_from=8.0, opt=None, log=lambda *_: None, found=None, see_boar
             ref = through(ref, gyro if fit else None)
             if not fit or not opt.use_shutter:
                 break
-    log(f"board in {sum(r is not None for r in ref)} of {len(ref)} frames; gyro " + (f"{fit:.3f} deg rms, {1000 * gyro.offset:+.1f} ms" if fit else "not calibrated"))
-    tr = Tracker(seq.cam, gyro if fit else None, opt)
+    acc, fit_acc = None, None
+    if fit and use_acc and seq.acc is not None:
+        early = [(ti, *r[0]) for ti, r in zip(t, ref) if r and ti < t[0] + blind_from]
+        acc = Accelerometer(seq.acc)
+        fit_acc = acc.calibrate(gyro, *(np.array(a) for a in zip(*early)))
+    log(f"board in {sum(r is not None for r in ref)} of {len(ref)} frames; gyro " + (f"{fit:.3f} deg rms, {1000 * gyro.offset:+.1f} ms" if fit else "not calibrated")
+        + (f"; accelerometer {fit_acc:.2f} mm, {1000 * acc.offset:+.0f} ms" if fit_acc else "; no accelerometer"))
+    tr = Tracker(seq.cam, gyro if fit else None, opt, acc if fit_acc else None)
     probes = seq.board.probes(HEIGHT)
     rows = []
     for f in seq.frames():
@@ -155,6 +162,7 @@ def main():
     p.add_argument("--blind-from", type=float, default=8)
     p.add_argument("--out")
     p.add_argument("--no-gyro", action="store_true")
+    p.add_argument("--no-accelerometer", action="store_true")
     p.add_argument("--see-board", action="store_true", help="the board is not painted out: its print is texture like any other")
     p.add_argument("--no-shutter", action="store_true")
     p.add_argument("--lens", choices=["phone", "fit"], default="phone", help="the phone's own calibration, or one from these recordings' board")
@@ -178,19 +186,19 @@ def main():
             s.cam = cam
     # each take on a process of its own
     with ProcessPoolExecutor(min(6, len(seqs))) as ex:
-        jobs = [ex.submit(one, c, s.cam, f, a.blind_from, opt, a.out, a.see_board) for c, s, f in zip(a.capture, seqs, corners)]
+        jobs = [ex.submit(one, c, s.cam, f, a.blind_from, opt, a.out, a.see_board, not a.no_accelerometer) for c, s, f in zip(a.capture, seqs, corners)]
         for j in jobs:
             print(j.result(), flush=True)
 
 
-def one(capture, cam, found, blind_from, opt, out, see_board=False):
+def one(capture, cam, found, blind_from, opt, out, see_board=False, use_acc=True):
     """One recording's line, and its files in `out`."""
     cv2.setNumThreads(2)
     seq = sequence.load(capture)
     seq.cam = cam
     said = []
     t0 = time.time()
-    rows, info, _ = run(seq, blind_from, opt, log=said.append, found=found, see_board=see_board)
+    rows, info, _ = run(seq, blind_from, opt, log=said.append, found=found, see_board=see_board, use_acc=use_acc)
     s = summary(rows, blind_from)
     if out:
         d = Path(out) / seq.name

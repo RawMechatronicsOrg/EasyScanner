@@ -1,4 +1,4 @@
-"""python -m pytest research/boardless (numpy, opencv-python): the parts, on exactly known data, in seconds."""
+"""python -m pytest research/boardless (numpy, opencv-python): the parts and the tracker, on exactly known data, in a minute."""
 
 import sys
 from pathlib import Path
@@ -12,7 +12,9 @@ from adjust import adjust  # noqa: E402
 from geom import STILL, Camera, Motion, centre, exp, log, project, solve_pose, volume_error  # noqa: E402
 from gyro import NOMINAL, Gyro  # noqa: E402
 from inertia import Accelerometer, Inertia, fused  # noqa: E402
-from patches import align, pyramid, slide  # noqa: E402
+from patches import Pieces, align, pyramid, slide  # noqa: E402
+from sequence import Frame  # noqa: E402
+from tracker import LOST, Out, Tracker  # noqa: E402
 
 CAM = Camera(np.array([[729.0, 0, 480], [0, 725.5, 360], [0, 0, 1]]), np.array([0.162, -0.375, 0, 0, 0]), 960, 720)
 
@@ -54,7 +56,7 @@ def test_a_piece_is_found_where_it_moved_to_under_other_light():
     to = np.real(np.fft.ifft2(np.fft.fft2(big) * np.exp(-2j * np.pi * (fx * shift[0] + fy * shift[1]))))
     a, b = pyramid(big.astype(np.uint8)), pyramid(np.clip(to * 0.7 + 30, 0, 255).astype(np.uint8))
     uv = rng.uniform(60, 440, (80, 2))
-    got, alike, _ = align([(np.arange(80), a, uv, np.tile(np.eye(2), (80, 1, 1)))], b, uv)
+    got, alike, _ = align(Pieces({0: a}, np.zeros(80, int), uv, np.tile(np.eye(2), (80, 1, 1))), b, uv)
     off = got - uv - shift
     assert np.abs(off.mean(0)).max() < 0.01 and off.std(0).max() < 0.03
     assert np.median(alike) > 0.98
@@ -66,11 +68,11 @@ def test_a_piece_far_from_where_it_is_expected_is_found_coarsely_and_not_where_n
     big = np.clip((big - big.mean()) * 12 + 120, 0, 255).astype(np.uint8)
     a, b = pyramid(big), pyramid(np.roll(big, (-24, 40), (0, 1)))
     uv = rng.uniform([60, 90], [500, 440], (30, 2))
-    refs, clear = [(np.arange(30), a, uv, np.tile(np.eye(2), (30, 1, 1)))], np.full(big.shape, 255, np.uint8)
-    maps, off = slide(refs, b, uv, 2, 12, clear)
+    pieces, clear = Pieces({0: a}, np.zeros(30, int), uv, np.tile(np.eye(2), (30, 1, 1))), np.full(big.shape, 255, np.uint8)
+    maps, off = slide(pieces, b, uv, 2, 12, clear)
     best = np.array([np.unravel_index(m.argmax(), m.shape)[::-1] for m in maps]) - 12
     assert (np.abs(best - off - [10, -6]) < 1).all()
-    assert (slide(refs, b, uv, 2, 12, 0 * clear)[0] == 0).all()
+    assert (slide(pieces, b, uv, 2, 12, 0 * clear)[0] == 0).all()
 
 
 def test_the_gyroscopes_axes_delay_and_bias_are_found():
@@ -156,3 +158,82 @@ def test_the_accelerometers_place_is_found_and_it_carries_the_camera_through_a_s
     inertia.advance(inertia.t + 1.0)
     off = np.linalg.norm(centre(inertia.pose()) - centre(pose(inertia.t)))
     assert off < 5 and off < 3 * np.sqrt(np.trace(inertia.doubt()[3:, 3:]))
+
+
+FLAT = Camera(np.array([[729.0, 0, 480], [0, 729, 360], [0, 0, 1]]), np.zeros(5), 960, 720)
+
+
+def table(cell=None):
+    """A flat scene, 1600 mm wide, a pixel a mm, the board's zero at (600, 600): blots, or with `cell` a chequered print and nothing else."""
+    if cell:
+        v, u = np.mgrid[0:1600, 0:1600] // cell
+        return np.where((u + v) % 2, 60, 190).astype(np.uint8)
+    blots = cv2.GaussianBlur(np.random.default_rng(0).uniform(0, 255, (1600, 1600)).astype(np.float32), (0, 0), 3)
+    return np.clip((blots - 128) * 8 + 128, 0, 255).astype(np.uint8)
+
+
+def filmed(scene, pose, i, t):
+    H = FLAT.K @ np.c_[pose[0][:, :2], pose[1]] @ np.array([[1, 0, -600], [0, 1, -600], [0, 0, 1.0]])
+    return Frame(i, cv2.warpPerspective(scene, H, (FLAT.w, FLAT.h)), t, 0.001, 0.0)
+
+
+def follow(samples, dark=(0, 0), until=9.0):
+    """The tracker on the shaken path: poses given for 3 s, then none. [(t, the error in mm, or nan where it is lost)]."""
+    pose, gyro, _, axes, lever = shaken()
+    tr, scene, out = Tracker(FLAT, gyro, None, Accelerometer(samples, axes, lever, 0.004)), table(), []
+    volume = np.stack(np.meshgrid([0, 180, 360], [0, 225, 450], [0, -50, -100.0]), -1).reshape(-1, 3)
+    for i, t in enumerate(np.arange(1.0, until, 1 / 30)):
+        f = filmed(scene, pose(t), i, t)
+        if dark[0] <= t < dark[1]:
+            f.grey[:] = 90
+        got = tr.step(f, (pose(t), STILL) if t < 4 else None).pose
+        if t >= 4:
+            out.append((t, volume_error(got, pose(t), volume).max() if got else np.nan))
+    return np.array(out).T
+
+
+def test_the_tracker_keeps_the_pose_when_the_accelerometer_stops_or_hangs():
+    samples = shaken()[2]
+    late = samples[:, 0] > 5
+    hangs = np.where(late[:, None] & [False, True, True, True], samples[late.argmax()], samples)
+    for told in (hangs, samples[~late | (samples[:, 0] > 5.5)]):
+        _, e = follow(told, until=6.5)
+        assert np.isfinite(e).all() and e.max() < 0.6
+
+
+def test_the_tracker_gives_no_pose_in_the_dark_and_is_back_at_once():
+    t, e = follow(shaken()[2], dark=(5, 6))
+    dark = (t >= 5) & (t < 6)
+    assert np.isnan(e[dark]).all()
+    assert np.isfinite(e[t > 6.2]).all() and np.nanmax(e) < 0.6
+
+
+def aside(scene):
+    """A tracker that learnt `scene` from the side, and what `alone` says of the pose it has."""
+    tr = Tracker(FLAT, None)
+    for i in range(60):
+        R = exp([0.3, 0, 0])
+        pose = R, -R @ [100.0 + 3 * i, 200, -420]
+        f = filmed(scene, pose, i, i / 30)
+        tr.step(f, (pose, STILL))
+    known, out, cov = np.nonzero(tr.known())[0], Out(0, 0.0, None, LOST), np.diag([1e-6] * 3 + [900.0] * 3)
+    pyr = pyramid(f.grey)
+    got = tr.settle(f, pyr, known, pose, cov, out, True)
+    assert got and len(known) > 100
+    return tr.alone(f, pyr, known, got, cov, out)
+
+
+def test_a_place_is_not_taken_when_the_next_square_looks_the_same():
+    assert aside(table(45)) is None
+    assert aside(table()) is not None
+
+
+def test_points_seen_while_the_camera_only_turned_are_known_once_it_has_moved():
+    tr, scene, c = Tracker(FLAT, None), table(), np.array([150.0, 200, -420])
+    for i in range(110):
+        R = exp([0, np.radians(0.5 * min(i, 40)), 0]) @ exp([0.3, 0, 0])
+        pose = R, -R @ (c + [3.0 * max(i - 40, 0), 0, 0])
+        tr.step(filmed(scene, pose, i, i / 30), (pose, STILL))
+    w = np.linalg.eigvalsh(tr.p.H)
+    placed = (w[:, 1] > 1) & (w[:, 0] > 0.01) & (tr.p.pics >= 6)
+    assert placed.sum() > 200 and tr.known()[placed].all()

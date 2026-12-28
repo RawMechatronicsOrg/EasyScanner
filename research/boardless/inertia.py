@@ -10,6 +10,7 @@ axes lie in the camera, where the sensor sits and how late it is: `calibrate` fi
 import numpy as np
 
 from geom import exp, log, ortho, skew
+from gyro import unbroken
 
 G = 9810.0  # mm/s2
 TURN, PLACE, SPEED, BIAS, DOWN = (np.s_[k : k + 3] for k in range(0, 15, 3))
@@ -19,7 +20,9 @@ class Accelerometer:
     def __init__(self, samples, axes=None, lever=(0, 0, 0), offset=0.0):
         """`samples` (n, 4): s of the camera's clock, mm/s2; `axes`: the camera's from the sensor's (its scale
         in it); `lever`: the sensor from the camera's centre, mm, in the camera's frame; t_sensor = t_camera + offset."""
-        self.s, self.axes, self.lever, self.offset = samples, axes, np.array(lever, float), offset
+        # the same reading again, to the last digit, is a sensor that hangs, not one that feels: its noise alone changes them
+        fresh = np.r_[True, (np.diff(samples[:, 1:], axis=0) != 0).any(1)]
+        self.s, self.axes, self.lever, self.offset = samples[fresh], axes, np.array(lever, float), offset
 
     def between(self, t0, t1):
         """The times from t0 to t1 with the samples between them, and what was felt then, in the camera's axes."""
@@ -32,7 +35,7 @@ class Accelerometer:
 
     def calibrate(self, gyro, times, R, T, window=0.6):
         """Axes, lever and delay from the camera's poses at `times` (the board's) and a calibrated gyroscope: over a
-        window the place is a start, a speed and what was felt, summed twice. The median error (mm)."""
+        window the place is a start, a speed and what was felt, summed twice. The median error (mm), or None when there are too few seconds of poses to tell."""
         nearest = np.clip(np.searchsorted(times, self.s[:, 0]), 1, len(times) - 1)
         nearest -= self.s[:, 0] - times[nearest - 1] < times[nearest] - self.s[:, 0]
         near = np.abs(self.s[:, 0] - times[nearest]) < window
@@ -40,6 +43,8 @@ class Accelerometer:
         place = -np.einsum("nji,nj->ni", R, T)
         first = np.searchsorted(times, np.arange(times[0], times[-1] - window, window))
         spans = [np.arange(a, b) for a, b in zip(first, np.searchsorted(times, times[first] + window)) if b - a > 0.6 * 30 * window]
+        if len(spans) < 8:
+            return None
 
         def fit(offset):
             when = ts - offset
@@ -80,8 +85,8 @@ class Accelerometer:
         self.offset, self.axes, self.lever = float(best), G / np.linalg.norm(x[6:9]) * exp(x[:3]) @ gyro.R, x[9:]
         return float(error)
 
-    def covers(self, t):
-        return len(self.s) > 2 and self.s[0, 0] < t + self.offset < self.s[-1, 0]
+    def covers(self, t0, t1):
+        return unbroken(self.s[:, 0], t0 + self.offset, t1 + self.offset)
 
 
 def twice(f, t):
@@ -109,6 +114,10 @@ class Inertia:
         # how strong gravity is, is known; which way it points is what the hand's push hides
         down = self.g / G
         self.P[DOWN, DOWN] -= (1000.0**2 - 50.0**2) * np.outer(down, down)
+
+    def tells(self, t):
+        """Whether both sensors tell of all the time from the state's to `t`."""
+        return self.t is not None and self.gyro.covers(self.t, t) and self.acc.covers(self.t, t)
 
     def _sensor(self, pose):
         return pose[0].T @ (self.acc.lever - pose[1])
@@ -149,11 +158,22 @@ class Inertia:
         """The pose of this time better told, with no more known of it."""
         self.R, self.p = np.array(pose[0]), self._sensor(pose)
 
-    def again(self, pose):
-        """Found again after so long that where the sensors put it means nothing: its bias and gravity stay."""
+    def surprise(self, pose, cov):
+        """How far, in sigmas, a pose known by its picture to `cov` is from where the sensors put it."""
+        dR = pose[0] @ self.R.T
+        x = np.r_[log(dR), pose[1] - dR @ self.pose()[1]]
+        return float(np.sqrt(x @ np.linalg.solve(self.doubt() + cov, x)))
+
+    def again(self, pose, t):
+        """Found at `t` after the sensors were silent, or lost for so long that where they put it means nothing: its bias
+        and gravity stay."""
+        if self.t is None or not np.isfinite(self.P).all():
+            if self.acc.covers(t - 0.1, t):
+                self.start(pose, t)
+            return
         self.put(pose)
-        self.v = np.zeros(3)
-        for at, sigma in ((PLACE, 0.5), (SPEED, 300.0)):
+        self.v, self.t = np.zeros(3), t
+        for at, sigma in ((TURN, np.radians(0.1)), (PLACE, 0.5), (SPEED, 300.0)):
             self.P[at] = self.P[:, at] = 0
             self.P[at, at] = sigma**2 * np.eye(3)
 
