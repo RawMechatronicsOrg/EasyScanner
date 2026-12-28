@@ -18,6 +18,10 @@ from geom import STILL, Motion, centre, exp, log, ortho, project, solve_pose
 from patches import align, pyramid
 
 BOARD, MAP, LOST = "board", "map", "lost"
+# px about what must not be seen where no piece of picture is taken: a piece at the coarsest level reaches so far
+RIM = 26
+# and about the laser's stripe, which is thin: at the finest level
+STRIPE_RIM = 7
 
 
 @dataclass
@@ -146,7 +150,7 @@ class Tracker:
         xc = p.X[idx] @ R.T + t
         px = project(self.cam, pose, p.X[idx], motion)
         inside = (xc[:, 2] > 30) & (px[:, 0] > 8) & (px[:, 1] > 8) & (px[:, 0] < self.cam.w - 9) & (px[:, 1] < self.cam.h - 9)
-        inside[inside] = self.valid[np.round(px[inside, 1]).astype(int), np.round(px[inside, 0]).astype(int)] > 0
+        inside[inside] = self.clear[np.round(px[inside, 1]).astype(int), np.round(px[inside, 0]).astype(int)] > 0
         idx, px = idx[inside], px[inside]
         if not len(idx):
             return idx, px, px
@@ -168,7 +172,10 @@ class Tracker:
             refs.append((j, key["pyr"], ruv[j], self.warp(key["pose"], pose, p.X[idx[j]], ruv[j])))
         got, alike = align(refs, pyr, px)
         ok = (alike > self.opt.alike) & (np.linalg.norm(got - px, axis=1) < self.opt.search_px)
-        self.p.missed[idx[~ok]] += 1
+        at = np.clip(np.round(got), 0, [self.cam.w - 1, self.cam.h - 1]).astype(int)
+        hidden = self.clear[at[:, 1], at[:, 0]] == 0
+        ok &= ~hidden
+        self.p.missed[idx[~ok & ~hidden]] += 1
         self.p.missed[idx[ok]] = 0
         return idx[ok], got[ok], px[ok]
 
@@ -225,7 +232,7 @@ class Tracker:
         p = self.p
         return (p.seen >= 5) & (p.sigma() < self.opt.known_mm) & (p.err2 < 1.5**2)
 
-    def keyframe(self, frame, pyr, pose, motion, idx, px, blocked):
+    def keyframe(self, frame, pyr, pose, motion, idx, px):
         """Keeps this picture when the camera has moved on: new points in its bare places, and a new look of the known ones."""
         c = centre(pose)
         if self.keyframes:
@@ -247,7 +254,7 @@ class Tracker:
                 s = np.nonzero(p.kf[a] < 0)[0]
                 if len(s):
                     p.kf[a, s[0]], p.uv[a, s[0]], p.dir[a, s[0]] = k, px[j], view[j]
-        mask = cv2.bitwise_and(self.valid, cv2.bitwise_not(blocked)) if blocked is not None else self.valid.copy()
+        mask = self.clear.copy()
         for u, v in np.round(px).astype(int):
             cv2.circle(mask, (int(u), int(v)), 14, 0, -1)
         want = self.opt.points - len(idx)
@@ -289,8 +296,12 @@ class Tracker:
     def step(self, frame, board=None, blocked=None):
         """`board`: (pose, motion) where the board's pose is given to it; `blocked`: a mask of what it must not see."""
         t0 = time.perf_counter()
-        grey = frame.grey if blocked is None else np.where(blocked > 0, np.uint8(0), frame.grey)
-        pyr = pyramid(grey)
+        # where pieces of the picture may be taken and looked for
+        self.clear = self.valid
+        for mask, rim in ((blocked, RIM), (frame.stripe, STRIPE_RIM)):
+            if mask is not None and mask.any():
+                self.clear = cv2.bitwise_and(self.clear, cv2.bitwise_not(cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_RECT, (2 * rim + 1,) * 2))))
+        pyr = pyramid(frame.grey)
         out = Out(frame.i, frame.t, None, LOST)
         if board is not None:
             pose, motion = board
@@ -325,7 +336,7 @@ class Tracker:
         # what the board mapped is not moved by poses found from it
         free = ~self.p.anchored[idx] if not self.anchoring else np.ones(len(idx), bool)
         self.sight(pose, motion, idx[free], px[free])
-        self.keyframe(frame, pyr, pose, motion, idx, px, blocked)
+        self.keyframe(frame, pyr, pose, motion, idx, px)
         self.tidy()
         out.ms = 1000 * (time.perf_counter() - t0)
         return out

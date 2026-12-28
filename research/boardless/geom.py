@@ -65,6 +65,7 @@ class Camera:
         k1, k2, _, _, k3 = self.dist[:5]
         turned = np.nonzero(1 + r**2 * (3 * k1 + r**2 * (5 * k2 + r**2 * 7 * k3)) <= 0)[0]
         self.fold2 = r[turned[0]] ** 2 if len(turned) else np.inf
+        self._table = None
 
     @property
     def f(self):
@@ -73,6 +74,19 @@ class Camera:
     def rays(self, px):
         """Pixels as undistorted (x/z, y/z)."""
         px = np.asarray(px, float).reshape(-1, 2)
+        inside = (px >= 0).all(1) & (px[:, 0] <= self.w - 1) & (px[:, 1] <= self.h - 1)
+        if not inside.all() or self.w * self.h > 4e6:
+            return self._rays(px)
+        # the picture's own pixels from a table: the lens is smooth, between two pixels it is a straight line
+        if self._table is None:
+            v, u = np.mgrid[0 : self.h, 0 : self.w]
+            self._table = self._rays(np.stack([u.ravel(), v.ravel()], 1).astype(float)).reshape(self.h, self.w, 2)
+        i = np.minimum(px.astype(int), [self.w - 2, self.h - 2])
+        a = px - i
+        T, x, y, ax, ay = self._table, i[:, 0], i[:, 1], a[:, :1], a[:, 1:]
+        return (T[y, x] * (1 - ax) + T[y, x + 1] * ax) * (1 - ay) + (T[y + 1, x] * (1 - ax) + T[y + 1, x + 1] * ax) * ay
+
+    def _rays(self, px):
         k1, k2, p1, p2, k3 = self.dist[:5]
         xd, yd = (px[:, 0] - self.K[0, 2]) / self.K[0, 0], (px[:, 1] - self.K[1, 2]) / self.K[1, 1]
         x, y = xd, yd

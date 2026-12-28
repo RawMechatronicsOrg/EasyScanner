@@ -28,10 +28,14 @@ class BoardPose:
             return None
         # some versions of OpenCV give these corners half a pixel off (4.11 does, 4.14 and 5.0 do not): refined
         # here once more, from the crossing itself; one that moves far is no crossing (the object's edge)
-        c = np.asarray(c, np.float32).reshape(-1, 1, 2)
+        c, ids = np.asarray(c, np.float32).reshape(-1, 1, 2), ids.ravel()
+        inside = ((c[:, 0] >= 6) & (c[:, 0] < np.array(grey.shape[::-1]) - 7)).all(1)      # one at the very edge cannot be
+        c, ids = c[inside], ids[inside]
+        if len(ids) < 4:
+            return None
         r = cv2.cornerSubPix(grey, c.copy(), (5, 5), (-1, -1), (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 40, 1e-3))
         good = np.linalg.norm(r - c, axis=2).ravel() < 2.0
-        return self.points[ids.ravel()[good]], r.reshape(-1, 2)[good].astype(float)
+        return self.points[ids[good]], r.reshape(-1, 2)[good].astype(float)
 
     def solve(self, found, motion=STILL, near=None):
         """(pose, rms px, corners) or None. `near`: a pose close to it, to choose between a plane's two tilts."""

@@ -43,6 +43,11 @@ class Frame:
     t: float
     exposure: float
     readout: float
+    # 255 where the laser's stripe is (it moves with the camera, not with the scene), or None
+    stripe: np.ndarray | None = None
+    # False: a strobed run's frame that no flash lit
+    lit: bool = True
+    ts_ns: int = 0
 
 
 @dataclass
@@ -57,10 +62,21 @@ class Sequence:
     source: object
     # the true poses of a synthetic sequence, by frame; None for a recording
     truth: list | None = None
+    # of a recording: `film(k)` gives each (Frame, bgr) of its k-th file, `films` how many frames each has
+    film: object = None
+    films: list = field(default_factory=list)
     notes: dict = field(default_factory=dict)
 
-    def frames(self):
-        return self.source()
+    def frames(self, start=None, stop=None):
+        return self.source(start, stop)
+
+
+def stripe(bgr, grow=13):
+    """255 on the green laser's stripe and `grow` / 2 px about it: greener than red, and than its surroundings."""
+    x = bgr[:, :, 1].astype(np.float32) - bgr[:, :, 2]
+    m = ((x - cv2.blur(x, (41, 41)) > 14) & (x > 20)).astype(np.uint8) * 255
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    return cv2.dilate(m, np.ones((grow, grow), np.uint8))
 
 
 def load(path):
@@ -78,7 +94,9 @@ def load(path):
     if not records:
         raise SystemExit(f"{d}: no film")
     w, h = cap["camera"]["video_size"]
-    k = json.loads((d / "calibration" / "live_intrinsics.json").read_text(encoding="utf8"))
+    k = d / "calibration" / "live_intrinsics.json"
+    # a calibration's own film has none beside it: the phone's earlier one, from its greeting
+    k = json.loads(k.read_text(encoding="utf8")) if k.is_file() else cap["source"]["hello"]["calibration"]["live_intrinsics.json"]
     base = records[0][1][0]["ts_ns"]
     imu = []
     for f in sorted(d.glob("imu_*.bin")):
@@ -92,22 +110,46 @@ def load(path):
     gyro = np.stack([(s["t"] - lag - base) * 1e-9, s["x"], s["y"], s["z"]], 1).astype(float)
     board = None
     log = d / "engine.jsonl"
+    # what the host knew of each frame: the readout measured, not the phone's, and the flash that lit it
+    metas = {}
     if log.is_file():
         with log.open(encoding="utf8") as fh:
             c = (json.loads(fh.readline()).get("config") or {}).get("board")
             board = Board(c["squares_x"], c["squares_y"], c["square_mm"], c["marker_mm"], c["dict"]) if c else None
+            for line in fh:
+                if line.startswith('{"k":"frame"'):
+                    x = json.loads(line)
+                    metas[x["ts_ns"]] = x.get("meta") or {}
+    strobed = any("flash_at_ns" in m for m in metas.values())
 
-    def frames():
-        i = 0
-        for film, rows in records:
-            v = cv2.VideoCapture(str(film))
-            for r in rows:
-                ok, im = v.read()
-                if not ok:
-                    break
-                e, sk = (r.get("exposure_ns") or 0) * 1e-9, (r.get("skew_ns") or 0) * 1e-9
-                yield Frame(i, cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), (r["ts_ns"] - base) * 1e-9 + e / 2 + sk / 2, e, sk)
-                i += 1
-            v.release()
+    first = np.cumsum([0] + [len(rows) for _, rows in records])
 
-    return Sequence(d.name, Camera.of(k, w, h), board or Board(8, 10, 45.0, 33.3, 5), gyro, sum(len(r) for _, r in records), frames)
+    def film(n):
+        path, rows = records[n]
+        v = cv2.VideoCapture(str(path))
+        for j, r in enumerate(rows):
+            ok, im = v.read()
+            if not ok:
+                break
+            m = metas.get(r["ts_ns"], {})
+            e, sk = (r.get("exposure_ns") or 0) * 1e-9, m.get("skew_ns", r.get("skew_ns") or 0) * 1e-9
+            t = (r["ts_ns"] - base) * 1e-9
+            lit = "flash_at_ns" in m
+            if lit:
+                # the flash falls while every row is open: one moment for the whole picture
+                t, e, sk = t + m["flash_at_ns"] * 1e-9, m["flash_ns"] * 1e-9, 0.0
+            else:
+                t += e / 2 + sk / 2
+            yield Frame(int(first[n]) + j, cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), t, e, sk, stripe(im) if m.get("laser") else None, lit or not strobed, r["ts_ns"]), im
+        v.release()
+
+    def frames(start=None, stop=None):
+        """Every frame, or those of `start` <= t < `stop` (s of the camera's clock); `i` is the film's own number either way."""
+        for n, (_, rows) in enumerate(records):
+            a, b = (rows[0]["ts_ns"] - base) * 1e-9, (rows[-1]["ts_ns"] - base) * 1e-9 + 0.1
+            if (stop is None or a < stop) and (start is None or b >= start):
+                for f, _ in film(n):
+                    if (start is None or f.t >= start) and (stop is None or f.t < stop):
+                        yield f
+
+    return Sequence(d.name, Camera.of(k, w, h), board or Board(8, 10, 45.0, 33.3, 5), gyro, int(first[-1]), frames, film=film, films=[len(r) for _, r in records])

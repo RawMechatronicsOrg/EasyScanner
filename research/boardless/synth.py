@@ -214,9 +214,10 @@ def load(d):
     a = json.loads((d / "synth.json").read_text())
     frames, truth = np.load(d / "frames.npy", mmap_mode="r"), np.load(d / "truth.npy")
 
-    def it():
+    def it(start=None, stop=None):
         for i, im in enumerate(frames):
-            yield Frame(i, np.array(im), i / FPS, EXPOSURE, READOUT)
+            if (start is None or i / FPS >= start) and (stop is None or i / FPS < stop):
+                yield Frame(i, np.array(im), i / FPS, EXPOSURE, READOUT)
 
     return Sequence(d.name, Camera.of(INTRINSICS, W, H), Board(*a["board"]), np.load(d / "gyro.npy"), len(frames), it, [(t[:, :3], t[:, 3]) for t in truth], a)
 
