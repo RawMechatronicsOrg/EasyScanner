@@ -3,7 +3,7 @@
   python judge.py CACHE REFERENCE.npz [--trials 18,60,100] [--given 8] [--blind 40] [--hide none|print|share=0.7] [--tracker NAME]
 
 CACHE is a folder of cache.py, REFERENCE a file of reference.py. A trial gives the tracker the board's poses
-for `--given` seconds from its start, then nothing but pictures and the gyroscope for `--blind` seconds.
+for `--given` seconds from its start, then nothing but pictures and the inertial sensors for `--blind` seconds.
 What is hidden is noise to it, new in every frame so that its edge is no feature, and it is told where: `print` the whole printed area but for the thing that
 stands on it, `share=0.7` that share of the print's squares, `none` nothing (the print is texture, and its
 geometry is not told). The error is what a scanned point would be off: the worst of 27 points over the board.
@@ -22,6 +22,7 @@ import numpy as np
 from cache import open_cache
 from geom import STILL, project, volume_error
 from gyro import Gyro
+from inertia import Accelerometer
 from reference import camera
 
 HEIGHT = 100.0
@@ -61,8 +62,14 @@ def gyroscope(seq, ref, span=None):
     return g, rms
 
 
+def accelerometer(seq, ref, g):
+    """Its axes, place in the phone and delay from the board's poses (a phone's own too), as `Accelerometer`."""
+    a = Accelerometer(seq.acc)
+    return a, a.calibrate(g, ref["t"], ref["R"], ref["T"])
+
+
 def trial(a):
-    cache, reference, start, given_s, blind_s, how, name, sets, out, gyro = a
+    cache, reference, start, given_s, blind_s, how, name, sets, out, gyro, acc = a
     cv2.setNumThreads(1)
     seq, ref = open_cache(cache), dict(np.load(reference))
     cam = camera(ref, seq.cam.w, seq.cam.h)
@@ -73,7 +80,7 @@ def trial(a):
     for k, v in sets.items():
         cur = getattr(opt, k)
         setattr(opt, k, v == "true" if isinstance(cur, bool) else type(cur)(float(v)))
-    tr = mod.Tracker(cam, g, opt)
+    tr = mod.Tracker(cam, g, opt, Accelerometer(seq.acc, *acc) if acc else None)
     hide = None if how == "none" else Hider(cam, seq.board, how)
     probes, rows, last = seq.board.probes(HEIGHT), [], None
     rng = np.random.default_rng(1)
@@ -127,13 +134,19 @@ def main():
     p.add_argument("--hide", default="none")
     p.add_argument("--tracker", default="tracker")
     p.add_argument("--set", nargs="*", default=[])
+    p.add_argument("--no-accelerometer", action="store_true")
     p.add_argument("--out")
     p.add_argument("--workers", type=int, default=7)
     a = p.parse_args()
     seq, ref = open_cache(a.cache), dict(np.load(a.reference))
     g, rms = gyroscope(seq, ref)
     print(f"gyroscope {rms:.3f} deg rms, {1000 * g.offset:+.2f} ms, bias {np.degrees(g.bias).round(2)} deg/s")
-    jobs = [(a.cache, a.reference, float(s), a.given, a.blind, a.hide, a.tracker, dict(x.split("=", 1) for x in a.set), a.out, (g.R, g.offset, g.bias)) for s in a.trials.split(",")]
+    acc = None
+    if seq.acc is not None and not a.no_accelerometer:
+        x, mm = accelerometer(seq, ref, g)
+        acc = x.axes, x.lever, x.offset
+        print(f"accelerometer {mm:.3f} mm, {1000 * x.offset:+.2f} ms, {x.lever.round(1)} mm from the lens")
+    jobs = [(a.cache, a.reference, float(s), a.given, a.blind, a.hide, a.tracker, dict(x.split("=", 1) for x in a.set), a.out, (g.R, g.offset, g.bias), acc) for s in a.trials.split(",")]
     t0 = time.time()
     with ProcessPoolExecutor(min(a.workers, len(jobs))) as ex:
         got = list(ex.map(trial, jobs))

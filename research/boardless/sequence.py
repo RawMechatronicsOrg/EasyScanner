@@ -10,7 +10,7 @@ import numpy as np
 from geom import Camera
 
 IMU = np.dtype([("t", "<i8"), ("kind", "<u4"), ("x", "<f4"), ("y", "<f4"), ("z", "<f4")])
-GYRO = 1
+GYRO, ACC = 1, 2
 
 
 @dataclass
@@ -66,6 +66,8 @@ class Sequence:
     film: object = None
     films: list = field(default_factory=list)
     notes: dict = field(default_factory=dict)
+    # (n, 4): s of the camera's clock, mm/s2 in the IMU's axes, gravity's push in it; None where there was none
+    acc: np.ndarray | None = None
 
     def frames(self, start=None, stop=None):
         return self.source(start, stop)
@@ -104,10 +106,14 @@ def load(path):
         n = int.from_bytes(b[8:12], "little")
         imu.append(np.frombuffer(b, IMU, offset=12 + n, count=(len(b) - 12 - n) // IMU.itemsize))
     s = np.concatenate(imu) if imu else np.zeros(0, IMU)
-    s = np.sort(s[s["kind"] == GYRO], order="t")
     # the sensors stamp the boot clock; a camera that does not lags it by the time spent asleep
     lag = 0 if cap["clocks"].get("timestamp_source") == "realtime" else cap["clocks"].get("boot_minus_mono_ns") or 0
-    gyro = np.stack([(s["t"] - lag - base) * 1e-9, s["x"], s["y"], s["z"]], 1).astype(float)
+
+    def sensor(kind):
+        q = np.sort(s[s["kind"] == kind], order="t")
+        return np.stack([(q["t"] - lag - base) * 1e-9, q["x"], q["y"], q["z"]], 1).astype(float)
+
+    gyro, acc = sensor(GYRO), sensor(ACC) * [1, 1000, 1000, 1000]
     board = None
     log = d / "engine.jsonl"
     # what the host knew of each frame: the readout measured, not the phone's, and the flash that lit it
@@ -152,4 +158,4 @@ def load(path):
                     if (start is None or f.t >= start) and (stop is None or f.t < stop):
                         yield f
 
-    return Sequence(d.name, Camera.of(k, w, h), board or Board(8, 10, 45.0, 33.3, 5), gyro, int(first[-1]), frames, film=film, films=[len(r) for _, r in records])
+    return Sequence(d.name, Camera.of(k, w, h), board or Board(8, 10, 45.0, 33.3, 5), gyro, int(first[-1]), frames, film=film, films=[len(r) for _, r in records], acc=acc if len(acc) else None)

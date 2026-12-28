@@ -179,6 +179,16 @@ def solve_pose(cam, X, px, start, motion=STILL, sigma_px=None, prior=None, iters
     return (R, t), err, H
 
 
+def spread(cam, xc, cov):
+    """How far a pose's doubt `cov` (6x6; rad, mm) moves points of the camera's frame in the picture, px, one sigma of the worse way."""
+    iz = 1 / np.maximum(xc[:, 2], 1.0)
+    Jp = np.zeros((len(xc), 2, 3))
+    Jp[:, 0, 0] = Jp[:, 1, 1] = cam.f * iz
+    Jp[:, 0, 2], Jp[:, 1, 2] = -cam.f * xc[:, 0] * iz**2, -cam.f * xc[:, 1] * iz**2
+    J = np.concatenate([-Jp @ skew(xc), Jp], 2)
+    return np.sqrt(np.linalg.eigvalsh(J @ cov @ J.transpose(0, 2, 1))[:, 1])
+
+
 def centre(pose):
     """Where the camera is, in the board's frame."""
     return -pose[0].T @ pose[1]

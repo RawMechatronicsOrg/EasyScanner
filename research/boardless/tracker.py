@@ -2,8 +2,8 @@
 
 While the board gives poses, pieces of the picture outside it are followed and their places in space
 found: a map in the board's frame, so its scale is the board's. Without the board the next pose is
-expected from the gyroscope (the turn) and the last velocity (the shift), each mapped point is looked
-for only where that puts it, and the pose is fitted to where they are found, each through the row it
+expected from the gyroscope (the turn) and the accelerometer (the shift, inertia.py), each mapped point is
+looked for only where that puts it, and the pose is fitted to where they are found, each through the row it
 was seen by. New points go on being mapped from the poses found; the points the board mapped stay as
 they are, so coming back to them takes off the drift.
 """
@@ -14,7 +14,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from geom import STILL, Motion, centre, exp, log, ortho, project, solve_pose
+from geom import STILL, Motion, centre, exp, log, ortho, project, solve_pose, spread
+from inertia import Inertia, fused
 from patches import align, pyramid
 
 BOARD, MAP, LOST = "board", "map", "lost"
@@ -24,13 +25,24 @@ RIM = 26
 STRIPE_RIM = 7
 
 
+def doubt(turn_deg, shift_mm):
+    """A pose's covariance, as `solve_pose` counts it."""
+    return np.diag(np.repeat([np.radians(turn_deg), shift_mm], 3) ** 2)
+
+
+# of the board's pose; of the pose the last speed and the gyroscope tell, without an accelerometer; and what no
+# number of points takes off a picture's pose: their places share an error
+BOARD_DOUBT, GUESS_DOUBT, LEAST_DOUBT = doubt(0.03, 0.15), doubt(0.25, 6.0), doubt(0.02, 0.1)
+
+
 @dataclass
 class Options:
     points: int = 350
     # pieces less alike than this are not the point (occluded, blurred, glare)
     alike: float = 0.75
-    # how far from the expected place a point may be found, px
+    # how far from the expected place a point may be found, px: at most, and where the place is well known
     search_px: float = 14.0
+    near_px: float = 3.0
     # one sighting's error, px
     noise_px: float = 0.35
     # a point is used for poses once its place is known this well, mm
@@ -97,8 +109,10 @@ class Points:
 
 
 class Tracker:
-    def __init__(self, cam, gyro, opt=None):
+    def __init__(self, cam, gyro, opt=None, acc=None):
+        """`acc`: an `inertia.Accelerometer` that knows its place in the phone, or None."""
         self.cam, self.gyro, self.opt = cam, gyro, opt or Options()
+        self.inertia = Inertia(gyro, acc) if acc else None
         self.p = Points()
         self.keyframes = []
         self.pose = None
@@ -122,16 +136,24 @@ class Tracker:
         return Motion(self.rate(frame.t), pose[0] @ self.speed, frame.readout)
 
     def expect(self, t):
+        """The pose at `t` before its picture is looked at, and its covariance."""
+        if self.inertia:
+            self.inertia.advance(t)
+            return self.inertia.pose(), self.inertia.doubt()
         R, _ = self.pose
         if self.opt.use_gyro and self.gyro and self.gyro.covers(t) and self.gyro.covers(self.t):
             R = ortho(self.gyro.turn(self.t, t) @ R)
         elif self.last_turn is not None:
             R = ortho(exp(self.last_turn * (t - self.t)) @ R)
         c = centre(self.pose) + self.speed * (t - self.t)
-        return R, -R @ c
+        return (R, -R @ c), GUESS_DOUBT
 
-    def moved(self, pose, t):
-        if self.pose is not None and t > self.t:
+    def moved(self, pose, t, cov):
+        """The pose found at `t`, with its covariance."""
+        if self.inertia:
+            self.inertia.correct(pose, cov)
+            self.speed = self.inertia.v
+        elif self.pose is not None and t > self.t:
             dt = t - self.t
             v = (centre(pose) - centre(self.pose)) / dt
             # a hand's speed changes little in a frame; the pose's own noise over one frame is as large
@@ -143,8 +165,8 @@ class Tracker:
 
     # ── finding the map's points in a picture ──
 
-    def find(self, pyr, pose, motion, idx):
-        """Where the points `idx` are found, near where `pose` puts them. (indices, px, expected px)."""
+    def find(self, pyr, pose, motion, idx, cov):
+        """Where the points `idx` are found, near where `pose`, known to `cov`, puts them. (indices, px, expected px)."""
         p = self.p
         R, t = pose
         xc = p.X[idx] @ R.T + t
@@ -171,7 +193,8 @@ class Tracker:
             key = self.keyframes[k]
             refs.append((j, key["pyr"], ruv[j], self.warp(key["pose"], pose, p.X[idx[j]], ruv[j])))
         got, alike = align(refs, pyr, px)
-        ok = (alike > self.opt.alike) & (np.linalg.norm(got - px, axis=1) < self.opt.search_px)
+        reach = np.clip(3 * spread(self.cam, p.X[idx] @ R.T + t, cov), self.opt.near_px, self.opt.search_px)
+        ok = (alike > self.opt.alike) & (np.linalg.norm(got - px, axis=1) < reach)
         at = np.clip(np.round(got), 0, [self.cam.w - 1, self.cam.h - 1]).astype(int)
         hidden = self.clear[at[:, 1], at[:, 0]] == 0
         ok &= ~hidden
@@ -307,21 +330,23 @@ class Tracker:
             pose, motion = board
             if self.pose is None:
                 self.pose, self.t = pose, frame.t
-            self.moved(pose, frame.t)
-            idx, px, _ = self.find(pyr, pose, motion, np.arange(len(self.p)))
+                if self.inertia:
+                    self.inertia.start(pose, frame.t)
+            self.moved(pose, frame.t, fused(self.expect(frame.t)[1], BOARD_DOUBT))
+            idx, px, _ = self.find(pyr, pose, motion, np.arange(len(self.p)), GUESS_DOUBT)
             out.pose, out.how, out.points = pose, BOARD, len(idx)
         elif self.pose is not None:
             if self.anchoring:
                 # the board is gone: what it mapped is the map's anchor
                 self.anchoring = False
                 self.p.anchored = self.known()
-            start = self.expect(frame.t)
+            start, cov = self.expect(frame.t)
             motion = self.motion(start, frame)
-            idx, px, at = self.find(pyr, start, motion, np.arange(len(self.p)))
+            idx, px, at = self.find(pyr, start, motion, np.arange(len(self.p)), cov)
             use = self.known()[idx]
-            pose, good = self.fit(start, motion, idx[use], px[use])
+            pose, good, cov = self.fit(start, cov, motion, idx[use], px[use])
             if pose is None:
-                # a frame without a pose: the hand goes on as it went
+                # a frame without a pose: the sensors carry it on, or the hand goes on as it went
                 self.pose, self.t = start, frame.t
                 self.speed *= 0.8
                 out.ms = 1000 * (time.perf_counter() - t0)
@@ -330,7 +355,7 @@ class Tracker:
             motion = self.motion(pose, frame)
             e = np.linalg.norm(project(self.cam, pose, self.p.X[idx], motion) - px, axis=1)
             out.pose, out.how, out.points, out.rms = pose, MAP, int(good.sum()), float(np.sqrt(np.mean(e[use][good] ** 2)))
-            self.moved(pose, frame.t)
+            self.moved(pose, frame.t, cov)
         else:
             return out
         # what the board mapped is not moved by poses found from it
@@ -341,16 +366,16 @@ class Tracker:
         out.ms = 1000 * (time.perf_counter() - t0)
         return out
 
-    def fit(self, start, motion, idx, px):
+    def fit(self, start, cov, motion, idx, px):
+        """The pose that fits the points `idx` found at `px` and what was expected, the points that agree, its covariance."""
         if len(idx) < self.opt.min_points:
-            return None, None
+            return None, None, None
         X = self.p.X[idx]
         s = np.sqrt(self.opt.noise_px**2 + (self.cam.f * self.p.sigma()[idx] / 400) ** 2)
-        # the gyroscope's turn over a frame is better than most fits; the shift is only a guess
-        P = np.diag([1 / np.radians(0.25) ** 2] * 3 + [1 / 6.0**2] * 3)
+        P = np.linalg.inv(cov)
         pose, e, _ = solve_pose(self.cam, X, px, start, motion, s, (start, P), robust_px=2.0)
         good = e < np.maximum(1.2, 4 * s)
         if good.sum() < self.opt.min_points or good.mean() < 0.3:
-            return None, None
-        pose, e, _ = solve_pose(self.cam, X[good], px[good], pose, motion, s[good], (start, P), robust_px=2.5)
-        return pose, good
+            return None, None, None
+        pose, e, H = solve_pose(self.cam, X[good], px[good], pose, motion, s[good], (start, P), robust_px=2.5)
+        return pose, good, fused(cov, np.linalg.pinv(H - P, hermitian=True) + LEAST_DOUBT)
