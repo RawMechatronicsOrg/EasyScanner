@@ -412,6 +412,11 @@ class Tracker:
                 self.speed *= 0.8
                 out.ms = 1000 * (time.perf_counter() - t0)
                 return out
+            if out.sure_mm > self.opt.lost_mm:
+                # not a pose to give or to map from, but a better guess of where to look next than none
+                self.moved(pose, frame.t)
+                out.ms = 1000 * (time.perf_counter() - t0)
+                return out
             out.expected_px = float(np.median(np.linalg.norm(px[use] - at[use], axis=1)))
             motion = self.motion(pose, frame)
             e = np.linalg.norm(project(self.cam, pose, self.p.X[idx], motion) - px, axis=1)
@@ -446,8 +451,6 @@ class Tracker:
             return None, None, float("nan")
         pose, e, H = solve_pose(self.cam, X[good], px[good], pose, motion, W[good], (start, P), robust_px=2.5)
         sure = self.sure(pose, H - P, X, self.rays(pose, motion, idx, px), W, good)
-        if sure > self.opt.lost_mm:
-            return None, None, sure
         return pose, good, sure
 
     def sure(self, pose, H, X, z, W, good):
