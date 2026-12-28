@@ -13,6 +13,9 @@ The object and everything about it stand still; the phone moves.
 | `record.py` | The recordings to judge it by: guides a person through five takes, in beeps, and checks each |
 | `evaluate.py` | Runs the tracker on a recording with the board painted out, and measures it against the board's pose |
 | `tracker.py`, `patches.py` | The base tracker |
+| `relocate.py`, `test_relocate.py` | The way back once lost: a new picture against pictures kept earlier, and its test |
+| `with_relocator.py` | The tracker with that way back, for `judge.py --tracker with_relocator` |
+| `compare_features.py`, `learned.py` | Which features link two views, ORB to ALIKED with LightGlue, on a strobed film |
 | `gyro.py` | The gyroscope's axes, delay and bias from the board's poses; the turn between two times |
 | `lens.py` | The camera's calibration from the recordings' own views of the board |
 | `board.py`, `geom.py`, `sequence.py` | The reference pose, the rolling shutter, reading a capture |
@@ -42,7 +45,20 @@ numpy and opencv-python (4.11 or later); `synth.py` needs torch, and a GPU to be
    moved by them, so coming back over them takes the drift off.
 
 No frame is searched whole, and no point is matched against all others. There
-is no loop closing beyond step 4, no bundle adjustment, no way back once lost.
+is no loop closing beyond step 4, no bundle adjustment, no way back once lost (that is `relocate.py`'s).
+
+## The way back once lost
+
+`Relocator.add` keeps a picture with its pose, `Relocator.find` gives the pose of one that has none:
+
+1. Corners at five scales of the picture evened (divided by its surroundings' brightness), so that black cables count.
+2. Each is described on a piece straightened by the gyroscope's turn: as the table's plane looks from above.
+3. Kept pictures are matched with each other along the lines their poses give; that places their features in space.
+4. With the turn known two matches give the place, so a consensus needs few right ones; then every placed feature is
+   looked for near where it must be, and last the pieces themselves are laid over the picture.
+
+In the film of 2026-12-27 (`run4`) **the board was turned by hand from 129.4 to 134.0 s**, 164 degrees while the camera
+turned 11: before and after are two scenes. Give the scripts `--moved 129.4 134`.
 
 ## Measured on synthetic recordings (2026-12-25)
 
@@ -89,6 +105,4 @@ Worth going on with when, on every take but `close`, 95 % of the frames are
 within 1.2 mm (the scan gate's limit, `gate.max_sigma_mm`) half a minute after
 the board was last used, and `leave` comes back within the same.
 
-Next, in this order: the scale held by the laser's stripe where the map leaves
-what the board saw; learned features (XFeat, ALIKED with LightGlue) for finding
-the way back once lost, and against this tracker on the same takes.
+Next: the scale held by the laser's stripe where the map leaves what the board saw.
