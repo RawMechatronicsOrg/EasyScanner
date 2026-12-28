@@ -13,6 +13,7 @@ import numpy as np
 import adjust
 import screens
 import seed
+import turns
 from common import Work, read
 from frames import Finder
 from poses import gaps
@@ -163,6 +164,58 @@ def test_room():
         assert (off < 0.02).mean() > 0.9
 
 
+def test_gyroscope():
+    """Eight frames that see almost nothing, 8 degrees off, with false points to bear them out: only the gyroscope can tell."""
+    rng = np.random.default_rng(2)
+    n, wrong, step = 80, range(40, 48), 0.35
+    R, t = (np.array(x) for x in zip(*cameras(n)))
+    X = rng.uniform(ROOM[:, 0], ROOM[:, 1], (900, 3))
+    X[np.arange(900), np.arange(900) % 3] = ROOM[np.arange(900) % 3, rng.integers(0, 2, 900)]
+    spin = cv2.Rodrigues(np.radians([0, 8.0, 0]))[0]
+    R0 = np.array([cv2.Rodrigues(rng.normal(0, 1e-3, 3))[0] @ (spin if i in wrong else np.eye(3)) @ R[i] for i in range(n)])
+    t0 = np.array([R0[i] @ R[i].T @ t[i] for i in range(n)])
+    cam, pt, uv, z, start = [], [], [], [], [X + rng.normal(0, 0.003, X.shape)]
+    for i in range(n):
+        x = X @ R[i].T + t[i]
+        k = np.flatnonzero((x[:, 2] > 0.3) & (np.abs(x[:, :2] / x[:, 2:]) < 0.65).all(1))
+        k = k[:6] if i in wrong else k
+        cam.append(np.full(len(k), i))
+        pt.append(k)
+        uv.append(x[k, :2] / x[k, 2:])
+        z.append(np.where(k % 20 == 0, x[k, 2], np.nan))
+    false = (np.c_[rng.uniform(-0.3, 0.3, (30, 2)), np.ones(30)] * 1.5 - t0[44]) @ R0[44]
+    for i in wrong:
+        x = false @ R0[i].T + t0[i]
+        k = np.flatnonzero((x[:, 2] > 0.3) & (np.abs(x[:, :2] / x[:, 2:]) < 0.65).all(1))
+        cam.append(np.full(len(k), i))
+        pt.append(len(X) + k)
+        uv.append(x[k, :2] / x[k, 2:])
+        z.append(np.full(len(k), np.nan))
+    cam, pt, uv, z = (np.concatenate(x) for x in (cam, pt, uv, z))
+    uv += rng.normal(0, 0.3 / 1085, uv.shape)
+    # what the phone's gyroscope says of it: its own axes, 30 ms late, with a bias
+    axes, bias, late = cv2.Rodrigues(np.array([0.02, -0.01, 0.015]))[0] @ turns.Gyro(np.zeros((2, 4))).R, np.array([0.004, -0.003, 0.006]), 0.03
+    at = np.arange(0, n * step, 0.005)
+    w = np.array([-cv2.Rodrigues(R[i + 1] @ R[i].T)[0][:, 0] / step for i in range(n - 1)])[(at / step).astype(int).clip(0, n - 2)]
+    rows = np.zeros(len(at), turns.IMU)
+    rows["t"], rows["kind"] = ((at + late) * 1e9).astype(np.int64) + 7_000_000_000, turns.GYRO
+    rows["x"], rows["y"], rows["z"] = (w @ axes + bias + rng.normal(0, 1e-3, w.shape)).T
+    with tempfile.TemporaryDirectory() as d:
+        names = [f"f{i:05d}" for i in range(n)]
+        Path(d, "imu_0001.bin").write_bytes(b"ESIMU01\n" + (2).to_bytes(4, "little") + b"{}" + rows.tobytes())
+        Path(d, "capture.json").write_text(json.dumps({"clocks": {"timestamp_source": "realtime"}}))
+        Path(d, "walk.json").write_text(json.dumps(dict(WALK, capture=d)))
+        Path(d, "picked.json").write_text(json.dumps([[x, int(i * step * 1e9) + 7_000_000_000, 0, 0] for i, x in enumerate(names)]))
+        tied = turns.turns(Work(d), names, R0)
+    start.append(false)
+    off = {}
+    for name, x in (("without", None), ("with", tied)):
+        R1, *_ = adjust.solve(R0, t0, np.concatenate(start), cam, pt, uv, z, WALK["lens"]["fx"], "cpu", x)
+        off[name] = max(np.degrees(np.linalg.norm(turns.log(R1[i] @ R1[20].T @ (R[i] @ R[20].T).T))) for i in wrong)
+    print(f"gyroscope: eight frames 8 deg off, after the refinement {off['without']:.2f} deg without it, {off['with']:.2f} with it")
+    assert off["without"] > 3 and off["with"] < 1.5
+
+
 def test_screen_mask():
     with tempfile.TemporaryDirectory() as d:
         Path(d, "walk.json").write_text(json.dumps(WALK))
@@ -180,6 +233,6 @@ def test_gaps():
 
 
 if __name__ == "__main__":
-    for t in (test_gaps, test_screen_mask, test_line, test_room):
+    for t in (test_gaps, test_screen_mask, test_line, test_gyroscope, test_room):
         t()
     print("all passed")

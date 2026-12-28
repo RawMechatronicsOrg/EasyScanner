@@ -1,5 +1,6 @@
 """Step 3. Metres. The scale of COLMAP's model by the laser's ranges, then all poses and points solved once more with the
-ranges among the measurements, so that the scale holds everywhere and not on average.
+ranges among the measurements, so that the scale holds everywhere and not on average, and with the turns by the phone's
+gyroscope, which hold the cameras before a blank wall.
 
     python adjust.py <work folder>
 
@@ -15,6 +16,7 @@ import torch
 
 import screens
 from common import Work, beside_line, read_model, tenths
+from turns import off, turns
 
 T = torch.float64
 SURE = 0.012      # of a range: the plane's own error, and that the point lies beside the line, not on it
@@ -62,8 +64,16 @@ def times(a, x):
     return (a @ x[..., None])[..., 0]
 
 
-def solve(R, t, X, cam, pt, uv, z, focal, dev, rounds=40):
-    """Bundle adjustment, the points taken out of the equations. `uv` on the plane z = 1, `z` the laser's range or NaN.
+def unturn(E):
+    """The rotation vectors of rotations of less than half a turn."""
+    v = torch.stack([E[:, 2, 1] - E[:, 1, 2], E[:, 0, 2] - E[:, 2, 0], E[:, 1, 0] - E[:, 0, 1]], 1) / 2
+    s = v.norm(dim=1, keepdim=True).clamp(min=1e-12)
+    return v / s * torch.atan2(s[:, 0], (E.diagonal(dim1=1, dim2=2).sum(1) - 1) / 2)[:, None]
+
+
+def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80):
+    """Bundle adjustment, the points taken out of the equations. `uv` on the plane z = 1, `z` the laser's range or NaN,
+    `tied` the gyroscope's turns.
 
     Returns R, t, X and each sighting's error in pixels. The first camera stays."""
     o = np.lexsort((cam, pt))
@@ -80,17 +90,27 @@ def solve(R, t, X, cam, pt, uv, z, focal, dev, rounds=40):
     cams, eye = len(R), torch.eye(6, dtype=T, device=dev)
     every = torch.arange(cams, device=dev)
 
-    def off(R, t, X):
+    if tied is None:
+        tied = [], [], np.zeros((0, 3, 3)), []
+    one, two = (torch.tensor(np.asarray(x), dtype=torch.long, device=dev) for x in tied[:2])
+    D, sure = (torch.tensor(np.asarray(x), dtype=T, device=dev) for x in tied[2:])
+
+    def slip(R):
+        """What the gyroscope has against the cameras' turns, and those turns."""
+        M = R[two] @ R[one].transpose(1, 2)
+        return unturn(M @ D.transpose(1, 2)) / sure[:, None], M
+
+    def errors(R, t, X):
         x = times(R[cam], X[pt]) + t[cam]
         return x, focal * (x[:, :2] / x[:, 2:].clamp(min=0.02) - uv), (x[:, 2] - z) / (SURE * z)
 
     def cost(R, t, X):
-        _, e, d = off(R, t, X)
-        return float((PX**2 * torch.log1p((e**2).sum(1) / PX**2)).sum() + (RANGES**2 * torch.log1p(d[has] ** 2 / RANGES**2)).sum())
+        _, e, d = errors(R, t, X)
+        return float((slip(R)[0] ** 2).sum() + (PX**2 * torch.log1p((e**2).sum(1) / PX**2)).sum() + (RANGES**2 * torch.log1p(d[has] ** 2 / RANGES**2)).sum())
 
     damp, now, t0 = 1e-4, cost(R, t, X), time.time()
     for turn_no in range(rounds):
-        x, e, d = off(R, t, X)
+        x, e, d = errors(R, t, X)
         w = 1 / (1 + (e**2).sum(1) / PX**2)
         w = torch.stack([w, w, torch.where(has, 1 / (1 + d**2 / RANGES**2), torch.zeros_like(d))], 1)
         iz = 1 / x[:, 2].clamp(min=0.02)
@@ -102,6 +122,11 @@ def solve(R, t, X, cam, pt, uv, z, focal, dev, rounds=40):
         WJc, WJp = (Jc * w[..., None]).transpose(1, 2), (Jp * w[..., None]).transpose(1, 2)
         U, V, W = add_up(cams, cam, WJc @ Jc), add_up(len(X), pt, WJp @ Jp), WJc @ Jp
         gc, gp = -add_up(cams, cam, times(WJc, r)), -add_up(len(X), pt, times(WJp, r))
+        # a turn of the second camera adds to the slip, one of the first takes away, seen from the second
+        g, M = slip(R)
+        own, tie = (eye[:3, :3] / sure[:, None, None] ** 2), M / sure[:, None, None] ** 2
+        U[:, :3, :3] += add_up(cams, one, own) + add_up(cams, two, own)
+        gc[:, :3] += add_up(cams, one, times(M.transpose(1, 2), g / sure[:, None])) - add_up(cams, two, g / sure[:, None])
         while True:
             Vi = torch.linalg.inv(V + torch.diag_embed(damp * torch.diagonal(V, dim1=1, dim2=2) + 1e-6))
             Y = W @ Vi[pt]
@@ -110,6 +135,8 @@ def solve(R, t, X, cam, pt, uv, z, focal, dev, rounds=40):
                 i, j = a[k:k + 1_500_000], b[k:k + 1_500_000]
                 S.index_add_(0, cam[i] * cams + cam[j], -(Y[i] @ W[j].transpose(1, 2)).reshape(-1, 36))
             S = S.reshape(cams, cams, 6, 6)
+            S[two, one, :3, :3] -= tie
+            S[one, two, :3, :3] -= tie.transpose(1, 2)
             S[every, every] += U + torch.diag_embed(damp * torch.diagonal(U, dim1=1, dim2=2) + 1e-6)
             S[0, 0] += 1e9 * eye
             g = gc - add_up(cams, cam, times(Y, gp[pt]))
@@ -127,7 +154,7 @@ def solve(R, t, X, cam, pt, uv, z, focal, dev, rounds=40):
         R, t, X, now, damp = R2, t2, X2, new, max(damp / 5, 1e-9)
         if done:
             break
-    _, e, d = off(R, t, X)
+    _, e, d = errors(R, t, X)
     e = e.norm(dim=1)
     print(f"  {turn_no + 1} rounds, {time.time() - t0:.0f} s: {float(e.median()):.3f} px, the ranges off by {100 * SURE * float(d[has].abs().median()):.2f} % (medians)", flush=True)
     return (x.cpu().numpy() for x in (R, t, X, e[torch.tensor(back, device=dev)]))
@@ -155,7 +182,9 @@ def main():
         z.append(beside_line(u, v, r, o[k, :2]))
     cam, pt, uv, z = (np.concatenate(x) for x in (cam, pt, uv, z))
     print(f"{len(names)} frames, {len(X)} points, {len(cam)} sightings, {np.isfinite(z).sum()} ranges of the laser")
-    R, t, X, e = solve(R, t, X, cam, pt, uv, z, work.K[0, 0], a.device)
+    tied = turns(work, names, R)
+    before = off(tied, R) if tied else None
+    R, t, X, e = solve(R, t, X, cam, pt, uv, z, work.K[0, 0], a.device, tied)
     glow = screens.place(work, names, R, t)
     if len(glow):
         lit = np.zeros(len(cam), bool)
@@ -165,8 +194,11 @@ def main():
             lit[k] = m[q[:, 1], q[:, 0]]
         print(f"{lit.sum()} sightings on the screens left out")
         cam, pt, uv, z = cam[~lit], pt[~lit], uv[~lit], z[~lit]
-        R, t, X, e = solve(R, t, X, cam, pt, uv, z, work.K[0, 0], a.device)
+        R, t, X, e = solve(R, t, X, cam, pt, uv, z, work.K[0, 0], a.device, tied)
         glow = screens.place(work, names, R, t)
+    if tied:
+        after = off(tied, R)
+        print(f"off the gyroscope's turns by more than 1 deg: {(before > 1).sum()} of {len(before)} pairs, now {(after > 1).sum()}; the worst {before.max():.1f} deg, now {after.max():.1f}")
     depth = np.einsum("nj,nj->n", R[cam, 2], X[pt]) + t[cam, 2]
     k = np.isfinite(z)
     q, order = depth[k] / z[k], np.argsort(z[k])

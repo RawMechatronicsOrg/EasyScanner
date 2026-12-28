@@ -15,10 +15,13 @@ camera and the laser's plane on the board, then films. It leaves a capture with
 | `python frames.py CAPTURE WORK` | Frames to use, the line in each, its ranges, masks | 1.5 min |
 | `python poses.py WORK --colmap "..."` | Where each was taken from: COLMAP 4 | 20 min |
 | `python screens.py WORK --sheet f00274 ...` | Only if a screen was on in the room: read its corners off, write `screens.json` | by hand |
-| `python adjust.py WORK` | Metres: the scale by the laser, and all poses solved again with its ranges | 1 min |
+| `python adjust.py WORK` | Metres: the scale by the laser, and all poses solved again with its ranges and the turns by the phone's gyroscope | 2 min |
 | `python seed.py WORK` | Points for the blank walls; the room set upright | 2 min |
-| `run_gsplat.bat train.py WORK` | The splat | 23 min |
-| `run_gsplat.bat render.py WORK --film --ply` | A film along the walk, `room.ply` for viewers | 2 min |
+| `.\run_gsplat.bat train.py WORK` | The splat | 23 min |
+| `.\run_gsplat.bat render.py WORK --film --ply` | A film along the walk, `room.ply` for viewers | 2 min |
+
+COLMAP is the slow one, and it lives on the processor: with other work on it the
+same walk took 107 minutes.
 
 `WORK` is a new folder outside the repository; it takes about 1 GB, 6 while it
 trains. The times are for a walk of 4 minutes on a Ryzen with 16 threads and an
@@ -45,7 +48,7 @@ python poses.py WORK --colmap "docker run --rm --gpus device=0 -v {work}:/w -w /
 - Go slowly, sideways along the walls, each place from two or three sides.
 - At a blank wall keep something with a pattern in the picture. The path breaks
   there; `poses.py` takes more frames from the film round the gap and joins the
-  pieces, which has worked once out of once.
+  pieces.
 
 ## What it is worth
 
@@ -65,11 +68,27 @@ half a metre, are blurred. The walls are blotched: the lamps moved with the
 phone, and the light is modelled as a beam, a gain for each frame and a fall with
 the distance, without shadows.
 
+## Where the pictures mislead
+
+Joined is not right. Solved twice from the start, this walk came out the same to
+1.7 mm (median), but for some thirty frames at a blank wall that differed by 10 cm
+and 5 degrees, and the gyroscope had both wrong: by 12 degrees and by 8. A few false
+matches hold such frames together, and neither the pictures' errors nor the count of
+frames shows it. `adjust.py` therefore ties each frame to the next and to the
+eighth after it by the gyroscope's turn; it prints how many pairs disagree by more
+than a degree before and after. With that the two solutions agree to 3.4 mm in nine
+frames of ten (8.5 without) and to 51 mm in the worst (225). In a short training on
+the same frames the pictures came out as before (30.74 dB, 30.75 without) and the
+depth better: 31 mm off the laser at 90 % instead of 39. It is no cure:
+twenty to thirty pairs still disagree by more than a degree, and one good frame beside such a
+place lost 3 dB. The numbers above are from before the gyroscope was used.
+
 ## What the training needed
 
 Found the hard way: three long runs were worse than one of 3 minutes until this
 was right. Compare a change by a short run (`--name try --steps 4600 --half 1
---cap 700000`) before a long one.
+--cap 700000`) before a long one, on the same poses: with other frames placed,
+others are kept back, and the averages cannot be compared.
 
 - MCMC's noise is off. It grows with the square of a point's size; in metres it
   throws the big ones off the walls, and they hang as a fog before the lens. No
@@ -86,5 +105,6 @@ was right. Compare a change by a short run (`--name try --steps 4600 --half 1
 | | |
 |---|---|
 | `common.py` | The work folder, the camera, COLMAP's model as text |
+| `turns.py` | The turns between frames by the gyroscope of the recording |
 | `gsplat_msvc.py` | gsplat on Windows |
 | `test_splat.py` | The steps before the training on a made-up room, one wall of it blank; needs no graphics card, 1.5 minutes |
