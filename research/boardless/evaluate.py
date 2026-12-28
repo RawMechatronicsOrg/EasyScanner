@@ -79,7 +79,7 @@ def reference(seq, use_shutter=True, found=None):
     return bp, t, first, through
 
 
-def run(seq, blind_from=8.0, opt=None, log=lambda *_: None, found=None):
+def run(seq, blind_from=8.0, opt=None, log=lambda *_: None, found=None, see_board=False):
     opt = opt or Options()
     bp, t, first, through = reference(seq, opt.use_shutter, found)
     gyro, fit, ref = None, None, first
@@ -101,7 +101,7 @@ def run(seq, blind_from=8.0, opt=None, log=lambda *_: None, found=None):
         r = ref[f.i]
         blind = f.t >= t[0] + blind_from
         at = r[0] if r else tr.pose
-        blocked = bp.mask(at) if at is not None else None
+        blocked = bp.mask(at) if at is not None and not see_board else None
         given = (r[0], r[3]) if r and not blind else None
         if not blind and given is None and tr.pose is None:
             continue
@@ -155,6 +155,7 @@ def main():
     p.add_argument("--blind-from", type=float, default=8)
     p.add_argument("--out")
     p.add_argument("--no-gyro", action="store_true")
+    p.add_argument("--see-board", action="store_true", help="the board is not painted out: its print is texture like any other")
     p.add_argument("--no-shutter", action="store_true")
     p.add_argument("--lens", choices=["phone", "fit"], default="phone", help="the phone's own calibration, or one from these recordings' board")
     p.add_argument("--set", nargs="*", help="Options of the tracker")
@@ -177,19 +178,19 @@ def main():
             s.cam = cam
     # each take on a process of its own
     with ProcessPoolExecutor(min(6, len(seqs))) as ex:
-        jobs = [ex.submit(one, c, s.cam, f, a.blind_from, opt, a.out) for c, s, f in zip(a.capture, seqs, corners)]
+        jobs = [ex.submit(one, c, s.cam, f, a.blind_from, opt, a.out, a.see_board) for c, s, f in zip(a.capture, seqs, corners)]
         for j in jobs:
             print(j.result(), flush=True)
 
 
-def one(capture, cam, found, blind_from, opt, out):
+def one(capture, cam, found, blind_from, opt, out, see_board=False):
     """One recording's line, and its files in `out`."""
     cv2.setNumThreads(2)
     seq = sequence.load(capture)
     seq.cam = cam
     said = []
     t0 = time.time()
-    rows, info, _ = run(seq, blind_from, opt, log=said.append, found=found)
+    rows, info, _ = run(seq, blind_from, opt, log=said.append, found=found, see_board=see_board)
     s = summary(rows, blind_from)
     if out:
         d = Path(out) / seq.name
