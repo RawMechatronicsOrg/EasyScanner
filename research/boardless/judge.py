@@ -129,8 +129,13 @@ def trial(a):
         true = (ref["R"][k], ref["T"][k]) if k is not None else None
         blind = f.t >= start + given_s
         if hide:
-            # where the board is not seen, the last place it was seen at; the frame does not count then
-            last = hide(true, f.thing) if true else last if last is not None else np.full_like(f.grey, 255)
+            if true:
+                last = hide(true, f.thing)
+            else:
+                # no pose to tell where the board is: where it was before and will be after, and about that
+                n = int(np.searchsorted(ref["t"], f.t))
+                last = np.maximum(*(hide((ref["R"][m], ref["T"][m]), f.thing) for m in (max(n - 1, 0), min(n, len(ref["t"]) - 1))))
+                last = cv2.dilate(last, np.ones((61, 61), np.uint8))
             f.grey = np.where(last > 0, noise[rng.integers(200) :, rng.integers(200) :][: cam.h, : cam.w], f.grey)
         board = give.get(f.ts_ns)
         o = tr.step(f, (board, STILL) if board and not blind else None, last)
@@ -214,6 +219,8 @@ def main():
     for r in got:
         print(f"{r['film']:>5}{r['start']:5.0f}{r['frames']:7d}{100 * r['lost']:8.1f}{100 * r['good']:10.1f}{r['median']:8.2f}{r['p95']:7.2f}{r['worst']:7.1f}{r['end']:7.2f}{r['spells']:12d}{r['points']:8.0f}{r['rms_px']:8.2f}{r['ms']:4.0f}{r['expected_px']:8.1f}{100 * r['lost_of_all']:8.1f}")
     n = np.array([r["frames"] for r in got], float)
+    if not n.sum():
+        raise SystemExit("no frame to judge: the board is turned by hand before the blind part begins")
     print(f"  all{int(n.sum()):12d}{100 * np.average([r['lost'] for r in got], weights=n):8.1f}{100 * np.average([r['good'] for r in got], weights=n):10.1f}")
     if a.out:
         (Path(a.out) / f"{Path(a.cache).name}-{a.hide.replace('=', '')}-{a.tracker}.json").write_text(json.dumps(got, indent=1))

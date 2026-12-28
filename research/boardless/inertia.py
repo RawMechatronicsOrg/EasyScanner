@@ -10,7 +10,7 @@ axes lie in the camera, where the sensor sits and how late it is: `calibrate` fi
 import numpy as np
 
 from geom import exp, log, ortho, skew
-from gyro import unbroken
+from gyro import told, unbroken
 
 G = 9810.0  # mm/s2
 TURN, PLACE, SPEED, BIAS, DOWN = (np.s_[k : k + 3] for k in range(0, 15, 3))
@@ -20,9 +20,7 @@ class Accelerometer:
     def __init__(self, samples, axes=None, lever=(0, 0, 0), offset=0.0):
         """`samples` (n, 4): s of the camera's clock, mm/s2; `axes`: the camera's from the sensor's (its scale
         in it); `lever`: the sensor from the camera's centre, mm, in the camera's frame; t_sensor = t_camera + offset."""
-        # the same reading again, to the last digit, is a sensor that hangs, not one that feels: its noise alone changes them
-        fresh = np.r_[True, (np.diff(samples[:, 1:], axis=0) != 0).any(1)]
-        self.s, self.axes, self.lever, self.offset = samples[fresh], axes, np.array(lever, float), offset
+        self.s, self.axes, self.lever, self.offset = told(samples), axes, np.array(lever, float), offset
 
     def between(self, t0, t1):
         """The times from t0 to t1 with the samples between them, and what was felt then, in the camera's axes."""
@@ -122,6 +120,14 @@ class Inertia:
     def _sensor(self, pose):
         return pose[0].T @ (self.acc.lever - pose[1])
 
+    def _swing(self):
+        """How fast the sensor goes about the lens, for they turn together: mm/s in the board's frame."""
+        return self.R.T @ np.cross(self.gyro.rate(self.t), self.acc.lever)
+
+    def speed(self):
+        """The lens's, mm/s in the board's frame; `v` is the sensor's."""
+        return self.v - self._swing()
+
     def pose(self):
         return self.R, self.acc.lever - self.R @ self.p
 
@@ -164,18 +170,22 @@ class Inertia:
         x = np.r_[log(dR), pose[1] - dR @ self.pose()[1]]
         return float(np.sqrt(x @ np.linalg.solve(self.doubt() + cov, x)))
 
-    def again(self, pose, t):
-        """Found at `t` after the sensors were silent, or lost for so long that where they put it means nothing: its bias
-        and gravity stay."""
-        if self.t is None or not np.isfinite(self.P).all():
+    def again(self, pose, t, cov, speed=None):
+        """Found at `t`, known by its picture to `cov`, after the sensors were silent, or lost for so long that where they put
+        it means nothing. The bias and gravity stay, and the speed, unless the lens's `speed` is told: roughly known."""
+        if self.t is None:
             if self.acc.covers(t - 0.1, t):
                 self.start(pose, t)
             return
         self.put(pose)
-        self.v, self.t = np.zeros(3), t
-        for at, sigma in ((TURN, np.radians(0.1)), (PLACE, 0.5), (SPEED, 300.0)):
-            self.P[at] = self.P[:, at] = 0
-            self.P[at, at] = sigma**2 * np.eye(3)
+        self.t = t
+        if speed is not None:
+            self.v = speed + self._swing()
+        # the pose's errors as the state's: `_to_pose` the other way round
+        M = np.block([[np.eye(3), np.zeros((3, 3))], [self.R.T @ skew(self.acc.lever), -self.R.T]])
+        self.P[:9] = self.P[:, :9] = 0
+        self.P[:6, :6] = M @ cov @ M.T
+        self.P[SPEED, SPEED] = 300.0**2 * np.eye(3)
 
     def _to_pose(self):
         """The state's errors as the pose's, as `solve_pose` counts them: rad, and mm in the camera's frame."""

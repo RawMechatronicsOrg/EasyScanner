@@ -38,7 +38,7 @@ BOARD_DOUBT, LEAST_DOUBT = doubt(0.03, 0.15), doubt(0.06, 0.3)
 # how far from the place a coarse search gives the camera may be, mm
 COARSE_MM = 30.0
 # a pose so many sigmas from where the sensors put it is not the camera's: a picture shown twice, say. The true ones of the
-# strobed films are within 1.8 of them
+# strobed films are within 2.3 of them
 ASTRAY = 4.0
 
 
@@ -219,7 +219,7 @@ class Tracker:
         self.carried = bool(self.inertia) and self.inertia.tells(t)
         if self.carried:
             self.inertia.advance(t)
-            self.speed = self.inertia.v
+            self.speed = self.inertia.speed()
             return self.inertia.pose(), self.inertia.doubt()
         R, turn = self.pose[0], self.opt.turn_deg
         if self.turning(self.t, t):
@@ -233,9 +233,10 @@ class Tracker:
         """The pose found at `t`, known by its picture to `cov`."""
         if self.carried:
             if self.lost > self.opt.adrift:
-                self.inertia.again(pose, t)
-            self.inertia.correct(pose, fused(self.inertia.doubt(), cov))
-            self.speed = self.inertia.v
+                self.inertia.again(pose, t, cov)
+            else:
+                self.inertia.correct(pose, fused(self.inertia.doubt(), cov))
+            self.speed = self.inertia.speed()
         else:
             if self.lost:
                 # how it moved meanwhile is not known
@@ -247,7 +248,7 @@ class Tracker:
                 self.speed = 0.5 * self.speed + 0.5 * v
                 self.last_turn = log(pose[0] @ self.pose[0].T) / dt
             if self.inertia:
-                self.inertia.again(pose, t)
+                self.inertia.again(pose, t, cov, self.speed)
         self.pose, self.t, self.lost = pose, t, 0
 
     last_turn = None

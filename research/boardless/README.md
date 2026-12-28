@@ -50,13 +50,17 @@ numpy, scipy and opencv-python (4.11 or later); `synth.py` needs torch, and a GP
    coming back to what they saw takes the drift off.
 6. **Lost**, the sensors carry it on. A coarse search asks 80 pieces which shift of
    the camera they agree on, near first, then about the places of the kept
-   pictures. A place found so is taken only when no other about it, a square or
-   two of a chequered print aside, is nearly as good.
-7. A pose that the sensors contradict by four sigma is not taken. One that few of
-   the points looked for agree with, or that by its own reckoning may be 2 mm off,
-   is followed but not told, and nothing is mapped from it.
+   pictures. A place found far from the expected one, or after more than three
+   lost frames, is taken only when no other about it, a square or two of a
+   chequered print aside, is nearly as good.
+7. A pose that the sensors contradict by four sigma is not taken, until they have
+   carried it alone for 20 frames. One that few of the points looked for agree with,
+   or that by its own reckoning may be 2 mm off, is followed but not told, and
+   nothing is mapped from it.
 
-When the accelerometer stops, hangs or loses samples the last speed takes its place.
+When a sensor stops, hangs or loses samples the last speed takes the accelerometer's
+place, and the last turn the gyroscope's, until both tell again. Through a rolling
+shutter that costs up to 3 mm while a hand shakes.
 
 ## Measured on two strobed films (2026-12-28)
 

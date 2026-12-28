@@ -9,6 +9,12 @@ from geom import exp, log, ortho
 NOMINAL = np.array([[0, -1, 0], [-1, 0, 0], [0, 0, -1.0]])
 
 
+def told(samples):
+    """`samples` (n, 4) without those that say the same as the one before, to the last digit: that is a sensor that hangs,
+    not one that feels, for its noise alone changes them."""
+    return samples[np.r_[True, (np.diff(samples[:, 1:], axis=0) != 0).any(1)][: len(samples)]]
+
+
 def unbroken(ts, t0, t1, hole=0.05):
     """Whether the samples at `ts` tell of all the time from t0 to t1: a sensor may stop, or lose some, for longer than `hole`."""
     a, b = np.searchsorted(ts, t0, "right") - 1, np.searchsorted(ts, t1)
@@ -18,7 +24,7 @@ def unbroken(ts, t0, t1, hole=0.05):
 class Gyro:
     def __init__(self, samples, R_ci=NOMINAL, offset=0.0, bias=(0, 0, 0)):
         """`samples` (n, 4): s of the camera's clock, rad/s; `offset`: t_gyro = t_camera + offset."""
-        self.s = samples
+        self.s = told(samples)
         self.R, self.offset, self.bias = np.array(R_ci, float), offset, np.array(bias, float)
         self.spread_deg = 0.0
         self._sum()

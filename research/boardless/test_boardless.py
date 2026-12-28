@@ -1,4 +1,4 @@
-"""python -m pytest research/boardless (numpy, opencv-python): the parts and the tracker, on exactly known data, in a minute."""
+"""python -m pytest research/boardless (numpy, opencv-python): the parts and the tracker, on exactly known data, in two minutes."""
 
 import sys
 from pathlib import Path
@@ -172,60 +172,138 @@ def table(cell=None):
     return np.clip((blots - 128) * 8 + 128, 0, 255).astype(np.uint8)
 
 
-def filmed(scene, pose, i, t):
-    H = FLAT.K @ np.c_[pose[0][:, :2], pose[1]] @ np.array([[1, 0, -600], [0, 1, -600], [0, 0, 1.0]])
-    return Frame(i, cv2.warpPerspective(scene, H, (FLAT.w, FLAT.h)), t, 0.001, 0.0)
+def filmed(scene, pose, i, t, readout=0.0):
+    """The picture at `t` of the camera that is at pose(t), its rows read one after another in `readout` s."""
+    if not readout:
+        R, T = pose(t)
+        H = FLAT.K @ np.c_[R[:, :2], T] @ np.array([[1, 0, -600], [0, 1, -600], [0, 0, 1.0]])
+        return Frame(i, cv2.warpPerspective(scene, H, (FLAT.w, FLAT.h)), t, 0.001, 0.0)
+    v, u = np.mgrid[0 : FLAT.h, 0 : FLAT.w].astype(float)
+    ray = np.stack([(u - 480) / 729, (v - 360) / 729, np.ones_like(u)], -1)
+    R, T = map(np.array, zip(*(pose(t + readout * ((y + 0.5) / FLAT.h - 0.5)) for y in range(FLAT.h))))
+    d, c = np.einsum("hwi,hij->hwj", ray, R), -np.einsum("hij,hi->hj", R, T)[:, None]
+    X = (c - d * (c[..., 2:] / d[..., 2:]) + 600).astype(np.float32)
+    return Frame(i, cv2.remap(scene, X[..., 0], X[..., 1], cv2.INTER_LINEAR), t, 0.001, readout)
 
 
-def follow(samples, dark=(0, 0), until=9.0):
-    """The tracker on the shaken path: poses given for 3 s, then none. [(t, the error in mm, or nan where it is lost)]."""
-    pose, gyro, _, axes, lever = shaken()
-    tr, scene, out = Tracker(FLAT, gyro, None, Accelerometer(samples, axes, lever, 0.004)), table(), []
+def moving(pose, t, h=1e-3):
+    """The camera's turn (rad/s, its own axes) and its lens's speed (mm/s, the board's)."""
+    a, b = pose(t - h), pose(t + h)
+    return -log(b[0] @ a[0].T) / (2 * h), (centre(b) - centre(a)) / (2 * h)
+
+
+def follow(acc=lambda s: s, gyr=lambda s: s, spoil=lambda f, t: None, until=9.0, readout=0.0):
+    """The tracker on the shaken path: poses given for 3 s, then none. `acc`, `gyr` change the sensors' samples, `spoil` a frame.
+    The tracker, and [(t, the error in mm, or nan where no pose is told; the same of where it believes to be)]."""
+    pose, gyro, samples, axes, lever = shaken()
+    gyro = Gyro(gyr(gyro.s), NOMINAL)
+    tr, scene, out = Tracker(FLAT, gyro, None, Accelerometer(acc(samples), axes, lever, 0.004)), table(), []
     volume = np.stack(np.meshgrid([0, 180, 360], [0, 225, 450], [0, -50, -100.0]), -1).reshape(-1, 3)
     for i, t in enumerate(np.arange(1.0, until, 1 / 30)):
-        f = filmed(scene, pose(t), i, t)
-        if dark[0] <= t < dark[1]:
-            f.grey[:] = 90
-        got = tr.step(f, (pose(t), STILL) if t < 4 else None).pose
+        f, true = filmed(scene, pose, i, t, readout), pose(t)
+        spoil(f, t)
+        w, v = moving(pose, t)
+        got = tr.step(f, (true, Motion(w, true[0] @ v, readout) if readout else STILL) if t < 4 else None).pose
         if t >= 4:
-            out.append((t, volume_error(got, pose(t), volume).max() if got else np.nan))
-    return np.array(out).T
+            out.append((t, volume_error(got, true, volume).max() if got else np.nan, volume_error(tr.pose, true, volume).max()))
+    return tr, np.array(out).T
 
 
-def test_the_tracker_keeps_the_pose_when_the_accelerometer_stops_or_hangs():
-    samples = shaken()[2]
-    late = samples[:, 0] > 5
-    hangs = np.where(late[:, None] & [False, True, True, True], samples[late.argmax()], samples)
-    for told in (hangs, samples[~late | (samples[:, 0] > 5.5)]):
-        _, e = follow(told, until=6.5)
+def without(a, b):
+    """The samples but for those from a to b s."""
+    return lambda s: s[(s[:, 0] < a) | (s[:, 0] > b)]
+
+
+def hanging(a, b):
+    """The samples, those from a to b s all as the first of them."""
+    return lambda s: np.where(((s[:, 0] > a) & (s[:, 0] < b))[:, None] & [False, True, True, True], s[(s[:, 0] > a).argmax()], s)
+
+
+def test_the_tracker_keeps_the_pose_when_a_sensor_stops_or_hangs():
+    for acc, gyr in ((hanging(5, 99), lambda s: s), (without(5, 99), lambda s: s), (lambda s: s, hanging(5, 5.5)), (hanging(5, 5.5), hanging(5, 5.5))):
+        _, (_, e, _) = follow(acc, gyr, until=6.5)
         assert np.isfinite(e).all() and e.max() < 0.6
 
 
+def test_after_a_hole_the_sensors_carry_it_again_with_the_lenss_own_speed():
+    pose = shaken()[0]
+    for readout in (0.0, 0.03):
+        tr, (t, e, _) = follow(without(5, 5.5), readout=readout, until=7.0)
+        # in the hole the shutter is undone by the last speed, and the hand has another by then
+        assert np.isfinite(e).all() and e[t > 5.6].max() < 0.8 and e.max() < 4
+        # what the shutter of the next frame will be undone with, before its picture is looked at: a hand's speed changes by 15 mm/s in one
+        t = tr.t + 1 / 30
+        tr.expect(t)
+        assert tr.carried and np.linalg.norm(tr.speed - moving(pose, t)[1]) < 6
+
+
 def test_the_tracker_gives_no_pose_in_the_dark_and_is_back_at_once():
-    t, e = follow(shaken()[2], dark=(5, 6))
-    dark = (t >= 5) & (t < 6)
-    assert np.isnan(e[dark]).all()
-    assert np.isfinite(e[t > 6.2]).all() and np.nanmax(e) < 0.6
+    def dark(f, t):
+        if 5 <= t < 6:
+            f.grey[:] = 90
+
+    for readout in (0.0, 0.03):
+        _, (t, e, _) = follow(spoil=dark, readout=readout, until=7.5)
+        assert np.isnan(e[(t >= 5) & (t < 6)]).all()
+        assert np.isfinite(e[t > 6.1]).all() and np.nanmax(e) < 0.8
 
 
-def aside(scene):
-    """A tracker that learnt `scene` from the side, and what `alone` says of the pose it has."""
+def test_a_picture_shown_again_is_not_believed():
+    kept = []
+
+    def again(f, t):
+        if 5 <= t < 5.5:
+            kept.append(f.grey)
+            f.grey = kept[0]
+
+    _, (t, e, at) = follow(spoil=again, until=6.5)
+    assert np.isnan(e[(t >= 5.2) & (t < 5.5)]).all() and np.nanmax(e) < 3
+    assert np.isfinite(e[t > 5.6]).all() and at[t > 5.6].max() < 0.6
+
+
+def test_a_pose_that_few_points_agree_with_is_followed_but_not_told():
+    other = np.random.default_rng(5).integers(0, 255, (720, 960), np.uint8)
+
+    def covered(f, t):
+        # but for a window in the middle, and nothing tells the tracker so
+        if 5 <= t < 5.3:
+            seen = np.s_[200:430, 300:560]
+            f.grey, was = other.copy(), f.grey
+            f.grey[seen] = was[seen]
+
+    tr, (t, e, at) = follow(spoil=covered, until=5.6)
+    during = (t >= 5) & (t < 5.3)
+    assert np.isnan(e[during]).all() and at[during].max() < 0.5 and tr.lost == 0
+    assert np.isfinite(e[~during]).all()
+
+
+def aside(scene, off=0):
+    """A tracker that learnt `scene`, given the place `off` mm aside of the true one: what `alone` makes of it, and the true pose."""
     tr = Tracker(FLAT, None)
     for i in range(60):
         R = exp([0.3, 0, 0])
         pose = R, -R @ [100.0 + 3 * i, 200, -420]
-        f = filmed(scene, pose, i, i / 30)
+        f = filmed(scene, lambda t: pose, i, i / 30)
         tr.step(f, (pose, STILL))
     known, out, cov = np.nonzero(tr.known())[0], Out(0, 0.0, None, LOST), np.diag([1e-6] * 3 + [900.0] * 3)
     pyr = pyramid(f.grey)
-    got = tr.settle(f, pyr, known, pose, cov, out, True)
-    assert got and len(known) > 100
-    return tr.alone(f, pyr, known, got, cov, out)
+    got = tr.settle(f, pyr, known, (pose[0], pose[1] - pose[0] @ [off, 0, 0]), cov, out, True)
+    assert got and len(known) > 100 and abs(np.linalg.norm(got[0][1] - pose[1]) - off) < 2
+    return tr.alone(f, pyr, known, got, cov, out), pose
 
 
 def test_a_place_is_not_taken_when_the_next_square_looks_the_same():
-    assert aside(table(45)) is None
-    assert aside(table()) is not None
+    assert aside(table(45))[0] is None
+    assert aside(table())[0] is not None
+
+
+def test_the_right_place_is_taken_though_a_place_two_squares_aside_was_found_first():
+    # a print with things on it that do not repeat
+    scene, blots = table(45), table()
+    for y, x in np.random.default_rng(1).integers(0, 34, (100, 2)) * 45:
+        scene[y : y + 45, x : x + 45] = blots[y : y + 45, x : x + 45]
+    got, pose = aside(scene, 90)
+    assert got and np.linalg.norm(got[0][1] - pose[1]) < 1
 
 
 def test_points_seen_while_the_camera_only_turned_are_known_once_it_has_moved():
@@ -233,7 +311,7 @@ def test_points_seen_while_the_camera_only_turned_are_known_once_it_has_moved():
     for i in range(110):
         R = exp([0, np.radians(0.5 * min(i, 40)), 0]) @ exp([0.3, 0, 0])
         pose = R, -R @ (c + [3.0 * max(i - 40, 0), 0, 0])
-        tr.step(filmed(scene, pose, i, i / 30), (pose, STILL))
+        tr.step(filmed(scene, lambda t: pose, i, i / 30), (pose, STILL))
     w = np.linalg.eigvalsh(tr.p.H)
     placed = (w[:, 1] > 1) & (w[:, 0] > 0.01) & (tr.p.pics >= 6)
     assert placed.sum() > 200 and tr.known()[placed].all()
