@@ -249,6 +249,8 @@ def test_after_a_hole_the_sensors_carry_it_again_with_the_lenss_own_speed():
         t = tr.t + 1 / 30
         tr.expect(t)
         assert tr.carried and np.linalg.norm(tr.speed - moving(pose, t)[1]) < 6
+        # and how it last turned, should the gyroscope fall silent next
+        assert np.linalg.norm(tr.last_turn + moving(pose, tr.t - 1 / 30)[0]) < 0.1
 
 
 def test_the_tracker_gives_no_pose_in_the_dark_and_is_back_at_once():
