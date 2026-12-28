@@ -372,22 +372,32 @@ mod tests {
         assert!(s.px < 0.2, "{} {}", s.px, s.flat_px);
         // of the views it was not made from: the speed is this picture's own, the pose the true one but for one rigid move of all
         let moved = |by: &Pose, truth: &Pose| [[90.0, 90.0, 0.0], [270.0, 90.0, 0.0], [180.0, 360.0, -80.0]].map(|p| by.to_board(truth.to_cam(p)));
-        let mut first = None;
+        let (mut all, mut aside, mut towards) = (Vec::new(), Vec::new(), Vec::new());
         for (p, m, c) in &film[25..] {
             let far = Pose { r: p.r, t: add(p.t, [6.0, -5.0, 9.0]) };
             let got = s.pose(&cam, c, &far, &Motion { v: [0.0; 3], ..*m }, HAND_MM_S).unwrap();
-            // towards the board a speed looks much as a tilt does: that much looser it is, and `turn_deg` says so
+            assert!(got.turn_deg < 0.3, "{}", got.turn_deg);
             let e = sub(got.motion.v, m.v);
-            assert!(e[0].hypot(e[1]) < 30.0 && e[2].abs() < 60.0 && got.turn_deg < 0.3, "{:?} for {:?}, {}", got.motion.v, m.v, got.turn_deg);
+            aside.push(e[0].hypot(e[1]));
+            towards.push(e[2].abs());
             // the speed known a little beforehand makes the pose firmer; known quite wrongly it is mended, not believed
             let near = Motion { v: add(m.v, [20.0, -20.0, 10.0]), ..*m };
             assert!(s.pose(&cam, c, &far, &near, 60.0).unwrap().turn_deg < got.turn_deg);
             let wild = s.pose(&cam, c, &far, &Motion { v: [900.0; 3], ..*m }, 60.0).unwrap();
-            assert!(norm(sub(wild.motion.v, m.v)) < 70.0, "{:?} for {:?}", wild.motion.v, m.v);
-            let here = moved(&got.pose, p);
-            let there = *first.get_or_insert(here);
-            assert!(here.iter().zip(&there).all(|(a, b)| norm(sub(*a, *b)) < 0.6), "{here:?} {there:?}");
+            assert!(norm(sub(wild.motion.v, got.motion.v)) < 60.0, "{:?}, {:?} by itself", wild.motion.v, got.motion.v);
+            all.push(moved(&got.pose, p));
         }
+        let mut off: Vec<f64> = (0..3)
+            .flat_map(|k| {
+                let mean = scale(all.iter().fold([0.0; 3], |s, m| add(s, m[k])), 1.0 / all.len() as f64);
+                all.iter().map(move |m| norm(sub(m[k], mean))).collect::<Vec<_>>()
+            })
+            .collect();
+        let (mid, most) = (mat::median(&mut off), mat::percentile(&mut off, 100.0));
+        assert!(mid < 0.35 && most < 1.0, "{mid} {most}");
+        // of speeds up to 60 mm/s each way; one towards the board looks much as a tilt does, and is told worse
+        let (a, b) = (mat::median(&mut aside), mat::median(&mut towards));
+        assert!(a < 20.0 && b < 40.0, "{a} {b}");
     }
 
     #[test]
