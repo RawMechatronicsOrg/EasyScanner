@@ -207,7 +207,9 @@ class Tracker:
         return bool(self.opt.use_gyro and self.gyro and self.gyro.covers(*times))
 
     def rate(self, t):
-        return self.gyro.rate(t) if self.turning(t) else np.zeros(3)
+        """How fast the camera turns, rad/s about its axes: by the gyroscope, or as it last did."""
+        w = self.gyro.rate(t) if self.opt.use_gyro and self.gyro else None
+        return w if w is not None else np.zeros(3) if self.last_turn is None else -self.last_turn
 
     def motion(self, pose, frame):
         if not self.opt.use_shutter or not frame.readout:
@@ -219,7 +221,7 @@ class Tracker:
         self.carried = bool(self.inertia) and self.inertia.tells(t)
         if self.carried:
             self.inertia.advance(t)
-            self.speed = self.inertia.speed()
+            self.speed = self.inertia.speed(self.rate(t))
             return self.inertia.pose(), self.inertia.doubt()
         R, turn = self.pose[0], self.opt.turn_deg
         if self.turning(self.t, t):
@@ -231,24 +233,25 @@ class Tracker:
 
     def moved(self, pose, t, cov):
         """The pose found at `t`, known by its picture to `cov`."""
+        dt = t - self.t
+        if dt > 0 and not self.lost:
+            self.last_turn = log(pose[0] @ self.pose[0].T) / dt
         if self.carried:
             if self.lost > self.opt.adrift:
                 self.inertia.again(pose, t, cov)
             else:
                 self.inertia.correct(pose, fused(self.inertia.doubt(), cov))
-            self.speed = self.inertia.speed()
+            self.speed = self.inertia.speed(self.rate(t))
         else:
             if self.lost:
                 # how it moved meanwhile is not known
                 self.speed = np.zeros(3)
-            elif t > self.t:
-                dt = t - self.t
+            elif dt > 0:
                 v = (centre(pose) - centre(self.pose)) / dt
                 # a hand's speed changes little in a frame; the pose's own noise over one frame is as large
                 self.speed = 0.5 * self.speed + 0.5 * v
-                self.last_turn = log(pose[0] @ self.pose[0].T) / dt
             if self.inertia:
-                self.inertia.again(pose, t, cov, self.speed)
+                self.inertia.again(pose, t, cov, self.speed, self.rate(t))
         self.pose, self.t, self.lost = pose, t, 0
 
     last_turn = None

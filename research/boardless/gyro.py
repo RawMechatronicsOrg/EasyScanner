@@ -36,7 +36,7 @@ class Gyro:
         dt = np.diff(t)
         self.w = w
         q = np.zeros((len(t), 3, 3))
-        q[0] = np.eye(3)
+        q[:1] = np.eye(3)
         steps = exp(-0.5 * (w[1:] + w[:-1]) * dt[:, None])
         for i in range(1, len(t)):
             q[i] = steps[i - 1] @ q[i - 1]
@@ -52,7 +52,9 @@ class Gyro:
         return self._at(t1) @ np.swapaxes(self._at(t0), -1, -2)
 
     def rate(self, t, half=0.012):
-        """rad/s about the camera's axes, over 2 x half s."""
+        """rad/s about the camera's axes, over 2 x half s; None where it does not tell of all that."""
+        if not self.covers(t - half, t + half):
+            return None
         return -log(self.turn(t - half, t + half)) / (2 * half)
 
     def covers(self, t0, t1=None):

@@ -120,13 +120,13 @@ class Inertia:
     def _sensor(self, pose):
         return pose[0].T @ (self.acc.lever - pose[1])
 
-    def _swing(self):
-        """How fast the sensor goes about the lens, for they turn together: mm/s in the board's frame."""
-        return self.R.T @ np.cross(self.gyro.rate(self.t), self.acc.lever)
+    def _swing(self, w):
+        """How fast the sensor goes about the lens while the phone turns at `w` (rad/s, the camera's axes): mm/s in the board's frame."""
+        return self.R.T @ np.cross(w, self.acc.lever)
 
-    def speed(self):
-        """The lens's, mm/s in the board's frame; `v` is the sensor's."""
-        return self.v - self._swing()
+    def speed(self, w):
+        """The lens's while the phone turns at `w`, mm/s in the board's frame; `v` is the sensor's."""
+        return self.v - self._swing(w)
 
     def pose(self):
         return self.R, self.acc.lever - self.R @ self.p
@@ -170,9 +170,10 @@ class Inertia:
         x = np.r_[log(dR), pose[1] - dR @ self.pose()[1]]
         return float(np.sqrt(x @ np.linalg.solve(self.doubt() + cov, x)))
 
-    def again(self, pose, t, cov, speed=None):
+    def again(self, pose, t, cov, speed=None, w=None):
         """Found at `t`, known by its picture to `cov`, after the sensors were silent, or lost for so long that where they put
-        it means nothing. The bias and gravity stay, and the speed, unless the lens's `speed` is told: roughly known."""
+        it means nothing. The bias and gravity stay, and the speed, unless the lens's `speed` and the turning `w` are told:
+        roughly known."""
         if self.t is None:
             if self.acc.covers(t - 0.1, t):
                 self.start(pose, t)
@@ -180,7 +181,7 @@ class Inertia:
         self.put(pose)
         self.t = t
         if speed is not None:
-            self.v = speed + self._swing()
+            self.v = speed + self._swing(w)
         # the pose's errors as the state's: `_to_pose` the other way round
         M = np.block([[np.eye(3), np.zeros((3, 3))], [self.R.T @ skew(self.acc.lever), -self.R.T]])
         self.P[:9] = self.P[:, :9] = 0

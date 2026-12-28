@@ -72,7 +72,8 @@ def reference(seq, use_shutter=True, found=None):
             if poses[i] is None:
                 out.append(None)
                 continue
-            m = Motion(gyro.rate(ti), velocity(poses, i), ro) if use_shutter and gyro and gyro.covers(ti) else STILL
+            w = gyro.rate(ti) if use_shutter and gyro else None
+            m = STILL if w is None else Motion(w, velocity(poses, i), ro)
             s = bp.solve(c, m, near=poses[i][0])
             out.append((*s, m) if s else None)
         return out

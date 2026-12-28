@@ -225,6 +225,12 @@ def test_the_tracker_keeps_the_pose_when_a_sensor_stops_or_hangs():
         assert np.isfinite(e).all() and e.max() < 0.6
 
 
+def test_a_gyroscope_silent_for_half_a_second_costs_millimetres_through_the_shutter_and_only_then():
+    for gyr in (hanging(5, 5.5), without(5, 5.5)):
+        _, (t, e, _) = follow(gyr=gyr, readout=0.03, until=7.0)
+        assert np.isfinite(e).all() and e.max() < 6 and e[t > 5.7].max() < 1
+
+
 def test_after_a_hole_the_sensors_carry_it_again_with_the_lenss_own_speed():
     pose = shaken()[0]
     for readout in (0.0, 0.03):
