@@ -75,7 +75,7 @@ def trial(a):
         setattr(opt, k, v == "true" if isinstance(cur, bool) else type(cur)(float(v)))
     tr = mod.Tracker(cam, g, opt)
     hide = None if how == "none" else Hider(cam, seq.board, how)
-    probes, rows, last = seq.board.probes(HEIGHT), [], None
+    probes, rows, last, poses = seq.board.probes(HEIGHT), [], None, []
     rng = np.random.default_rng(1)
     noise = np.clip(110 + 55 * cv2.resize(rng.standard_normal((220 + cam.h // 3, 220 + cam.w // 3)), (cam.w + 200, cam.h + 200)) + 25 * rng.standard_normal((cam.h + 200, cam.w + 200)), 0, 255).astype(np.uint8)
     for f in seq.frames(start, start + given_s + blind_s):
@@ -94,12 +94,16 @@ def trial(a):
         else:
             e = float(volume_error(o.pose, true, probes).max())
             turn = float(np.degrees(np.linalg.norm(cv2.Rodrigues(o.pose[0] @ true[0].T)[0])))
+        if blind and o.pose is not None:
+            poses.append((f.ts_ns, *o.pose))
         rows.append((f.i, f.t - start, blind, true is not None, o.how, o.points, o.rms, e, turn, o.ms, o.expected_px))
     if out:
         d = Path(out)
         d.mkdir(parents=True, exist_ok=True)
         head = "frame,t_s,blind,judged,how,points,rms_px,error_mm,turn_deg,ms,expected_px"
-        (d / f"{Path(cache).name}-{start:g}-{how.replace('=', '')}-{name}.csv").write_text(head + "\n" + "\n".join(",".join(map(str, r)) for r in rows) + "\n")
+        stem = f"{Path(cache).name}-{start:g}-{how.replace('=', '')}-{name}"
+        (d / f"{stem}.csv").write_text(head + "\n" + "\n".join(",".join(map(str, r)) for r in rows) + "\n")
+        np.savez(d / f"{stem}.npz", **{k: np.array([q[i] for q in poses]) for i, k in enumerate(("ts", "R", "T"))})
     return summary(rows) | dict(film=Path(cache).name, start=start)
 
 
