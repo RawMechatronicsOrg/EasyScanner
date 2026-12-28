@@ -40,6 +40,12 @@ COARSE_MM = 30.0
 # a pose so many sigmas from where the sensors put it is not the camera's: a picture shown twice, say. The true ones of the
 # strobed films are within 2.3 of them
 ASTRAY = 4.0
+# faster than a hand is no speed of the phone, but an error of the accelerometer: of a long loss, or a knock
+HAND_MM_S = 400.0
+
+
+def hands(v):
+    return v if np.linalg.norm(v) < HAND_MM_S else np.zeros(3)
 
 
 @dataclass
@@ -222,6 +228,9 @@ class Tracker:
         if self.carried:
             self.inertia.advance(t)
             self.speed = self.inertia.speed(self.rate(t))
+            if self.lost > self.opt.adrift:
+                # summed up over so long it may be metres a second, and bends every picture read row after row
+                self.speed = hands(self.speed)
             return self.inertia.pose(), self.inertia.doubt()
         R, turn = self.pose[0], self.opt.turn_deg
         if self.turning(self.t, t):
@@ -240,11 +249,11 @@ class Tracker:
             self.last_turn = new if self.last_turn is None else 0.5 * self.last_turn + 0.5 * new
         if self.carried:
             if self.lost > self.opt.adrift:
-                self.inertia.again(pose, t, cov)
+                self.inertia.again(pose, t, cov, self.speed, self.rate(t))
             elif self.inertia.surprise(pose, cov) > ASTRAY:
                 # the board's pose, for one by the map is not taken then: the phone was knocked, or the board. Corrected by it the
                 # filter would believe in another gravity, and refuse every true pose once the board is gone
-                self.inertia.again(pose, t, cov, self.speed, self.rate(t))
+                self.inertia.again(pose, t, cov, hands(self.speed), self.rate(t))
             else:
                 self.inertia.correct(pose, fused(self.inertia.doubt(), cov))
             self.speed = self.inertia.speed(self.rate(t))

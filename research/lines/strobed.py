@@ -572,7 +572,7 @@ class Guide:
         self.show(title="Сканируем", text="Медленно ведите линию через весь предмет. Обойдите его со всех сторон.", view="scan", buttons=[["next", "Закончить скан"]],
                   say="Скан идёт. Медленно ведите линию через весь предмет и обойдите его со всех сторон. " + ("Первые секунды держите доску в кадре." if self.without and not stuck else "Доска должна быть видна."))
         went, bad, reason, t0, s, t, free = [], 0, 0, time.monotonic(), {}, 0.0, False
-        first = None
+        first, whole = None, 0
         try:
             for h in self.frames(240):
                 if h is None:
@@ -628,7 +628,10 @@ class Guide:
                 sides = [min(sum(k == i for _, k in went) / 90, 1) for i in range(8)]
                 full = sum(sides) / 8
                 self.show(alert=alert, chips=chips, progress=full, scan={"sides": sides, "dot": dot})
-                if full >= 1:
+                whole = whole + 1 if full >= 1 else 0
+                if whole == 1:
+                    t = 0.0                 # the status anew: a side may just have been left out
+                if whole == 3:
                     self.voice.say("Обошли со всех сторон. Заканчиваю.")
                     break
         except Stop as stop:

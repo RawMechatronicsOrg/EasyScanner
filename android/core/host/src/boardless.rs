@@ -74,6 +74,8 @@ const DRIFT_MM: f64 = 1.0;
 /// On the films, the board where it was, so many in a row came to 0.63 of that at most.
 const ELSEWHERE_MM: f64 = 4.0;
 const ELSEWHERE_MM_DEG: f64 = 20.0;
+/// Where the print fits its old shape no more, the engine's pose, for which it is flat, tells a move so large, mm and deg.
+const ELSEWHERE_FLAT: (f64, f64) = (15.0, 3.0);
 /// A flash not told of for so long, ns, flashes no more.
 const DARK_NS: i64 = 3_000_000_000;
 /// The map serves once it has so many points whose places are known.
@@ -546,6 +548,11 @@ impl Follower {
         self.last_t = Some(t);
         let readout = meta.skew().unwrap_or(0) as f64 * 1e-9;
         let by_board = self.by_board(out, t, readout);
+        // where the board is seen, how far off, mm and deg, tells that it was moved, and in how many frames in a row once it is asked
+        let seen = by_board.map(|q| (q.pose, ELSEWHERE_MM.max(ELSEWHERE_MM_DEG * q.turn_deg), MOVED_DEG + 3.0 * q.turn_deg, MOVED_FRAMES)).or_else(|| {
+            let whole = !unsure && out[h::DETECTED] == 1.0 && out[h::POSE_FROM_MARKERS] != 1.0 && layer_points(out, layer::CORNERS).len() >= VIEW_CORNERS;
+            whole.then(|| (pose_of(out), ELSEWHERE_FLAT.0, ELSEWHERE_FLAT.1, DRIFT_FRAMES))
+        });
         if self.shape.is_none() || out[h::PLANE_ACTIVE] == 1.0 {
             return None;
         }
@@ -559,7 +566,7 @@ impl Follower {
         let blind = self.board_s.is_some_and(|s| t - began > s);
         let ask = self.stale || self.learnt < LEARN_S || self.lost || self.anchor > 0 || self.map.1 < ENOUGH;
         // it gives none while it seems moved: by the first the map would be laid on its new place, and nothing be noticed
-        let astray = ask && !blind && by_board.is_some_and(|q| self.astray(&q, t));
+        let astray = ask && !blind && seen.is_some_and(|(q, mm, deg, _)| self.astray(&q, mm, deg, t));
         self.apart = if astray { self.apart + 1 } else { 0 };
         let board = sure.filter(|_| ask && !blind && !astray).map(|b| (b.pose, b.motion));
         if board.is_some() {
@@ -586,15 +593,13 @@ impl Follower {
         self.counts[o.how as usize] += 1;
         self.ms.push(o.ms);
         let b = self.cfg.board;
-        let off = match (&o.pose, &by_board, o.how) {
-            (Some(p), Some(q), How::Map) => Some(board::off(p, &q.pose, b.width_mm(), b.height_mm())),
-            _ => None,
-        };
+        let apart = |q: &Pose| o.pose.as_ref().filter(|_| o.how == How::Map).map(|p| board::off(p, q, b.width_mm(), b.height_mm()));
+        let off = by_board.and_then(|q| apart(&q.pose));
         self.off.extend(off);
-        let mut elsewhere = self.apart >= MOVED_FRAMES;
-        if let (Some(d), Some(q)) = (off.filter(|_| !blind), by_board) {
+        let mut elsewhere = seen.is_some_and(|s| self.apart >= s.3);
+        if let Some((d, mm)) = seen.filter(|_| !blind).and_then(|(q, mm, ..)| Some((apart(&q)?, mm))) {
             let middle = |of: &VecDeque<f64>| median(&mut of.iter().copied().collect::<Vec<_>>());
-            if q.turn_deg < firm {
+            if by_board.is_some_and(|q| q.turn_deg < firm) {
                 self.drift.push_back(d);
                 if self.drift.len() >= DRIFT_FRAMES {
                     if middle(&self.drift) > DRIFT_MM {
@@ -605,7 +610,7 @@ impl Follower {
                     }
                 }
             }
-            self.aside.push_back(d / ELSEWHERE_MM.max(ELSEWHERE_MM_DEG * q.turn_deg));
+            self.aside.push_back(d / mm);
             if self.aside.len() >= DRIFT_FRAMES {
                 elsewhere |= middle(&self.aside) > 1.0;
                 self.aside.pop_front();
@@ -664,19 +669,19 @@ impl Follower {
     }
 
     /// Whether the board, seen at `t` again after frames it gave no pose of, is not where the last pose told and the sensors since
-    /// put it. Once the way is lost only its turn says so: how far the camera went is not known then, and how it turned is.
-    fn astray(&self, q: &Seen, t: f64) -> bool {
+    /// put it, by more than `mm` or `deg`. Once the way is lost only its turn says so: how far the camera went is not known then,
+    /// and how it turned is.
+    fn astray(&self, q: &Pose, mm: f64, deg: f64, t: f64) -> bool {
         let (Some((t0, last, by_board)), Some(k)) = (self.told, &self.tracker) else { return false };
         let Some(g) = k.gyro.as_ref().filter(|g| (self.lost || !by_board) && g.covers(t0, t)) else { return false };
         let r = mat_mul(&g.turn(t0, t), &last.r);
-        let deg = norm(log(&mat_mul(&q.pose.r, &transpose(&r)))).to_degrees();
         if self.lost {
-            return deg > MOVED_DEG + 3.0 * q.turn_deg + GYRO_DEG_S * (t - t0);
+            return norm(log(&mat_mul(&q.r, &transpose(&r)))).to_degrees() > deg + GYRO_DEG_S * (t - t0);
         }
         let speed = mat_t_vec(&last.r, k.moving(&last, t, 0.0).v);
         let here = Pose { r, t: scale(mat_vec(&r, add(last.camera_position(), scale(speed, t - t0))), -1.0) };
         let b = self.cfg.board;
-        board::off(&here, &q.pose, b.width_mm(), b.height_mm()) > ELSEWHERE_MM.max(ELSEWHERE_MM_DEG * q.turn_deg)
+        board::off(&here, q, b.width_mm(), b.height_mm()) > mm
     }
 
     /// A hand moved the board: it lies otherwise, and what stands about it is elsewhere. `since`: the last frame's time, ns, it was
@@ -1797,11 +1802,14 @@ mod tests {
     #[test]
     fn a_turned_board_whose_print_lies_otherwise_is_noticed_by_a_flash() {
         moved_unseen(0, 25.0, true, 1.0);
+        // so much otherwise that its corners fit the old shape no more
+        moved_unseen(0, 25.0, true, 1.6);
     }
 
     #[test]
     fn a_turned_board_whose_print_lies_otherwise_is_noticed_through_a_rolling_shutter() {
         moved_unseen(29_650_000, 25.0, true, 1.0);
+        moved_unseen(29_650_000, 25.0, true, 1.6);
     }
 
     /// The A23 tells 20.09 ms of a readout that is 29.65.

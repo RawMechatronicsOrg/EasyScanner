@@ -417,11 +417,12 @@ impl Refiner {
             return Some(format!("{what} may be wrong, and the files of the scan just closed hold them"));
         }
         // no file written so far holds the frames there are now
+        let paused = self.session.is_some() && self.session.as_ref() == self.saving.as_ref().map(|s| &s.dir).or(self.saved.as_ref().map(|s| &s.0));
         self.saved = None;
         if let Some(s) = &mut self.saving {
             s.shots = usize::MAX;
         }
-        let few = if left < 2 { ", which leaves none: what was written at a pause still holds them" } else { "" };
+        let few = if left < 2 && paused { ": what was written at a pause still holds them" } else { "" };
         Some(format!("{what} are left out of the scan, {left} are kept{few}"))
     }
 
@@ -875,6 +876,10 @@ mod tests {
         r.shots = shots[..100].to_vec();
         r.after(cmd::SCAN_STOP, "", "paused");
         assert!(r.doubt(shots[0].ts_ns).unwrap().contains("still holds them"));
+        r.finish();
+        open(&mut r, &dir.join("c"));
+        r.shots = shots[..100].to_vec();
+        assert!(r.doubt(shots[0].ts_ns).unwrap().ends_with("1 are kept"));
         // the camera's clock begun anew in between: what came before it stays
         let anew = |s: &Arc<Shot>| Arc::new(Shot { ts_ns: s.ts_ns - shots[100].ts_ns, ..(**s).clone() });
         r.shots = shots[..100].iter().cloned().chain(shots[100..200].iter().map(anew)).collect();

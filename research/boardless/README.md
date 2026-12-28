@@ -215,6 +215,10 @@ within 0.3 s at the median and 4.4 at the worst, but for one start with the prin
 and one with nothing hidden, which were not back in 6 s. After a repeated picture three
 of the six were not. Nothing is ever told from pictures of noise.
 
+A long dark, as when the phone is laid aside: after 30 s on run3 and twice 40 s on run4 it went on
+by the map, 100 and 96.9 % of the frames then within 1.2 mm. What the accelerometer sums up over
+that time is metres a second; taken for the phone's speed it kept the way lost for good.
+
 ### What is still wrong
 
 - **It does not know how wrong it is.** `sure_mm` is a third of the error at the
@@ -236,6 +240,40 @@ of the six were not. Nothing is ever told from pictures of noise.
   take where the board really leaves is owed, and one that walks off.
 - **The lens decides.** Found from 14 s of the same film it gives 1.2 to 1.6 mm of error; from
   another whole film of the phone 0.2 to 0.6.
+
+### A walk through a room (2026-12-28)
+
+The walk of 2026-12-27 a splat was made of (`../splat`): the board on the desk for the first
+seconds, then four minutes and 28 m through a workshop, a flash in every frame. `walk.py`
+gives the tracker the board's poses while it is in sight and nothing after; the lens and the
+sensors are those of the calibration film before it. `walk_check.py` holds the way against the
+splat's 791 cameras and against the board where it is in the picture again, which the tracker
+is not told.
+
+| | |
+|---|---|
+| Frames with a pose, 246 s without the board | 99.2 % of 7236 |
+| From the splat's cameras, laid on them by all | 31 / 65 / 264 mm at 50 / 90 / 100 % |
+| Its size against theirs | 1.3 % |
+| Off the board after 110 s, and after 121 s | 38 mm and 2.6 deg, 79 mm and 1.8 deg |
+| Time a frame, on eight threads, from the file and not at the camera's pace | 8 ms, 22 at 99 % |
+
+**One setting of four did that.** With the scene taken for 5 times as far as a table instead of
+4 the same turn at 120 s bent the way by half a metre, and at 4 with a shorter bridge, or at 6, it
+was lost there for good. What goes wrong is always the same: a quick turn to where nothing is known.
+
+What the table's tracker needed for a room (`far`, `bridge` in the options, off by default):
+its limits in millimetres, and the floor. It threw away every point 40 cm below the board. And
+where no known point is left, the map is carried on for up to three seconds by where
+the sensors put the camera; without that it was lost at the first turn from the desk to the wall.
+
+The largest differences are the splat's: at 45 to 51 s and at 108 s of the walk its cameras turn by up to
+8.9 deg from one frame to the next where the gyroscope felt nothing of it. From frame to frame
+the two are 0.05 deg (this) and 0.09 (the splat) off the gyroscope at the median; that is no fair
+match, for this tracker is led by the same gyroscope.
+
+What is left is drift: nothing holds the map's turn over minutes, though the gyroscope and
+gravity could, and nothing is adjusted once it is out of the last twelve kept pictures.
 
 ### Which features find the way back
 

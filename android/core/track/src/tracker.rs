@@ -20,6 +20,7 @@ use scan_algo::geom::{IDENTITY, M3, Pose, V3, add, dot, mat_mul, mat_t_vec, mat_
 use serde::{Deserialize, Serialize};
 
 use crate::adjust::{self, Sighting, Turn};
+use crate::board::HAND_MM_S;
 use crate::geom::{Camera, M2, Motion, STILL, V2, distance, fused, log, ortho, project, skew, slopes, solve_pose, square};
 use crate::gyro::Gyro;
 use crate::image::{Crop, Grey, Mask, Pyramid, corners};
@@ -101,6 +102,12 @@ pub struct Options {
     /// A picture is kept once the camera has turned or moved so far from the last one.
     pub keep_deg: f64,
     pub keep_mm: f64,
+    /// All lengths here and below are of a table a forearm away. A room is so many times further off, and they so many times as
+    /// large; new points are then as deep as the known ones about, not on the board's face.
+    pub far: f64,
+    /// For so many frames without a pose the map is carried on by where the sensors put the camera: past a quick turn to a wall
+    /// never seen there is nothing else to go by. The map is bent there by as much as they are wrong.
+    pub bridge: usize,
 }
 
 impl Default for Options {
@@ -133,6 +140,8 @@ impl Default for Options {
             shift_mm: 6.0,
             keep_deg: 2.0,
             keep_mm: 12.0,
+            far: 1.0,
+            bridge: 0,
         }
     }
 }
@@ -231,6 +240,11 @@ fn unlike(l: &Look, view: V3, far: f64) -> f64 {
     (1.0 - dot(l.dir, view)) / 0.117 + ((far / l.far).ln() / 0.45).powi(2)
 }
 
+/// Faster than a hand is no speed of the phone, but an error of the accelerometer: of a long loss, or a knock.
+fn hands(v: V3) -> V3 {
+    if norm(v) < HAND_MM_S { v } else { [0.0; 3] }
+}
+
 struct Keyframe {
     pose: Pose,
     t: f64,
@@ -295,7 +309,10 @@ pub struct Tracker {
 
 impl Tracker {
     /// `inertia` needs a gyroscope.
-    pub fn new(cam: Camera, gyro: Option<Gyro>, inertia: Option<Inertia>, opt: Options) -> Tracker {
+    pub fn new(cam: Camera, gyro: Option<Gyro>, inertia: Option<Inertia>, mut opt: Options) -> Tracker {
+        for mm in [&mut opt.known_mm, &mut opt.along_mm, &mut opt.lost_mm, &mut opt.back_mm, &mut opt.shift_mm, &mut opt.keep_mm] {
+            *mm *= opt.far;
+        }
         // the lens's model may turn back before the corners
         let mut bad = Mask::new(cam.w, cam.h, false);
         let w = bad.w;
@@ -383,6 +400,10 @@ impl Tracker {
             i.advance(g, t);
             self.carried = true;
             self.speed = i.speed(rate);
+            if self.lost > self.opt.adrift {
+                // summed up over so long it may be metres a second, and bends every picture read row after row
+                self.speed = hands(self.speed);
+            }
             return (i.pose().expect("it tells"), i.doubt());
         }
         let dt = t - self.t;
@@ -410,11 +431,11 @@ impl Tracker {
         if self.carried {
             if let Some(i) = &mut self.inertia {
                 if self.lost > self.opt.adrift {
-                    i.again(pose, t, cov, None);
+                    i.again(pose, t, cov, Some((self.speed, rate)));
                 } else if i.surprise(pose, cov) > ASTRAY {
                     // the board's pose, for one by the map is not taken then: the phone was knocked, or the board. Corrected by it
                     // the filter would believe in another gravity, and refuse every true pose once the board is gone
-                    i.again(pose, t, cov, Some((self.speed, rate)));
+                    i.again(pose, t, cov, Some((hands(self.speed), rate)));
                 } else {
                     let both = fused(&i.doubt(), cov);
                     i.correct(pose, &both);
@@ -602,7 +623,7 @@ impl Tracker {
         let mut rough = [[0.0; 6]; 6];
         for i in 0..3 {
             rough[i][..3].copy_from_slice(&cov[i][..3]);
-            rough[3 + i][3 + i] = COARSE_MM * COARSE_MM;
+            rough[3 + i][3 + i] = (COARSE_MM * self.opt.far).powi(2);
             if self.lost > 6 {
                 // what led it astray may have turned it too
                 rough[i][i] += self.opt.back_deg.to_radians().powi(2);
@@ -664,12 +685,12 @@ impl Tracker {
             })
             .collect();
         for start in &near {
-            if norm(sub(start.t, got.pose.t)) < 15.0 {
+            if norm(sub(start.t, got.pose.t)) < 15.0 * self.opt.far {
                 continue;
             }
             let mut o = Out::default();
             let Some(other) = self.settle(s, known, start, rough, &mut o, true) else { continue };
-            if norm(sub(other.pose.t, got.pose.t)) < 15.0 {
+            if norm(sub(other.pose.t, got.pose.t)) < 15.0 * self.opt.far {
                 continue;
             }
             if share(&o) > best {
@@ -699,7 +720,7 @@ impl Tracker {
         for far in [1.0, 1.35, 0.74] {
             for (k, m) in &kept {
                 let t = sub(scale(k.pose.to_cam(*m), far), mat_vec(r, *m));
-                if places.iter().all(|q| norm(sub(t, *q)) > 40.0) {
+                if places.iter().all(|q| norm(sub(t, *q)) > 40.0 * self.opt.far) {
                     places.push(t);
                 }
             }
@@ -788,7 +809,7 @@ impl Tracker {
             })
             .collect();
         // what no number of points takes off a picture's pose: their places share an error
-        (3.0 * percentile(&mut off, 90.0), mat::add(&by_picture, &doubt(0.06, 0.3)))
+        (3.0 * percentile(&mut off, 90.0), mat::add(&by_picture, &doubt(0.06, 0.3 * self.opt.far)))
     }
 
     // ── mapping ──
@@ -903,7 +924,7 @@ impl Tracker {
             })
             .collect();
         // hardly held where they are: a point seen from one side only has no depth of its own
-        adjust::adjust(self.cam.f(), &mut poses, &free, &mut points, 1.0 / (120.0 * 120.0), &turns, 3);
+        adjust::adjust(self.cam.f(), &mut poses, &free, &mut points, (120.0 * self.opt.far).powi(-2), &turns, 3);
         for k in free {
             self.keyframes[k].pose = poses[k];
         }
@@ -971,14 +992,16 @@ impl Tracker {
         }
         uv.truncate(want);
         let f = self.cam.f();
+        let mut about: Vec<f64> = sure.iter().map(|x| pose.to_cam(*x)[2]).collect();
+        let about = (self.opt.far != 1.0 && about.len() >= self.opt.min_points).then(|| median(&mut about));
         for px in uv {
             // nothing is known of the depth but that the scene is about the board's face and what stands on it
             let z = self.cam.ray(px);
             let ray = mat_t_vec(&pose.r, [z[0], z[1], 1.0]);
-            let down = if ray[2] > 0.15 { (-25.0 - c[2]) / ray[2] } else { 450.0 };
-            let depth = down.clamp(120.0, 1200.0);
+            let down = about.unwrap_or(if ray[2] > 0.15 { (-25.0 - c[2]) / ray[2] } else { 450.0 * self.opt.far });
+            let depth = down.clamp(120.0, 1200.0 * self.opt.far);
             let (x, d) = (add(c, scale(ray, depth)), scale(ray, 1.0 / norm(ray)));
-            let (across, along) = ((f / (0.25 * depth)).powi(2), 1.0 / (120.0 * 120.0));
+            let (across, along) = ((f / (0.25 * depth)).powi(2), (120.0 * self.opt.far).powi(-2));
             let h: M3 = std::array::from_fn(|i| std::array::from_fn(|j| across * (if i == j { 1.0 } else { 0.0 } - d[i] * d[j]) + along * d[i] * d[j]));
             let id = self.born;
             self.born += 1;
@@ -993,10 +1016,24 @@ impl Tracker {
 
     fn tidy(&mut self) {
         let o = &self.opt;
-        self.points.retain(|p| !(p.rough > 625.0 && p.pics > 5 || p.missed > 25 && !p.known(o) || p.x[2] > 400.0));
+        self.points.retain(|p| !(p.rough > 625.0 && p.pics > 5 || p.missed > 25 && !p.known(o) || o.far == 1.0 && p.x[2] > 400.0));
     }
 
     // ── a frame ──
+
+    /// No pose, but the sensors know about where: the points not known yet are placed from there, and new ones taken in.
+    fn bridge(&mut self, s: &Scene, new: &[usize], out: &mut Out) {
+        let (Some(pose), Some(i)) = (self.pose, &self.inertia) else { return };
+        let (motion, cov) = (self.motion(&pose, s), i.doubt());
+        let seen: Vec<Found> = self.find(s, &pose, &motion, new, &cov, usize::MAX).into_iter().filter(|f| f.ok).collect();
+        self.sight(&pose, &motion, &seen);
+        let pose = self.keyframe(s, &pose, &motion, &seen, false, out);
+        self.pose = Some(pose);
+        if let Some(i) = self.inertia.as_mut().filter(|i| i.t() == Some(s.t)) {
+            i.put(&pose);
+        }
+        self.tidy();
+    }
 
     /// `board`: the pose and the motion where the board's pose is given to it; `blocked`: what it must not see.
     pub fn step(&mut self, f: Frame, board: Option<(Pose, Motion)>, blocked: Option<&Mask>) -> Out {
@@ -1041,6 +1078,9 @@ impl Tracker {
                 // the sensors carry it on, or the hand slows down
                 self.speed = scale(self.speed, 0.8);
                 self.lost += 1;
+                if self.carried && self.lost <= self.opt.bridge {
+                    self.bridge(&s, &new, out);
+                }
                 return;
             };
             self.moved(&got.pose, f.t, &got.cov);
@@ -1168,18 +1208,19 @@ mod tests {
     }
 
     fn tracker(acc: Broken, gyr: Broken, until: f64) -> Tracker {
-        knocked(acc, gyr, until, None)
+        knocked(acc, gyr, until, None, 0.0)
     }
 
-    /// `knock`: when a few samples of the accelerometer are wrong, and by how much, mm/s2.
-    fn knocked(acc: Broken, gyr: Broken, until: f64, knock: Option<(f64, f64)>) -> Tracker {
+    /// `knock`: when a few samples of the accelerometer are wrong, and by how much, mm/s2; `bias`: what the gyroscope tells while
+    /// nothing turns, deg/s.
+    fn knocked(acc: Broken, gyr: Broken, until: f64, knock: Option<(f64, f64)>, bias: f64) -> Tracker {
         let (mut g, mut a) = (Gyro::new(AXES, 0.0, [0.0; 3]), Accelerometer::new(AXES, LEVER, 0.004));
         let place = |t: f64| add(hand(t).camera_position(), mat_t_vec(&hand(t).r, LEVER));
         let h = 1e-3;
         let mut last = [[0.0; 3]; 2];
         for i in 0..(until * 208.0) as usize {
             let t = i as f64 / 208.0;
-            let w = mat_t_vec(&AXES, moving(t).0);
+            let w = add(mat_t_vec(&AXES, moving(t).0), [bias.to_radians() / 3f64.sqrt(); 3]);
             let push = scale(sub(add(place(t + h), place(t - h)), scale(place(t), 2.0)), 1.0 / (h * h));
             let mut f = mat_t_vec(&AXES, add(mat_vec(&hand(t).r, sub(push, [0.0, 0.0, 9810.0])), [120.0, -80.0, 60.0]));
             if let Some((_, by)) = knock.filter(|(at, _)| t > *at && t < at + 0.015) {
@@ -1253,11 +1294,46 @@ mod tests {
         }
     }
 
+    /// A pause: the phone is laid aside for half a minute and sees nothing. What the accelerometer sums up over it is metres a second.
+    #[test]
+    fn it_is_back_after_half_a_minute_in_the_dark() {
+        for (bias, readout) in [(0.05, 0.0), (0.05, 0.03), (0.09, 0.0)] {
+            let o = follow(knocked(Broken::Not, Broken::Not, 38.0, None, bias), 37.0, readout, |f, t| {
+                if (5.0..35.0).contains(&t) {
+                    f.grey.px.fill(90);
+                }
+            });
+            let after: Vec<_> = o.into_iter().filter(|r| r.0 > 36.0).collect();
+            assert!(after.iter().all(|r| r.1.is_some()) && worst(&after) < 0.9, "{bias} {readout}: {after:.1?}");
+        }
+    }
+
+    /// As a quick turn to a wall it never saw: from one picture to the next nothing it knows is left.
+    #[test]
+    fn a_place_never_seen_is_mapped_from_where_the_sensors_put_it() {
+        let (seen, turned) = (blots(), Grey { px: blots().px.into_iter().rev().collect(), ..blots() });
+        assert!(seen.px != turned.px);
+        for bridge in [0, 60] {
+            let mut k = tracker(Broken::Not, Broken::Not, 9.0);
+            (k.opt.bridge, k.opt.adrift) = (bridge, 60);
+            // what it knew is still looked for behind the new
+            (k.opt.seen, k.opt.tell, k.opt.tell_seen) = (0.02, 30, 0.1);
+            let o = follow(k, 8.0, 0.0, |f, t| {
+                if t > 5.0 {
+                    f.grey = filmed(&turned, &hand, t, 0.0).grey;
+                }
+            });
+            let after: Vec<_> = o.into_iter().filter(|r| r.0 > 6.5).collect();
+            let none = after.iter().filter(|r| r.1.is_none()).count();
+            assert!(if bridge == 0 { none == after.len() } else { none == 0 && worst(&after) < 12.0 }, "{bridge}: {after:.1?}");
+        }
+    }
+
     #[test]
     fn a_knock_just_before_the_board_goes_is_got_over() {
         // to the end of what the sensor can say, eight times gravity. By a flash: through a rolling shutter it may be lost for seconds
         for by in [2e4, 5e4, 7.8e4] {
-            let o = follow(knocked(Broken::Not, Broken::Not, 8.0, Some((3.8, by))), 7.0, 0.0, |_, _| {});
+            let o = follow(knocked(Broken::Not, Broken::Not, 8.0, Some((3.8, by)), 0.0), 7.0, 0.0, |_, _| {});
             assert!(o.iter().filter(|r| r.1.is_none()).count() < 3 && worst(&o) < 0.9, "{by:e}: {:.2} {:?}", worst(&o), o.iter().filter(|r| r.1.is_none()).map(|r| r.0).collect::<Vec<_>>());
         }
     }
