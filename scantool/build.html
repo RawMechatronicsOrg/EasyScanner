@@ -123,7 +123,7 @@ async function loop() {
       const s = await (await fetch('/state')).json();
       if (begun && begun !== s.begun) return location.reload();  // another room
       begun = s.begun;
-      $('title').textContent = s.over ? 'The room is ready' : s.used ? 'Walk slowly along the walls' : 'Waiting for the phone at the board'; $('bar').style.width = s.length ? 100 * s.t / s.length + '%' : s.over ? '100%' : '0';
+      $('title').textContent = s.over ? s.broken ? 'It broke off: what there was is kept' : 'The room is ready' : s.used ? 'Walk slowly along the walls' : 'Waiting for the phone at the board'; $('bar').style.width = s.length ? 100 * s.t / s.length + '%' : s.over ? '100%' : '0';
       const n = [['walked', s.length ? `${s.t.toFixed(0)} of ${s.length.toFixed(0)} s` : `${s.t.toFixed(0)} s`], ['frames seen', s.frames], ['in the room', s.used], ['points', s.points > 1e6 ? (s.points / 1e6).toFixed(1) + ' M' : (s.points / 1000).toFixed(0) + ' k'], ['full pictures for colour', s.pictures], ['from a frame to the room', s.behind_ms === null ? '…' : (s.behind_ms / 1000).toFixed(1) + ' s'], ['all cards together', s.workers.reduce((a, w) => a + w.a_second, 0).toFixed(0) + ' pictures/s']];
       if (s.dropped) n.push(['too late', s.dropped]);
       $('numbers').innerHTML = n.map(([a, b]) => `<span>${a}</span><span>${b}</span>`).join('');
