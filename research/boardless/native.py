@@ -18,6 +18,14 @@ HERE = Path(__file__).resolve().parents[2] / "android" / "core" / "target" / "re
 OWN = {"level", "votes", "reach", "reach_most", "use_gyro", "use_shutter"}
 
 
+def on_the_line(cam, plane, px):
+    """The laser's line as the tracker takes it, (n, 5): where each of its points is seen, px, and where that is in the
+    camera's frame, mm. `plane`: (n, d) of the laser's sheet there, n.X = d."""
+    n, d = plane
+    ray = np.c_[cam.rays(np.asarray(px, float)), np.ones(len(px))]
+    return np.c_[px, ray * (d / (ray @ n))[:, None]]
+
+
 class Tracker:
     def __init__(self, cam, gyro, opt=None, acc=None):
         opt = opt or Options()
@@ -38,18 +46,25 @@ class Tracker:
         self.p.stdin.write(json.dumps(o, default=float).encode() + b"\n")
 
     def step(self, frame, board=None, blocked=None):
+        """`frame.laser`, where it is there: the points of the laser's line (`on_the_line`). What is told has `part`, the number of
+        the part of the way it is in, and `joined`, [(part, (R, t))]: the parts laid on the map with this frame, by x_map = R x_part + t."""
         pose, m = board or (None, STILL)
-        self._line({"t": frame.t, "readout": frame.readout, "blocked": blocked is not None, "stripe": frame.stripe is not None,
+        line = getattr(frame, "laser", None)
+        self._line({"t": frame.t, "readout": frame.readout, "blocked": blocked is not None, "stripe": frame.stripe is not None, "laser": 0 if line is None else len(line),
                     "board": pose and dict(r=np.asarray(pose[0]).tolist(), t=np.asarray(pose[1]).tolist(), w=list(m.w), v=list(m.v))})
         for a in (frame.grey, blocked, frame.stripe):
             if a is not None:
                 self.p.stdin.write(np.ascontiguousarray(a, np.uint8).tobytes())
+        if line is not None:
+            self.p.stdin.write(np.ascontiguousarray(line, "<f8").tobytes())
         self.p.stdin.flush()
         o = json.loads(self.p.stdout.readline())
         give = lambda p: p and (np.array(p["r"]), np.array(p["t"]))  # noqa: E731
         num = lambda v: float("nan") if v is None else v  # noqa: E731
         self.pose, self.size = give(o["believed"]), o["size"]
-        return Out(frame.i, frame.t, give(o["pose"]), o["how"], o["points"], num(o["rms"]), o["ms"], num(o["sure_mm"]), num(o["expected_px"]), o["looked"], o["found"], o["wide"])
+        out = Out(frame.i, frame.t, give(o["pose"]), o["how"], o["points"], num(o["rms"]), o["ms"], num(o["sure_mm"]), num(o["expected_px"]), o["looked"], o["found"], o["wide"])
+        out.part, out.joined = o["part"], [(j["part"], give(j["by"])) for j in o["joined"]]
+        return out
 
     def __del__(self):
         if getattr(self, "p", None):

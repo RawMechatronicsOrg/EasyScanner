@@ -17,6 +17,7 @@ The object and everything about it stand still; the phone moves.
 | `gyro.py` | The gyroscope's axes, delay and bias from the board's poses; the turn between two times |
 | `cache.py`, `reference.py`, `judge.py` | A strobed film decoded once; the best poses its board can give; the tracker against them with the board hidden |
 | `native.py` | The Rust tracker driven as the Python one: `judge.py --tracker native` |
+| `stretch.py`, `parts.py` | A stretch of film decoded once; the way lost on purpose on a strobed film: the parts begun anew after it, and how they were laid |
 | `phone.py` | What a live scan must be told once of the phone and its lens, from the film the camera is calibrated on |
 | `record.py`, `evaluate.py` | Takes for a phone without flashes: guides a person through five of them; runs the tracker on one with the board painted out |
 | `lens.py` | The camera's calibration from the recordings' own views of the board |
@@ -62,6 +63,17 @@ numpy, scipy and opencv-python (4.11 or later); `synth.py` needs torch, and a GP
    carried it alone for 20 frames. One that few of the points looked for agree with,
    or that by its own reckoning may be 2 mm off, is followed but not told, and
    nothing is mapped from it.
+
+8. **Lost for a third of a second** (`anew` in the options, the Rust tracker only, off by default, on in a live scan
+   whose laser plane is known), the way goes on in a **part** with an empty map of its own. Its place is where the
+   sensors put the camera, its size comes from the laser: a mapped point within 10 px of the laser's
+   line is as deep as the line is there. It tells poses once it has 80 known points and 30 depths, one to three
+   seconds later, and says that they are the part's own.
+9. **The part is laid on the map before it** once both know the same place. Where to look is told by what the points
+   look like (`meet.rs`), by a search in the picture, by the sensors where the way came straight back, or by the board. Then
+   it is asked in the picture itself: the old map's points are looked for where that would put them. Three such
+   findings from two places at least must agree within 4 mm. Then the two maps are one, and the poses told
+   in the part are moved with it.
 
 When a sensor stops, hangs or loses samples the last speed takes the accelerometer's
 place, and the last turn the gyroscope's, until both tell again. Through a rolling
@@ -242,6 +254,40 @@ that time is metres a second; taken for the phone's speed it kept the way lost f
 - **The lens decides.** Found from 14 s of the same film it gives 1.2 to 1.6 mm of error; from
   another whole film of the phone 0.2 to 0.6.
 
+### Lost, and on in a part of its own (2026-12-29)
+
+`parts.py` on the two films, the print hidden, 6 s of the board and then none. *Gap*: no picture for half a minute or
+more, then the table from another side. *Overlap*: the picture's negative for 6 s, so that nothing the map knows is
+there, then half of the table as it was and half negative. Frames with a pose since the loss, %, without parts and with
+them; and how far off the frames of the part were once it was laid, mm at the median:
+
+| | Without | With | The part |
+|---|---|---|---|
+| Gap, run4 18 to 100 s | 0 | 88.8 | 0.80 |
+| Gap, run4 18 to 64 s | 56.2 | 89.2 | 0.63 |
+| Gap, run3 48 to 84 s | 94.5 | 97.4 | none needed |
+| Gap, run4 64 to 100 s | 93.1 | 94.3 | none needed |
+| Overlap, run3 84 s | 57.4 | 90.8 | 0.97 |
+| Overlap, run3 48 s | 56.8 | 76.1 | 0.47 |
+| Overlap, run4 18 s | 46.2 | 60.8 | 1.09 |
+| Overlap, run4 64 s | 47.0 | 43.2 | never laid |
+| Overlap, run4 100 s | 0 | 0 | two, never laid |
+
+No part was laid wrongly in these. A part is up to 2 % too large or small over its first seconds. The laser's
+depths alone are steadier than that: 0.1 to 0.3 % from one two seconds to the next, and up to 0.3 % off by its calibration, which the
+board's map tells beforehand. Without the option nothing is changed: the same poses to the last bit.
+
+Through the host, run4 with its 29th to 95th second cut out, the print in sight as texture: a part was begun 0.9 s after
+the gap and laid 1.4 s later, and its frames are in the fitted cloud. A frame took 4.7 ms at the median, 23 at 99 %, 39 at most.
+
+What is not proven or not good yet:
+
+- **Every one of these parts began after a map with the board.** None began with no board before it at all.
+- A part nobody could lay is left out of the scan. The first seconds of one, before it has its size, are too.
+- A part laid is moved as a whole. What it bent within itself stays, but for the pictures adjusted together a little later.
+- Once laid nothing asks again whether that was right; only the board would show it.
+- After three seconds of dark one start (run4, 64 s) finds the way 3 to 7 mm off, with parts and without.
+
 ### A walk through a room (2026-12-28)
 
 The walk of 2026-12-27 a splat was made of (`../splat`): the board on the desk for the first
@@ -337,5 +383,4 @@ Worth going on with when, on every take but `close`, 95 % of the frames are
 within 1.2 mm (the number of the scan gate's limit, `gate.max_sigma_mm`, though that is a sigma and this the worst of 27 points) half a minute after
 the board was last used, and `leave` comes back within the same.
 
-Next: a live scan with the board really taken away; the scale held by the laser's
-stripe where the map leaves what the board saw.
+Next: a live scan with the board really taken away; a part begun with no board at all.

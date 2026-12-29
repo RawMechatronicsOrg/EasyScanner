@@ -142,6 +142,25 @@ def shaken():
     return pose, Gyro(np.c_[ts, rate @ NOMINAL], NOMINAL), np.c_[ts + 0.004, felt @ axes], axes, lever
 
 
+
+def test_a_part_of_the_way_is_judged_where_it_was_told_and_where_it_was_laid():
+    import parts
+
+    # the way as it was, and as a part tells it that begins at 1 s, turned and moved, half a per cent too large
+    true = [(R := exp([0.3, 0.02 * i, 0.01 * i]), -R @ np.array([100 + 4.0 * i, 200 + 30 * np.sin(i / 5), -400.0])) for i in range(60)]
+    by = exp([0.01, -0.02, 0.03]), np.array([5.0, -8, 12])
+    own = [(R @ by[0], t + R @ by[1]) for R, t in true]
+    assert all(volume_error(parts.laid(p, by), q, np.eye(3) * 100).max() < 1e-9 for p, q in zip(own, true))
+    out = [(i / 30, "apart", 1, own[i], true[i], 4.0) if i >= 30 else (i / 30, "map", 0, true[i], true[i], 4.0) if i < 20 else (i / 30, "lost", 0, None, true[i], 9.0) for i in range(60)]
+    r = parts.judged(out, [(1.9, 1, by)], np.eye(3) * 100, 20 / 30)
+    assert np.isclose(r["at_once"], 100 / 3) and np.isclose(r["after"], 500 / 6) and r["at_once_lost"] == 0 and np.isclose(r["after_lost"], 75)
+    assert r["off_after"][2] < 1e-9 and (r["begun"], r["joined"], r["wrong"]) == (1, 1, 0) and abs(r["parts"][0]["size"]) < 1e-9
+    r = parts.judged(out, [(1.9, 1, (by[0], by[1] + [9, 0, 0]))], np.eye(3) * 100, 20 / 30)
+    assert r["wrong"] == 1 and parts.judged(out, [], np.eye(3) * 100, 20 / 30)["joined"] == 0
+    a = np.array([centre(p) for p in true])
+    assert np.isclose(parts.size_of(1.005 * a @ by[0] + 7, a), 1.005)
+
+
 def test_the_accelerometers_place_is_found_and_it_carries_the_camera_through_a_second_without_pictures():
     pose, gyro, samples, axes, lever = shaken()
     times = np.arange(0.5, 20, 1 / 30)
