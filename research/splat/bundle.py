@@ -2,7 +2,7 @@
 ranges among the measurements, so that the scale holds everywhere and not on average, and with the turns by the phone's
 gyroscope, which hold the cameras before a blank wall.
 
-    python adjust.py <work folder>
+    python bundle.py <work folder>
 
 Leaves scene.npz (names, R, t, points X with colours C, the screens) and seen.npz (which frame sees which point where).
 """
@@ -72,9 +72,12 @@ def unturn(E):
     return v / s * torch.atan2(s[:, 0], (E.diagonal(dim1=1, dim2=2).sum(1) - 1) / 2)[:, None]
 
 
-def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80):
+def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80, px=PX, loose=None, say=True):
     """Bundle adjustment, the points taken out of the equations. `uv` on the plane z = 1, `z` the laser's range or NaN,
-    `tied` the gyroscope's turns.
+    `tied` what else tells how one camera stands to another: (one, two, the turns from one to two, how sure, rad), as the gyroscope does,
+    and where it is known also (the moves, m, how sure, m): x_two = turn x_one + move.
+    `px`: where the loss of a sighting begins to let go; `loose`: so many times its sureness a tie may be off before it is let go
+    too (None: it never is).
 
     Returns R, t, X and each sighting's error in pixels. The first camera stays."""
     o = np.lexsort((cam, pt))
@@ -93,13 +96,21 @@ def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80):
 
     if tied is None:
         tied = [], [], np.zeros((0, 3, 3)), []
+    if len(tied) == 4:
+        tied = *tied, np.zeros((len(tied[0]), 3)), np.full(len(tied[0]), np.inf)
     one, two = (torch.tensor(np.asarray(x), dtype=torch.long, device=dev) for x in tied[:2])
-    D, sure = (torch.tensor(np.asarray(x), dtype=T, device=dev) for x in tied[2:])
+    D, sure, step, near = (torch.tensor(np.asarray(x), dtype=T, device=dev) for x in tied[2:])
 
-    def slip(R):
-        """What the gyroscope has against the cameras' turns, and those turns."""
+    def slip(R, t):
+        """What the ties have against the cameras, turn and move, and how these do stand to each other."""
         M = R[two] @ R[one].transpose(1, 2)
-        return unturn(M @ D.transpose(1, 2)) / sure[:, None], M
+        m = t[two] - times(M, t[one])
+        return torch.cat([unturn(M @ D.transpose(1, 2)) / sure[:, None], (m - step) / near[:, None]], 1), M, m
+
+    def holds(g):
+        """What each tie has to say yet, and what all of them cost."""
+        s = (g**2).sum(1)
+        return (torch.ones_like(s), s) if loose is None else (1 / (1 + s / loose**2), loose**2 * torch.log1p(s / loose**2))
 
     def errors(R, t, X):
         x = times(R[cam], X[pt]) + t[cam]
@@ -107,12 +118,12 @@ def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80):
 
     def cost(R, t, X):
         _, e, d = errors(R, t, X)
-        return float((slip(R)[0] ** 2).sum() + (PX**2 * torch.log1p((e**2).sum(1) / PX**2)).sum() + (RANGES**2 * torch.log1p(d[has] ** 2 / RANGES**2)).sum())
+        return float(holds(slip(R, t)[0])[1].sum() + (px**2 * torch.log1p((e**2).sum(1) / px**2)).sum() + (RANGES**2 * torch.log1p(d[has] ** 2 / RANGES**2)).sum())
 
     damp, now, t0 = 1e-4, cost(R, t, X), time.time()
     for turn_no in range(rounds):
         x, e, d = errors(R, t, X)
-        w = 1 / (1 + (e**2).sum(1) / PX**2)
+        w = 1 / (1 + (e**2).sum(1) / px**2)
         w = torch.stack([w, w, torch.where(has, 1 / (1 + d**2 / RANGES**2), torch.zeros_like(d))], 1)
         iz = 1 / x[:, 2].clamp(min=0.02)
         J = torch.zeros(len(x), 3, 3, dtype=T, device=dev)
@@ -123,11 +134,16 @@ def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80):
         WJc, WJp = (Jc * w[..., None]).transpose(1, 2), (Jp * w[..., None]).transpose(1, 2)
         U, V, W = add_up(cams, cam, WJc @ Jc), add_up(len(X), pt, WJp @ Jp), WJc @ Jp
         gc, gp = -add_up(cams, cam, times(WJc, r)), -add_up(len(X), pt, times(WJp, r))
-        # a turn of the second camera adds to the slip, one of the first takes away, seen from the second
-        g, M = slip(R)
-        own, tie = (eye[:3, :3] / sure[:, None, None] ** 2), M / sure[:, None, None] ** 2
-        U[:, :3, :3] += add_up(cams, one, own) + add_up(cams, two, own)
-        gc[:, :3] += add_up(cams, one, times(M.transpose(1, 2), g / sure[:, None])) - add_up(cams, two, g / sure[:, None])
+        # what the second camera does adds to the slip, what the first does takes away, seen from the second
+        g, M, m = slip(R, t)
+        J1, J2 = torch.zeros(2, len(g), 6, 6, dtype=T, device=dev)
+        J1[:, :3, :3], J1[:, 3:, 3:] = -M / sure[:, None, None], -M / near[:, None, None]
+        J2[:, :3, :3], J2[:, 3:, 3:] = eye[:3, :3] / sure[:, None, None], eye[:3, :3] / near[:, None, None]
+        J2[:, 3:, :3] = -cross(m) / near[:, None, None]
+        h1, h2 = ((J * holds(g)[0][:, None, None]).transpose(1, 2) for J in (J1, J2))
+        U += add_up(cams, one, h1 @ J1) + add_up(cams, two, h2 @ J2)
+        gc -= add_up(cams, one, times(h1, g)) + add_up(cams, two, times(h2, g))
+        tie = h2 @ J1
         while True:
             Vi = torch.linalg.inv(V + torch.diag_embed(damp * torch.diagonal(V, dim1=1, dim2=2) + 1e-6))
             Y = W @ Vi[pt]
@@ -136,8 +152,8 @@ def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80):
                 i, j = a[k:k + 1_500_000], b[k:k + 1_500_000]
                 S.index_add_(0, cam[i] * cams + cam[j], -(Y[i] @ W[j].transpose(1, 2)).reshape(-1, 36))
             S = S.reshape(cams, cams, 6, 6)
-            S[two, one, :3, :3] -= tie
-            S[one, two, :3, :3] -= tie.transpose(1, 2)
+            S[two, one] += tie
+            S[one, two] += tie.transpose(1, 2)
             S[every, every] += U + torch.diag_embed(damp * torch.diagonal(U, dim1=1, dim2=2) + 1e-6)
             S[0, 0] += 1e9 * eye
             g = gc - add_up(cams, cam, times(Y, gp[pt]))
@@ -157,7 +173,8 @@ def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80):
             break
     _, e, d = errors(R, t, X)
     e = e.norm(dim=1)
-    print(f"  {turn_no + 1} rounds, {time.time() - t0:.0f} s: {float(e.median()):.3f} px, the ranges off by {100 * SURE * float(d[has].abs().median()):.2f} % (medians)", flush=True)
+    if say:
+        print(f"  {turn_no + 1} rounds, {time.time() - t0:.0f} s: {float(e.median()):.3f} px, the ranges off by {100 * SURE * float(d[has].abs().median()):.2f} % (medians)", flush=True)
     return (x.cpu().numpy() for x in (R, t, X, e[torch.tensor(back, device=dev)]))
 
 

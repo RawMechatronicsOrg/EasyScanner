@@ -14,7 +14,7 @@ import numpy as np
 from walk import SIZE, Lens, Rays, Shot
 
 # of the result's header (android/core/engine/src/frame_out.rs)
-CAMERA, EULER, BY_MAP = 4, 7, 73
+DETECTED, CAMERA, EULER, UNSURE, BY_MAP = 2, 4, 7, 72, 73
 LASER = (9, 10, 11, 17, 18)  # the layers its line's pixels are in
 GONE = 6.0  # s the host has not answered, and the stream is over
 FPS = 30
@@ -94,7 +94,7 @@ class Live:
             ts, head, n = j["ts_ns"], floats[:j["header"]], n + 1
             first = first or ts
             if not (head[BY_MAP] == 1 and np.isfinite(head[CAMERA:EULER + 3]).all()):
-                yield Shot(n, (ts - first) / 1e9, None, np.eye(4), np.zeros((0, 3)), False)
+                yield Shot(n, (ts - first) / 1e9, None, np.eye(4), np.zeros((0, 3)), False, board=bool(head[DETECTED] == 1 and head[BY_MAP] != 1))
                 continue
             im = bgr(memoryview(b)[at + 4 * j["floats"]:], j["w"], j["h"], j.get("full_range", False))
-            yield Shot(n, (ts - first) / 1e9, self.lens(im), pose_of(head), self.line(layers(floats[j["header"]:], LASER)), True, im)
+            yield Shot(n, (ts - first) / 1e9, self.lens(im), pose_of(head), self.line(layers(floats[j["header"]:], LASER)), True, im, unsure=float(np.nan_to_num(head[UNSURE], nan=9.0)))

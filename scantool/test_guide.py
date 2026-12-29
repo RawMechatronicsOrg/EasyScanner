@@ -191,7 +191,9 @@ threading.Thread(target=s.serve_forever, daemon=True).start()
 if how == "broken":
     time.sleep(1.0); left(broken="the card is full"); os._exit(0)
 sys.stdin.buffer.read()
-left()
+for i in range(1, 9):
+    state["finishing"] = i / 8; time.sleep(0.15)
+left(known_again=5, **({"unsettled": "no memory"} if how == "crooked" else {}))
 """
 
 
@@ -268,10 +270,23 @@ def test_a_walk_leaves_a_room_and_nothing_running(walk):
     shown(walk, "Steady", lambda: (time.sleep(1.5), setattr(walk, "wish", "next")))
     walk.walk()
     assert walk.ui["view"] == "room" and walk.ui["small"] == "the room is 0.4 s behind you" and ["points", "9"] in walk.ui["nums"]
+    far = []
+    shown(walk, "Straightening", lambda: far.append(walk.ui["progress"]))
     shown(walk, "The room is ready", lambda: setattr(walk, "wish", "home"))
     with pytest.raises(st.Stop, match="home"):
         walk.room()
+    assert far and 0 < far[0] <= 1 and walk.ui["progress"] is None and "straightened by" in walk.ui["text"]
     assert ["walk", "0:10"] in walk.ui["nums"] and walk.build.wait(5) == 0 and walk.run is None
+
+
+def test_a_room_that_could_not_be_straightened_says_so(walk):
+    (walk.tmp / "how").write_text("crooked")
+    shown(walk, "Steady", lambda: (time.sleep(0.5), setattr(walk, "wish", "next")))
+    walk.walk()
+    shown(walk, "The room is ready", lambda: setattr(walk, "wish", "home"))
+    with pytest.raises(st.Stop, match="home"):
+        walk.room()
+    assert "can stand there double" in walk.ui["text"]
 
 
 def test_stopped_while_the_cards_wake_nothing_stays(walk):

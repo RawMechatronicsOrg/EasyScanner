@@ -2,7 +2,7 @@
 left out of the poses and nearly out of the training. Better still, switch them off before the walk.
 
     python screens.py <work folder> --sheet f00274 f00276 ...     frames with a grid, to read the corners off
-    python screens.py <work folder> --show                        where the screens come out, once adjust.py has run
+    python screens.py <work folder> --show                        where the screens come out, once bundle.py has run
 
 The corners go into screens.json in the work folder, in pixels of the undistorted pictures, each in three frames or more:
 a list of screens, a screen a list of its four corners in turn, a corner a {frame: [u, v]}.

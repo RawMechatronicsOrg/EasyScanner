@@ -99,7 +99,8 @@ calibrations of its own, in `room/` of the guide's folder, for its focus is anot
    since is taken out, and who is lost is found there. One that was carried away is not believed any more;
 3. you walk, slowly and sideways, half a metre to two and a half from the walls, and come back to places from another side. The room
    grows on the screen. When it says that you are lost, go back to where you have been. Away from the screen, switch the voice on;
-4. a hand over the camera for two seconds ends it; else it ends after four minutes.
+4. a hand over the camera for two seconds ends it; else it ends after four minutes. Then the room is straightened: all of it is put
+   together once more, by every place you came back to and all that the laser saw. That takes about half a minute.
 
 The folder it names, `room-…` in `--out`, has `room.ply`: points 5 mm apart in their own colours, in metres, z up from the board; and
 `room.json`: how it went. The room is in the start screen's list from then on. The film is kept as every capture is, so the same
@@ -124,6 +125,8 @@ Dark and shiny things, glass and mirrors come out badly or not at all. Turn moni
 | `lines.py` | The laser puts the depth right: the lines of the last six seconds, brought into the new picture, say all over it how far off it is | this PC |
 | `fuse.py` | All of it averaged in a grid of cubes of 15 mm; the surface is where it passes between two | this PC's card |
 | `skin.py` | Points 5 mm apart on that surface, each coloured from the full picture that shows it best | this PC's card |
+| `places.py` | Knows a place again, however long ago it was seen, and solves the cameras and the points they share together: the way is mended all along | this PC, its card |
+| `settle.py` | Puts the room together anew along the mended way, each depth put right by all the laser's lines of the walk | this PC's card |
 | `build.py` | Runs all of it, and tells the guide's page of the room as it grows | this PC |
 | `scantool.py` | The mode in the guide, `check` and `try` | |
 
@@ -151,8 +154,24 @@ guided walk on 2026-12-29; one RTX 5060 Ti in this PC and three RTX 2060 SUPER i
 | The map's pose from the board's, when the board came into sight again after two minutes | 4 to 7 cm, 3 deg |
 
 The trained splat of the same walk is 10 and 19 mm off the laser, after about an hour. The last line is the tracker's drift: it
-is taken out there, but not of what was built before, so a wall seen twice can stand there twice. Without the board in its place that
-walk was lost for good after two minutes.
+is taken out there, but not of what was built before. Without the board in its place that walk was lost for good after two minutes.
+
+So a wall seen twice stood there twice. There were two causes: at a blank wall the tracker slipped by 7 cm and 3 deg within some
+seconds, unawares; and where the laser had not passed in the last six seconds the net's depth can be 10 cm off. Hence `places.py`
+and `settle.py`. The same walk with them, played through the host and the guided walk as before; the first row from the same film
+with the tracker's way written down beforehand:
+
+| | As it came | Mended |
+|---|---|---|
+| The camera from where the splat's own solve has it, median and 90 % | 51, 85 mm | 4, 26 mm |
+| Surface that stands there twice, 3 to 13 cm apart | 16 % | 5 % |
+| The laser's points that were not used, from the surface, median and 90 % | 13, 54 mm | 10, 35 mm |
+| From a frame's coming to its being in the room | 0.39 s | 0.41 s |
+
+During the walk the room was put together anew three times, each in 12 to 27 s beside all else, and at its end within half a minute.
+The straightened room is not taken if the laser's held-back points say that it is plainly the worse one. For all
+this about 0.3 MB of memory go to each frame that is kept, 0.8 GB for four minutes. While it goes on the walk is mended only
+where some 2 GB are free on this PC's card, for the second room and the solving; else all of it waits for the end.
 
 
 What a card does, BASE, 504 x 378: RTX 5060 Ti 30 ms a picture with the card to itself, RTX 2060 SUPER 47 ms, about 4 GB.
@@ -164,8 +183,8 @@ off instead of 15: the poses of frames a second apart are not good to a pixel.
 
 - **A walk with a live phone.** All that comes after the phone has run from end to end, the guided walk with it, on a film played at
   its own pace. Nobody has walked by it yet.
-- The way back: a place known again after minutes should pull the drift out, and the room be put together anew by it. Until then a
-  wall seen twice, minutes apart, can stand there double.
+- About a twentieth of the surface still stands there twice. Where a slip lies between two of the pictures that are compared, the few
+  frames between them are moved by a guess; and where no line of the laser ever came the net alone tells the depth.
 - The splat, begun from this room and trained while the walk goes on.
 
 `python -m pytest scantool`; the room's own test needs torch with CUDA.

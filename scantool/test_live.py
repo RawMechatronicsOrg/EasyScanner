@@ -25,6 +25,7 @@ def result(R, t, line, by_map=1.0):
     h[7:10] = np.degrees([np.arctan2(A[2, 1], A[2, 2]), np.arctan2(-A[2, 0], np.hypot(A[0, 0], A[1, 0])), np.arctan2(A[1, 0], A[0, 0])])
     h[73] = by_map
     other = np.array([[1, 2], [3, 4], [5, 6.0]], "<f4")
+    h[live.DETECTED], h[live.UNSURE] = 1, 1.5
     return np.concatenate([h, [1, 2, 3], other.ravel(), [9, 2, len(line)], line.ravel()]).astype("<f4")
 
 
@@ -65,6 +66,7 @@ def test_a_frame_comes_as_the_engine_told_it(tmp_path, monkeypatch):
             s.shutdown()
             s.server_close()
     assert [x.n for x in got] == [1, 2, 3] and [x.sure for x in got] == [True, False, True]
+    assert [x.board for x in got] == [False, True, False] and [x.unsure for x in got][::2] == [1.5, 1.5]  # by the board: the tracker's map begins anew
     assert np.allclose([x.t for x in got], [0, 0.033, 0.066])
     for x, (R, t) in zip(got, poses):
         if not x.sure:  # a pose by the board or none: nothing of it goes into the room
