@@ -880,6 +880,7 @@ impl Stream {
             need_key: true,
             current: 0,
             link: None,
+            closed_early: None,
             connections: 0,
             end: None,
             exchanges: Vec::new(),
@@ -1083,6 +1084,8 @@ struct Ingest {
     /// The connection whose messages count.
     current: u32,
     link: Option<HostLink>,
+    /// A connection that closed before its link was handed on, and why.
+    closed_early: Option<(u32, Option<String>)>,
     connections: u32,
     end: Option<End>,
     exchanges: Vec<Exchange>,
@@ -1196,6 +1199,21 @@ impl Ingest {
         self.log(if c == 1 { "connected" } else { "reconnected" }, json!({"connection": c}));
     }
 
+    /// The stream's connection has closed, for this reason or at the
+    /// phone's `END`; true when the stream is over with it.
+    fn over(&mut self, why: Option<String>) -> bool {
+        self.link = None;
+        match (why, &self.end) {
+            (_, Some(_)) => return true,
+            (None, None) => {
+                self.end = Some(End::Phone(String::new()));
+                return true;
+            }
+            (Some(why), None) => self.lose(why),
+        }
+        false
+    }
+
     /// The connection is lost: the stream's 60 s begin, unless a newer
     /// connection is attached already.
     fn lose(&mut self, why: String) {
@@ -1236,15 +1254,10 @@ impl Ingest {
                 if n == self.current {
                     *lock(&self.sh.sender) = Some(link.sender());
                     self.log("peer", json!({"connection": self.connections, "address": addr}));
-                    // over before it was handed on: its Closed came first, before it was this connection's
-                    if link.is_over() {
-                        if self.end.is_some() {
-                            return true;
-                        }
-                        self.lose("the connection ended as it began".into());
-                        return false;
-                    }
                     self.link = Some(link);
+                    if let Some((_, why)) = self.closed_early.take().filter(|c| c.0 == n) {
+                        return self.over(why);
+                    }
                 } else {
                     link.abort();
                 }
@@ -1264,15 +1277,10 @@ impl Ingest {
                     why
                 };
                 if n == self.current && self.link.is_some() {
-                    self.link = None;
-                    match (why, &self.end) {
-                        (_, Some(_)) => return true,
-                        (None, None) => {
-                            self.end = Some(End::Phone(String::new()));
-                            return true;
-                        }
-                        (Some(why), None) => self.lose(why),
-                    }
+                    return self.over(why);
+                }
+                if n >= self.current {
+                    self.closed_early = Some((n, why));
                 }
             }
             Input::End(end) => {
