@@ -9,9 +9,12 @@ gpy postscan.py <capture>                  the model: .blend, .glb, colours, clo
 gpy postscan.py <capture> --level cloud    the cloud, the map of gaps and the passport only
 gpy postscan.py <capture> --level full     stereo of the same frames too: fills what the laser missed, checks the rest
 gpy gaps.py <capture>                      in a minute or two: what was missed and where to stand to get it
+gpy postscan.py <capture> <capture>        scans that go on with each other, board and object untouched in between, as one
 gpy join.py <A.post> <B.post> --out <dir>  two scans of an object, turned over in between, into one model
 gpy passport.py <folder>                   the page again
 ```
+
+[`../lines/strobed.py`](../lines/README.md) runs `gaps.py` after each scan and `postscan.py` when asked to.
 
 `gpy` is `D:\tools\gpu-kit\gpy.cmd`: Python with torch for the graphics card, OpenCV, Open3D, SciPy, scikit-image and
 numba. The colours and the stereo need an NVIDIA card with 6 GB free; the cloud and the gaps need none. Blender makes
@@ -37,6 +40,7 @@ is refused.
 | Step | Does | Kept if |
 |---|---|---|
 | poses | every frame's pose, the corners' real places on the bent sheet, the lens | the lens is refined only if a fifth of the corners, kept back, says so |
+| | frames the board gives no pose of: by the tracker that went on without it ([boardless/](../boardless/README.md), the log beside the capture or `--poses`), brought onto the board as solved here by the frames that have both | on stretches kept back, as long as the longest gap, the tracker is within 0.6 mm at the median |
 | surface | the laser's sheet fitted on the board | kept back stretches of frames lie better on the paper than with the phone's calibration |
 | | each frame's line shifted until it lies on the paper | the object, which had no say in it, gains |
 | | passes averaged along the normal, wide on plain places, narrow at edges | |
@@ -76,6 +80,18 @@ arrow at it, which is the end that really was not filmed. Stereo, where it was n
 0.01 mm from it on average, nine places of ten within 1 mm. The other the phone had given up on (0 points confirmed); here
 half of the case comes out, and both ends that are missing are found. **No real object measured with calipers has gone
 through yet**, nor has a real pair of scans for `join.py`.
+
+The fuller of the two with the board taken away for 12 s of every 20 (its corners not looked at; a tenth of the frames,
+the quick cloud; against the full one made with the board, 2026-12-29):
+
+| | Frames with a pose | Of the case | Off the full cloud, median / 90 % |
+|---|---|---|---|
+| the board always there | 868 of 893 | 99 % | 0.07 / 0.21 mm |
+| taken away, by the board alone | 342 | 81 % | 0.11 / 0.30 mm |
+| taken away, the tracker filling in | 872 | 99 % | 0.12 / 0.28 mm |
+
+This is kind to the tracker: nobody asked the print for a pose, but it lay there and was followed as any other picture. **No
+film with the board really out of sight was tried.** The thing itself must still stand on the board.
 
 ```
 gpy test_postscan.py                        the parts, on known data; about two minutes

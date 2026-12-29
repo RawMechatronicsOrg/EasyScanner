@@ -56,6 +56,8 @@ def hidden(cap, poses, small, height, cell=3.0):
 
     votes, looks = np.zeros(shape), np.zeros(shape)
     for k, im in zip(small["pose"], small["picture"]):
+        if poses.without[k]:
+            continue  # no board in it, or hardly any
         Y = P @ poses.R[k].T + poses.t[k]
         uv = ((project(Y, poses.cam) + 0.5) / 3 - 0.5).reshape(*shape, 2).astype(np.float32)
         ok = ((Y[:, 2].reshape(shape) > 50) & (uv > 1).all(2) & (uv < np.array(im.shape[::-1]) - 2).all(2)).astype(np.float32)
@@ -214,13 +216,14 @@ def main():
     from capture import Capture
     from stages import Job, make_cloud, make_mesh
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("capture")
+    p.add_argument("capture", nargs="+", help="several: scans that go on with each other, the board and the thing on it untouched in between")
     p.add_argument("--seconds", nargs=2, type=float, metavar=("FROM", "TO"))
-    p.add_argument("--out", help="default: <capture>.gaps beside it")
+    p.add_argument("--out", help="default: <capture>.gaps beside the last")
+    p.add_argument("--poses", metavar="boardless.jsonl", help="the tracker's poses, for frames without the board (default: the live run's own, <capture>.engine/boardless.jsonl)")
     a = p.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
-    cap = Capture(a.capture, a.seconds, most=900)
-    job = Job(a.out or f"{Path(a.capture)}.gaps", again=True)
+    cap = Capture(a.capture, a.seconds, most=900, told=a.poses)
+    job = Job(a.out or f"{Path(a.capture[-1])}.gaps", again=True)
     poses, _, s, ground = make_cloud(cap, job, fine=False)
     print("\n".join(make(job, make_mesh(job, s, ground, faces=40000), poses, cap, ground.height)))
     print(job.out / "gaps.png")

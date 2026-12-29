@@ -15,6 +15,7 @@ import board
 import cloud
 import laser
 import mesh
+import without
 
 
 ORDER = ("fit", "poses", "surface", "mesh", "gaps", "frames", "stereo", "mesh with stereo", "gaps with stereo", "colour", "blender")
@@ -97,7 +98,7 @@ def make_cloud(cap, job, fine=True):
 
     def pictures(r):
         got = cap.each(_look, None, cap.size, board.layout(cap), cap.colour, standing, rows, max(1, len(cap) // 300))
-        poses = board.solve(cap, [g[0] for g in got], r)
+        poses = board.solve(cap, [g[0] for g in got], r, cap.told and without.Told(cap.told, cap.board_size[1]))
         poses.save(w / "poses.npz")
         found = laser.Stripes(*(np.stack([got[f][1][i] for f in poses.frame]) for i in range(4)), standing)
         found.strength[~cap.laser[poses.frame]] = 0  # the laser was off: whatever looks like it is not

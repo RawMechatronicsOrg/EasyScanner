@@ -214,7 +214,7 @@ class Line:
     """All usable pixels of the line over the scan, and the shift each frame's line needs (px, across it)."""
 
     def __init__(self, poses, stripes, sheet, strong=STRONG):
-        ok = stripes.good(strong) & ((poses.rms < 0.6) & poses.well_seen(12))[:, None]
+        ok = stripes.good(strong) & poses.solid()[:, None]
         self.k, self.a = np.where(ok)
         self.poses, self.stripes, self.sheet, self.n = poses, stripes, sheet, len(poses.frame)
         self.side = (self.a - stripes.at.shape[1] / 2) / (stripes.at.shape[1] / 2)

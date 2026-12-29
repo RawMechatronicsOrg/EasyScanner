@@ -1413,7 +1413,9 @@ lens; the laser's plane is calibrated anew after.
   `live` or, in a replay, `end`, where `--adjust` says none), never into the
   engine's own `scan.ply`; the fitted ones are written though the engine has
   nothing confirmed of its own. The engine's log, and a replay of it, are the engine's.
-- `boardless.jsonl` in the engine's folder has each frame's pose; `status` on the
+- `boardless.jsonl` in the engine's folder has each frame's pose, and of a board moved by
+  hand since when that is in doubt (`since_ns`); [`../research/postscan`](../research/postscan/README.md)
+  builds the model from it. `status` on the
   control port says how it goes (`boardless`), whether the board is still needed
   (`needs_board`), how often it was moved and how many seconds of the scan that put in
   doubt the last time (`moved`, `left_out_s`) and, where nothing can be followed, `why`.

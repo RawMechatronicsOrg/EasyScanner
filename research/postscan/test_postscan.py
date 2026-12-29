@@ -1,5 +1,6 @@
 """The parts on exactly known data: python research/postscan/test_postscan.py (some 40 s; needs no capture, no graphics card)."""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +18,8 @@ import laser
 import mesh
 import passport
 import stages
+import without
+from capture import Capture
 
 CAM = np.array([1081.0, 1079, 744, 545, 0.2, -0.9, 3e-4, -2e-4, 1.1])
 
@@ -67,6 +70,95 @@ class Board(unittest.TestCase):
         self.assertLess(np.sqrt(((Xb - X) ** 2).sum(1).mean()), 0.03)
         self.assertLess(np.median(np.linalg.norm(camera.centres(Rb, tb) - camera.centres(R, t), axis=1)), 0.15)
         self.assertLess(abs(cam[0] - CAM[0]), 1.0)
+
+
+class Films(unittest.TestCase):
+    def film(self, d, first, fx=1000.0, plane=None, tracked=False):
+        """A capture of 12 frames, the scan from the third to the tenth, every other lit by the laser."""
+        d.mkdir()
+        (d / "calibration").mkdir()
+        (d / "calibration" / "live_intrinsics.json").write_text(json.dumps({"fx": fx, "fy": fx, "cx": 720, "cy": 540, "dist": [0.0], "width": 1440, "height": 1080}))
+        if plane:
+            (d / "calibration" / "laser_plane.json").write_text(json.dumps({"n": plane, "d": 80}))
+        ts = [first + i * 33 for i in range(12)]
+        log = [{"k": "open", "config": {"board": {"squares_x": 8, "squares_y": 10, "square_mm": 45}}}]
+        for i, t in enumerate(ts):
+            log.append({"k": "frame", "ts_ns": t, "meta": {"flash_at_ns": t, "laser": i % 2 == 0}})
+            log += [{"k": "cmd", "name": {2: "SCAN_START", 10: "SCAN_STOP"}[i]}] if i in (2, 10) else []
+        (d / "engine.jsonl").write_text("\n".join(map(json.dumps, log)))
+        (d / "video_0001.mp4").touch()
+        (d / "video_0001.json").write_text(json.dumps({"frames": [{"ts_ns": t} for t in ts]}))
+        if tracked:
+            Path(f"{d}.engine").mkdir()
+            (Path(f"{d}.engine") / "boardless.jsonl").write_text("{}")
+        return d
+
+    def test_two_scans_that_go_on_with_each_other_are_one(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            a, b, c = self.film(t / "a", 1000), self.film(t / "b", 9000, plane=[0, 1, 0], tracked=True), self.film(t / "c", 20000, fx=1010.0)
+            one, both = Capture(a), Capture([a, b])
+            self.assertEqual((len(one), one.told, one.plane0), (9, [], None))
+            self.assertEqual((len(both), np.bincount(both.film).tolist(), len(both.told)), (18, [9, 9], 1))
+            self.assertTrue((np.diff(both.ts) > 0).all() and both.plane0 is not None)
+            self.assertNotEqual(one.what, both.what)
+            with self.assertRaises(SystemExit):
+                Capture([a, c])
+
+
+class Without(unittest.TestCase):
+    """The tracker's poses on a map that lies off the board and drifts, in the frames the board gives none of."""
+
+    def told(self, noise=0.05, slip=0.0, moved=None):
+        n, mid = 900, np.array([180.0, 225, 0])
+        rng = np.random.default_rng(3)
+        R, t = around(n)
+        ts = 5_000_000_000 + np.arange(n, dtype=np.int64) * 33_333_333
+        s = np.arange(n) / 30
+        A = camera.rotation(np.c_[0.002 + 1e-4 * s, 0 * s, -0.003 + 0 * s])       # the map to the board
+        b = np.c_[0.4 + 0.03 * s, -0.3 + 0 * s, 0.2 + 0 * s] + mid - A @ mid + slip * rng.normal(size=(n, 3)).cumsum(0)
+        # X_board = A X_map + b
+        Rm, tm = R @ A, t + np.einsum("nij,nj->ni", R, b) + rng.normal(0, noise, (n, 3))
+        turn = np.diag([1.0, -1, -1])
+        Rt = Rm @ turn                                                              # as the tracker writes them
+        tt = tm - Rt @ [0.0, 450, 0]
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "boardless.jsonl"
+            lines = [json.dumps({"ts_ns": int(v), "t_s": (int(v) - int(ts[0])) / 1e9, "pose": "map", "sure_mm": 0.1, "px": 0.5, "r": r.tolist(), "t": x.tolist()}) for v, r, x in zip(ts, Rt, tt)]
+            if moved:
+                lines.insert(moved[1], json.dumps({"t_s": moved[1] / 30, "event": "the board was turned by hand", "since_ns": int(ts[moved[0]])}))
+            f.write_text("\n".join(lines))
+            return ts, R, t, without.Told([f], 450.0)
+
+    def fill(self, gone, **k):
+        ts, R, t, told = self.told(**k)
+        seen = np.where(~gone)[0]
+        r = {}
+        got = without.fill(SimpleNamespace(ts=ts), told, seen, R[seen], t[seen], np.ones(len(seen), bool), np.array([180.0, 225, 0]), r)
+        return got, R, t, r
+
+    def test_frames_without_the_board_stand_where_the_camera_was(self):
+        gone = np.zeros(900, bool)
+        gone[200:290] = gone[500:620] = gone[850:] = True       # the last with no board after it
+        (f, Rn, tn, _), R, t, r = self.fill(gone)
+        self.assertEqual(f.tolist(), np.where(gone)[0].tolist())
+        off = np.linalg.norm(camera.centres(Rn, tn) - camera.centres(R[f], t[f]), axis=1)
+        self.assertLess(np.percentile(off, 95), 0.35)
+        self.assertLess(r["without_board_kept_back_mm"][0], 0.3)
+
+    def test_a_tracker_that_wanders_is_not_taken(self):
+        gone = np.zeros(900, bool)
+        gone[300:420] = True
+        got, *_, r = self.fill(gone, slip=0.3)
+        self.assertEqual((len(got[0]), r["without_board"]), (0, 0))
+        self.assertGreater(r["without_board_kept_back_mm"][0], without.GOOD)
+
+    def test_what_was_filmed_since_the_board_may_have_moved_is_left_out(self):
+        gone = np.zeros(900, bool)
+        gone[300:420] = True
+        (f, *_), _, _, r = self.fill(gone, moved=(340, 420))
+        self.assertTrue(len(f) and f.max() <= 340, f)
+        self.assertGreater(r["board_in_doubt"], 70)
 
 
 class Laser(unittest.TestCase):

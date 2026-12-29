@@ -687,7 +687,7 @@ impl Follower {
     /// A hand moved the board: it lies otherwise, and what stands about it is elsewhere. `since`: the last frame's time, ns, it was
     /// in its place for sure.
     fn moved_board(&mut self, t: f64, since: Option<i64>) {
-        self.say(&json!({"t_s": t, "event": "the board was turned by hand"}));
+        self.say(&json!({"t_s": t, "event": "the board was turned by hand", "since_ns": since}));
         self.doubt = since;
         let left_out_s = since.zip(self.base).map_or(0.0, |(s, b)| (t - (s - b) as f64 * 1e-9).max(0.0));
         if self.stale && (0.0..1.0).contains(&(t - self.moved_t)) {
@@ -1912,7 +1912,9 @@ mod tests {
             wrong += r.off(&out).is_some_and(|d| d > 1.2) as usize;
         }
         let log = { r.f().log.as_mut().unwrap().flush().unwrap(); fs::read_to_string(r.dir.join(LOG_JSONL)).unwrap() };
-        assert!(log.contains("the board was turned by hand") && wrong < 12, "{wrong}");
+        let event: Value = log.lines().filter_map(|l| serde_json::from_str(l).ok()).find(|l: &Value| l["event"] == "the board was turned by hand").unwrap();
+        // since when it is in doubt: within a second of the turn, by the frames' own clock
+        assert!(event["since_ns"].as_i64().is_some_and(|s| ((s - r.f().base.unwrap()) as f64 * 1e-9 - from).abs() < 1.0) && wrong < 12, "{wrong} {event}");
         assert_eq!((&r.b.status()["moved"], r.b.notes.iter().filter(|n| n.contains("moved by hand")).count()), (&json!(1), 1), "{log}");
         r.until(20.0, |f| !f.needs_board());
         r.sees = false;
