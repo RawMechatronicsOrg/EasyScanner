@@ -44,32 +44,9 @@ def angle(A, B):
 
 
 class Camera(unittest.TestCase):
-    def test_a_ray_goes_where_its_pixel_is(self):
-        uv = np.random.default_rng(0).uniform([5, 5], [1435, 1075], (500, 2))
-        self.assertLess(np.abs(camera.project(camera.rays(uv, CAM) * 250, CAM) - uv).max(), 1e-3)
-
     def test_grouped_median(self):
         k, m, n = camera.grouped_median(np.array([3, 1, 3, 3, 1, 7]), np.array([5.0, 1, 9, 7, 2, 4]), least=2)
         self.assertEqual((k.tolist(), m.tolist(), n.tolist()), ([1, 3], [1.5, 7.0], [2, 3]))
-
-
-class Board(unittest.TestCase):
-    def test_a_bent_board_and_a_wrong_lens_are_both_found(self):
-        rng = np.random.default_rng(1)
-        X0 = np.array([[45 * i, 45 * j, 0] for j in range(1, 10) for i in range(1, 8)], float)
-        X = X0 + np.c_[np.zeros((63, 2)), 2 * np.sin(X0[:, 0] / 70) * np.cos(X0[:, 1] / 90)]
-        R, t = around(150)
-        fi = np.repeat(np.arange(150), 30)
-        pi = np.concatenate([rng.permutation(63)[:30] for _ in range(150)])
-        uv = camera.project(np.einsum("nij,nj->ni", R[fi], X[pi]) + t[fi], CAM) + rng.normal(0, 0.1, (len(fi), 2))
-        uv[::20] += rng.normal(0, 8, uv[::20].shape)  # corners that are none
-        R1 = camera.rotation(rng.normal(0, 0.004, (150, 3))) @ R
-        near = CAM + [5, 5, -3, 2, -0.05, 0.2, 0, 0, -0.3]
-        Rb, tb, cam, Xb, _ = board.adjust(fi, pi, uv, R1, t + rng.normal(0, 1, t.shape), near, X0)
-        Rb, tb, Xb = board._to_print(Rb, tb, Xb, X, np.ones(63, bool))  # held against the truth itself
-        self.assertLess(np.sqrt(((Xb - X) ** 2).sum(1).mean()), 0.03)
-        self.assertLess(np.median(np.linalg.norm(camera.centres(Rb, tb) - camera.centres(R, t), axis=1)), 0.15)
-        self.assertLess(abs(cam[0] - CAM[0]), 1.0)
 
 
 class Films(unittest.TestCase):
@@ -81,7 +58,7 @@ class Films(unittest.TestCase):
         if plane:
             (d / "calibration" / "laser_plane.json").write_text(json.dumps({"n": plane, "d": 80}))
         ts = [first + i * 33 for i in range(12)]
-        log = [{"k": "open", "config": {"board": {"squares_x": 8, "squares_y": 10, "square_mm": 45}}}]
+        log = [{"k": "open", "config": {"board": {"squares_x": 8, "squares_y": 10, "square_mm": 45, "marker_mm": 33.3, "dict": 5}}}]
         for i, t in enumerate(ts):
             log.append({"k": "frame", "ts_ns": t, "meta": {"flash_at_ns": t, "laser": i % 2 == 0}})
             log += [{"k": "cmd", "name": {2: "SCAN_START", 10: "SCAN_STOP"}[i]}] if i in (2, 10) else []

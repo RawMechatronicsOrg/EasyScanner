@@ -7,32 +7,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from geom import Camera
-
-IMU = np.dtype([("t", "<i8"), ("kind", "<u4"), ("x", "<f4"), ("y", "<f4"), ("z", "<f4")])
-GYRO, ACC = 1, 2
-
-
-@dataclass
-class Board:
-    squares_x: int
-    squares_y: int
-    square_mm: float
-    marker_mm: float
-    dict: int
-
-    @property
-    def size(self):
-        return self.squares_x * self.square_mm, self.squares_y * self.square_mm
-
-    def cv(self):
-        return cv2.aruco.CharucoBoard((self.squares_x, self.squares_y), self.square_mm, self.marker_mm, cv2.aruco.getPredefinedDictionary(self.dict))
-
-    def probes(self, height_mm):
-        """Points of the working volume: over the board's middle part, from its face up to `height_mm`."""
-        w, h = self.size
-        g = np.meshgrid(np.linspace(0.2, 0.8, 3) * w, np.linspace(0.2, 0.8, 3) * h, -np.linspace(0, 1, 3) * height_mm, indexing="ij")
-        return np.stack([a.ravel() for a in g], 1)
+from geom import Camera  # and research/ on the path
+from shared.charuco import Board
+from shared.film import ACC, GYRO, Film, pictures, records, sensor
 
 
 @dataclass
@@ -88,55 +65,28 @@ def load(path):
         import synth
 
         return synth.load(d)
-    cap = json.loads((d / "capture.json").read_text(encoding="utf8"))
-    records = []
-    for f in sorted(d.glob("video_*.json")):
-        s = json.loads(f.read_text(encoding="utf8"))
-        records.append((d / s["file"], [r for r in s["frames"] if r.get("ts_ns")]))
-    if not records:
+    told = Film(d)
+    if not told.videos:
         raise SystemExit(f"{d}: no film")
+    cap = json.loads((d / "capture.json").read_text(encoding="utf8"))
+    times = [[r["ts_ns"] for r in records(v) if r.get("ts_ns")] for v in told.videos]
     w, h = cap["camera"]["video_size"]
-    k = d / "calibration" / "live_intrinsics.json"
     # a calibration's own film has none beside it: the phone's earlier one, from its greeting
-    k = json.loads(k.read_text(encoding="utf8")) if k.is_file() else cap["source"]["hello"]["calibration"]["live_intrinsics.json"]
-    base = records[0][1][0]["ts_ns"]
-    imu = []
-    for f in sorted(d.glob("imu_*.bin")):
-        b = f.read_bytes()
-        n = int.from_bytes(b[8:12], "little")
-        imu.append(np.frombuffer(b, IMU, offset=12 + n, count=(len(b) - 12 - n) // IMU.itemsize))
-    s = np.concatenate(imu) if imu else np.zeros(0, IMU)
-    # the sensors stamp the boot clock; a camera that does not lags it by the time spent asleep
-    lag = 0 if cap["clocks"].get("timestamp_source") == "realtime" else cap["clocks"].get("boot_minus_mono_ns") or 0
+    k = told.calibration("live_intrinsics.json") or cap["source"]["hello"]["calibration"]["live_intrinsics.json"]
+    base = times[0][0]
 
-    def sensor(kind):
-        q = np.sort(s[s["kind"] == kind], order="t")
-        return np.stack([(q["t"] - lag - base) * 1e-9, q["x"], q["y"], q["z"]], 1).astype(float)
+    def of(kind, unit):
+        ns, x = sensor(d, kind)
+        return np.c_[(ns - base) * 1e-9, x * unit]
 
-    gyro, acc = sensor(GYRO), sensor(ACC) * [1, 1000, 1000, 1000]
-    board = None
-    log = d / "engine.jsonl"
+    gyro, acc = of(GYRO, 1), of(ACC, 1000)
     # what the host knew of each frame: the readout measured, not the phone's, and the flash that lit it
-    metas = {}
-    if log.is_file():
-        with log.open(encoding="utf8") as fh:
-            c = (json.loads(fh.readline()).get("config") or {}).get("board")
-            board = Board(c["squares_x"], c["squares_y"], c["square_mm"], c["marker_mm"], c["dict"]) if c else None
-            for line in fh:
-                if line.startswith('{"k":"frame"'):
-                    x = json.loads(line)
-                    metas[x["ts_ns"]] = x.get("meta") or {}
+    metas = told.metas
     strobed = any("flash_at_ns" in m for m in metas.values())
-
-    first = np.cumsum([0] + [len(rows) for _, rows in records])
+    first = np.cumsum([0] + [len(x) for x in times])
 
     def film(n):
-        path, rows = records[n]
-        v = cv2.VideoCapture(str(path))
-        for j, r in enumerate(rows):
-            ok, im = v.read()
-            if not ok:
-                break
+        for j, (_, r, im) in enumerate(pictures(told.videos[n])):
             m = metas.get(r["ts_ns"], {})
             e, sk = (r.get("exposure_ns") or 0) * 1e-9, m.get("skew_ns", r.get("skew_ns") or 0) * 1e-9
             t = (r["ts_ns"] - base) * 1e-9
@@ -147,15 +97,14 @@ def load(path):
             else:
                 t += e / 2 + sk / 2
             yield Frame(int(first[n]) + j, cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), t, e, sk, stripe(im) if m.get("laser") else None, lit or not strobed, r["ts_ns"]), im
-        v.release()
 
     def frames(start=None, stop=None):
         """Every frame, or those of `start` <= t < `stop` (s of the camera's clock); `i` is the film's own number either way."""
-        for n, (_, rows) in enumerate(records):
-            a, b = (rows[0]["ts_ns"] - base) * 1e-9, (rows[-1]["ts_ns"] - base) * 1e-9 + 0.1
+        for n, x in enumerate(times):
+            a, b = (x[0] - base) * 1e-9, (x[-1] - base) * 1e-9 + 0.1
             if (stop is None or a < stop) and (start is None or b >= start):
                 for f, _ in film(n):
                     if (start is None or f.t >= start) and (stop is None or f.t < stop):
                         yield f
 
-    return Sequence(d.name, Camera.of(k, w, h), board or Board(8, 10, 45.0, 33.3, 5), gyro, int(first[-1]), frames, film=film, films=[len(r) for _, r in records], acc=acc if len(acc) else None)
+    return Sequence(d.name, Camera.of(k, w, h), told.board or Board(8, 10, 45.0, 33.3, 5), gyro, int(first[-1]), frames, film=film, films=[len(x) for x in times], acc=acc if len(acc) else None)

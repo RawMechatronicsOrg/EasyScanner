@@ -10,24 +10,10 @@ import numpy as np
 sys.path.append(str(Path(__file__).resolve().parent.parent / "boardless"))
 from geom import log  # noqa: E402
 from gyro import Gyro  # noqa: E402
-from sequence import GYRO, IMU  # noqa: E402
+from shared.film import GYRO, sensor  # noqa: E402  (geom puts research/ on the path)
 
 SURE, OF_TURN = 0.05, 0.007      # deg, and of the turn: a gyroscope agrees with a well held camera to 0.07 deg
 AHEAD, LONGEST = (1, 8), 4.0      # each frame with these after it, if within so many s
-
-
-def samples(capture):
-    """(n, 4): ns of the camera's clock, rad/s about the phone's axes."""
-    out = [np.zeros(0, IMU)]
-    for f in sorted(capture.glob("imu_*.bin")):
-        b = f.read_bytes()
-        n = 12 + int.from_bytes(b[8:12], "little")
-        out.append(np.frombuffer(b, IMU, offset=n, count=(len(b) - n) // IMU.itemsize))
-    s = np.concatenate(out)
-    s = np.sort(s[s["kind"] == GYRO], order="t")
-    clocks = json.loads((capture / "capture.json").read_text(encoding="utf8"))["clocks"] if len(s) else {}
-    lag = 0 if clocks.get("timestamp_source") == "realtime" else clocks.get("boot_minus_mono_ns") or 0
-    return s["t"] - lag, np.stack([s["x"], s["y"], s["z"]], 1).astype(float)
 
 
 def turns(work, names, R):
@@ -36,7 +22,7 @@ def turns(work, names, R):
     Its axes, delay and bias come from the cameras themselves, most of which are right."""
     if not work.walk.get("capture"):
         return None
-    ns, rate = samples(Path(work.walk["capture"]))
+    ns, rate = sensor(work.walk["capture"], GYRO)
     taken = {n: t for n, t, *_ in json.loads((work / "picked.json").read_text())} if len(ns) else {}
     if not taken:
         return None

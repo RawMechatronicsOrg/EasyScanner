@@ -23,7 +23,7 @@ import numpy as np
 import lens
 import sequence
 from board import BoardPose
-from geom import STILL, Motion, centre, volume_error
+from geom import STILL, Motion, centre, volume, volume_error
 from gyro import Gyro
 from inertia import Accelerometer
 from tracker import BOARD, LOST, MAP, Options, Tracker
@@ -103,7 +103,7 @@ def run(seq, blind_from=8.0, opt=None, log=lambda *_: None, found=None, see_boar
     log(f"board in {sum(r is not None for r in ref)} of {len(ref)} frames; gyro " + (f"{fit:.3f} deg rms, {1000 * gyro.offset:+.1f} ms" if fit else "not calibrated")
         + (f"; accelerometer {fit_acc:.2f} mm, {1000 * acc.offset:+.0f} ms" if fit_acc else "; no accelerometer"))
     tr = Tracker(seq.cam, gyro if fit else None, opt, acc if fit_acc else None)
-    probes = seq.board.probes(HEIGHT)
+    probes = volume(seq.board, HEIGHT)
     rows = []
     for f in seq.frames():
         r = ref[f.i]

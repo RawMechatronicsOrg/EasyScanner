@@ -9,6 +9,7 @@ frames.npy (how each frame of the film moves), picked.json.
 import argparse
 import json
 import shutil
+import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -17,18 +18,17 @@ import numpy as np
 
 from common import Work
 
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+from shared.film import pictures  # noqa: E402
+
 STEP, STEP_FINE = 85, 22      # px the picture moves from one frame taken to the next
 
 
 def looked_at(video):
     """Of each frame: when, how sharp, how far the picture moved since the last one."""
     cv2.setNumThreads(1)
-    film, rows, old = cv2.VideoCapture(str(video)), [], None
-    window = None
-    for f in json.loads(video.with_suffix(".json").read_text())["frames"]:
-        ok, x = film.read()
-        if not ok:
-            break
+    rows, old, window = [], None, None
+    for _, f, x in pictures(video):
         g = cv2.cvtColor(x, cv2.COLOR_BGR2GRAY)
         s = cv2.resize(g, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA).astype(np.float32)
         if window is None:
@@ -107,16 +107,9 @@ class Finder:
 def write(job):
     folder, video, want = job
     cv2.setNumThreads(1)
-    work, film, out = Work(folder), cv2.VideoCapture(str(video)), []
-    find = None
-    for f in json.loads(video.with_suffix(".json").read_text())["frames"]:
-        if not film.grab():
-            break
-        name = want.get(f["ts_ns"])
-        if name is None:
-            continue
-        find = find or Finder(work)
-        x = film.retrieve()[1]
+    work, find, out = Work(folder), None, []
+    for _, f, x in pictures(video, lambda _, r: r["ts_ns"] in want):
+        name, find = want[f["ts_ns"]], find or Finder(work)
         line, q = find(x)
         mask = np.full((work.h, work.w), 255, np.uint8)
         if len(line):

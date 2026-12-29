@@ -16,7 +16,8 @@ import cv2
 import numpy as np
 
 from geom import Camera, Motion, exp, log
-from sequence import Board, Frame, Sequence
+from sequence import Frame, Sequence
+from shared.charuco import Board
 
 W, H, FPS = 960, 720, 30
 READOUT, EXPOSURE = 0.0201, 0.008

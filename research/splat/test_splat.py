@@ -19,6 +19,7 @@ import turns
 from common import Work, read, read_model
 from frames import Finder
 from poses import gaps
+from shared import film  # frames puts research/ on the path
 
 ROOM = np.array([[-2.0, 2.0], [-2.5, 0.0], [-1.5, 1.5]])      # x, y down, z
 BLANK = 1      # the wall x = 2
@@ -199,8 +200,8 @@ def test_gyroscope():
     axes, bias, late = cv2.Rodrigues(np.array([0.02, -0.01, 0.015]))[0] @ turns.Gyro(np.zeros((2, 4))).R, np.array([0.004, -0.003, 0.006]), 0.03
     at = np.arange(0, n * step, 0.005)
     w = np.array([-cv2.Rodrigues(R[i + 1] @ R[i].T)[0][:, 0] / step for i in range(n - 1)])[(at / step).astype(int).clip(0, n - 2)]
-    rows = np.zeros(len(at), turns.IMU)
-    rows["t"], rows["kind"] = ((at + late) * 1e9).astype(np.int64) + 7_000_000_000, turns.GYRO
+    rows = np.zeros(len(at), film.IMU)
+    rows["t"], rows["kind"] = ((at + late) * 1e9).astype(np.int64) + 7_000_000_000, film.GYRO
     rows["x"], rows["y"], rows["z"] = (w @ axes + bias + rng.normal(0, 1e-3, w.shape)).T
     with tempfile.TemporaryDirectory() as d:
         names = [f"f{i:05d}" for i in range(n)]

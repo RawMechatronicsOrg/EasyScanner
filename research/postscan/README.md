@@ -14,6 +14,7 @@ gpy join.py <A.post> <B.post> --out <dir>  two scans of an object, turned over i
 gpy passport.py <folder>                   the page again
 ```
 
+The board, the lens and the film are read and solved by [`../shared/`](../shared/__init__.py), as in the tracker's programs.
 [`../lines/strobed.py`](../lines/README.md) runs `gaps.py` after each scan and `postscan.py` when asked to.
 
 `gpy` is `D:\tools\gpu-kit\gpy.cmd`: Python with torch for the graphics card, OpenCV, Open3D, SciPy, scikit-image and

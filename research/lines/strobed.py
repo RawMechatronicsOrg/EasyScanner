@@ -29,8 +29,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-sys.path.append(str(Path(__file__).resolve().parents[1] / "boardless"))
+sys.path += [str(Path(__file__).resolve().parents[1] / "boardless"), str(Path(__file__).resolve().parents[1])]
 import phone as sensors  # noqa: E402
+from shared import ply  # noqa: E402
 
 CONTROL, VIEW = 8191, 8192
 VOICE = "Microsoft Irina Desktop"
@@ -675,7 +676,7 @@ class Guide:
 
     def cloud(self, file):
         """A cloud on the screen, in place of the running scan's."""
-        p = ply(file)
+        p = ply.read(file)
         self.eyes.kept = True
         q = p[np.random.default_rng(0).permutation(len(p))[:90000]]
         self.eyes.dots = np.c_[q, np.full(len(q), 3)].astype("<f4").tobytes()
@@ -822,23 +823,6 @@ class Guide:
                 self.show(error=str(e)[:400], alert="Не получилось", buttons=[["again", "Повторить этот шаг"], ["sharp", "Начать сначала"]], progress=None)
                 self.voice.say("Не получилось. Посмотрите на экран.")
                 at = None
-
-
-def ply(path):
-    with open(path, "rb") as f:
-        n, props, text = 0, [], False
-        while (line := f.readline().decode("ascii", "replace").split()) != ["end_header"]:
-            if line[:2] == ["element", "vertex"]:
-                n = int(line[2])
-            elif line and line[0] == "property":
-                props.append(line)
-            elif line and line[0] == "format":
-                text = line[1] == "ascii"
-        if text:
-            return np.loadtxt(f, max_rows=n, usecols=(0, 1, 2), dtype=np.float32).reshape(-1, 3)
-        kinds = {"float": "<f4", "float32": "<f4", "double": "<f8", "uchar": "u1", "uint8": "u1", "int": "<i4", "ushort": "<u2"}
-        a = np.fromfile(f, np.dtype([(p[2], kinds[p[1]]) for p in props]), n)
-    return np.c_[a["x"], a["y"], a["z"]].astype(np.float32)
 
 
 def serve(guide, port):

@@ -11,37 +11,15 @@ w tau and moved by v tau (both in its own frame):
 x_cam(tau) = Exp(-w tau) x_cam - v tau.
 """
 
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 
-import cv2
 import numpy as np
 
-
-def skew(v):
-    v = np.asarray(v, float)
-    o = np.zeros(v.shape[:-1])
-    return np.stack([np.stack([o, -v[..., 2], v[..., 1]], -1), np.stack([v[..., 2], o, -v[..., 0]], -1), np.stack([-v[..., 1], v[..., 0], o], -1)], -2)
-
-
-def exp(w):
-    """Rotation(s) of the rotation vector(s) `w`."""
-    w = np.asarray(w, float)
-    a = np.linalg.norm(w, axis=-1)[..., None, None]
-    K = skew(w)
-    small = a < 1e-9
-    s = np.where(small, 1.0, np.sin(a) / np.where(small, 1, a))
-    c = np.where(small, 0.5, (1 - np.cos(a)) / np.where(small, 1, a) ** 2)
-    return np.eye(3) + s * K + c * (K @ K)
-
-
-def log(R):
-    """The rotation vector of one rotation."""
-    return cv2.Rodrigues(np.asarray(R, float))[0].ravel()
-
-
-def ortho(R):
-    u, _, v = np.linalg.svd(R)
-    return u @ np.diag([1, 1, np.linalg.det(u @ v)]) @ v
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+from shared.lens import bend, unbend  # noqa: E402
+from shared.space import exp, log, ortho, skew  # noqa: E402
 
 
 @dataclass
@@ -87,27 +65,17 @@ class Camera:
         return (T[y, x] * (1 - ax) + T[y, x + 1] * ax) * (1 - ay) + (T[y + 1, x] * (1 - ax) + T[y + 1, x + 1] * ax) * ay
 
     def _rays(self, px):
-        k1, k2, p1, p2, k3 = self.dist[:5]
         xd, yd = (px[:, 0] - self.K[0, 2]) / self.K[0, 0], (px[:, 1] - self.K[1, 2]) / self.K[1, 1]
-        x, y = xd, yd
-        for _ in range(25):
-            r2 = np.minimum(x * x + y * y, self.fold2)
-            d = 1 + r2 * (k1 + r2 * (k2 + r2 * k3))
-            x, y = (xd - 2 * p1 * x * y - p2 * (r2 + 2 * x * x)) / d, (yd - p1 * (r2 + 2 * y * y) - 2 * p2 * x * y) / d
-        return np.stack([x, y], 1)
+        return np.stack(unbend(xd, yd, self.dist[:5], 25, self.fold2), 1)
 
     def pixels(self, xc):
         """Points of the camera's frame as pixels; points behind it are far outside."""
         xc = np.asarray(xc, float)
         z = np.where(xc[:, 2] > 1.0, xc[:, 2], np.nan)
         x, y = xc[:, 0] / z, xc[:, 1] / z
-        k1, k2, p1, p2, k3 = self.dist[:5]
-        r2 = x * x + y * y
         # past the radius where the polynomial turns back, a point far outside would fold into the picture
-        r2 = np.where(r2 < self.fold2, r2, np.nan)
-        d = 1 + r2 * (k1 + r2 * (k2 + r2 * k3))
-        u = x * d + 2 * p1 * x * y + p2 * (r2 + 2 * x * x)
-        v = y * d + p1 * (r2 + 2 * y * y) + 2 * p2 * x * y
+        x = np.where(x * x + y * y < self.fold2, x, np.nan)
+        u, v = bend(x, y, self.dist[:5])
         out = np.stack([self.K[0, 0] * u + self.K[0, 2], self.K[1, 1] * v + self.K[1, 2]], 1)
         return np.where(np.isfinite(out), out, -1e6)
 
@@ -190,3 +158,10 @@ def volume_error(est, ref, probes):
     """How far `est` puts points of the working volume from where `ref` has them, mm: what a scanned point would be off."""
     (R, t), (R0, t0) = est, ref
     return np.linalg.norm((probes @ R0.T + t0 - t) @ R - probes, axis=1)
+
+
+def volume(board, height_mm):
+    """Points of the working volume: over the board's middle part, from its face up to `height_mm`."""
+    w, h = board.size
+    g = np.meshgrid(np.linspace(0.2, 0.8, 3) * w, np.linspace(0.2, 0.8, 3) * h, -np.linspace(0, 1, 3) * height_mm, indexing="ij")
+    return np.stack([a.ravel() for a in g], 1)

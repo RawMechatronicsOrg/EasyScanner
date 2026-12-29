@@ -20,7 +20,8 @@ The object and everything about it stand still; the phone moves.
 | `phone.py` | What a live scan must be told once of the phone and its lens, from the film the camera is calibrated on |
 | `record.py`, `evaluate.py` | Takes for a phone without flashes: guides a person through five of them; runs the tracker on one with the board painted out |
 | `lens.py` | The camera's calibration from the recordings' own views of the board |
-| `board.py`, `geom.py`, `sequence.py` | The board's pose, the rolling shutter, reading a capture |
+| `board.py`, `geom.py`, `sequence.py` | The board's pose, the rolling shutter, a capture as the tracker takes it |
+| [`../shared/`](../shared/__init__.py) | What the other programs here have too: the lens, the board's corners and the solve of all poses with the print's real shape, a capture's files. `python research/shared/test_shared.py` |
 | `synth.py` | Recordings with a known trajectory (GPU) |
 | `test_boardless.py` | The parts and the tracker on exactly known data |
 

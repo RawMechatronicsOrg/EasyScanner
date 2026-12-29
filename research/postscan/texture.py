@@ -70,7 +70,7 @@ class Lamp:
 def find_lamp(cap, views, mesh, height, report):
     """From the white of the board: the only thing in the picture whose colour is known."""
     w, h = cap.board_size
-    print_ = cap.charuco().generateImage((int(w * 2), int(h * 2)))
+    print_ = cap.board.cv().generateImage((int(w * 2), int(h * 2)))
     white = cv2.erode((print_ > 200).astype(np.uint8), np.ones((9, 9), np.uint8))
     y, x = np.where(white > 0)
     i = np.random.default_rng(0).permutation(len(x))[:4000]

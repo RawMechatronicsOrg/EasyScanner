@@ -16,6 +16,7 @@ import cloud
 import laser
 import mesh
 import without
+from shared import ply
 
 
 ORDER = ("fit", "poses", "surface", "mesh", "gaps", "frames", "stereo", "mesh with stereo", "gaps with stereo", "colour", "blender")
@@ -76,18 +77,10 @@ def islands(P, reach):
     return rank[lab], np.sort(size)[::-1]
 
 
-def write_ply(path, P):
-    """The engine's own layout (place and colour), so that what reads its clouds reads these."""
-    r = np.empty(len(P), [("p", "<f4", 3), ("c", "u1", 3)])
-    r["p"], r["c"] = P, 190
-    Path(path).write_bytes((f"ply\nformat binary_little_endian 1.0\nelement vertex {len(P)}\n" + "".join(f"property float {a}\n" for a in "xyz")
-                            + "".join(f"property uchar {a}\n" for a in ("red", "green", "blue")) + "end_header\n").encode() + r.tobytes())
-
-
-def _look(n, im, size, layout, colour, standing, rows, small):
+def _look(n, im, layout, colour, standing, rows, small):
     """Everything that is read off a frame of the film, in one go; of every `small`-th a third-size grey picture too."""
     grey = cv2.resize(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), None, fx=1 / 3, fy=1 / 3, interpolation=cv2.INTER_AREA) if n % small == 0 else None
-    return board.corners(im, size, layout), laser.line(im, colour, standing, rows), grey
+    return board.corners(im, layout), laser.line(im, colour, standing, rows), grey
 
 
 def make_cloud(cap, job, fine=True):
@@ -97,7 +90,7 @@ def make_cloud(cap, job, fine=True):
     job.report["board_mm"] = list(cap.board_size)
 
     def pictures(r):
-        got = cap.each(_look, None, cap.size, board.layout(cap), cap.colour, standing, rows, max(1, len(cap) // 300))
+        got = cap.each(_look, None, cap.board, cap.colour, standing, rows, max(1, len(cap) // 300))
         poses = board.solve(cap, [g[0] for g in got], r, cap.told and without.Told(cap.told, cap.board_size[1]))
         poses.save(w / "poses.npz")
         found = laser.Stripes(*(np.stack([got[f][1][i] for f in poses.frame]) for i in range(4)), standing)
@@ -142,7 +135,7 @@ def make_cloud(cap, job, fine=True):
         r.update(raw_points=int(fin.sum()), points=len(c), spread_mm=float(np.median(spread)))
         np.savez(w / "surface.npz", P=c, n=n, count=count, spread=spread, raw=raw[fin].astype(np.float32), eye=poses.C[line.k[io]][fin].astype(np.float32),
                  raw_frame=line.k[io][fin], sheet=sheet.p, standing=sheet.standing, shift=line.shift, slope=line.slope, mask=ground.mask, origin=ground.origin)
-        write_ply(job.out / "cloud.ply", c)
+        ply.write(job.out / "cloud.ply", c)
 
     job.step("surface", ["work/surface.npz", "cloud.ply"], surface, fine)
     s = dict(np.load(w / "surface.npz"))

@@ -41,4 +41,4 @@ def test_the_exports_format_is_read(tmp_path):
     r["p"] = p
     f = tmp_path / "scan.ply"
     f.write_bytes(b"ply\nformat binary_little_endian 1.0\nelement vertex %d\nend_header\n" % len(p) + r.tobytes())
-    assert np.allclose(size.load(f), p, atol=1e-4)
+    assert np.allclose(size.ply.read(f), p, atol=1e-4)

@@ -47,7 +47,7 @@ def hidden(cap, poses, small, height, cell=3.0):
     x, y = np.arange(cell / 2, w, cell), np.arange(cell / 2, h, cell)
     P = np.stack(np.meshgrid(x, y, indexing="ij"), -1).reshape(-1, 2)
     P = np.c_[P, height(P)]
-    sheet = cv2.GaussianBlur(cap.charuco().generateImage((int(w * 2), int(h * 2))), (0, 0), cell * 0.8).astype(np.float32)
+    sheet = cv2.GaussianBlur(cap.board.cv().generateImage((int(w * 2), int(h * 2))), (0, 0), cell * 0.8).astype(np.float32)
     shape = len(x), len(y)
     want = cv2.remap(sheet, (P[:, 0] * 2 - 0.5).reshape(shape).astype(np.float32), ((h - P[:, 1]) * 2 - 0.5).reshape(shape).astype(np.float32), cv2.INTER_LINEAR) / 255
 

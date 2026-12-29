@@ -13,15 +13,11 @@ from pathlib import Path
 
 import numpy as np
 
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+from shared import ply  # noqa: E402
+
 BAND = 0.8  # a point this near (mm) is on a side
 MIN_SIDE = 150  # points
-
-
-def load(path):
-    b = Path(path).read_bytes()
-    end = b.index(b"end_header\n") + 11
-    r = np.frombuffer(b[end:], np.dtype([("p", "<f4", 3), ("c", "u1", 3)]))
-    return r["p"].astype(float)
 
 
 def refit(p, n, d):
@@ -104,7 +100,7 @@ def main():
     truth = dict(zip(("length", "width", "height"), map(float, a.truth.split("x")))) if a.truth else {}
     print(f"{'mm':<28}" + "".join(f"{k:>10}{'off' if truth else '':>8}" for k in ("length", "width", "height")) + f"{'faces rms':>11}")
     for path in a.ply:
-        m = measure(load(path), truth)
+        m = measure(ply.read(path).astype(float), truth)
         cells = "".join(f"{m[k][0]:>10.2f}" + (f"{m[k][0] - truth[k]:>+8.2f}" if k in truth else f"{'':>8}") for k in ("length", "width", "height"))
         print(f"{Path(path).name:<28}{cells}{np.nanmean([v[2] for v in m.values()]):>11.3f}")
         for k, v in m.items():

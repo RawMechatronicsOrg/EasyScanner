@@ -28,7 +28,7 @@ import cv2
 import numpy as np
 
 from cache import open_cache
-from geom import STILL, project, volume_error
+from geom import STILL, project, volume, volume_error
 from gyro import Gyro
 from inertia import Accelerometer
 from reference import adjust, camera, look
@@ -119,7 +119,7 @@ def trial(a):
         setattr(opt, k, v == "true" if isinstance(cur, bool) else type(cur)(float(v)))
     tr = mod.Tracker(cam, g, opt, Accelerometer(seq.acc, *acc) if acc else None)
     hide = None if how == "none" else Hider(cam, seq.board, how)
-    probes, rows, last, poses = seq.board.probes(HEIGHT), [], None, []
+    probes, rows, last, poses = volume(seq.board, HEIGHT), [], None, []
     rng = np.random.default_rng(1)
     noise = np.clip(110 + 55 * cv2.resize(rng.standard_normal((220 + cam.h // 3, 220 + cam.w // 3)), (cam.w + 200, cam.h + 200)) + 25 * rng.standard_normal((cam.h + 200, cam.w + 200)), 0, 255).astype(np.uint8)
     for f in seq.frames(start, until):
