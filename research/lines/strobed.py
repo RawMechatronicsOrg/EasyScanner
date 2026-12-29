@@ -5,7 +5,8 @@
 Then http://127.0.0.1:8770. No adb: the phone in hosted mode on the Wi-Fi. In order: the board is found and the focus
 locked on it; the flash is tried until it outshines the room; the camera is calibrated here from views the screen asks
 for, and with it how the phone's sensors sit; the laser plane on the bare board; the scan. After its first seconds the scan
-needs the board no more (../boardless). The calibrations are kept in --calibrations, the phone's are left alone.
+needs the board no more (../boardless). Then ../postscan tells what was missed and where to stand to get it, takes more
+scans of the same thing on top, and builds the model. The calibrations are kept in --calibrations, the phone's are left alone.
 `--config`: the engine's settings (docs/CAPTURE.md), the laser's colour among them.
 """
 
@@ -21,6 +22,7 @@ import sys
 import threading
 import time
 import urllib.request
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -41,6 +43,9 @@ GATE = {1: "Доски не видно", 2: "Мало доски в кадре",
 STEPS = ["Резкость", "Свет", "Камера", "Лазер", "Скан", "Результат"]
 RINGS = [(0, 11), (11, 26), (26, 52)]   # degrees of tilt
 NEED = 3                                # frames of each view
+POSTSCAN = Path(__file__).resolve().parents[1] / "postscan"
+MODEL = {"poses": "Место камеры в каждом кадре", "surface": "Поверхность по лазеру", "mesh": "Замкнутая модель", "gaps": "Пропуски", "frames": "Кадры для цвета", "colour": "Цвет",
+         "blender": "Сцена Blender"}      # its steps, in order, as they are said when done
 
 
 class Stop(Exception):
@@ -89,6 +94,11 @@ def wsl(p):
     return f"/mnt/{p[0].lower()}{p[2:]}"
 
 
+def windows(p):
+    """A path as WSL tells it, on this side."""
+    return Path(re.sub(r"^/mnt/(.)/", lambda m: m[1].upper() + ":/", p))
+
+
 class Pose:
     """The camera over the board, from a result's header."""
 
@@ -117,7 +127,7 @@ class Eyes(threading.Thread):
 
     def __init__(self, phone):
         super().__init__(daemon=True)
-        self.phone, self.live, self.lock = phone, False, threading.Condition()
+        self.phone, self.live, self.still, self.lock = phone, False, False, threading.Condition()     # still: a picture of ours is shown
         self.n, self.jpg, self.size, self.h, self.draw, self.picture, self.levels = 0, b"", (640, 480), None, b"", None, []
         self.cloud, self.dots, self.kept, self.ts = 0, b"", False, 0
         self.start()
@@ -141,6 +151,8 @@ class Eyes(threading.Thread):
             try:
                 if self.live:
                     ts = self.stream(ts)
+                elif self.still:
+                    time.sleep(0.1)
                 else:
                     ts = 0
                     self.preview()
@@ -167,7 +179,7 @@ class Eyes(threading.Thread):
     def preview(self):
         with urllib.request.urlopen(self.phone + "/preview", timeout=5) as f:
             b = b""
-            while not self.live:
+            while not self.live and not self.still:
                 b += f.read1(65536)
                 e = b.rfind(b"\xff\xd9")
                 s = b.rfind(b"\xff\xd8", 0, e) if e > 0 else -1
@@ -185,7 +197,7 @@ class Live:
         args = ["live", a.phone, "--out", wsl(a.out), "--config", wsl(a.config), "--control", str(CONTROL), "--view", str(VIEW), "--no-stdin", "--script", "none",
                 "--calibrations", wsl(a.calibrations), "--quiet", "--max-long-side", str(a.long_side), *(["--bitrate", str(a.bitrate)] if a.bitrate else []), "--strobe", a.strobe, "--readout-ns", str(a.readout_ns), *options]
         line = "export LD_LIBRARY_PATH=/opt/opencv-4.14.0/lib; exec " + a.host + " " + " ".join("'" + x + "'" for x in args)
-        eyes.live = True
+        eyes.live, eyes.still = True, False
         self.p = subprocess.Popen(["wsl.exe", "-d", "Ubuntu-24.04", "-e", "bash", "-c", line], stdin=subprocess.DEVNULL, stdout=self.log.open("w"), stderr=subprocess.STDOUT)
 
     def text(self):
@@ -229,6 +241,7 @@ class Guide:
         self.detector = cv2.aruco.CharucoDetector(cv2.aruco.CharucoBoard((b["squares_x"], b["squares_y"]), b["square_mm"], b["marker_mm"], cv2.aruco.getPredefinedDictionary(b["dict"])))
         self.ui = {"step": 0, "title": "", "text": "", "alert": "", "progress": None, "view": "none", "chips": [], "buttons": [], "error": ""}
         self.wish, self.run, self.iso, self.focus, self.scans, self.without = None, None, a.iso, None, 0, False
+        self.captures, self.more = [], False     # the scans the model is made of; whether the next goes on with them
 
     # ── what the screen shows ──
 
@@ -493,7 +506,7 @@ class Guide:
             try:
                 if not film:
                     raise ValueError("the host did not say where the film is")
-                lens, told = sensors.calibrate(re.sub(r"^/mnt/(.)/", lambda m: m[1].upper() + ":/", film), log=lambda s: print("   ", s, flush=True))
+                lens, told = sensors.calibrate(str(windows(film)), log=lambda s: print("   ", s, flush=True))
                 held = lens["rms_px"]
             except (SystemExit, OSError, KeyError, ValueError, np.linalg.LinAlgError) as e:
                 print("! the film does not tell how the sensors sit:", e, flush=True)
@@ -555,7 +568,11 @@ class Guide:
             self.show(4, "Готовлю лазер", "Телефон над доской, не двигайте.")
             self.start("scan", f"a={self.a.led_us}", f"d={self.a.laser_us}")
         self.eyes.kept, self.eyes.dots = False, b""
-        self.show(4, "Поставьте предмет", "На середину доски. Начну через 12 секунд, или нажмите кнопку.", buttons=[["next", "Начать скан"]], say="Поставьте предмет на середину доски. Начну через двенадцать секунд.")
+        more, self.more = self.more, False
+        if more:
+            self.show(4, "Доснимаем", "Предмет и доску не трогайте. Начну через 12 секунд, или нажмите кнопку.", buttons=[["next", "Начать скан"]], say="Доснимаем. Предмет и доску не трогайте. Начну через двенадцать секунд.")
+        else:
+            self.show(4, "Поставьте предмет", "На середину доски. Начну через 12 секунд, или нажмите кнопку.", buttons=[["next", "Начать скан"]], say="Поставьте предмет на середину доски. Начну через двенадцать секунд.")
         try:
             self.pause(12)
         except Stop as s:
@@ -641,8 +658,9 @@ class Guide:
             if self.run and self.run.p.poll() is None:
                 self.show(title="Считаю", text="Подгоняю проходы друг к другу.", alert="", buttons=[])
                 print("   ", self.run.ask("SCAN_STOP"), "|", self.run.ask("PHOTOS_STOP"), f"| {time.monotonic() - t0:.0f} s", flush=True)
-        d = self.run.status()["engine_dir"]
-        self.folder = Path(re.sub(r"^/mnt/(.)/", lambda m: m[1].upper() + ":/", d)) / "sessions" / name
+        s = self.run.status()
+        self.folder = windows(s["engine_dir"]) / "sessions" / name
+        self.captures = [*(self.captures if more else []), windows(s["capture_dir"])]
 
     def cloud(self, file):
         """A cloud on the screen, in place of the running scan's."""
@@ -671,10 +689,82 @@ class Guide:
             if before and after:     # the pieces the fit did not see: they say whether it helped
                 chips.append(["проверочные куски", f"{before:.2f} → {after:.2f} мм", after < before])
         print(f"result: {files[pick]} {chips}", flush=True)
-        self.show(5, "Готово", str(files[pick]), view="cloud", chips=chips, buttons=[["scan", "Ещё скан"], ["laser", "Лазер заново"], ["camera", "Камера заново"]], say="Готово. Скан на экране.")
+        self.show(5, "Готово", str(files[pick]), view="cloud", chips=chips, buttons=self.AFTER, say="Готово. Скан на экране. Предмет не убирайте: смотрю, чего не хватает.")
+        do = self.missed
         while True:
-            self.check()
-            time.sleep(0.1)
+            try:
+                if do:
+                    do, now = None, do
+                    now()
+                self.check()
+                time.sleep(0.1)
+            except Stop as s:
+                if str(s) == "next":         # the model broken off
+                    self.show(title="Готово", text="Модель не достроена. Начну с того же места, когда попросите.", progress=None, buttons=self.AFTER)
+                    continue
+                if str(s) not in ("model", "more"):
+                    raise
+                if str(s) == "more":
+                    self.more = True
+                    raise Stop("scan") from None
+                do = self.model
+
+    AFTER = [["model", "Построить модель"], ["more", "Доснять"], ["scan", "Другой предмет"], ["laser", "Лазер заново"], ["camera", "Камера заново"]]
+
+    def after(self, tool, told, *options):
+        """A program of ../postscan on the scans, `told` each line it says. -> whether it came to its end"""
+        p = subprocess.Popen([self.a.gpy, "-u", str(POSTSCAN / tool), *map(str, self.captures), *options], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf8", errors="replace")
+        lines, said = queue.Queue(), []
+        threading.Thread(target=lambda: [lines.put(x.rstrip()) for x in p.stdout], daemon=True).start()
+        try:
+            while p.poll() is None or not lines.empty():
+                self.check()
+                try:
+                    said.append(lines.get(timeout=0.2))
+                except queue.Empty:
+                    continue
+                print("   ", said[-1], flush=True)
+                told(said[-1])
+        finally:
+            if p.poll() is None:         # with what it started
+                subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if p.returncode:
+            self.show(text="", progress=None, error=" ".join([x for x in said if x][-1:]) or tool, buttons=self.AFTER)
+            self.voice.say("Не получилось. Причина на экране.")
+        return not p.returncode
+
+    def missed(self):
+        """What the scans have not seen, on the screen, and where to stand to get it."""
+        out, words = Path(f"{self.captures[-1]}.gaps"), []
+        self.show(text="Смотрю, чего не хватает. Минута или две, предмет не убирайте.", progress=0.05)
+        steps = iter((0.4, 0.8, 0.9, 0.97))
+
+        def told(line):
+            if re.match(r"(poses|surface|mesh|gaps): [\d.]+ s", line):
+                self.show(progress=next(steps, 0.97))
+            elif self.ui["progress"] and self.ui["progress"] >= 0.97 and line and not line.endswith("gaps.png"):
+                words.append(line)
+
+        if self.after("gaps.py", told, "--out", str(out)) and (im := cv2.imread(str(out / "gaps.png"))) is not None:
+            self.eyes.still = True
+            self.eyes.give(im)
+            self.show(title="Чего не хватает", text="\n".join(words), progress=None, say=re.sub(r"^\d\. ", "", words[0]) if words else None)
+
+    def model(self):
+        out, done = Path(f"{self.captures[-1]}.post"), [0]
+        self.show(title="Строю модель", text="Около двенадцати минут. Предмет уже можно убрать.", progress=0.02, buttons=[["next", "Прервать"]], say="Строю модель. Это минут двенадцать, предмет можно убрать.")
+
+        def told(line):
+            name = line.partition(":")[0]
+            if name in MODEL and " s " in line + " ":
+                done[0] += 1
+                self.show(text=MODEL[name] + ": готово.", progress=done[0] / len(MODEL))
+
+        if self.after("postscan.py", told, "--out", str(out)):
+            v = json.loads((out / "report.json").read_text(encoding="utf8"))["verdict"]
+            word = {"good": "годен", "more": "доснять", "bad": "брак"}[v["verdict"]]
+            self.show(title=f"Модель: {word}", text="\n".join([*v["why"], str(out / "model.blend")]), progress=None, buttons=self.AFTER, say=f"Модель готова. Скан: {word}.")
+            webbrowser.open((out / "passport.html").as_uri())
 
     # ── all of it ──
 
@@ -786,7 +876,7 @@ def serve(guide, port):
             what = self.path.partition("/do/")[2]
             if what == "mute":
                 guide.voice.muted = not guide.voice.muted
-            elif what in ("next", "again", "quit", *guide.ORDER):
+            elif what in ("next", "again", "quit", "model", "more", *guide.ORDER):
                 guide.wish = what
             self.answer(b"{}")
 
@@ -806,6 +896,7 @@ def main(kind=Guide, about=__doc__, more=lambda p: None):
     p.add_argument("--out", required=True)
     p.add_argument("--calibrations", help="where they are kept (default: calibrations beside --out)")
     p.add_argument("--host", default="$HOME/target/boardless/release/easyscanner-host", help="easyscanner-host in WSL")
+    p.add_argument("--gpy", default="D:/tools/gpu-kit/gpy.cmd", help="Python with what ../postscan needs")
     p.add_argument("--from", dest="start", help="a step to begin with")
     p.add_argument("--iso", type=int, help="the first tried")
     p.add_argument("--show", help="a cloud to begin with, .ply")
@@ -819,6 +910,7 @@ def main(kind=Guide, about=__doc__, more=lambda p: None):
     p.add_argument("--board-s", type=float, help="to try it: the board gives poses for so many seconds of the scan and then no more, though it is seen")
     more(p)
     a = p.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8")          # into a file too
     a.calibrations = a.calibrations or str(Path(a.out).resolve().parent / "calibrations")
     for d in (a.out, a.calibrations):
         Path(d).mkdir(parents=True, exist_ok=True)
