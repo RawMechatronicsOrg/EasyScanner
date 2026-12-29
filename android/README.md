@@ -1431,8 +1431,10 @@ gives poses for so many seconds and then no more (again when all is found anew),
 the summary tells how far the poses without it are from those it would have given.
 
 `--room` is for a walk through a room that begins at the board ([`../scantool`](../scantool/README.md)): the board gives poses
-for twelve seconds from when the map begins and is not asked any more, the tracker takes in new places faster and farther
-off, and the laser's line is looked for in the whole picture and told as it was found, wherever it falls.
+for twelve seconds from when the map begins, and until the map stands or the walk has left it. After that it is only looked at.
+Seen again up to 40 cm and 10 deg from where the map has it, or while the way is lost, all goes on from the board and the map
+begins anew: the drift is out. Farther off it was carried away, and is not believed any more. The tracker takes in new places
+faster and farther off, and the laser's line is looked for in the whole picture and told as it was found, wherever it falls.
 `replay --view <port>` gives a program on the PC what is seen, as a live run does ([docs/REMOTE.md](../docs/REMOTE.md)). `replay --pace` gives the
 frames as the camera did and lets go those that come too fast: whether the PC
 keeps up.

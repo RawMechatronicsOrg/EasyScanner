@@ -109,6 +109,18 @@ const TURNING_S: f64 = 0.5;
 const GYRO_DEG_S: f64 = 0.1;
 /// After so many frames without a pose the way goes on in a part of its own, where the laser can give it its size.
 const ANEW: usize = 10;
+/// In a room: who has gone so long by the map alone, s, has left the board, however little of it was learnt.
+const AWAY_S: f64 = 3.0;
+/// In a room, once the walk has left it, the board seen again within so much of where the map has it, mm, lies in its place …
+const HOME_MM: f64 = 30.0;
+/// … and farther, up to this much, mm and deg, the map has drifted: 70 mm and 3.3 deg in the first two minutes of the film of
+/// 2026-12-27. What lies farther still was carried there …
+const FAR_MM: f64 = 400.0;
+const FAR_DEG: f64 = 10.0;
+/// … when so many frames in a row say so, …
+const HOME_FRAMES: usize = 10;
+/// … and it does not move in them against the map, by more than this, mm: that is a board in a hand.
+const HOME_STILL_MM: f64 = 15.0;
 /// In a room the board gives poses for so long once the map is begun, s.
 const ROOM_BOARD_S: f64 = 12.0;
 
@@ -169,8 +181,9 @@ pub struct Options {
     /// To try it out: the board gives poses for so many seconds of a scan and then no more, though the engine sees it. How far
     /// the poses without it are from those it would give is then told.
     pub board_s: Option<f64>,
-    /// A walk through a room that begins at the board: once the map is begun by it the board is not asked any more, for from
-    /// across a room it tells less than the map; the laser's line is looked for in the whole picture and told as it was found
+    /// A walk through a room that begins at the board: once the map stands the board gives no poses any more, for from across a
+    /// room it tells less than the map. Seen again near its place it takes the map's drift out, or finds the way that was lost; one
+    /// that was carried away is not believed. The laser's line is looked for in the whole picture and told as it was found
     /// ([`layer::LASER_RAW`]), wherever it falls.
     pub room: bool,
     /// Wait for the print's shape where a live run looks for it on the side: a replay is then the same every time.
@@ -362,8 +375,16 @@ struct Follower {
     fresh: bool,
     /// When the board gave the first pose of the map, s; and whether the last frame had no pose.
     began: Option<f64>,
-    /// In a room: the board is not asked any more, nor looked at.
+    /// In a room: the walk has left the board, which is only looked at to see whether it is where it was.
+    walks: bool,
+    /// It was not, and is not looked at any more.
     alone: bool,
+    /// Frames in a row in which the board was seen beside where the map has it, or while the way was lost; the least and the most
+    /// that was, mm; and those in which it lay too far from there.
+    beside: (usize, f64, f64),
+    carried: usize,
+    /// Since when the map alone gives the pose, the board out of sight.
+    away: Option<f64>,
     lost: bool,
     /// The map's points, and how many of them serve for a pose.
     map: (usize, usize),
@@ -455,7 +476,11 @@ impl Follower {
             scanning: false,
             fresh: true,
             began: None,
+            walks: false,
             alone: false,
+            beside: (0, 0.0, 0.0),
+            carried: 0,
+            away: None,
             lost: false,
             map: (0, 0),
             served: false,
@@ -629,12 +654,11 @@ impl Follower {
         }
         self.last_t = Some(t);
         let readout = meta.skew().unwrap_or(0) as f64 * 1e-9;
-        // a room's map that stands by itself: whatever becomes of the board, somebody may well put it away, is no matter
-        self.alone |= self.room && self.blind(t);
+        self.walks |= self.room && self.blind(t);
         let by_board = if self.alone { None } else { self.by_board(out, t, readout) };
         // where the board is seen, how far off, mm and deg, tells that it was moved, and in how many frames in a row once it is asked
-        let seen = by_board.map(|q| (q.pose, ELSEWHERE_MM.max(ELSEWHERE_MM_DEG * q.turn_deg), MOVED_DEG + 3.0 * q.turn_deg, MOVED_FRAMES)).or_else(|| {
-            let whole = !self.alone && !unsure && out[h::DETECTED] == 1.0 && out[h::POSE_FROM_MARKERS] != 1.0 && layer_points(out, layer::CORNERS).len() >= VIEW_CORNERS;
+        let seen = by_board.filter(|_| !self.walks).map(|q| (q.pose, ELSEWHERE_MM.max(ELSEWHERE_MM_DEG * q.turn_deg), MOVED_DEG + 3.0 * q.turn_deg, MOVED_FRAMES)).or_else(|| {
+            let whole = !self.walks && !unsure && out[h::DETECTED] == 1.0 && out[h::POSE_FROM_MARKERS] != 1.0 && layer_points(out, layer::CORNERS).len() >= VIEW_CORNERS;
             whole.then(|| (pose_of(out), ELSEWHERE_FLAT.0, ELSEWHERE_FLAT.1, DRIFT_FRAMES))
         });
         if self.shape.is_none() || out[h::PLANE_ACTIVE] == 1.0 {
@@ -646,7 +670,7 @@ impl Follower {
             sure.as_ref()?;
             self.began = Some(t);
         }
-        let blind = self.alone || self.blind(t);
+        let blind = self.walks || self.blind(t);
         let ask = self.stale || self.learnt < LEARN_S || self.lost || self.unlaid || self.anchor > 0 || self.map.1 < ENOUGH;
         // it gives none while it seems moved: by the first the map would be laid on its new place, and nothing be noticed
         let astray = ask && !blind && seen.is_some_and(|(q, mm, deg, _)| self.astray(&q, mm, deg, t));
@@ -681,6 +705,7 @@ impl Follower {
         let (points, known, _) = tracker.size();
         self.map = (points, known);
         self.lost = o.how == How::Lost;
+        self.away = if o.how == How::Map && sure.is_none() { self.away.or(Some(t)) } else { None };
         self.unlaid = o.how == How::Apart || tracker.apart();
         self.told = o.pose.filter(|_| o.how != How::Apart).map(|p| (t, p, o.how == How::Board)).or(self.told);
         self.join(&o.joined, o.part, t);
@@ -768,13 +793,17 @@ impl Follower {
         if elsewhere {
             self.moved_board(t, self.agreed);
         }
+        if self.walks && !self.alone {
+            self.home(t, sure, o.pose.filter(|_| o.how == How::Map));
+        }
         own
     }
 
     /// Whether the seconds are over in which the board gives poses. In a room, which is not shown it again, they are not before
-    /// the map can do without it.
+    /// the map can do without it: it has learnt long enough, or it does without it already.
     fn blind(&self, t: f64) -> bool {
-        self.board_s.zip(self.began).is_some_and(|(s, began)| t - began > s) && (!self.room || self.learnt >= LEARN_S && self.map.1 >= ENOUGH)
+        let stands = || self.map.1 >= ENOUGH && (self.learnt >= LEARN_S || self.away.is_some_and(|a| t - a > AWAY_S));
+        self.board_s.zip(self.began).is_some_and(|(s, began)| t - began > s) && (!self.room || stands())
     }
 
     /// Whether the board must be shown for the scan to go on without it later.
@@ -800,6 +829,45 @@ impl Follower {
         let here = Pose { r, t: scale(mat_vec(&r, add(last.camera_position(), scale(speed, t - t0))), -1.0) };
         let b = self.cfg.board;
         board::off(&here, q, b.width_mm(), b.height_mm()) > mm
+    }
+
+    /// On a walk through a room: the board, seen in this frame or not, and the pose by the map. Where it lies near where the map has
+    /// it, the map has drifted, and where the way is lost nothing says better where the camera is: all goes on from the board, the
+    /// map begun anew. Where it lies far from there it was carried away, and it is not believed any more.
+    fn home(&mut self, t: f64, seen: Option<Seen>, map: Option<Pose>) {
+        let Some(b) = seen else {
+            (self.beside, self.carried) = ((0, 0.0, 0.0), 0);
+            return;
+        };
+        let size = self.cfg.board;
+        let mm = map.as_ref().map(|p| board::off(p, &b.pose, size.width_mm(), size.height_mm()));
+        let far = match (&map, mm) {
+            (Some(p), Some(mm)) => mm > FAR_MM || norm(log(&mat_mul(&b.pose.r, &transpose(&p.r)))).to_degrees() > FAR_DEG,
+            _ => self.astray(&b.pose, FAR_MM, FAR_DEG, t),
+        };
+        if far {
+            (self.beside, self.carried) = ((0, 0.0, 0.0), self.carried + 1);
+            if self.carried >= HOME_FRAMES {
+                self.alone = true;
+                self.say(&json!({"t_s": t, "event": "the board was carried away"}));
+                self.note("the board is not where it was: in this walk it is not looked at any more".into());
+            }
+            return;
+        }
+        let d = mm.unwrap_or(0.0);
+        let (n, lo, hi) = if self.beside.0 == 0 { (0, d, d) } else { self.beside };
+        let (lo, hi) = (lo.min(d), hi.max(d));
+        // near enough, or in a hand: begun to be counted again
+        self.beside = if map.is_some() && d < HOME_MM || hi - lo > HOME_STILL_MM { (0, 0.0, 0.0) } else { (n + 1, lo, hi) };
+        self.carried = 0;
+        if self.beside.0 >= HOME_FRAMES {
+            self.say(&json!({"t_s": t, "event": "on from the board", "off_mm": mm}));
+            self.note(match mm {
+                Some(mm) => format!("the board was seen again {mm:.0} mm from where the map had it: the walk goes on from it"),
+                None => "the way was lost, and is found again by the board".into(),
+            });
+            self.restart();
+        }
     }
 
     /// A hand moved the board: it lies otherwise, and what stands about it is elsewhere. `since`: the last frame's time, ns, it was
@@ -899,7 +967,8 @@ impl Follower {
         if let Some(t) = &mut self.tracker {
             t.forget();
         }
-        (self.began, self.alone, self.learnt, self.lost, self.anchor, self.good, self.map) = (None, false, 0.0, false, 0, 0, (0, 0));
+        (self.beside, self.carried) = ((0, 0.0, 0.0), 0);
+        (self.began, self.walks, self.alone, self.away, self.learnt, self.lost, self.anchor, self.good, self.map) = (None, false, false, None, 0.0, false, 0, 0, (0, 0));
         self.served = false;
         self.way.clear();
         self.way_part = 0;
@@ -965,7 +1034,7 @@ impl Follower {
         let px: Vec<V2> = layer_points(out, layer::CORNERS).iter().map(|p| p.map(f64::from)).collect();
         let corners = board::numbered(cam, &start, &m, squares, b.square_mm as f64, &px);
         let by = self.shape.as_ref().and_then(|s| s.pose(cam, &corners, &start, &m, speed));
-        if by.is_some_and(|b| self.turned_by_hand(&b, t)) {
+        if by.is_some_and(|b| self.turned_by_hand(&b, t)) && !self.walks {
             if self.moved == MOVED_FRAMES {
                 // it was seen to begin
                 let began = self.base.map(|b| b + ((t - 2.0 * MOVED_S) * 1e9) as i64);
@@ -2080,6 +2149,63 @@ mod tests {
             assert!(off < 5.0, "{off:.2} mm off at {}", r.t);
         }
         assert!(r.b.status()["moved"] == json!(0) && !r.b.notes.iter().any(|n| n.contains("moved by hand")), "{:?}", r.b.notes);
+    }
+
+    /// A walk that left the board, which is covered, after a few seconds: too few to have learnt by, as on the film of 2026-12-27.
+    fn walked_off(name: &str) -> Rig {
+        let mut r = in_a_room(name, 0, 0);
+        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, wait: true }, &r.dir, &r.cfg).unwrap();
+        r.until(12.0, |f| f.began.is_some());
+        let from = r.t;
+        while r.t < from + ROOM_BOARD_S + AWAY_S + 1.0 {
+            r.covered = r.t > from + 4.0;
+            r.next();
+        }
+        let (walks, learnt) = (r.f().walks, r.f().learnt);
+        assert!(walks && learnt < LEARN_S - 1.0, "{walks} {learnt}");
+        r
+    }
+
+    #[test]
+    fn a_walk_goes_on_from_the_board_where_the_map_has_drifted_and_where_it_is_lost() {
+        for (name, shift) in [("drifted", Some([0.0, 70.0, 0.0])), ("lost", None)] {
+            let mut r = walked_off(name);
+            r.f().forge = Some(Box::new(move |_, mut o| {
+                if o.how == How::Map {
+                    match (&mut o.pose, shift) {
+                        (Some(p), Some(d)) => p.t = add(p.t, d),
+                        _ => (o.how, o.pose) = (How::Lost, None),
+                    }
+                }
+                o
+            }));
+            for _ in 0..30 {
+                let out = r.next();
+                assert!(r.off(&out).is_none_or(|d| d > 60.0), "{name}: the map must be wrong for this test");
+            }
+            r.covered = false;
+            let at = r.t;
+            let mut out = r.next();
+            while r.off(&out).is_none_or(|d| d > 1.0) {
+                assert!(r.t < at + 1.0, "{name}: {}", r.b.status());
+                out = r.next();
+            }
+            assert!(r.b.notes.iter().any(|n| n.contains("board")) && r.b.status()["moved"] == json!(0) && !r.f().alone, "{:?}", r.b.notes);
+        }
+    }
+
+    #[test]
+    fn a_board_that_was_carried_away_is_not_believed_any_more() {
+        let mut r = walked_off("carried");
+        (r.covered, r.turned) = (false, Box::new(|_| 0.5));
+        let at = r.t;
+        while r.t < at + 3.0 {
+            let out = r.next();
+            assert_eq!(out[h::POSE_FROM_MARKERS], 1.0, "at {}: {}", r.t, r.b.status());
+            let off = board::off(&pose_of(&out), &way(r.t - DT), 288.0, 288.0);
+            assert!(off < 5.0, "{off:.2} mm off at {}", r.t);
+        }
+        assert!(r.f().alone && r.b.status()["moved"] == json!(0) && !r.b.notes.iter().any(|n| n.contains("moved by hand")), "{:?}", r.b.notes);
     }
 
     #[test]
