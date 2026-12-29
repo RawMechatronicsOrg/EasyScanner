@@ -104,27 +104,35 @@ class Films(unittest.TestCase):
             self.assertNotEqual(one.what, both.what)
             with self.assertRaises(SystemExit):
                 Capture([a, c])
+            log = (b / "engine.jsonl").read_text().replace("flash_at_ns", "flash_unknown")
+            (b / "engine.jsonl").write_text(log)
+            self.assertEqual(len(Capture([a, b])), 9)           # the flash was not caught in it: left out
+            with self.assertRaises(SystemExit):
+                Capture(b)
 
 
 class Without(unittest.TestCase):
     """The tracker's poses on a map that lies off the board and drifts, in the frames the board gives none of."""
 
-    def told(self, noise=0.05, slip=0.0, moved=None):
-        n, mid = 900, np.array([180.0, 225, 0])
+    def told(self, noise=0.05, slip=0.0, sway=0.0, moved=None, repeats=(), n=900):
+        """`repeats`: frames in which the tracker only repeats the board's pose; `sway`: mm its map goes to and fro by."""
+        mid = np.array([180.0, 225, 0])
         rng = np.random.default_rng(3)
         R, t = around(n)
         ts = 5_000_000_000 + np.arange(n, dtype=np.int64) * 33_333_333
         s = np.arange(n) / 30
         A = camera.rotation(np.c_[0.002 + 1e-4 * s, 0 * s, -0.003 + 0 * s])       # the map to the board
-        b = np.c_[0.4 + 0.03 * s, -0.3 + 0 * s, 0.2 + 0 * s] + mid - A @ mid + slip * rng.normal(size=(n, 3)).cumsum(0)
+        b = np.c_[0.4 + 0.03 * s + sway * np.sin(2 * np.pi * s / 7), -0.3 + 0 * s, 0.2 + 0 * s] + mid - A @ mid + slip * rng.normal(size=(n, 3)).cumsum(0)
         # X_board = A X_map + b
         Rm, tm = R @ A, t + np.einsum("nij,nj->ni", R, b) + rng.normal(0, noise, (n, 3))
+        repeats = np.isin(np.arange(n), repeats)
+        Rm[repeats], tm[repeats] = R[repeats], t[repeats]
         turn = np.diag([1.0, -1, -1])
         Rt = Rm @ turn                                                              # as the tracker writes them
         tt = tm - Rt @ [0.0, 450, 0]
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "boardless.jsonl"
-            lines = [json.dumps({"ts_ns": int(v), "t_s": (int(v) - int(ts[0])) / 1e9, "pose": "map", "sure_mm": 0.1, "px": 0.5, "r": r.tolist(), "t": x.tolist()}) for v, r, x in zip(ts, Rt, tt)]
+            lines = [json.dumps({"ts_ns": int(v), "t_s": (int(v) - int(ts[0])) / 1e9, "pose": "board" if b else "map", "sure_mm": None if b else 0.1, "px": 0.5, "r": r.tolist(), "t": x.tolist()}) for v, r, x, b in zip(ts, Rt, tt, repeats)]
             if moved:
                 lines.insert(moved[1], json.dumps({"t_s": moved[1] / 30, "event": "the board was turned by hand", "since_ns": int(ts[moved[0]])}))
             f.write_text("\n".join(lines))
@@ -145,6 +153,39 @@ class Without(unittest.TestCase):
         off = np.linalg.norm(camera.centres(Rn, tn) - camera.centres(R[f], t[f]), axis=1)
         self.assertLess(np.percentile(off, 95), 0.35)
         self.assertLess(r["without_board_kept_back_mm"][0], 0.3)
+
+    def test_the_board_is_seen_for_the_first_seconds_only(self):
+        gone = np.arange(1800) > 600                            # 20 s with it, 40 without
+        (f, Rn, tn, _), R, t, r = self.fill(gone, n=1800, repeats=range(300))
+        self.assertEqual(len(f), gone.sum(), r)
+        off = np.linalg.norm(camera.centres(Rn, tn) - camera.centres(R[f], t[f]), axis=1)
+        self.assertLess(np.median(off), 1.0)                    # it drifts by 0.03 mm a second and nothing tells
+        self.assertLess(r["without_board_kept_back_s"], r["without_board_longest_s"])
+
+    def test_poses_that_only_repeat_the_boards_do_not_speak_for_the_tracker(self):
+        gone = (np.arange(1350) > 600) & (np.arange(1350) % 240 < 150)
+        got, *_, r = self.fill(gone, n=1350, repeats=range(600), sway=2.0)
+        self.assertEqual(len(got[0]), 0, r)
+        self.assertGreater(r["without_board_kept_back_mm"][1], without.WORST)
+        gone = np.arange(900) > 600
+        got, *_, r = self.fill(gone, repeats=range(600))        # it was never on its own while the board was seen
+        self.assertEqual(len(got[0]), 0)
+        self.assertIn("too few", r["without_board_why"])
+
+    def test_a_glimpse_of_the_board_after_it_was_moved_does_not_count(self):
+        """Seen for three frames, moved, seen again: from the move to the event the map is of where it was."""
+        gone = np.zeros(900, bool)
+        gone[300:390] = gone[393:420] = True
+        ts, R, t, told = self.told(moved=(392, 435))
+        seen = np.where(~gone)[0]
+        Rb, tb = R[seen].copy(), t[seen].copy()
+        late = seen > 392
+        tb[late] += np.einsum("nij,j->ni", Rb[late], [30.0, 0, 0])
+        r = {}
+        f, Rn, tn, _ = without.fill(SimpleNamespace(ts=ts), told, seen, Rb, tb, np.ones(len(seen), bool), np.array([180.0, 225, 0]), r)
+        first = f < 393
+        off = np.linalg.norm(camera.centres(Rn, tn) - camera.centres(R[f], t[f]), axis=1)
+        self.assertTrue(first.sum() == 90 and np.max(off[first]) < 0.5, (first.sum(), r))
 
     def test_a_tracker_that_wanders_is_not_taken(self):
         gone = np.zeros(900, bool)

@@ -127,14 +127,21 @@ class Eyes(threading.Thread):
 
     def __init__(self, phone):
         super().__init__(daemon=True)
-        self.phone, self.live, self.still, self.lock = phone, False, False, threading.Condition()     # still: a picture of ours is shown
+        self.phone, self.live, self.still, self.lock = phone, False, False, threading.Condition()     # still: a picture of ours is shown, see `hold`
         self.n, self.jpg, self.size, self.h, self.draw, self.picture, self.levels = 0, b"", (640, 480), None, b"", None, []
         self.cloud, self.dots, self.kept, self.ts = 0, b"", False, 0
         self.start()
 
-    def give(self, bgr, h=None, draw=b"", size=None, ts=0):
+    def hold(self, bgr):
+        """A picture of ours in place of the camera's, until the guide goes on."""
+        self.give(bgr, ours=True)
+
+    def give(self, bgr, h=None, draw=b"", size=None, ts=0, ours=False):
         ok, j = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 72])
         with self.lock:
+            if self.still and not ours:      # the camera's last one, on its way when ours came
+                return
+            self.still = ours
             self.n, self.jpg, self.picture, self.h, self.draw, self.ts = self.n + 1, j.tobytes(), bgr, h, draw, ts
             self.size = size or bgr.shape[1::-1]
             self.levels = (self.levels + [float(np.median(bgr[::6, ::6]))])[-25:]
@@ -197,7 +204,7 @@ class Live:
         args = ["live", a.phone, "--out", wsl(a.out), "--config", wsl(a.config), "--control", str(CONTROL), "--view", str(VIEW), "--no-stdin", "--script", "none",
                 "--calibrations", wsl(a.calibrations), "--quiet", "--max-long-side", str(a.long_side), *(["--bitrate", str(a.bitrate)] if a.bitrate else []), "--strobe", a.strobe, "--readout-ns", str(a.readout_ns), *options]
         line = "export LD_LIBRARY_PATH=/opt/opencv-4.14.0/lib; exec " + a.host + " " + " ".join("'" + x + "'" for x in args)
-        eyes.live, eyes.still = True, False
+        eyes.live = True
         self.p = subprocess.Popen(["wsl.exe", "-d", "Ubuntu-24.04", "-e", "bash", "-c", line], stdin=subprocess.DEVNULL, stdout=self.log.open("w"), stderr=subprocess.STDOUT)
 
     def text(self):
@@ -275,6 +282,7 @@ class Guide:
                 self.run.status()
 
     def close(self):
+        self.eyes.still = False
         if self.run:
             self.run.end()
             self.run = None
@@ -568,7 +576,7 @@ class Guide:
             self.show(4, "Готовлю лазер", "Телефон над доской, не двигайте.")
             self.start("scan", f"a={self.a.led_us}", f"d={self.a.laser_us}")
         self.eyes.kept, self.eyes.dots = False, b""
-        more, self.more = self.more, False
+        more = self.more             # until this one is there: broken off and begun again it still goes on with the others
         if more:
             self.show(4, "Доснимаем", "Предмет и доску не трогайте. Начну через 12 секунд, или нажмите кнопку.", buttons=[["next", "Начать скан"]], say="Доснимаем. Предмет и доску не трогайте. Начну через двенадцать секунд.")
         else:
@@ -589,7 +597,7 @@ class Guide:
         self.show(title="Сканируем", text="Медленно ведите линию через весь предмет. Обойдите его со всех сторон.", view="scan", buttons=[["next", "Закончить скан"]],
                   say="Скан идёт. Медленно ведите линию через весь предмет и обойдите его со всех сторон. " + ("Первые секунды держите доску в кадре." if self.without and not stuck else "Доска должна быть видна."))
         went, bad, reason, t0, s, t, free = [], 0, 0, time.monotonic(), {}, 0.0, False
-        first, whole = None, 0
+        first, whole, over = None, 0, True
         try:
             for h in self.frames(240):
                 if h is None:
@@ -652,15 +660,18 @@ class Guide:
                     self.voice.say("Обошли со всех сторон. Заканчиваю.")
                     break
         except Stop as stop:
-            if str(stop) != "next":
+            over = str(stop) == "next"
+            if not over:
                 raise
         finally:
             if self.run and self.run.p.poll() is None:
                 self.show(title="Считаю", text="Подгоняю проходы друг к другу.", alert="", buttons=[])
                 print("   ", self.run.ask("SCAN_STOP"), "|", self.run.ask("PHOTOS_STOP"), f"| {time.monotonic() - t0:.0f} s", flush=True)
+            if not over:
+                self.close()             # the next try is a film of its own: ../postscan takes all from a film's first start to its last stop
         s = self.run.status()
         self.folder = windows(s["engine_dir"]) / "sessions" / name
-        self.captures = [*(self.captures if more else []), windows(s["capture_dir"])]
+        self.captures, self.more = [*(self.captures if more else []), windows(s["capture_dir"])], False
 
     def cloud(self, file):
         """A cloud on the screen, in place of the running scan's."""
@@ -702,18 +713,19 @@ class Guide:
                 if str(s) == "next":         # the model broken off
                     self.show(title="Готово", text="Модель не достроена. Начну с того же места, когда попросите.", progress=None, buttons=self.AFTER)
                     continue
-                if str(s) not in ("model", "more"):
+                if str(s) != "model":
                     raise
-                if str(s) == "more":
-                    self.more = True
-                    raise Stop("scan") from None
                 do = self.model
 
     AFTER = [["model", "Построить модель"], ["more", "Доснять"], ["scan", "Другой предмет"], ["laser", "Лазер заново"], ["camera", "Камера заново"]]
 
     def after(self, tool, told, *options):
         """A program of ../postscan on the scans, `told` each line it says. -> whether it came to its end"""
-        p = subprocess.Popen([self.a.gpy, "-u", str(POSTSCAN / tool), *map(str, self.captures), *options], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf8", errors="replace")
+        try:
+            p = subprocess.Popen([self.a.gpy, "-u", str(POSTSCAN / tool), *map(str, self.captures), *options], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf8", errors="replace")
+        except OSError as e:             # another PC: the scan is there all the same
+            self.show(text="Скан готов, но пропуски и модель здесь не посчитать.", progress=None, error=f"--gpy {self.a.gpy}: {e.strerror}", buttons=self.AFTER)
+            return False
         lines, said = queue.Queue(), []
         threading.Thread(target=lambda: [lines.put(x.rstrip()) for x in p.stdout], daemon=True).start()
         try:
@@ -736,7 +748,7 @@ class Guide:
     def missed(self):
         """What the scans have not seen, on the screen, and where to stand to get it."""
         out, words = Path(f"{self.captures[-1]}.gaps"), []
-        self.show(text="Смотрю, чего не хватает. Минута или две, предмет не убирайте.", progress=0.05)
+        self.show(text="Смотрю, чего не хватает. Минута или две, предмет не убирайте.", progress=0.05, error="")
         steps = iter((0.4, 0.8, 0.9, 0.97))
 
         def told(line):
@@ -746,13 +758,12 @@ class Guide:
                 words.append(line)
 
         if self.after("gaps.py", told, "--out", str(out)) and (im := cv2.imread(str(out / "gaps.png"))) is not None:
-            self.eyes.still = True
-            self.eyes.give(im)
+            self.eyes.hold(im)
             self.show(title="Чего не хватает", text="\n".join(words), progress=None, say=re.sub(r"^\d\. ", "", words[0]) if words else None)
 
     def model(self):
         out, done = Path(f"{self.captures[-1]}.post"), [0]
-        self.show(title="Строю модель", text="Около двенадцати минут. Предмет уже можно убрать.", progress=0.02, buttons=[["next", "Прервать"]], say="Строю модель. Это минут двенадцать, предмет можно убрать.")
+        self.show(title="Строю модель", text="Около двенадцати минут. Предмет уже можно убрать.", progress=0.02, error="", buttons=[["next", "Прервать"]], say="Строю модель. Это минут двенадцать, предмет можно убрать.")
 
         def told(line):
             name = line.partition(":")[0]
@@ -797,7 +808,8 @@ class Guide:
                                 raise
                 self.pause(0.2)
             except Stop as s:
-                at = {"again": self.now if self.now in order else "sharp", "next": None}.get(str(s), str(s))
+                self.more = str(s) == "more" or self.more and str(s) in ("again", "next")       # anything else begins another thing
+                at = {"again": self.now if self.now in order else "sharp", "next": None, "more": "scan", "model": "result"}.get(str(s), str(s))
                 if at == "quit":
                     self.close()
                     self.show(title="Остановлено", text="Свет и лазер выключены.", alert="", view="none", buttons=[["sharp", "Начать сначала"], ["laser", "С лазера"], ["scan", "Со скана"]])

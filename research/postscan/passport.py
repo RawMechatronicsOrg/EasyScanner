@@ -72,10 +72,12 @@ def decisions(f):
         out.append(f"Второй скан повёрнут на {f['turned_deg']}° и лёг на первый с расхождением {f['apart_mm']:.2f} мм; спорит с ним {f['contradicts']:.0%} точек.")
     if "lens" in f:
         out.append(f"Линза: {'уточнена по этой съёмке' if f['lens'] == 'refined' else 'взята из калибровки телефона'}.")
-    if f.get("without_board"):
-        out.append(f"Кадры без доски: {f['without_board']} шт. взяты по трекеру, на проверочных отрезках он расходится с доской на {f['without_board_kept_back_mm'][0]:.2f} мм.")
-    elif "without_board_kept_back_mm" in f:
-        out.append(f"Кадры без доски не взяты: на проверочных отрезках трекер расходится с доской на {f['without_board_kept_back_mm'][0]:.2f} мм.")
+    off = [f[k][0] for k in ("without_board_kept_back_mm", "without_board_open_kept_back_mm") if k in f]
+    if off:
+        out.append(f"Кадры без доски: {f['without_board']} шт. взяты по трекеру. На проверочных отрезках по {f['without_board_kept_back_s']:.0f} с он расходится с доской на {max(off):.2f} мм; "
+                   f"самый длинный кусок без доски {f['without_board_longest_s']:.0f} с.")
+    if any(k in f for k in ("without_board_why", "without_board_open_why")):
+        out.append("Часть кадров без доски не взята: доска и трекер слишком мало видели одно и то же место, проверить его не на чем.")
     if f.get("sheet") == "as calibrated":
         out.append("Плоскость лазера: из калибровки телефона, она оказалась не хуже новой.")
     elif "sheet" in f:

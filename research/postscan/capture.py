@@ -24,14 +24,16 @@ class Capture:
         self.folder = self.folders[0]
         if len(self.folders) > 1 and (seconds or told):
             raise SystemExit("--seconds and --poses are of one capture")
-        rows, configs = [], []
-        for n, folder in enumerate(self.folders):
-            r, config = _lit(folder, seconds)
-            if not r:
-                raise SystemExit(f"{folder}: no frame lit by the flash in the scan. These tools need the strobe: "
-                                 "in steady light the rows are seen at different moments, which they do not correct")
-            rows += [(n, *x) for x in r]
-            configs.append(config)
+        got = [_lit(f, seconds) for f in self.folders]
+        dark = [f for f, (r, _) in zip(self.folders, got) if not r]
+        if len(dark) == len(got):
+            raise SystemExit(f"{dark[0]}: no frame lit by the flash in the scan. These tools need the strobe: "
+                             "in steady light the rows are seen at different moments, which they do not correct")
+        for f in dark:
+            print(f"! {f.name}: no frame lit by the flash, left out", flush=True)
+        self.folders, got = [f for f in self.folders if f not in dark], [g for g in got if g[0]]
+        self.folder = self.folders[0]
+        rows, configs = [(n, *x) for n, (r, _) in enumerate(got) for x in r], [c for _, c in got]
         rows = np.array(sorted(rows, key=lambda x: x[3]), np.int64)[::-(-len(rows) // most)]
         self.film, self.chunk, self.index, self.ts, self.laser = *rows[:, :4].T, rows[:, 4] > 0
         self.told = [p for f in self.folders if (p := without.find(f, told))]

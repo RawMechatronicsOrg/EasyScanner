@@ -41,7 +41,7 @@ def choose(cap, poses, mesh, most=MOST):
     part = ((uv > 8) & (uv < np.array(cap.size) - 9)).all(2).mean(1) * (Y[..., 2].min(1) > 30)
     mid = np.array([0, 0, mesh.V[:, 2].max() / 2])
     r = np.linalg.norm(C - mid, axis=1)
-    s = poses.sharp / np.percentile(poses.sharp, 75)
+    s = poses.sharp / np.percentile(poses.sharp[poses.sharp > 0], 75)  # 0: not known
     board = ~poses.without
     middle = np.median(poses.rms[board])
     good = s - 1.2 * np.where(board, poses.rms - middle, 0) + 0.6 * np.minimum(part, 0.9) - 0.2 * r / np.median(r) + 0.004 * np.minimum(poses.seen, 30)

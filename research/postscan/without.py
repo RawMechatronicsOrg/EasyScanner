@@ -1,8 +1,9 @@
 """Frames the board gives no pose of, by the tracker that went on without it (../boardless, `easyscanner-host --boardless`).
 
 Its poses stand on its own map, a little off from the board as it is solved here, and drifting. Where a frame has both,
-the step from the one to the other is known; between such frames it is interpolated. How good that is, is measured on
-stretches of such frames kept back, as long as the gaps to be filled. Not good enough: no frame is added.
+the step from the one to the other is known; between such frames it is interpolated, past the last of them carried on.
+How good that is, is measured on stretches of such frames kept back. Not good enough, or not to be measured: no frame is
+added, and the report says why.
 """
 
 import json
@@ -15,8 +16,9 @@ from camera import rotation
 
 SURE = 1.0  # mm: what the tracker may think it is off by
 NEAR = 15  # frames on each side the step is taken from
-GOOD = 0.6  # mm at the median, on stretches kept back
-APART = 1.0  # s without the board that make a gap
+GOOD, WORST = 0.8, 1.5  # mm at the median and in 95 of 100, on stretches kept back. 0.59 and 0.91 gave a cloud as good as the board's
+APART = 1.0  # s: a shorter stretch kept back says nothing
+FEWEST = 40  # frames with the board and the tracker's own pose
 
 
 class Told:
@@ -34,7 +36,8 @@ class Told:
                         events.append((r.get("since_ns"), r["t_s"]))
                 elif "r" in r:
                     base, first = r["ts_ns"] - r["t_s"] * 1e9, first or r["ts_ns"]
-                    if r["pose"] == "board" or (r["sure_mm"] or 9) <= SURE:
+                    # while it learns, and where it was lost, it only repeats the board's pose: that says nothing of its map
+                    if r["pose"] == "map" and (r["sure_mm"] or 9) <= SURE:
                         self.at[r["ts_ns"]] = r["r"], r["t"], r["px"] or 9.0
             if first:
                 # nobody knows since when: since the run began
@@ -51,7 +54,7 @@ class Told:
         return has, R @ self.turn, t + R @ self.up, np.array([g[2] for g in got], float)
 
     def doubted(self, ts):
-        return np.any([(ts > a) & (ts < b) for a, b in self.doubt], axis=0) if self.doubt else np.zeros(len(ts), bool)
+        return np.any([(ts > a) & (ts < b + 1e6) for a, b in self.doubt], axis=0)  # t_s is rounded if self.doubt else np.zeros(len(ts), bool)
 
     def stretch(self, ts):
         """Which map each time is of: a run has its own, and another after the board was turned by hand."""
@@ -65,21 +68,20 @@ def _steps(R, t, Rm, tm, mid):
     return np.c_[[cv2.Rodrigues(a)[0].ravel() for a in A], A @ mid + b - mid]
 
 
-def _between(ts, part, to, to_part, step):
-    """The step at the times `to` from the frames at `ts`: the medians of the nearest on either side, in between by time."""
-    out = np.full((len(to), 6), np.nan)
+def _between(ts, part, to, to_part, step, before=False):
+    """The step at the times `to` from the frames at `ts`: the medians of the nearest on either side, in between by time
+    (`before`: only of those before it). -> steps, and whether each had both sides"""
+    out, both = np.full((len(to), 6), np.nan), np.zeros(len(to), bool)
     for i, (x, p) in enumerate(zip(to, to_part)):
         k = np.where(part == p)[0]
-        if len(k) < NEAR:
-            continue
         n = np.searchsorted(ts[k], x)
-        sides = [s for s in (k[max(n - NEAR, 0):n], k[n:n + NEAR]) if len(s) >= 5]
+        sides = [s for s in (k[max(n - NEAR, 0):n], k[n:n + NEAR][:0 if before else NEAR]) if len(s) >= 5]
         if not sides:
             continue
         at, v = [np.median(ts[s]) for s in sides], [np.median(step[s], 0) for s in sides]
         a = 0.0 if len(v) == 1 else np.clip((x - at[0]) / max(at[1] - at[0], 1), 0, 1)
-        out[i] = (1 - a) * v[0] + a * v[-1]
-    return out
+        out[i], both[i] = (1 - a) * v[0] + a * v[-1], len(v) == 2
+    return out, both
 
 
 def _moved(Rm, tm, step, mid):
@@ -100,33 +102,42 @@ def fill(cap, told, frame, R, t, solid, mid, report):
     part = told.stretch(ts)
     by = np.full(len(ts), -1)
     by[frame[solid]] = np.where(solid)[0]
-    both = np.where((by >= 0) & has)[0]
-    want = np.where((by < 0) & has & ~told.doubted(ts))[0]
-    report.update(without_board=0, board_in_doubt=int(told.doubted(ts).sum()))
+    doubt = told.doubted(ts)
+    both, want = np.where((by >= 0) & has & ~doubt)[0], np.where((by < 0) & has & ~doubt)[0]
+    report.update(without_board=0, board_in_doubt=int(doubt.sum()))
     none = np.zeros(0, int), np.zeros((0, 3, 3)), np.zeros((0, 3)), np.zeros(0)
-    if len(both) < 100 or not len(want):
+    if not len(want):
+        return none
+    if len(both) < FEWEST:
+        report.update(without_board_why=f"the board is seen in {len(both)} frames the tracker went without it: too few to judge it by")
         return none
     step = _steps(R[by[both]], t[by[both]], Rm[m[both]], tm[m[both]], mid)
-    # as long as the gaps are, so long are the stretches kept back; half of the time is left
+    # stretches as long as the longest gap are kept back, or, where the board is not seen for so long, a third of the time it is
     edge = np.r_[0, np.where(np.diff(want) > 1)[0] + 1, len(want)]
-    gaps = np.array([ts[want[b - 1]] - ts[want[a]] for a, b in zip(edge[:-1], edge[1:])]) / 1e9
-    long = float(np.clip(np.max(gaps), APART, 30))
-    back = ((ts[both] - ts[0]) / 1e9 // long).astype(int) % 2 == 1
-    guess = _between(ts[both][~back], part[both][~back], ts[both][back], part[both][back], step[~back])
-    ok = np.isfinite(guess[:, 0])
-    if not ok.any():
-        return none
-    d = guess[ok] - step[back][ok]
-    # over a thing 200 mm across: the shift, and what the turn moves its far side by
-    off = np.linalg.norm(d[:, 3:], axis=1) + 100 * np.linalg.norm(d[:, :3], axis=1)
-    report.update(without_board_kept_back_mm=[float(np.median(off)), float(np.percentile(off, 95))], without_board_kept_back_s=round(long, 1))
-    if np.median(off) > GOOD:
-        return none
-    s = _between(ts[both], part[both], ts[want], part[want], step)
-    ok = np.isfinite(s[:, 0])
-    want, s = want[ok], s[ok]
+    gap = max(ts[want[b - 1]] - ts[want[a]] for a, b in zip(edge[:-1], edge[1:])) / 1e9
+    seen = np.r_[0, np.cumsum(np.minimum(np.diff(ts[both]) / 1e9, 0.5))]
+    long = float(min(max(gap, APART), seen[-1] / 3))
+    back = (seen // long).astype(int) % 2 == 1
+    s, inside = _between(ts[both], part[both], ts[want], part[want], step)
+    take = np.zeros(len(want), bool)
+    for name, before, of in (("", False, inside), ("_open", True, ~inside)):  # a gap the board ends, and one it does not
+        of = of & np.isfinite(s[:, 0])
+        if not of.any():
+            continue
+        guess, two = _between(ts[both][~back], part[both][~back], ts[both][back], part[both][back], step[~back], before)
+        ok = np.isfinite(guess[:, 0]) & (two | before)
+        if ok.sum() < 10:
+            report.update({f"without_board{name}_why": "no stretch with the board to judge the tracker by"})
+            continue
+        d = guess[ok] - step[back][ok]
+        # over a thing 200 mm across: the shift, and what the turn moves its far side by
+        off = np.linalg.norm(d[:, 3:], axis=1) + 100 * np.linalg.norm(d[:, :3], axis=1)
+        report.update({f"without_board{name}_kept_back_mm": [float(np.median(off)), float(np.percentile(off, 95))]})
+        if np.median(off) <= GOOD and np.percentile(off, 95) <= WORST:
+            take |= of
+    report.update(without_board_kept_back_s=round(long, 1), without_board_longest_s=round(float(gap), 1), without_board=int(take.sum()))
+    want, s = want[take], s[take]
     Rn, tn = _moved(Rm[m[want]], tm[m[want]], s, mid)
-    report.update(without_board=len(want))
     return want, Rn, tn, px[m[want]]
 
 

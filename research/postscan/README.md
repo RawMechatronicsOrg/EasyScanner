@@ -40,7 +40,7 @@ is refused.
 | Step | Does | Kept if |
 |---|---|---|
 | poses | every frame's pose, the corners' real places on the bent sheet, the lens | the lens is refined only if a fifth of the corners, kept back, says so |
-| | frames the board gives no pose of: by the tracker that went on without it ([boardless/](../boardless/README.md), the log beside the capture or `--poses`), brought onto the board as solved here by the frames that have both | on stretches kept back, as long as the longest gap, the tracker is within 0.6 mm at the median |
+| | frames the board gives no pose of: by the tracker that went on without it ([boardless/](../boardless/README.md), the log beside the capture or `--poses`), brought onto the board as solved here by the frames that have both | on stretches kept back, as long as the longest gap, the tracker is within 0.8 mm at the median and 1.5 in 95 of 100; frames in which it only repeated the board's pose do not count |
 | surface | the laser's sheet fitted on the board | kept back stretches of frames lie better on the paper than with the phone's calibration |
 | | each frame's line shifted until it lies on the paper | the object, which had no say in it, gains |
 | | passes averaged along the normal, wide on plain places, narrow at edges | |
@@ -88,7 +88,7 @@ the quick cloud; against the full one made with the board, 2026-12-29):
 |---|---|---|---|
 | the board always there | 868 of 893 | 99 % | 0.07 / 0.21 mm |
 | taken away, by the board alone | 342 | 81 % | 0.11 / 0.30 mm |
-| taken away, the tracker filling in | 872 | 99 % | 0.12 / 0.28 mm |
+| taken away, the tracker filling in | 856 | 99 % | 0.09 / 0.25 mm |
 
 This is kind to the tracker: nobody asked the print for a pose, but it lay there and was followed as any other picture. **No
 film with the board really out of sight was tried.** The thing itself must still stand on the board.
