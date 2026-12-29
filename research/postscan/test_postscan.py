@@ -441,11 +441,11 @@ class Words(unittest.TestCase):
         self.assertEqual(passport.verdict(self.but("poses", posed=30))[0], "bad")
 
     def test_advice(self):
-        self.assertIn("убирать", gaps.advice(self.good["gaps"])[0])
+        self.assertIn("taken away", gaps.advice(self.good["gaps"])[0])
         s = {"place_mm": [200, 0, 150], "up_deg": 37, "shows_cm2": 20.0}
         a = gaps.advice({"missed_cm2": 30.0, "never_touched_cm2": 0, "out_of_reach_cm2": 10.0, "stand": [s]})
-        self.assertIn("стрелки 1", a[0])
-        self.assertIn("перевернуть", a[1])
+        self.assertIn("arrow 1", a[0])
+        self.assertIn("turn it over", a[1])
 
 
 if __name__ == "__main__":

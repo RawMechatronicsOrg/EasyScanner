@@ -156,16 +156,16 @@ def advice(report, surface=()):
     """The same in words; `surface`: the report of that step."""
     out = []
     if surface and surface.get("averaged_over_mm", 0) > 0.75:
-        out.append("Линия легла редко: веди её медленнее или пройди те же места ещё раз.")
+        out.append("The laser line passed too rarely: move it more slowly, or go over the same places again.")
     if report["never_touched_cm2"]:
-        out.append(f"Предмет больше, чем снято: лазер не дошёл до его части, это {report['never_touched_cm2']:.0f} см² на столе.")
+        out.append(f"The object is bigger than what was scanned: the laser did not reach a part of it, {report['never_touched_cm2']:.0f} cm² on the table.")
     for i, s in enumerate(report["stand"], 1):
         p = np.array(s["place_mm"])
-        out.append(f"{i}. Встань у стрелки {i}: телефон на {p[2] / 10:.0f} см над столом, наклон {s['up_deg']}°, до предмета {np.linalg.norm(p) / 10:.0f} см. "
-                   f"Откроется {s['shows_cm2']:.0f} см² из {report['missed_cm2']:.0f}.")
+        out.append(f"{i}. Stand at arrow {i}: phone {p[2] / 10:.0f} cm above the table, tilted {s['up_deg']}°, {np.linalg.norm(p) / 10:.0f} cm from the object. "
+                   f"It shows {s['shows_cm2']:.0f} cm² of {report['missed_cm2']:.0f}.")
     if report["out_of_reach_cm2"] > min(SHOULD, 0.3 * report["missed_cm2"]):
-        out.append(f"{'Ещё ' if out else ''}{report['out_of_reach_cm2']:.0f} см² с места не увидеть: предмет надо перевернуть и снять второй раз.")
-    return out or ["Пропусков нет, предмет можно убирать."]
+        out.append(f"{'Another ' if out else ''}{report['out_of_reach_cm2']:.0f} cm² cannot be seen with the object lying like this: turn it over and scan it a second time.")
+    return out or ["Nothing is missing, the object can be taken away."]
 
 
 def draw(mesh, bad, extra, poses, cap, report, path):

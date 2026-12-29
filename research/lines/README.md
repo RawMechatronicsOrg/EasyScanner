@@ -21,13 +21,39 @@ leaves the new calibrations on the phone in place of its own.
 | `scan.py` | Guides the scan in beeps, then compares the clouds |
 | `size.py` | A box's length, width and height in a cloud: `size.py scan.ply scan_adjusted.ply --true LxWxH` |
 | `test_size.py` | `size.py` on boxes whose sizes are known |
-| `strobed.py`, `strobed.html` | A scan in a dark room by flashes ([strobe/](../../strobe/README.md)), guided on this PC's screen, http://127.0.0.1:8770, and by voice: light, camera, laser plane, scan. Once the voice says so, some fifteen seconds into the scan, it needs the board no more ([boardless/](../boardless/README.md)); `--no-boardless` leaves that out. After it the screen shows what was missed and where to stand to get it; "Доснять" scans the same thing, untouched, once more, and the model is made of all these scans ([postscan/](../postscan/README.md)) |
+| `strobed.py`, `strobed.html`, `shelf.py` | A scan in a dark room by flashes ([strobe/](../../strobe/README.md)), guided on this PC's screen, http://127.0.0.1:8770: [below](#the-guided-scan) |
+| `test_strobed.py` | The guide without a phone, on frames made up there |
 | `room.py` | The same for a walk through a room, the laser's plane calibrated from 0.7 to 1.6 m; what comes of it is in [splat/](../splat/README.md) |
 | `test_room.py` | The far plane on lines whose place is known |
 
 A capture is kept of every run, of one broken off too: `easyscanner-host replay
 <capture> --adjust end` runs it again, through another build of the engine or
 the fit.
+
+## The guided scan
+
+```
+python research/lines/strobed.py --phone http://PHONE:8080 --strobe http://BOARD --config engine.json --out DIR --open
+```
+
+The start screen says whether the phone, the flash controller and the calibration are there, and lists the scans in the folders
+beside `DIR`: size, number of points, a picture, a name to be changed by a click. What it keeps of them is in `.guide` there.
+It asks how the scan is to go:
+
+- **Board-driven.** The board is turned with the object on it. While it turns, faster than twice what a scan allows, the scan waits.
+  A few seconds after it, with the board in view, points are taken again; what lies around is learnt anew meanwhile.
+- **World-anchored.** Nothing moves but the phone. A moved board is asked about: go on from there, or switch to board-driven.
+
+Both are the same stream and the same tracker ([boardless/](../boardless/README.md)), which some fifteen seconds into a scan needs the
+board no more; `--no-boardless` leaves it out. They differ in what the person is told and asked.
+
+Then: the room dark until the flash outshines it, the scan, the gaps and where to stand to get them, and the model
+([postscan/](../postscan/README.md)). "Scan more" scans the same thing, untouched, once more, and the model is made of all these scans.
+The first time, or by "Calibrate again", the camera and the laser are calibrated before it. While the room is dark the page is dim too.
+The numbers and the log on the screen are the engine's, the tracker's and the host's own. The voice is off; the loudspeaker in the page
+or `--voice` switches it on.
+
+`python research/lines/test_strobed.py` tests it without a phone. What only a phone can show, the flash, the picture and the engine, it does not.
 
 ## How to read it
 

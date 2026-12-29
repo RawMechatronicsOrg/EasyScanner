@@ -29,7 +29,7 @@ is refused.
 
 | File | |
 |---|---|
-| `passport.html` | good, more to scan, or bad; the numbers, pictures, what the program decided |
+| `passport.html` | good, scan more, or unusable; the numbers, pictures, what the program decided |
 | `gaps.png` | what is missing in red on a frame of the film, an arrow for each place to stand |
 | `cloud.ply` | the object's surface as the laser measured it, board frame, mm, the engine's layout |
 | `model.blend`, `model.glb` | real size, standing on z = 0, colours packed. In the .blend the node "Show guessed" at 1 paints in red what nobody measured |
@@ -76,7 +76,7 @@ real film codec (`synth.py`, 800 frames each, 2026-12-28).
 | the box and the same turned over, joined | | 180 degrees, 0.10 mm apart; 1 % guessed instead of 8 and 10 % |
 | L-shaped bracket, volume from noisy points | 185.7 cm3 | 185.7 cm3 |
 
-Real films: two scans of one pencil case. The complete one comes out "more to scan" with the far end in red and the first
+Real films: two scans of one pencil case. The complete one comes out "scan more" with the far end in red and the first
 arrow at it, which is the end that really was not filmed. Stereo, where it was not told of the laser's surface, lay
 0.01 mm from it on average, nine places of ten within 1 mm. The other the phone had given up on (0 points confirmed); here
 half of the case comes out, and both ends that are missing are found. **No real object measured with calipers has gone

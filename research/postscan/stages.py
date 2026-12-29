@@ -45,6 +45,7 @@ class Job:
         """make(report of this step), unless it is done: its files are there and it stood on the same thing (`on`)."""
         old = self.report.get(name)
         if old and old.get("on") == on and all((self.out / f).exists() for f in files):
+            print(f"{name}: {old.get('seconds', 0)} s   there already", flush=True)
             return None
         self.forget(name)
         t, r = time.time(), {}
