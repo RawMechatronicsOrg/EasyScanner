@@ -290,6 +290,7 @@ def main():
     p.add_argument("--steps", type=int, default=13000)
     p.add_argument("--half", type=float, default=0.5, help="the part of the steps on pictures of half the size")
     p.add_argument("--cap", type=int, default=1_300_000, help="points at most")
+    p.add_argument("--held", type=Path, help="a file with the names of the frames to keep back: to compare solutions that place other frames")
     p.add_argument("--memory", type=float, default=0.4, help="the part of the card's memory to stay within")
     a = p.parse_args()
     work, room, dev = Work(a.work), read(a.work / "room.npz"), torch.device("cuda:0")
@@ -300,7 +301,8 @@ def main():
     np.random.seed(0)
     K = torch.tensor(work.K, dtype=torch.float32, device=dev)
     frames = load(work, room, dev)
-    held = [i for i, f in enumerate(frames) if i % KEPT_BACK == KEPT_BACK // 2 and "_" not in f.name]
+    back = json.loads(a.held.read_text()) if a.held else [f.name for i, f in enumerate(frames) if i % KEPT_BACK == KEPT_BACK // 2 and "_" not in f.name]
+    held = [i for i, f in enumerate(frames) if f.name in back]
     # near a screen a moving frame shows things twice, by the flash and by the glow
     twice = [i for i, f in enumerate(frames) if f.move > 12 and f.screen > 0.02]
     train = [i for i in range(len(frames)) if i not in held and i not in twice]

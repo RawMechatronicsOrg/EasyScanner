@@ -3,6 +3,7 @@
 No graphics card is needed. The training itself is judged on each walk, by the frames it keeps back."""
 
 import json
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
@@ -11,10 +12,11 @@ import cv2
 import numpy as np
 
 import adjust
+import from_walk
 import screens
 import seed
 import turns
-from common import Work, read
+from common import Work, read, read_model
 from frames import Finder
 from poses import gaps
 
@@ -216,6 +218,74 @@ def test_gyroscope():
     assert off["without"] > 3 and off["with"] < 1.5
 
 
+def database(file, names, points, seen):
+    """As much of COLMAP's database as from_walk.py reads: every two pictures that show the same points, a tenth of them mixed up."""
+    rng = np.random.default_rng(3)
+    c = sqlite3.connect(file)
+    c.execute("create table images (image_id integer, name text)")
+    c.execute("create table keypoints (image_id integer, rows integer, cols integer, data blob)")
+    c.execute("create table two_view_geometries (pair_id integer, rows integer, data blob)")
+    for i, (n, x) in enumerate(zip(names, points)):
+        c.execute("insert into images values (?, ?)", (i + 1, f"{n}.jpg"))
+        c.execute("insert into keypoints values (?, ?, 6, ?)", (i + 1, len(x), np.c_[x, np.zeros((len(x), 4))].astype(np.float32).tobytes()))
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            _, a, b = np.intersect1d(seen[i], seen[j], return_indices=True)
+            wrong = rng.random(len(b)) < 0.1
+            b[wrong] = rng.permutation(b[wrong])
+            if len(a) >= 15:
+                c.execute("insert into two_view_geometries values (?, ?, ?)", ((i + 1) * 2147483647 + j + 1, len(a), np.c_[a, b].astype(np.uint32).tobytes()))
+    c.commit()
+    c.close()
+
+
+def test_from_walk():
+    """A way that drifts by 6 cm and 3 degrees, one frame of it before a bare wall: the loops are closed, the bare one goes along."""
+    rng, bare = np.random.default_rng(4), 25
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        for x in ("images", "line"):
+            (d / x).mkdir()
+        (d / "walk.json").write_text(json.dumps(WALK))
+        work, cams = Work(d), cameras()
+        X = rng.uniform(ROOM[:, 0], ROOM[:, 1], (2500, 3))
+        X[np.arange(len(X)), np.arange(len(X)) % 3] = ROOM[np.arange(len(X)) % 3, rng.integers(0, 2, len(X))]
+        q = work.normal(np.stack(np.meshgrid(np.arange(1440.0), np.arange(1080.0)), -1)).reshape(1080, 1440, 2)
+        names, points, seen, R0, t0 = [f"f{i:05d}" for i in range(len(cams))], [], [], [], []
+        for i, (R, t) in enumerate(cams):
+            px, n = line_seen(work, R, t, q)
+            np.savez(d / "line" / f"{names[i]}.npz", px=np.c_[px, np.full(len(px), 50)], q=n)
+            cv2.imwrite(str(d / "images" / f"{names[i]}.jpg"), np.full((1080, 1440, 3), 120, np.uint8))
+            x = X @ R.T + t
+            uv = cv2.projectPoints(X, cv2.Rodrigues(R)[0], t, work.K, work.dist)[0][:, 0] + rng.normal(0, 0.3, (len(X), 2))
+            k = np.flatnonzero((x[:, 2] > 0.2) & (np.abs(x[:, :2] / x[:, 2:]) < 0.75).all(1) & (uv > 5).all(1) & (uv < [1434, 1074]).all(1))
+            k = k[:16] if i == bare else k
+            points.append(uv[k])
+            seen.append(k)
+            part = i / len(cams)
+            off = cv2.Rodrigues(np.radians(3) * part * np.array([0.5, 0.7, -0.5]))[0]
+            R0.append(R @ off.T)
+            t0.append(-R0[-1] @ (off @ (-R.T @ t) + 0.06 * part * np.array([1.0, 0, 0])))
+        database(d / "db.db", names, points, seen)
+        (d / "picked.json").write_text(json.dumps([[n, i * 10**8, 0, 0] for i, n in enumerate(names)]))
+        # the tracker was not given the picture 7: it lies between two that it was, 33 ms apart
+        k = np.array([i for i in range(len(cams)) for _ in range(1 + (i == 7))])
+        ts, R0, t0 = k * 10**8, np.array(R0), np.array(t0)
+        ts[k == 7] += [-16_000_000, 17_000_000]
+        np.savez(d / "track.npz", ts=ts, T=1000 * t0[k], believed_R=R0[k], believed_T=1000 * t0[k])
+        sys.argv = ["from_walk.py", str(d), "--db", str(d / "db.db"), "--way", str(d / "track.npz"), "--device", "cpu"]
+        from_walk.main()
+        images, points = read_model(d / "colmap" / "model")
+        way = read(d / "way.npz")
+        assert names[bare] not in images and len(images) == len(cams) - 1 and len(points) > 1500
+        eye, true = -np.einsum("nji,nj->ni", way["R"], way["t"]), np.array([-R.T @ t for R, t in cams])
+        far = lambda x: np.linalg.norm(x[:, None] - x[None], axis=2)  # noqa: E731
+        off = 1000 * np.abs(far(eye) - far(true))
+        rest = np.delete(np.arange(len(cams)), bare)
+        print(f"from a way: the frames' distances off by {np.median(off[np.ix_(rest, rest)]):.1f} mm (median), {off[np.ix_(rest, rest)].max():.1f} the worst; the bare one's by {off[bare].max():.1f} at most")
+        assert off[np.ix_(rest, rest)].max() < 6 and off[bare].max() < 15
+
+
 def test_screen_mask():
     with tempfile.TemporaryDirectory() as d:
         Path(d, "walk.json").write_text(json.dumps(WALK))
@@ -233,6 +303,6 @@ def test_gaps():
 
 
 if __name__ == "__main__":
-    for t in (test_gaps, test_screen_mask, test_line, test_gyroscope, test_room):
+    for t in (test_gaps, test_screen_mask, test_line, test_gyroscope, test_from_walk, test_room):
         t()
     print("all passed")

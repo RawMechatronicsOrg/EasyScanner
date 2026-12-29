@@ -23,6 +23,17 @@ camera and the laser's plane on the board, then films. It leaves a capture with
 COLMAP is the slow one, and it lives on the processor: with other work on it the
 same walk took 107 minutes.
 
+Where the walk began at the board, the tracker of [`../boardless`](../boardless/README.md)
+gives the poses to start from, and a better lens goes with them:
+
+| Step | | Time |
+|---|---|---|
+| `python relens.py WORK --calibration FOLDER --board-until S` | After `frames.py`: the lens of `phone.py`, the laser's plane by it | 1.5 min |
+| `python from_walk.py WORK --db DATABASE --way WAY.npz` | In place of COLMAP's mapper: the tracker's way, its loops closed by COLMAP's matches | 5 min |
+
+`WAY` is what `../boardless/walk.py` leaves. COLMAP still finds and matches the features;
+`from_walk.py --scene` starts from any other solution.
+
 `WORK` is a new folder outside the repository; it takes about 1 GB, 6 while it
 trains. The times are for a walk of 4 minutes on a Ryzen with 16 threads and an
 RTX 5060 Ti with nothing else on them.
@@ -83,6 +94,26 @@ depth better: 31 mm off the laser at 90 % instead of 39. It is no cure:
 twenty to thirty pairs still disagree by more than a degree, and one good frame beside such a
 place lost 3 dB. The numbers above are from before the gyroscope was used.
 
+## Started from the tracker instead (2026-12-29)
+
+The same walk, its poses begun by the tracker of `../boardless` and not by COLMAP's mapper, the
+lens of `phone.py` and the laser's plane by it, all solved with the ranges and the gyroscope:
+
+- **Two starts, one solution.** From COLMAP's cameras and from the tracker's, 5 cm off by
+  drift, the same solve comes to the same cameras: 0.2 mm apart (median), 2.2 mm at 90 %.
+  All 831 frames have a place, COLMAP's mapper gave 791 one.
+- The first splat's cameras were wrong by more than 3 cm or 1.5 degrees in 66 frames, up to 25 cm,
+  most of them before one blank wall. Against the gyroscope 71 pairs of frames were
+  over 1 degree off; now one is.
+- Every third of those 66 frames kept back, in short trainings on the old cameras and
+  the new: 36.0 and 37.3 dB (+1.3, sure to 0.3), the depth at 90 % 33 and 13 mm off the laser. On the
+  fifty frames spread over the whole walk nothing changed (30.76 and 30.86 dB).
+- What mends the wall is the solve with the gyroscope, whichever start it has. The tracker saves
+  the mapper's 20 minutes and places the frames the mapper gave up.
+- The lens found from every frame of the calibration film has its focal length 1.4 % shorter
+  than the one from 49 views, and the plane found with it gives ranges 1.4 mm off on the board
+  up to 1.4 m. The old plane with the new lens would be 5 mm off: the two go together.
+
 ## What the training needed
 
 Found the hard way: three long runs were worse than one of 3 minutes until this
@@ -105,6 +136,7 @@ others are kept back, and the averages cannot be compared.
 | | |
 |---|---|
 | `common.py` | The work folder, the camera, COLMAP's model as text |
+| `relens.py`, `from_walk.py` | The start from `../boardless`, above |
 | `turns.py` | The turns between frames by the gyroscope of the recording |
 | `gsplat_msvc.py` | gsplat on Windows |
-| `test_splat.py` | The steps before the training on a made-up room, one wall of it blank; needs no graphics card, 1.5 minutes |
+| `test_splat.py` | The steps before the training on a made-up room, one wall of it blank; needs no graphics card, half a minute |

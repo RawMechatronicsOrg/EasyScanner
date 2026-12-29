@@ -71,6 +71,7 @@ def main():
     a = p.parse_args()
     work = Work(a.work)
     shutil.rmtree(work / "colmap", ignore_errors=True)
+    (work / "way.npz").unlink(missing_ok=True)
     (work / "colmap" / "sparse").mkdir(parents=True)
     colmap = Colmap(work, a.colmap)
     first = [n for n, *_ in json.loads((work / "picked.json").read_text()) if "_" not in n]

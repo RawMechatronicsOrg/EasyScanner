@@ -13,9 +13,10 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from scipy.spatial.transform import Rotation
 
 import screens
-from common import Work, beside_line, read_model, tenths
+from common import Work, beside_line, read, read_model, tenths
 from turns import off, turns
 
 T = torch.float64
@@ -160,6 +161,26 @@ def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80):
     return (x.cpu().numpy() for x in (R, t, X, e[torch.tensor(back, device=dev)]))
 
 
+def carried(R0, t0, when, there, R, t):
+    """Poses for the frames too bare to be solved for: the way they were on (`R0`, `t0`, all frames), moved as the solved ones
+    before and after them in time were (`there`, with `R`, `t`). All frames' poses."""
+    R1, t1 = R0.copy(), t0.copy()
+    R1[there], t1[there] = R, t
+    k, bare = np.flatnonzero(there)[np.argsort(when[there])], np.flatnonzero(~there)
+    j = np.searchsorted(when[k], when[bare])
+    a, b = k[(j - 1).clip(0)], k[j.clip(max=len(k) - 1)]
+    w = np.where(a == b, 0, (when[bare] - when[a]) / np.maximum(when[b] - when[a], 1))
+    c0 = -np.einsum("nji,nj->ni", R0, t0)
+    by = []
+    for q in (a, b):
+        turned = R1[q].transpose(0, 2, 1) @ R0[q]      # the old room to the new one
+        by.append((R0[bare] @ turned.transpose(0, 2, 1), np.einsum("nij,nj->ni", turned, c0[bare] - c0[q]) - np.einsum("nji,nj->ni", R1[q], t1[q])))
+    r = Rotation.from_rotvec(w[:, None] * Rotation.from_matrix(by[1][0] @ by[0][0].transpose(0, 2, 1)).as_rotvec()).as_matrix() @ by[0][0]
+    c = (1 - w)[:, None] * by[0][1] + w[:, None] * by[1][1]
+    R1[bare], t1[bare] = r, -np.einsum("nij,nj->ni", r, c)
+    return R1, t1
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("work", type=Path)
@@ -207,6 +228,18 @@ def main():
     count = np.bincount(pt, minlength=len(X))
     keep = (count >= 3) & (np.bincount(pt, e, minlength=len(X)) / np.maximum(count, 1) < 2)
     new, k = np.cumsum(keep) - 1, keep[pt]
+    if (work / "way.npz").exists():
+        # from_walk.py knows where the bare ones were, too
+        way = read(work / "way.npz")
+        every = [str(n) for n in way["names"]]
+        at = {n: i for i, n in enumerate(every)}
+        order = np.array([at[n] for n in names])
+        there = np.zeros(len(every), bool)
+        there[order] = True
+        o = np.argsort(order)
+        R, t = carried(way["R"], way["t"], way["when"], there, R[o], t[o])
+        print(f"{(~there).sum()} bare frames carried along between their neighbours")
+        names, cam = every, order[cam]
     np.savez(work / "scene.npz", names=names, R=R, t=t, X=X[keep], C=C[keep], screens=glow)
     np.savez(work / "seen.npz", cam=cam[k], pt=new[pt[k]], uv=uv[k], px=e[k])
     c = -np.einsum("nji,nj->ni", R, t)
