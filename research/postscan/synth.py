@@ -30,6 +30,11 @@ def body(name):
     from manifold3d import Manifold
     if name == "box":
         m = Manifold.cube((90.02, 60.05, 40.10), True)
+    elif name.startswith("tray"):  # walls of 1.5 mm, a floor of 2.2, a step and a post, so that it lies in one way only
+        m = Manifold.cube((80, 50, 22), True) - Manifold.cube((77, 47, 22), True).translate((0, 0, 2.2))
+        m = m - Manifold.cube((30, 20, 30), True).translate((40, 25, 0)) + Manifold.cube((31.5, 1.5, 22), True).translate((24.25, 15.75, 0))
+        m = m + Manifold.cube((1.5, 9.25, 22), True).translate((25.75, 20.375, 0)) - Manifold.cube((8, 12, 30), True).translate((-22, -8, 0))
+        m = m.rotate((180, 0, 0)) if name == "tray over" else m
     else:  # an L with a step: a hollow corner on the board, and two heights
         m = Manifold.cube((110, 30, 45), True).translate((0, -20, 0)) + Manifold.cube((35, 45, 25), True).translate((-37.5, 15, -10))
     m = m.to_mesh()

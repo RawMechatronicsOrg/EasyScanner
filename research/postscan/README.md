@@ -11,6 +11,7 @@ gpy postscan.py <capture> --level full     stereo of the same frames too: fills 
 gpy gaps.py <capture>                      in a minute or two: what was missed and where to stand to get it
 gpy postscan.py <capture> <capture>        scans that go on with each other, board and object untouched in between, as one
 gpy join.py <A.post> <B.post> --out <dir>  two scans of an object, turned over in between, into one model
+gpy join.py <part.post> <whole.post> --out <dir> --whole    a thin part and the whole thing it belongs to: the car's body alone from inside, the car from outside
 gpy passport.py <folder>                   the page again
 ```
 
@@ -47,12 +48,17 @@ is refused.
 | | passes averaged along the normal, wide on plain places, narrow at edges | |
 | mesh | closed (Poisson); flat underside where the object stands: inside its lowest outline and under the rest of it, except where paper was seen; nothing where the camera looked through, nothing outside the hull of what was measured | |
 | stereo | PatchMatch with the laser masked out | in blocks where it was not told of the laser's surface it finds the same one: 0.3 mm off at most on average, six places of ten within 1 mm |
+| joining | every way the second scan may have been put down is tried | what both measured agrees, nothing contradicts, and the next way is clearly worse (or the colours tell them apart) |
+| | the second scan is eased onto the first along the normals, by as much as they are apart round about, so that no step is left where one ends | |
+| | if that fails, as the other side of a **thin part** (`thin.py`): laid so that it runs evenly behind the first, with its lowest place on the paper the first scan saw | three tenths of one side have the other behind them at an even depth, what both saw agrees, neither lies where the other's camera looked through, and the next way is far worse |
+| | a thin part is given one skin round both sides, without the carving, which eats walls of a millimetre; rims that no scan saw stay open | |
 | colour | the lamp's place found on the white paper, its light and shadows undone | light on kept back frames is told better than by a lamp at the camera |
 | | frames laid on each other by the picture | a third of the frames that had no part in it is then more like the texture |
 | | 2048 texels, or 4096 | the halves agree on finer detail than 2048 can hold |
 
 What is guessed is always guessed the same way: the underside is flat, a hole is closed smoothly, colour is carried over
-from beside it. Wires, rings and other parts thinner than 3 mm that stick out are left out, and the passport says so.
+from beside it. Wires, rings and other parts thinner than 3 mm that stick out are left out, and the passport says so; of two
+scans joined, what they measured of such a part stays.
 
 ## The numbers in the passport
 
@@ -74,6 +80,7 @@ real film codec (`synth.py`, 800 frames each, 2026-12-28).
 | colour | | 0.99 of the true brightness, half of the places within 5 % |
 | place of the lamp, mm from the camera | 130, 87, 64 | 130, 87, 61 |
 | the box and the same turned over, joined | | 180 degrees, 0.10 mm apart; 1 % guessed instead of 8 and 10 % |
+| a tray with walls of 1.5 mm and a floor of 2.2 (points with noise, no film), turned over, joined | | 0.1 mm off its place at the worst corner |
 | L-shaped bracket, volume from noisy points | 185.7 cm3 | 185.7 cm3 |
 
 Real films: two scans of one pencil case. The complete one comes out "scan more" with the far end in red and the first
@@ -95,7 +102,7 @@ This is kind to the tracker: nobody asked the print for a pose, but it lay there
 film with the board really out of sight was tried.** The thing itself must still stand on the board.
 
 ```
-gpy test_postscan.py                        the parts, on known data; about two minutes
+gpy test_postscan.py                        the parts, on known data; some five minutes
 gpy synth.py <dir> --body box --frames 800  a synthetic scan (`--down 180`: turned over)
 gpy synth.py <dir> --judge <dir>.post       what came out of it against the truth
 ```
@@ -103,6 +110,9 @@ gpy synth.py <dir> --judge <dir>.post       what came out of it against the trut
 ## Known to be weak
 
 - Shiny and thin things: a ring or a chain comes out as crumbs or not at all.
+- A thin part's sides are kept at least 0.8 mm apart, so a thinner wall comes out thicker. `--whole` takes for the part what lies
+  within 4 mm behind it or on it: something else pressed close to it goes along. And it looks for the part about the middle of
+  the whole: a door far from there it will not find.
 - Two scans of something soft: turned over it is another shape, and `join.py` says so and stops.
 - A plain box or cylinder of one colour cannot be joined: it fits itself in several ways. Put a mark on it.
 - The board's own corners must be seen, 12 or nearly half of them: an object that covers most of the board is refused.

@@ -26,21 +26,22 @@ THIN = 1.5  # mm: a part that sticks out and is thinner than twice this is less 
 
 
 class Mesh:
-    """V (mm), F; guessed: per vertex; to: (R, o), board frame to the object's: (P - o) @ R.T"""
+    """V (mm), F; guessed: per vertex; to: (R, o), board frame to the object's: (P - o) @ R.T; thin: an open skin round a thin
+    part (thin.py), with no underside guessed flat"""
 
-    def __init__(self, V, F, guessed, R, o):
-        self.V, self.F, self.guessed, self.R, self.o = V, F, guessed.astype(bool), R, o
+    def __init__(self, V, F, guessed, R, o, thin=False):
+        self.V, self.F, self.guessed, self.R, self.o, self.thin = V, F, guessed.astype(bool), R, o, bool(thin)
         n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
         self.area = np.linalg.norm(n, axis=1) / 2
         self.Fn = n / np.maximum(2 * self.area, 1e-12)[:, None]
         v = np.stack([np.bincount(F.ravel(), np.repeat(n[:, i], 3), len(V)) for i in range(3)], 1)
         self.N = v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-12)
         self.middle = V[F].mean(1)
-        self.under = (self.Fn[:, 2] < -0.8) & (self.middle[:, 2] < 0.9) & (self.guessed[F].sum(1) >= 1)
+        self.under = (self.Fn[:, 2] < -0.8) & (self.middle[:, 2] < 0.9) & (self.guessed[F].sum(1) >= 1) & (not self.thin)
         self.unseen = self.under | (self.guessed[F].mean(1) > 0.5)
 
     def save(self, path):
-        np.savez(path, V=self.V, F=self.F, guessed=self.guessed, R=self.R, o=self.o)
+        np.savez(path, V=self.V, F=self.F, guessed=self.guessed, R=self.R, o=self.o, thin=self.thin)
 
     @classmethod
     def load(cls, path):
@@ -167,7 +168,7 @@ def build(s, ground, report, extra=None, apart=1.0, faces=None):
     pc.normals = o3d.utility.Vector3dVector(np.r_[u, np.tile([0, 0, -1.0], (len(U), 1))])
     depth = int(np.clip(np.ceil(np.log2(np.ptp(Q, axis=0).max() * 1.15 / 0.5)), 6, 10))
     m, _ = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(pc, depth=depth, scale=1.15, n_threads=cloud.nb.get_num_threads(), linear_fit=True)
-    V, F, low = _solid(np.asarray(m.vertices), np.asarray(m.triangles), Q, U, (eye - o) @ R.T, (hit - o) @ R.T, report, faces)
+    V, F, low = _solid(np.asarray(m.vertices), np.asarray(m.triangles), Q, U, (eye - o) @ R.T, (hit - o) @ R.T, report, faces, (Q, u) if (whose == 1).any() else None)
     o, Q = o + low * R[2], Q - [0, 0, low]
     measured = cKDTree(Q).query(V, workers=-1)[0] < NEAR
     M = Mesh(V, F, ~measured, R, o)
@@ -180,6 +181,13 @@ def build(s, ground, report, extra=None, apart=1.0, faces=None):
     d = M.scene().compute_distance(o3d.core.Tensor(((hit - o) @ R.T)[(ground.over(hit) > 2.5) & (whose < 2)].astype(np.float32))).numpy()
     report.update(points_to_mesh_mm=[float(np.median(d)), float(np.percentile(d, 95))])
     return M
+
+
+def new_to(P, n, Q, m, reach):
+    """Which of the points (P, n) show a surface that (Q, m) has nothing of within `reach` mm. One that faces another way is
+    another surface: past an edge, or the other side of a wall."""
+    d, i = cKDTree(Q).query(P, 6, workers=-1)
+    return ~((d < reach) & ((m[i] * n[:, None]).sum(2) > 0.5)).any(1)
 
 
 def _flat(Q):
@@ -255,19 +263,31 @@ def _fine(coarse, shape, step, first=0.0):
     return out
 
 
-def _thin(solid, h, report):
-    """Cubes of parts that stick out and are thinner than the line can measure: a wire, a ring. Left out and said so."""
+def _thin(solid, h, report, lo, seen=None):
+    """Cubes of parts that stick out and are thinner than the line can measure: a wire, a ring. Left out and said so.
+    `seen`: the measured points of two scans joined, with their normals; what they show from both sides, a car's wing, stays."""
     opened = distance_transform_edt(~(distance_transform_edt(solid) * h >= THIN)) * h <= THIN
     lab, k = label(solid & (distance_transform_edt(~opened) * h > 1.2))
-    size = np.bincount(lab.ravel(), minlength=k + 1)[1:] * h**3
-    report["thin_parts_left_out"] = int((size > 8).sum())
-    if not (size > 8).any():
+    out = np.bincount(lab.ravel(), minlength=k + 1) * h**3 > 8
+    out[0] = False
+    if seen is not None and out.any():
+        P, n = seen
+        tree = cKDTree(P)
+        for c in np.where(out)[0]:
+            d, i = tree.query(np.argwhere(lab == c) * h + lo, 12, distance_upper_bound=NEAR + h, workers=-1)
+            near = np.isfinite(d)
+            u = n[np.unique(i[near])]
+            if near[:, 0].mean() > 0.7 and len(u) > 10:
+                way = u @ np.linalg.eigh(u.T @ u)[1][:, 2]  # the way they look the most, and how many look back
+                out[c] = min((way > 0.4).mean(), (way < -0.4).mean()) < 0.15
+    report["thin_parts_left_out"] = int(out.sum())
+    if not out.any():
         return np.zeros_like(solid)
-    away = np.isin(lab, np.where(size > 8)[0] + 1)
+    away = out[lab]
     return away | (solid & ~opened & (distance_transform_edt(~away) * h < 2 * THIN))
 
 
-def _solid(V, F, Q, U, eye, hit, report, faces):
+def _solid(V, F, Q, U, eye, hit, report, faces, seen=None):
     """The inside of the Poisson surface, less what was looked through, less slivers that stick out; its boundary,
     set down on z = 0, and by how much that was."""
     from skimage.measure import marching_cubes
@@ -294,7 +314,7 @@ def _solid(V, F, Q, U, eye, hit, report, faces):
     into = _fine(distance_transform_edt(free) - 1.0, S.shape, 1 / h, 0.5 / h)  # mm past the first cube, which may hold the surface
     report["looked_through_cm3"] = round(float(((S < 0) & (into > 0)).sum() * h**3 / 1000), 2)
     S = np.where(into > 0, np.maximum(S, into), S)
-    away = _thin(S[::2, ::2, ::2] < 0, 2 * h, report)
+    away = _thin(S[::2, ::2, ::2] < 0, 2 * h, report, lo, seen)
     S[np.repeat(np.repeat(np.repeat(away, 2, 0), 2, 1), 2, 2)] = 0.2
     lab, _ = label(S < 0)
     S[(S < 0) & (lab != np.bincount(lab.ravel())[1:].argmax() + 1)] = 0.2
