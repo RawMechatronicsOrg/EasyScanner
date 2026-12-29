@@ -432,7 +432,8 @@ pub struct Tracker {
     begun: usize,
     /// Begun anew and not grown yet: all its points serve, each as well as it is known, and no pose is told.
     young: bool,
-    /// Kept pictures of the last part laid that are to be adjusted to what it was laid on: the first of them.
+    /// Kept pictures of the last part laid that are to be adjusted to what it was laid on: the first of them. None where the board or
+    /// the sensors laid it: nothing saw both yet, and there is nothing to adjust by.
     relay: Option<usize>,
     met: Vec<Meeting>,
     /// The part this one seems to lie in, where, and since when.
@@ -1258,7 +1259,9 @@ impl Tracker {
             let z = self.cam.ray(px);
             let ray = mat_t_vec(&pose.r, [z[0], z[1], 1.0]);
             let depth = about.unwrap_or_else(|| self.scene * self.face(c, ray)).clamp(120.0, 1200.0 * self.opt.far);
-            let (x, d) = (add(c, scale(ray, depth)), scale(ray, 1.0 / norm(ray)));
+            // where its row had it, and not where the ray of the frame's own moment goes: a part's points count from the next frame on
+            let x = pose.to_board(motion.of_row([z[0] * depth, z[1] * depth, depth], px[1], self.cam.h));
+            let d = scale(sub(x, c), 1.0 / norm(sub(x, c)));
             let (across, along) = ((f / (0.25 * depth)).powi(2), (120.0 * self.opt.far).powi(-2));
             let h: M3 = std::array::from_fn(|i| std::array::from_fn(|j| across * (if i == j { 1.0 } else { 0.0 } - d[i] * d[j]) + along * d[i] * d[j]));
             let id = self.born;
@@ -1607,6 +1610,7 @@ impl Tracker {
         if let (true, Some(b), Some(g), Some(i)) = (sound, &board, &got, self.aside.iter().position(|p| p.laid)) {
             place = self.agreed(self.aside[i].number, within(&g.pose, b), at, &g.pose, 5).map(|by| (i, by));
         }
+        let by_board = place.is_some();
         if place.is_none()
             && let (true, Some((of, by, _)), Some(g)) = (sound, self.hint, &got)
             && let Some(i) = self.aside.iter().position(|p| p.number == of)
@@ -1661,6 +1665,9 @@ impl Tracker {
         got.found.iter_mut().for_each(|f| f.i += before);
         got.found.extend(there.into_iter().flat_map(|g| g.found));
         self.join(i, by, true, out);
+        if by_board {
+            self.relay = None;
+        }
         Some(got)
     }
 
@@ -1684,7 +1691,9 @@ impl Tracker {
             if held + 1 >= HELD {
                 self.left = None;
                 if let Some(i) = self.aside.iter().position(|p| p.number == of) {
-                    return self.take(i, by, out);
+                    self.take(i, by, out);
+                    self.relay = None;
+                    return;
                 }
             }
         }
@@ -1787,7 +1796,9 @@ impl Tracker {
             let new: Vec<usize> = (0..self.points.len()).filter(|&i| !self.young && !self.points[i].known(&self.opt)).collect();
             let Some(mut got) = got else {
                 // the sensors carry it on, or the hand slows down
-                self.speed = scale(self.speed, 0.8);
+                if !self.carried {
+                    self.speed = scale(self.speed, 0.8);
+                }
                 self.lost += 1;
                 // the map it went back to did not hold
                 self.left = None;
@@ -2192,9 +2203,9 @@ mod tests {
         assert!(aside(&scene, 90.0).is_some_and(|d| d < 1.0));
     }
 
-    /// The laser's line across the picture, on the plane the scene is.
-    fn line(t: f64) -> Vec<Lit> {
-        let p = hand(t);
+    /// The laser's line across the picture, on the plane the scene is, through a shutter that rolls for `readout`.
+    fn line(t: f64, readout: f64) -> Vec<Lit> {
+        let p = hand(t + readout * (420.5 / H as f64 - 0.5));
         let c = p.camera_position();
         (0..W / 2)
             .map(|i| {
@@ -2225,7 +2236,7 @@ mod tests {
             let t = 1.0 + i as f64 / 30.0;
             let mut f = filmed(if t < 4.5 || t > 8.0 && t < 9.5 { &left } else if t < 8.0 { &right } else { &all }, &hand, t, 0.0);
             if i % 2 == 0 {
-                f.laser = line(t);
+                f.laser = line(t, 0.0);
             }
             if t < 9.5 {
                 // what the sensors told of its place as it was left is long forgotten
@@ -2260,7 +2271,7 @@ mod tests {
             let t = 1.0 + i as f64 / 30.0;
             let mut f = filmed(if t < 4.5 { &left } else { &right }, &hand, t, 0.0);
             if t < 4.9 {
-                f.laser = line(t);
+                f.laser = line(t, 0.0);
             }
             let o = k.step(f, (t < 4.0).then_some((hand(t), STILL)), None);
             assert!(t < 5.0 || o.pose.is_none() && k.keyframes.len() <= YOUNG_KEPT, "{t}: {:?}, {} kept", o.how, k.keyframes.len());
@@ -2274,7 +2285,7 @@ mod tests {
     #[test]
     fn a_new_part_is_begun_where_nothing_is_known_and_laid_where_both_are_seen() {
         let [all, left, right] = halves();
-        for (back, board) in [(false, false), (true, false), (false, true)] {
+        for (back, board, readout) in [(false, false, 0.0), (true, false, 0.0), (false, true, 0.0), (true, false, 0.03), (false, true, 0.03)] {
             let mut k = tracker(Broken::Not, Broken::Not, 11.0);
             k.opt.anew = 10;
             let (mut told, mut joined, mut own): (Vec<(f64, usize, Pose)>, Vec<Joined>, usize) = Default::default();
@@ -2282,12 +2293,13 @@ mod tests {
             for i in 0..270 {
                 let t = 1.0 + i as f64 / 30.0;
                 let scene = if t < 4.5 { &left } else if t > 7.5 && back { &all } else { &right };
-                let mut f = filmed(scene, &hand, t, 0.0);
+                let mut f = filmed(scene, &hand, t, readout);
                 if i % 2 == 0 {
-                    f.laser = line(t);
+                    f.laser = line(t, readout);
                 }
                 let seen = t < 4.0 || board && t > 7.5 && k.apart();
-                let o = k.step(f, seen.then_some((hand(t), STILL)), None);
+                let (truth, (w, v)) = (hand(t), moving(t));
+                let o = k.step(f, seen.then_some((truth, Motion { w, v: mat_vec(&truth.r, v), readout })), None);
                 match (o.how, o.pose) {
                     (How::Apart, Some(p)) => {
                         own += 1;
@@ -2298,7 +2310,7 @@ mod tests {
                 }
                 joined.extend(o.joined);
             }
-            assert!(own > 40, "{own} told in a part of its own; {back} {board}");
+            assert!(own > 65, "{own} told in a part of its own; {back} {board} {readout}");
             if !back && !board {
                 assert!(joined.is_empty() && k.apart());
                 continue;
@@ -2306,8 +2318,8 @@ mod tests {
             assert!(joined.len() == 1 && !k.apart(), "{joined:?}");
             let off: Vec<f64> = told.iter().filter(|p| p.1 == joined[0].part).map(|p| crate::board::off(&joined[0].pose(&p.2), &hand(p.0), 360.0, 450.0)).collect();
             let worst = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
-            assert!(off.len() > 40 && worst(&off) < 3.0, "{:.2} of {}", worst(&off), off.len());
-            assert!(late.len() > 30 && worst(&late) < 1.5, "{:.2} of {}", worst(&late), late.len());
+            assert!(off.len() > 40 && worst(&off) < 1.2, "{:.2} of {}", worst(&off), off.len());
+            assert!(late.len() > 30 && worst(&late) < 0.5, "{:.2} of {}", worst(&late), late.len());
         }
     }
 
