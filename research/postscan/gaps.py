@@ -103,6 +103,14 @@ def beyond(mesh, mask, cell=3.0):
     return np.concatenate(M), np.concatenate(N), np.concatenate(A), extra
 
 
+def shown(scene, C, N, p):
+    """Which of the places C, normals N, a phone at p sees, and not too much from the side."""
+    d = p - C
+    r = np.linalg.norm(d, axis=1, keepdims=True)
+    hid = scene.test_occlusions(o3d.core.Tensor(np.c_[C + N * 0.05, d / r].astype(np.float32))).numpy()
+    return ((d * N).sum(1) / r[:, 0] > 0.35) & ~hid
+
+
 def stands(mesh, C, N, area, most=4):
     """Places for the phone, the one that shows most of what is missing first: (place mm, cm2 it shows)."""
     far = float(np.clip(1.4 * np.ptp(mesh.V, axis=0).max(), 260, 420))
@@ -113,11 +121,8 @@ def stands(mesh, C, N, area, most=4):
         for turn in range(0, 360, 15):
             u, a = np.radians(up), np.radians(turn)
             p = mid + far * np.array([np.cos(u) * np.cos(a), np.cos(u) * np.sin(a), np.sin(u)])
-            d = p - C
-            r = np.linalg.norm(d, axis=1, keepdims=True)
-            hid = s.test_occlusions(o3d.core.Tensor(np.c_[C + N * 0.05, d / r].astype(np.float32))).numpy()
             places.append(p)
-            shows.append(((d * N).sum(1) / r[:, 0] > 0.35) & ~hid)
+            shows.append(shown(s, C, N, p))
     left, out, whole = np.ones(len(C), bool), [], area.sum()
     while len(out) < most:
         gain = [area[v & left].sum() for v in shows]

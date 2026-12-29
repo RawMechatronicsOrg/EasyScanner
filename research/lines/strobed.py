@@ -38,6 +38,7 @@ import cv2
 import numpy as np
 
 sys.path += [str(Path(__file__).resolve().parents[1] / "boardless"), str(Path(__file__).resolve().parents[1])]
+import cover  # noqa: E402
 import phone as sensors  # noqa: E402
 import shelf  # noqa: E402
 from shared import ply  # noqa: E402
@@ -224,6 +225,17 @@ class Pose:
         return None
 
 
+def layer(draw, kind):
+    """The points of one kind in what the engine drew over a picture (android/core/engine/src/frame_out.rs)."""
+    f, out, i = np.frombuffer(draw, "<f4"), [], 0
+    while i + 3 <= len(f):
+        k, dim, n = int(f[i]), int(f[i + 1]), int(f[i + 2])
+        if k == kind:
+            out.append(f[i + 3:i + 3 + n * dim].reshape(n, dim))
+        i += 3 + n * dim
+    return np.concatenate(out) if out else np.zeros((0, 2), np.float32)
+
+
 class Eyes(threading.Thread):
     """The newest picture with what the engine found in it: from the running stream, else the phone's preview."""
 
@@ -232,6 +244,7 @@ class Eyes(threading.Thread):
         self.phone, self.live, self.lock = phone, False, threading.Condition()
         self.n, self.jpg, self.size, self.h, self.draw, self.picture, self.levels = 0, b"", (640, 480), None, b"", None, []
         self.cloud, self.dots, self.kept, self.ts, self.tall = 0, b"", False, 0, 0
+        self.red = np.zeros((0, 3))           # what the running scan has not reached yet
         self.solids, self.solid = 0, b""      # a mesh for the page, and how many there were
         self.start()
 
@@ -251,8 +264,16 @@ class Eyes(threading.Thread):
                 self.lock.notify_all()
 
     def take(self, number, dots):
-        """The running scan's cloud, as the engine gives it."""
-        self.dots, self.cloud = np.c_[z_up(dots[:, :3], self.tall), dots[:, 3]].astype("<f4").tobytes(), number
+        """The running scan's cloud, as the engine gives it, and what is missing in it."""
+        red = self.red               # the guide may put another in its place meanwhile
+        red = np.c_[red, np.full(len(red), -1)]
+        self.dots, self.cloud = np.r_[np.c_[z_up(dots[:, :3], self.tall), dots[:, 3]], red].astype("<f4").tobytes(), number
+
+    def line(self, h):
+        """The laser's points the engine took of the frame with the result `h`, px; none where a newer one is there already."""
+        with self.lock:
+            draw = self.draw if self.h is h else b""
+        return layer(draw, 10)
 
     def show_cloud(self, dots):
         self.kept, self.dots, self.cloud = True, dots, self.cloud + 1
@@ -417,6 +438,10 @@ class Guide:
     MODES = MODES
     LEADS = {"board", "world"}      # the modes that are this guide's own
     WISHES = set()                  # what else than its steps a button may ask for
+    # how bright the print's white is to be, of 255, and the ISO tried first. A white thing stands nearer to the LEDs than the print and
+    # is brighter, and the laser's line comes on top of it: brighter than this it drowns
+    WHITE, ISO = 150, 200
+    LED_US = 1500                   # the flash of an ISO that was kept before its flash was kept with it
 
     def __init__(self, a, of=None):
         """`of`: the guide it takes over from, with the phone's picture, the voice and the list of scans."""
@@ -432,6 +457,7 @@ class Guide:
         self.detector = cv2.aruco.CharucoDetector(cv2.aruco.CharucoBoard((b["squares_x"], b["squares_y"]), b["square_mm"], b["marker_mm"], cv2.aruco.getPredefinedDictionary(b["dict"])))
         self.ui, self.flow, self.now, self.screens = dict(BLANK), "scan", "home", 0
         self.wish, self.reply, self.run, self.iso, self.focus, self.scans, self.without = None, None, None, a.iso, None, 0, False
+        self.had = []                   # what the last scan's laser reached, for one that goes on with it (cover.py)
         self.captures, self.more, self.opened, self.out = [], False, False, None      # the scans the model is made of; whether the next goes on with them; whether it is one from the list; what ../postscan made of them
         self.mode = next((m for m in (getattr(a, "mode", None), self.kept().get("mode"), *self.MODES) if m in self.MODES), None)
         self.old, self.of = False, None          # whether an old scan is looked at, and the mode it was made in
@@ -624,7 +650,7 @@ class Guide:
         """A stream with the flashes in step; how many times the flash outshines the room, and whether the engine may go by it."""
         self.close()
         self.aim()
-        self.iso = self.iso or self.kept().get("iso") or 400
+        self.iso = self.iso or self.bright() or self.ISO
         self.run = Live(self.a, self.eyes, name, "--iso", str(self.iso), "--adjust", "live", *self.beside(name), *(x for f in flashes for x in ("--flash", f)))
         self.show(text="Catching the flash: hold the phone over the board and keep it still.", alert="", progress=0.02)
         t, ratio = time.monotonic(), None
@@ -645,6 +671,11 @@ class Guide:
                 self.show(progress=None)
                 return ratio, "outshines" not in log
         raise self.unlit()
+
+    def bright(self):
+        """The ISO found before, with a flash as long as this one."""
+        k = self.kept()
+        return k.get("iso") if k.get("led_us", self.LED_US) == self.a.led_us else None
 
     def beside(self, name):
         """What the host is asked for beside the engine in the stream `name`."""
@@ -693,7 +724,7 @@ class Guide:
 
     def light(self):
         """The camera's brightness found, by the flash of the LEDs alone."""
-        self.iso = self.iso or 400
+        self.iso = self.iso or self.ISO
         self.lights_out("light", "Now turn off the lights. The flashes will do.")
         time.sleep(3)
         for i in range(12):
@@ -707,10 +738,10 @@ class Guide:
             if not lit:
                 self.still_bright(ratio)
                 continue
-            if 140 <= white <= 225:
-                self.kept(iso=self.iso)
+            if 0.76 * self.WHITE <= white <= 1.22 * self.WHITE:
+                self.kept(iso=self.iso, led_us=self.a.led_us)
                 return
-            self.iso = int(np.clip(self.iso * ((185 / 255) / max(white / 255, 0.08)) ** 2.2 if white < 246 else self.iso / 3, 100, 3200))
+            self.iso = int(np.clip(self.iso * (self.WHITE / max(white, 20)) ** 2.2 if white < 246 else self.iso / 3, 100, 3200))
         raise Trouble("The brightness could not be found", "After twelve tries the board is still too dark or too bright.", ["Do the LEDs light the board evenly?", "Is the phone about 35 cm above the board?"])
 
     def dark(self):
@@ -750,13 +781,7 @@ class Guide:
         return None if len(set(i)) != len(i) or len(i) < 15 else (grid[i].astype(np.float32), corners[ok].astype(np.float32))
 
     def layer(self, kind):
-        f, out, i = np.frombuffer(self.eyes.draw, "<f4"), [], 0
-        while i + 3 <= len(f):
-            k, dim, n = int(f[i]), int(f[i + 1]), int(f[i + 2])
-            if k == kind:
-                out.append(f[i + 3:i + 3 + n * dim].reshape(n, dim))
-            i += 3 + n * dim
-        return np.concatenate(out) if out else np.zeros((0, 2), np.float32)
+        return layer(self.eyes.draw, kind)
 
     def camera(self):
         self.show("camera", "Move the dot to the blinking slice", "Keep the phone pointed at the middle of the board.", view="map",
@@ -969,7 +994,10 @@ class Guide:
         self.show(title="Steady", text="", view="scan", buttons=[["next", "Finish scan"]],
                   say="Scanning. " + ("Hold the line across the object and turn the board. " if self.mode == "board" else "Move the line slowly across the whole object and go round it. ") + ("Keep the board in view for the first seconds." if self.without and not stuck else "The board has to stay in view."))
         gate = self.config.get("gate") or {}
-        limit, limit_turn = gate.get("max_speed_mm_s", 50), gate.get("max_turn_deg_s", 10)      # else the engine's own (scan_algo::gate::GateCfg)
+        own = gate.get("max_speed_mm_s", 50), gate.get("max_turn_deg_s", 10)      # else the engine's own (scan_algo::gate::GateCfg)
+        begun = self.had if more else []                                          # what the scans this one goes on with have seen of the thing
+        cov = cover.Cover.of(self.a.gpy, self.a.calibrations, self.board, begun) if self.without and not stuck else None
+        since, trouble = None, None      # when all sides had been seen; what was said of the search for what is missing
         went, calm, fast, t0, s, t, free, asking, told = [], Calm(), deque(maxlen=12), time.monotonic(), {}, 0.0, False, False, ""
         turned_at, waits, passed = -1e9, False, 0        # board-driven, after a turn: for the board's first poses in its new place; frames taken in a row
         whole, over, self.reply = 0, True, None
@@ -978,6 +1006,7 @@ class Guide:
                 if h is None:
                     continue
                 now, g = time.monotonic(), int(h[H["gate"]]) if np.isfinite(h[H["gate"]]) else 1
+                limit, limit_turn = not stuck and (s.get("boardless") or {}).get("limits") or own      # with a flash the tracker allows more than the settings
                 pose = Pose(h) if np.isfinite(h[H["euler"]]) else None
                 stage = {"at": None, "look": None, "bearing": None}
                 if pose:
@@ -988,8 +1017,17 @@ class Guide:
                     stage = {"at": at.tolist(), "look": z_up(pose.axes[:, 2], 0).tolist(), "bearing": round_}
                     if g == 0 and h[H["in_volume"]] > 15 and pose.tilt > 12:
                         went.append((now, int(round_ // 45)))
+                    if g == 0 and cov:
+                        cov.add(self.eyes.line(h), pose.axes, pose.at, now)
+                if cov and cov.look(now):
+                    self.eyes.red = cov.red
+                    note(f"so far  {cov.missed:.0f} cm2 can still be scanned, from {len(cov.open)} places" + (f"; {cov.lost:.0f} the laser does not take" if cov.lost else ""))
+                if cov and cov.trouble != trouble:
+                    trouble = cov.trouble
+                    if trouble:
+                        note(f"! what is missing cannot be told: {trouble}")
                 b = s.get("boardless") or {}
-                fast.append(h[H["speed"]] > BY_HAND * limit)
+                fast.append(h[H["speed"]] > max(BY_HAND * own[0], 1.25 * limit))
                 if self.mode == "board" and (b.get("turning") or sum(fast) > 0.6 * fast.maxlen):      # the tracker's word where it has one
                     turned_at = now
                     calm.seen.clear()
@@ -1006,6 +1044,9 @@ class Guide:
                     # left out, and its sides are to be gone round again; the status was asked for up to 0.7 s after that
                     moved, free, lost = b["moved"], False, b.get("left_out_s") or 0
                     went = [w for w in went if w[0] < t - 0.8 - lost]
+                    if cov:
+                        cov.forget(t - 0.8 - lost, now, self.mode == "world")
+                        self.eyes.red = cov.red
                     asking = self.mode == "world"
                     note(f"** the board was moved by hand, {lost:.1f} s of the scan left out")
                     waits, passed = not asking, 0
@@ -1040,26 +1081,42 @@ class Guide:
                         self.voice.say(title, every=9)
                 if now - t > (0.3 if self.mode == "board" else 0.7):
                     t, s = now, self.run.status()
-                sides = [min(sum(k == i for _, k in went) / SIDE, 1) for i in range(8)]
+                # one that goes on with another needs only what that has missed, once it is known
+                rest = begun and cov and cov.helped and cov.alive(now)
+                sides = [1 if rest else min(sum(k == i for _, k in went) / SIDE, 1) for i in range(8)]
+                seen = min(sides) >= 1
+                since = (since or now) if seen else None
+                # a side from where something is still to be had is not done, however long it was looked at
+                holes = {cov.side(p["at"]): p for p in reversed(cov.open)} if cov else {}
+                sides = [min(x, 0.9) if i in holes else x for i, x in enumerate(sides)]
                 left, way = [i for i in range(8) if sides[i] < 1], ""
                 to = None
                 if left and pose:
                     to = min(left, key=lambda i: abs(turned(45 * i + 22.5 - round_)))
                     d = turned(45 * to + 22.5 - round_)
                     way = "Go to the blinking side." if self.mode != "board" else "Now the side before you." if abs(d) < 25 else f"Turn the board {way_round(d, 15)}."
-                self.show(tone=tone, title=title, small=small, text=way if tone in ("ok", "slow", "board") else "", scan=stage | {"sides": sides, "to": to}, holds=None if asking else self.held(h, b, free, stuck), nums=[] if asking else self.numbers(h, s, b), progress=sum(sides) / 8,
+                    if seen:
+                        way = f"The laser has not reached the red yet, {cov.missed:.0f} cm². {way} Hold the phone {holes[to]['high'] / 10:.0f} cm above the table."
+                        self.voice.say("Not all of the object is scanned. Go on where the screen shows it.", every=30)
+                elif seen:
+                    way = "Looking for what was missed. Go on."
+                self.show(tone=tone, title=title, small=small, text=way if tone in ("ok", "slow", "board") else "", scan=stage | {"sides": sides, "to": to}, holds=None if asking else self.held(h, b, free, stuck), progress=sum(sides) / 8,
+                          nums=[] if asking else [*([["still to scan, cm²", number(cov.missed)]] if cov and cov.missed is not None else []), *self.numbers(h, s, b)],
                           buttons=[["stay", "Go on from here", "Keep the board in view until its new place is learnt."], ["turn", "Switch to board-driven", "Then the board may be turned at will."], ["next", "Finish scan"]] if asking else [["next", "Finish scan"]])
-                whole = whole + 1 if not left else 0
+                whole = whole + 1 if seen and not asking and (not cov or cov.done(now, since)) else 0
                 if whole == 1:
                     t = 0.0                 # the status anew: a side may just have been left out
                 if whole == 3:
-                    self.voice.say("All sides are done. Finishing.")
+                    self.voice.say("The laser does not take the rest. Finishing." if cov and cov.lost else "All sides are done. Finishing.")
                     break
         except Stop as stop:
             over = str(stop) == "next"
             if not over:
                 raise
         finally:
+            self.eyes.red = np.zeros((0, 3))
+            if cov:
+                cov.end()
             if self.run and self.run.p.poll() is None:
                 self.show(title="Finishing", small="fitting the passes to each other", tone="ok", silent=False, text="", alert="", buttons=[])
                 note(f"{self.run.ask('SCAN_STOP')} | {self.run.ask('PHOTOS_STOP')} | {time.monotonic() - t0:.0f} s")
@@ -1070,6 +1127,7 @@ class Guide:
         s = self.run.status()
         self.folder = windows(s["engine_dir"]) / "sessions" / name
         self.captures, self.more = [*(self.captures if more else []), windows(s["capture_dir"])], False
+        self.had = cov.lines if cov else begun
         self.shelf.note(self.captures[-1].name, mode=self.mode)
 
     # ── what became of it ──
@@ -1092,9 +1150,6 @@ class Guide:
         f = (j.get("adjusted") or {}).get("fit") or {}
         if f.get("visits_apart_after_mm") is not None:
             nums += [["passes apart, mm", f"{f['visits_apart_before_mm']:.2f}"], ["after the fit, mm", f"{f['visits_apart_after_mm']:.2f}"]]
-            before, after = (j["adjusted"].get(f"held_out_{w}_mm") for w in ("before", "after"))
-            if before and after:     # the pieces the fit did not see: they say whether it helped
-                nums.append(["pieces kept back, mm", f"{before:.2f} → {after:.2f}"])
         note(f"result: {file} {nums}")
         self.file, self.out = file, None
         self.saved = lambda **more: self.show("result", "Scan saved" if not opened else "Scan", str(file), view="cloud", nums=nums, buttons=[["model", "Build the model"], *([] if opened else [["more", "Scan more"]]), ["folder", "Show in folder"], ["home", "Back to the start"]], **more)
@@ -1456,7 +1511,7 @@ def parser(about):
     p.add_argument("--open", action="store_true", help="opens the page in the browser once it is there")
     p.add_argument("--iso", type=int, help="the first tried")
     p.add_argument("--show", help="a cloud to begin with, .ply")
-    p.add_argument("--led-us", type=int, default=1500, help="how long the LEDs light the table; a room has 2000")
+    p.add_argument("--led-us", type=int, default=300, help="how long the LEDs light the table: with more the laser's line drowns on a white thing; a room has 2000")
     p.add_argument("--laser-us", type=int, default=2500)
     p.add_argument("--readout-ns", type=int, default=29_650_000, help="a Galaxy A23's")
     p.add_argument("--port", type=int, default=8770)

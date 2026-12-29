@@ -243,7 +243,7 @@ real phone: a gated error source should cost about as much, not more.
 | tilt vs gravity | ≤ 5° | the accelerometer against where "down" was learned to be in the board's frame. It catches a wrong tilt the gyro has come to follow. Idle until the gyroscope is calibrated and while the phone is being pushed; a board that was moved is noticed after 2 s and learned again |
 | pose jump | ≤ 3 mm | the pose against a constant-velocity prediction from the posed frames of the last 250 ms (the pair of frames whose line explains the most of them, so a flipped frame in the history is outvoted), measured as the farthest any point of the working volume would move — max over its corners, which bounds every point inside. Catches single-frame flips and jitter that the 200 ms speed average smooths over |
 | blur | ≤ 8 px of a 1280-px-wide frame | with the frame's exposure known ([frame metadata](#frame-metadata-rolling-shutter-and-motion-blur)): the longest path a point of the board or the volume that the image shows draws on it while the shutter is open, from the gyro's turn and the pose track's speed, scaled to a 1280-px width. A blurred frame is refused on its own; only three in a row close the gate for the hysteresis below. Idle without the exposure, a pose or the motion |
-| speed / turn | ≤ 50 mm/s, ≤ 10°/s | a rolling shutter reads the frame out over ~20 ms: 10 ms × 50 mm/s = 0.5 mm, and 0.1° at 300 mm is 0.5 mm. With the frame's skew known the engine corrects for it ([below](#frame-metadata-rolling-shutter-and-motion-blur)); the limits stay until real scans say how far that goes |
+| speed / turn | ≤ 50 mm/s, ≤ 10°/s | a rolling shutter reads the frame out over ~20 ms: 10 ms × 50 mm/s = 0.5 mm, and 0.1° at 300 mm is 0.5 mm. With the frame's skew known the engine corrects for it ([below](#frame-metadata-rolling-shutter-and-motion-blur)); the limits stay until real scans say how far that goes. Where a flash lights the frames, all rows at one moment, and the PC follows the way without the board (`--boardless`), it allows 200 mm/s and 40°/s |
 | hysteresis | 5 frames | after any reject (a board loss included) the frame must pass 5 in a row before its points count: a pose coming back from a flip wobbles |
 
 **Point gate** (each in-volume point of an accepted frame): range from the
@@ -1423,7 +1423,7 @@ lens; the laser's plane is calibrated anew after.
   part's number, in that part's own frame; the event `joined` tells how it is moved. [`../research/postscan`](../research/postscan/README.md)
   builds the model from it. `status` on the
   control port says how it goes (`boardless`), whether the board is still needed
-  (`needs_board`), whether a hand is turning it (`turning`), how often it was moved and how many seconds of the scan that put in
+  (`needs_board`), how fast the camera may go, mm/s and deg/s (`limits`), whether a hand is turning it (`turning`), how often it was moved and how many seconds of the scan that put in
   doubt the last time (`moved`, `left_out_s`) and, where nothing can be followed, `why`.
 
 `--board-s <s>` tries it out with the board on the table: from when the map begins it

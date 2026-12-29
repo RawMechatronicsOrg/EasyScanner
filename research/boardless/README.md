@@ -334,6 +334,42 @@ match, for this tracker is led by the same gyroscope.
 What is left is drift: nothing holds the map's turn over minutes, though the gyroscope and
 gravity could, and nothing is adjusted once it is out of the last twelve kept pictures.
 
+### What does not make it faster in a room (2026-12-29)
+
+On the first live walk, 240 s and 21 m, the tracker's time grew from 5 to 26 ms a frame and the host left out 487 frames of 8763, most of them
+in the last minute. Tried on that walk and on the one above, the board given until the first step away and then never told:
+
+| | Points in the map | Off the board after 27, 13, 15, 32 and 55 s without it, mm |
+|---|---|---|
+| as it is | 30 000 | 2.7, 2.3, 1.2, 1.0, 1.2 |
+| at most 500 points looked for (`most`) | 84 000 | 2.4, 1.5, 0.8, 0.6, 0.8 |
+| at most 300 | 121 000 | 4.3, 3.0, 1.2, 1.0, 1.4 |
+| a picture kept every 32 mm and 2 deg, not 16 and 1 | 29 000 | 1.5, 1.3, 0.3, 0.3, 0.4 |
+| every 48 mm and 3 deg | 28 000 | 2.5, 2.6, 0.4, 0.5, 0.7 |
+
+Fewer points looked for made it slower, by a third and more: those left out are found again as new ones, and the map swells. Fewer pictures kept saved
+about a tenth of the time; the other walk came back to the board worse with it, 255 mm off instead of 183. So nothing was changed.
+
+The same work takes very different time on the same PC. The film of that walk, played through the host and the scan tool at its own pace, had
+2.5 % of the frames of the last 100 s over the 33 ms there are for one; played again, the room's builder at a lower priority to help, 28 %; the
+live walk had 13 %. What else the PC did then was not recorded, and that is what to look at next.
+
+### How fast the camera may go under a flash (2026-12-29)
+
+The live gate refused points while the camera went faster than 80 mm/s or 15 deg/s, for a rolling shutter's sake, and for five frames
+after: 28 to 49 % of the frames of the seven scans of that day. A flash of 0.3 ms takes the whole picture in one moment.
+So their points were held, by the live poses, against the surface the whole film gave afterwards (`../postscan`), on four of the scans:
+
+| Frames | Point to that surface, median, mm |
+|---|---|
+| taken | 0.50, 0.35, 0.20, 0.22 |
+| refused: too fast | 0.43, 0.30, 0.14, 0.26 |
+| refused: turning too fast | 0.47, 0.39, 0.21, 0.14 |
+| refused: just after | 0.46, 0.32, 0.20, 0.24 |
+
+Under a flash it allows 200 mm/s and 40 deg/s now. In two of the four there were some 40 frames beyond 200 mm/s, no worse either; that is too
+few to go by.
+
 ### Which features find the way back
 
 Measured by programs that ran on the tracker as it was on 28 December and are not

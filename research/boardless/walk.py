@@ -50,7 +50,7 @@ def main():
     # behind things count for little
     opt.keep_deg, opt.keep_mm, opt.points, opt.tell, opt.tell_seen, opt.seen, opt.adrift = 1.0, 4.0, 500, 30, 0.1, 0.02, a.bridge
     for k, v in (x.split("=", 1) for x in a.set):
-        setattr(opt, k, type(getattr(opt, k))(float(v)))
+        setattr(opt, k, type(getattr(opt, k))(float(v)) if hasattr(opt, k) else json.loads(v))      # the Rust tracker has some more
     tr = native.Tracker(cam, Gyro(seq.gyro, np.array(g["axes"]), g["late_s"], np.array(g["bias"])), opt, Accelerometer(seq.acc, np.array(q["axes"]), np.array(q["lever_mm"]), q["late_s"]) if q else None)
     none = np.full((3, 3), np.nan), np.full(3, np.nan)
     out = {k: [] for k in ("ts", "t", "how", "R", "T", "believed_R", "believed_T", "sure_mm", "points", "looked", "found", "rms", "expected_px", "wide", "ms", "size")}

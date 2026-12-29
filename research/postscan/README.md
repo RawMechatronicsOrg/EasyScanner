@@ -9,13 +9,14 @@ gpy postscan.py <capture>                  the model: .blend, .glb, colours, clo
 gpy postscan.py <capture> --level cloud    the cloud, the map of gaps and the passport only
 gpy postscan.py <capture> --level full     stereo of the same frames too: fills what the laser missed, checks the rest
 gpy gaps.py <capture>                      in a minute or two: what was missed and where to stand to get it
+gpy sofar.py <folder>                      the same of a scan that still runs, from its live points: for the guide
 gpy postscan.py <capture> <capture>        scans that go on with each other, board and object untouched in between, as one
 gpy join.py <A.post> <B.post> --out <dir>  two scans of an object, turned over in between, into one model
 gpy passport.py <folder>                   the page again
 ```
 
 The board, the lens and the film are read and solved by [`../shared/`](../shared/__init__.py), as in the tracker's programs.
-[`../lines/strobed.py`](../lines/README.md) runs `gaps.py` after each scan and `postscan.py` when asked to.
+[`../lines/strobed.py`](../lines/README.md) asks `sofar.py` during a scan, runs `gaps.py` after each and `postscan.py` when asked to.
 
 `gpy` is `D:\tools\gpu-kit\gpy.cmd`: Python with torch for the graphics card, OpenCV, Open3D, SciPy, scikit-image and
 numba. The colours and the stereo need an NVIDIA card with 6 GB free; the cloud and the gaps need none. Blender makes
