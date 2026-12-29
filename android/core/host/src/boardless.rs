@@ -103,6 +103,8 @@ const MOVED_S: f64 = 0.25;
 /// … it turned by so much, deg, more than the camera did by its gyroscope and than its poses may be off, in so many frames in a row.
 const MOVED_DEG: f64 = 1.0;
 const MOVED_FRAMES: usize = 3;
+/// So long after it was last seen to, s, the board is still told to be turning: the hand may cover it for a moment.
+const TURNING_S: f64 = 0.5;
 /// How far the gyroscope may stray, deg in a second, while there is no pose.
 const GYRO_DEG_S: f64 = 0.1;
 /// After so many frames without a pose the way goes on in a part of its own, where the laser can give it its size.
@@ -388,6 +390,8 @@ struct Follower {
     /// camera's.
     turns: VecDeque<(f64, M3, f64)>,
     moved: usize,
+    /// When a hand was last seen to turn it.
+    turning: Option<f64>,
     /// The poses told of the last moments, all of one part of the way, and how many of them in a row passed the gate.
     way: VecDeque<(f64, Pose)>,
     way_part: usize,
@@ -468,6 +472,7 @@ impl Follower {
             anchor: 0,
             turns: VecDeque::new(),
             moved: 0,
+            turning: None,
             way: VecDeque::new(),
             way_part: 0,
             good: 0,
@@ -916,6 +921,9 @@ impl Follower {
         {
             let apart = norm(log(&mat_mul(&mat_mul(&seen.pose.r, &transpose(r0)), &transpose(&g.turn(*t0, t))))).to_degrees();
             self.moved = if apart > MOVED_DEG + 3.0 * deg.hypot(seen.turn_deg) { self.moved + 1 } else { 0 };
+            if self.moved > 1 {
+                self.turning = Some(t);
+            }
         }
         self.moved >= MOVED_FRAMES
     }
@@ -1179,6 +1187,7 @@ impl Follower {
         s["views"] = json!(if self.shape.is_some() && !self.stale { VIEWS } else { self.new_views.min(VIEWS) });
         s["views_needed"] = json!(VIEWS);
         (s["moved"], s["left_out_s"]) = (json!(self.moves), json!((self.left_out_s * 10.0).round() / 10.0));
+        s["turning"] = json!(self.last_t.zip(self.turning).is_some_and(|(t, q)| (0.0..TURNING_S).contains(&(t - q))));
         let [board, map, apart, lost] = self.counts;
         s["frames"] = json!({"board": board, "map": map, "apart": apart, "lost": lost});
         // the way goes on, and where the part it is in is on the board is not known: how many frames of the scan wait for that, and
@@ -2240,11 +2249,16 @@ mod tests {
         // by 25 degrees in 0.8 s
         let from = r.t;
         r.turned = Box::new(move |t| 0.436 * ((t - from) / 0.8).clamp(0.0, 1.0));
-        let mut wrong = 0;
+        let (mut wrong, mut turning) = (0, Vec::new());
+        assert!(r.b.status()["turning"] == json!(false));
         for _ in 0..240 {
             let out = r.next();
             wrong += r.off(&out).is_some_and(|d| d > 1.2) as usize;
+            if r.b.status()["turning"] == json!(true) {
+                turning.push(r.t - from);
+            }
         }
+        assert!(turning.len() > 10 && turning[0] < 0.6 && turning.last().unwrap() < &2.0, "{turning:.2?}");
         let log = { r.f().log.as_mut().unwrap().flush().unwrap(); fs::read_to_string(r.dir.join(LOG_JSONL)).unwrap() };
         let event: Value = log.lines().filter_map(|l| serde_json::from_str(l).ok()).find(|l: &Value| l["event"] == "the board was turned by hand").unwrap();
         // since when it is in doubt: within a second of the turn, by the frames' own clock

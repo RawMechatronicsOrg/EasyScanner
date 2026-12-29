@@ -1423,7 +1423,7 @@ lens; the laser's plane is calibrated anew after.
   part's number, in that part's own frame; the event `joined` tells how it is moved. [`../research/postscan`](../research/postscan/README.md)
   builds the model from it. `status` on the
   control port says how it goes (`boardless`), whether the board is still needed
-  (`needs_board`), how often it was moved and how many seconds of the scan that put in
+  (`needs_board`), whether a hand is turning it (`turning`), how often it was moved and how many seconds of the scan that put in
   doubt the last time (`moved`, `left_out_s`) and, where nothing can be followed, `why`.
 
 `--board-s <s>` tries it out with the board on the table: from when the map begins it
