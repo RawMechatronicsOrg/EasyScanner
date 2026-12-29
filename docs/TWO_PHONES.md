@@ -1,0 +1,223 @@
+# Two phones in one scan
+
+Two phones on one rigid mount, the line laser between them, both streaming to
+one PC. The scan on the PC ([research/lines](../research/lines/README.md)) and
+the [Scan Tool](../scantool/README.md) take one phone or two; with one nothing
+is different from before.
+
+This is the design, the numbers it stands on, and the formats. **State: being
+built, tried on rendered scenes only. No two phones have streamed together with
+the strobe yet.**
+
+Words used here: the phones are **a** and **b**, seen from behind the scanner a
+is on the left. The **rig** is both of them; its pose is the pose of a's camera.
+A **flash** is one lighting of the LEDs with the laser, and everything two
+frames share follows from having been lit by the same one.
+
+## One flash, two shutters
+
+A phone's rows open one after another. All of them are open at once only for
+`T - gap - readout` of every frame period `T`; the flash has to come then
+([strobe](../strobe/README.md)). The Galaxy A23 reads out in 29.65 ms, so at 30
+frames a second that is 3.4 ms of 33.3. A second phone runs at a phase nobody
+chose, and slides against the first by the difference of two crystals.
+
+One flash serves both phones where the two stretches overlap by the pulse and by
+what its moment may be off (0.65 ms either way). `python strobe/two.py`: in how
+many of all phases that is so, %, for LEDs of 0.3 ms / the laser of 2.5 ms:
+
+| Readouts, ms | 30 fps | 24 fps | 20 fps | 16 fps | 15 fps | In any phase from |
+|---|---|---|---|---|---|---|
+| 29.65 + 29.65 (two A23) | 11 / 0 | 48 / 38 | 74 / 65 | 99 / 92 | 100 / 99 | 15 / 14 fps |
+| 29.65 + 20 | 40 / 0 | 72 / 61 | 93 / 84 | 100 / 100 | 100 / 100 | 18 / 17 fps |
+| 29.65 + 15 | 55 / 0 | 84 / 73 | 100 / 94 | 100 / 100 | 100 / 100 | 20 / 18 fps |
+| 29.65 + 10 | 70 / 0 | 96 / 85 | 100 / 100 | 100 / 100 | 100 / 100 | 22 / 20 fps |
+| 15 + 15 | 98 / 85 | 100 / 100 | 100 / 100 | 100 / 100 | 100 / 100 | 29 / 26 fps |
+
+**So the two phones film slower, and need not be held in step.** Once the period
+is longer than both readouts and twice the pulse, there is always a moment at
+which every row of both is open. The app takes a frame rate and an exposure as
+it is (`fps` and `exposure_ns` of `/stream/open`), so nothing in it changes. Two
+phones at 15 give as many pictures a second as one at 30, and the PC has as much
+to do.
+
+What it costs:
+
+- The room is exposed for 66 ms instead of 33: it has to be twice as dark.
+- Between two frames the hand moves twice as far. What that does to the tracker:
+  [below](#at-half-the-frame-rate).
+- **The laser module of the prototype goes to sleep.** Its driver stays awake for
+  41 ms without its supply and not for 64, and at 15 frames a second it is dark
+  for 64. It gets a second, short pulse halfway between two flashes (`keep` in
+  [strobe](../strobe/README.md#http)): the driver takes 1 ms to light, so a pulse
+  shorter than that feeds it and shows no line. **That is reasoned from the
+  measurements of 2026-12-27, not tried.** Otherwise 1 kΩ across its switch, or a
+  module with a modulation input.
+- 15 flashes a second are in the range that is worst for people with
+  photosensitive epilepsy.
+
+The ways not taken:
+
+| | Why not |
+|---|---|
+| A flash for each phone in its own time | At an exposure as long as the frame every row is open at almost every moment, so each phone's flash is in the other's picture too, cut at some row: each frame is lit twice, up to half a period apart. Taking turns, every second flash, leaves the same cut in every second frame |
+| Shifting one camera's phase by a few longer frames (`SENSOR_FRAME_DURATION`; Google's software sync) | It works with manual exposure, and would give 30 frames a second for LEDs and a laser pulse of 1.5 ms. It needs a change in the app, and a correction again and again as the phases drift. Prepared for: the host knows both phases to a tenth of a millisecond. Left to the owner's decision |
+| Opening one stream again and again until the phases happen to fit | At 24 frames a second 4 of 10 tries fit. Two phones of one model then stay so for minutes. Possible without a change in the app; not built |
+
+### The clocks
+
+Both phones exchange times with the strobe board all the time, as one does. The
+board's clock is the one both are brought to. What the exchanges cannot show,
+how much longer one way takes, the flash measured in each picture shows, first
+for a, then for b. Two frames lit by one flash are of one moment, to the
+microseconds the light takes to rise, however well the clocks are known: they
+only have to say *which* flash it was, and flashes are 66 ms apart. So nothing
+else ties the phones' clocks, and the gyroscopes' tie of the old two-phone
+scanner is only a check.
+
+## The second phone
+
+What it has to have:
+
+| | Why | How to see it |
+|---|---|---|
+| Manual exposure (`MANUAL_SENSOR`) | The exposure has to be as long as the frame, and the same all the time | `stream_refusal` is `null` |
+| A gyroscope and an accelerometer | The pose between pictures, and where the board is hidden | `stream.imu.kinds` holds 1 and 2 |
+| Android 10 or newer, arm64 | The app | it installs |
+| A hardware encoder for 1440x1080 | The stream | `stream` is not `null` |
+| A short readout, if there is a choice | The frame rate of both: the table above | [measured](../strobe/README.md#the-cameras-readout), not what the phone reports |
+
+    python research/pair/phone_check.py http://PHONE:8080
+
+with the app on the phone in hosted mode says each of them, and what frame rate
+the pair gets. Before anything is installed, over USB:
+
+    adb shell dumpsys media.camera | grep -aE "availableCapabilities|supportedHardwareLevel|timestampSource|MANUAL_SENSOR"
+    adb shell dumpsys sensorservice | grep -aiE "gyroscope|accelerometer"
+
+The two phones need not be of one model: each has its lens, its readout and its
+exposure of its own. The two the old scanner was tried with do not do: neither
+the Galaxy M31 nor the A12 has manual exposure, and the A12 has no gyroscope.
+
+## Rigid or free
+
+Both phones on one mount is what is built. Two phones held apart, both in one
+map, would see an object from two sides at once and need no mount. It would give
+up what makes two better than one here: the fixed distance between the cameras
+that is the size of everything, the laser's line seen by both, and one pose from
+two pictures. Each phone would need a laser of its own or none. Worth having
+later for the colour and for rooms, as two scans in one map; the frames, clocks
+and flash above would serve it unchanged.
+
+## What the second phone gives
+
+In the order it is used. What each is worth is
+[measured on rendered scenes](#measured).
+
+1. **Its laser points in the same cloud**, of the same moment, by its own view of
+   the same plane of light: what stands in one camera's shade is often in sight
+   of the other.
+2. **The line seen by both**, found in space without the laser's plane: that
+   watches the plane and the mount all through the scan.
+3. **The size of everything** by the distance between the cameras, with no board.
+4. **One pose from two.** Each phone follows the scene by itself, and the rig's
+   pose is taken from both. One that lost its way is given the other's.
+5. **Depth where the laser did not pass**, from two pictures of one flash.
+6. **Colour from more sides**, and what is still missing counted for both.
+
+## The formats
+
+### `pair.json`, the calibration: `easyscanner.pair.v1`
+
+Beside the two phones' own files in a folder of the pair's own, `two/` in the
+calibrations' folder. One phone's calibrations are not touched.
+
+```
+two/pair.json
+two/a/  live_intrinsics.json  laser_plane.json  boardless.json
+two/b/  live_intrinsics.json  laser_plane.json  boardless.json
+```
+
+```json
+{"schema": "easyscanner.pair.v1", "made_utc": "2026-12-30T12:00:00Z",
+ "b_in_a": {"r": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "t_mm": [150, 0, 0]},
+ "sure": {"turn_deg": 0.01, "shift_mm": 0.05}, "baseline_mm": 150.0,
+ "laser": {"n": [1, 0, 0], "d": 75.0, "rms_mm": 0.1, "apart_deg": 0.02, "apart_mm": 0.05},
+ "views": 120, "held_out_px": 0.3,
+ "a": {"width": 1440, "height": 1080, "fx": 1094.0, "phone_number": 1},
+ "b": {"width": 1440, "height": 1080, "fx": 1101.0, "phone_number": 2}}
+```
+
+| Key | |
+|---|---|
+| `b_in_a` | A point of b's camera frame in a's: `x_a = r · x_b + t_mm`. Camera frames as OpenCV's: x right, y down, z forward |
+| `sure` | How well that is known, 1 sigma |
+| `laser` | The one plane of light, `n · x = d` in a's camera frame, mm, fitted to both cameras' views of it. `two/a/laser_plane.json` and `two/b/laser_plane.json` are this plane in each camera's own frame. `apart_*`: how far apart the two were when each was fitted alone |
+| `views`, `held_out_px` | Flashes both saw the board in, and the corners' error in those kept back |
+| `a`, `b` | Whose calibration it is. Another size or another focal length than the files beside it: not used, and that is said |
+
+### The capture: `easyscanner.pair_capture.v1`
+
+```
+<pair_id>/
+  pair.json       what it is
+  pair.jsonl      which flash lit which frame, and what happened
+  a/  b/          each a capture (CAPTURE.md), whole without the other
+  a.engine/  b.engine/
+  joint/          what both gave together
+```
+
+`pair.json`:
+
+```json
+{"schema": "easyscanner.pair_capture.v1", "pair_id": "20261230-120000-5f1c2a", "started_utc": "…",
+ "fps": 15, "eyes": [{"eye": "a", "capture": "a", "engine": "a.engine", "address": "…", "phone_number": 1, "readout_ns": 29650000},
+                     {"eye": "b", "capture": "b", "engine": "b.engine", "address": "…", "phone_number": 2, "readout_ns": 29650000}],
+ "rig": {"…": "the calibration above, or null"}}
+```
+
+`pair.jsonl`, a JSON object a line:
+
+| `k` | |
+|---|---|
+| `flash` | `eye`, `ts_ns` (its camera's clock), `n`: the number of the flash that lit it, the same for both phones' frames of one moment; `t_ns`: that moment on a's camera clock. Only frames whose flash is known |
+| `strobe` | What the strobe did, as in `stream.jsonl`, with `eye` where it is of one; `overlap_ms` once both are lit together |
+| `gone`, `back` | `eye`, `why`: a phone dropped out, or is there again |
+| `cmd` | `name`, `arg`: a command given to both engines |
+
+`joint/joint.jsonl`, a line for each flash of the scan: `n`, `t_ns`, `by` (`"ab"`, `"a"`, `"b"` or `null`: whose
+pose it is), `r`, `t` (the rig's pose, board to a's camera, in the engine's board frame), `apart_mm` and `apart_deg`
+(how far b's pose carried over is from a's), `points` (`[a, b]`), `line` (what the line seen by both says of the laser's
+plane: `points`, `off_mm`), `depths` (points found by stereo). `joint/sessions/<id>/` holds `scan_adjusted.ply`,
+`scan_adjusted_laser.ply` and `adjust.json` as one phone's scan has them ([CAPTURE.md](CAPTURE.md)).
+
+The rest of the tools read `a` and `b` as the captures they are.
+
+## Inside the host
+
+`easyscanner-host pair <phone a> <phone b> …` and `easyscanner-host replay-pair <pair capture>`. Code: `core/` is
+`android/core/`.
+
+| File | |
+|---|---|
+| `core/host/src/pair_strobe.rs` | One board for two streams: measures the flash for each, then finds the moment both shutters are open, and says which flash lit which frame |
+| `core/host/src/pair.rs` | Two `Stream`s in one capture, the commands to both, a phone that drops out |
+| `core/host/src/rig.rs` | The fixed pose between the cameras; one pose from two; when they disagree |
+| `core/host/src/joint.rs` | What both saw of one flash joined, and given to the fit |
+| `core/host/src/stereo.rs` | The line and the texture found in both pictures |
+
+Each phone's stream stays what it is with one phone: its own capture, engine and tracker. That is on purpose. Either can
+go on alone, each capture is whole, and nothing of the one-phone path is another when there is no pair. What joins them
+comes after each engine's result.
+
+## At half the frame rate
+
+To be measured.
+
+## Measured
+
+To be measured.
+
+## What was taken from the Normal Scanner
+
+To be written: the list of what was taken, what was left and why.
