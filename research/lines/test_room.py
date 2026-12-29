@@ -100,3 +100,4 @@ def test_enough_keeps_the_plane():
 
 if __name__ == "__main__":
     test_plane()
+    test_enough_keeps_the_plane()

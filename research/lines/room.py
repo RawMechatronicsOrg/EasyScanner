@@ -143,7 +143,7 @@ class Room(strobed.Guide):
                           buttons=[["next", "Enough, calculate from these"]] if fit and len(lines) >= ENOUGH else [])
                 if len(lines) >= 40 and deep >= 600 and sure is not None and sure < SPREAD[0]:
                     break
-            else:
+            if len(lines) < ENOUGH:
                 raise Trouble("The laser’s plane did not come out", "Seven minutes were not enough.", ["Does the laser sit firmly on the phone?", "Is the line sharp and bright on the board from a metre and a half?"])
         except strobed.Stop as stop:
             if str(stop) != "next" or len(lines) < ENOUGH:

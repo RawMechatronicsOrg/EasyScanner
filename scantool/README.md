@@ -98,7 +98,7 @@ calibrations of its own, in `room/` of the guide's folder, for its focus is anot
    around. After that nobody asks the board any more, and it may be put away;
 3. you walk, slowly and sideways, half a metre to two and a half from the walls, and come back to places from another side. The room
    grows on the screen. When it says that you are lost, go back to where you have been. Away from the screen, switch the voice on;
-4. a hand over the camera for two seconds ends it.
+4. a hand over the camera for two seconds ends it; else it ends after four minutes.
 
 The folder it names, `room-…` in `--out`, has `room.ply`: points 5 mm apart in their own colours, in metres, z up from the board; and
 `room.json`: how it went. The room is in the start screen's list from then on. The film is kept as every capture is, so the same

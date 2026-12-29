@@ -12,6 +12,7 @@ What it leaves: room.ply; room.bin, the same as /cloud gives it; room.jpg, a pic
 
 import argparse
 import json
+import os
 import queue
 import sys
 import threading
@@ -64,7 +65,6 @@ class Build:
         self.stood = None  # where the way was measured up to
         self.behind, self.path, self.over = deque(maxlen=60), [], False
         self.started = None
-        self.begun = time.time_ns()  # the page tells by it one room from the next
 
     # ── from the film to the cards ──
 
@@ -172,7 +172,7 @@ class Build:
             time.sleep(max(0.05, 0.7 - (time.monotonic() - t)))
 
     def state(self):
-        s = dict(self.stats, begun=str(self.begun), out=str(Path(self.a.out).resolve()), workers=[w.told() for w in self.farm.workers], points=self.skin.points, pictures=self.skin.pictures.count, version=self.skin.version, over=self.over and not self.farm.left(), waiting=len(self.farm.waiting), dropped=self.farm.dropped,
+        s = dict(self.stats, out=str(Path(self.a.out).resolve()), workers=[w.told() for w in self.farm.workers], points=self.skin.points, pictures=self.skin.pictures.count, version=self.skin.version, over=self.over and not self.farm.left(), waiting=len(self.farm.waiting), dropped=self.farm.dropped,
                  behind_ms=round(float(np.median(self.behind))) if self.behind else None)
         s["grid"] = {"low": list(self.a.low), "pieces": self.room.blocks, "side": BLOCK * self.a.voxel, "cube": self.a.voxel, "span": self.skin.span, "step": self.a.voxel / FINE}
         if self.path:
@@ -235,7 +235,8 @@ class Build:
         cv2.imwrite(str(out / "room.jpg"), cv2.resize(picture[top:top + h], (480, 360), interpolation=cv2.INTER_AREA))
         s["size_mm"] = (1000 * (np.quantile(P, 0.995, 0) - np.quantile(P, 0.005, 0))).round().tolist() if len(P) else None
         s["took_s"], s["judged"] = round(took, 1), self.judge()
-        (out / "room.json").write_text(json.dumps(s, indent=1))  # the last: whoever waits for it finds all of it
+        (out / "room.new").write_text(json.dumps(s, indent=1))
+        os.replace(out / "room.new", out / "room.json")  # the last: whoever waits for it finds all of it
         print(json.dumps(s, indent=1), flush=True)
 
 
@@ -290,6 +291,7 @@ def main():
     p.add_argument("--high", type=float, nargs=3, default=(4, 4, 1.2), metavar=("X", "Y", "Z"))
     p.add_argument("--pictures", type=int, default=420, help="full pictures kept on the card for the colours, 5 MB each")
     p.add_argument("--port", type=int, default=8772)
+    p.add_argument("--led", action="store_true", help="with --live: the walk is over once the standard input is; so it does not outlive who started it")
     a = p.parse_args()
     if not (a.calibrations if a.live else a.capture and a.way and a.walk):
         p.error("either --live with --calibrations, or CAPTURE with --way and --walk")
@@ -298,6 +300,8 @@ def main():
     o = Build(a)
     try:
         serve(o, a.port)
+        if a.live and a.led:
+            threading.Thread(target=lambda: (sys.stdin.buffer.read(), o.walk.over.set()), daemon=True).start()
         o.run()
     except KeyboardInterrupt:
         pass

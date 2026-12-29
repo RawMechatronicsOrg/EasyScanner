@@ -3,6 +3,7 @@
 import json
 import socket
 import sys
+import threading
 import time
 import urllib.request
 from argparse import Namespace
@@ -166,3 +167,151 @@ def test_the_page_gets_the_room_through_the_guide(guide, tmp_path):
     finally:
         s.shutdown()
         s.server_close()
+
+
+# ── the walk, with a build.py and a host that are none ──
+
+BUILDER = """
+import json, os, pathlib, sys, threading, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+a = sys.argv
+out, port, how = pathlib.Path(a[a.index("--out") + 1]), int(a[a.index("--port") + 1]), (pathlib.Path(__file__).parent / "how").read_text()
+state = {"out": str(out.resolve()), "workers": [{"name": "one", "card": "a card", "state": "starting" if how == "slow" else "ready"}], "behind_ms": 400, "walked_m": 1.5, "points": 9, "used": 4}
+class Say(BaseHTTPRequestHandler):
+    def do_GET(self):
+        b = json.dumps(state).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def log_message(self, *_): pass
+def left(**more):
+    (out / "room.bin").write_bytes(bytes(8))
+    (out / "room.json").write_text(json.dumps(state | {"t": 20.0, "since": 10.0, "version": 0, "judged": {}, "grid": {}} | more))
+s = HTTPServer(("127.0.0.1", port), Say)
+threading.Thread(target=s.serve_forever, daemon=True).start()
+(pathlib.Path(__file__).parent / "pid").write_text(str(os.getpid()))
+if how == "broken":
+    time.sleep(1.0); left(broken="the card is full"); os._exit(0)
+sys.stdin.buffer.read()
+left()
+"""
+
+
+class Head:
+    """A host that is none: a frame thirty times a second, posed by the map."""
+
+    def __init__(self):
+        self.p, self.ended = Namespace(args=["d="], poll=lambda: None), False
+
+    def ask(self, line, limit=0):
+        return "done"
+
+    def status(self):
+        return {"capture_dir": st.wsl(self.folder), "boardless": {}}
+
+    def end(self):
+        self.ended = True
+
+
+@pytest.fixture
+def walk(guide, tmp_path, monkeypatch):
+    (tmp_path / "farm.json").write_text(json.dumps({"workers": [{"name": "one", "command": ["x"]}]}))
+    (tmp_path / "build.py").write_text(BUILDER)
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        monkeypatch.setattr(scantool, "PORT", free.getsockname()[1])
+    monkeypatch.setattr(scantool, "HERE", tmp_path)
+    s = scantool.settings(guide.a)
+    for n, j in (("live_intrinsics.json", {"fx": 1000, "fy": 1000, "cx": 720, "cy": 540, "dist": [0] * 5, "width": 1440, "height": 1080}), ("laser_plane.json", {"n": [0, 1, 0], "d": 80}), ("boardless.json", {})):
+        Path(s.calibrations, n).write_text(json.dumps(j))
+    g = scantool.ScanTool(s, of=guide)
+    g.mode, g.flow = "tool", "scan"
+    monkeypatch.setattr(g, "told", lambda file: True)
+
+    def start(name, *flashes):
+        g.beside(name)
+        g.run = Head()
+        g.run.folder = tmp_path
+        return 5.0, True
+
+    def frames(limit=None):
+        h = np.zeros(78, np.float32)
+        h[scantool.BY_MAP], h[st.H["corners"]] = 1, 30
+        for i in range(10**6):
+            g.check()
+            g.eyes.ts, g.eyes.picture = 1 + i * 33_333_333, np.full((54, 72, 3), 90, np.uint8)
+            time.sleep(0.01)
+            yield h
+
+    monkeypatch.setattr(g, "start", start)
+    monkeypatch.setattr(g, "frames", frames)
+    g.tmp = tmp_path
+    yield g
+    scantool.end(g.build)
+
+
+def shown(g, what, then, limit=15):
+    """`then` once the screen says `what`."""
+    def wait():
+        t = time.monotonic()
+        while time.monotonic() - t < limit:
+            if what in g.ui["title"]:
+                return then()
+            time.sleep(0.02)
+    threading.Thread(target=wait, daemon=True).start()
+
+
+def alive(g):
+    return g.build.poll() is None
+
+
+def test_a_walk_leaves_a_room_and_nothing_running(walk):
+    (walk.tmp / "how").write_text("well")
+    shown(walk, "Steady", lambda: (time.sleep(1.5), setattr(walk, "wish", "next")))
+    walk.walk()
+    assert walk.ui["view"] == "room" and walk.ui["small"] == "the room is 0.4 s behind you" and ["points", "9"] in walk.ui["nums"]
+    shown(walk, "The room is ready", lambda: setattr(walk, "wish", "home"))
+    with pytest.raises(st.Stop, match="home"):
+        walk.room()
+    assert ["walk", "0:10"] in walk.ui["nums"] and walk.build.wait(5) == 0 and walk.run is None
+
+
+def test_stopped_while_the_cards_wake_nothing_stays(walk):
+    (walk.tmp / "how").write_text("slow")
+    shown(walk, "Waking", lambda: (time.sleep(1.0), setattr(walk, "wish", "home")))
+    with pytest.raises(st.Stop, match="home"):
+        walk.walk()
+    walk.build.wait(5)
+    # a room of the list is looked at, and another walk begins: the port is free
+    left(walk.tmp)
+    walk.shelf.look()
+    walk.open("room-1")
+    walk.wish = None
+    (walk.tmp / "how").write_text("well")
+    shown(walk, "Steady", lambda: setattr(walk, "wish", "home"))
+    with pytest.raises(st.Stop, match="home"):
+        walk.walk()
+    walk.close()
+    assert walk.build.wait(5) == 0
+
+
+def test_a_room_that_breaks_off_ends_the_walk(walk):
+    (walk.tmp / "how").write_text("broken")
+    walk.walk()
+    shown(walk, "The room is ready", lambda: setattr(walk, "wish", "home"))
+    with pytest.raises(st.Stop, match="home"):
+        walk.room()
+    assert "broke off" in walk.ui["text"]
+
+
+def test_a_click_on_its_way_is_not_kept_for_later(guide):
+    stage = st.Stage(guide)
+    guide.wish = "scan"
+    stage.over("tool", None)
+    stage.over("board", None)
+    assert guide.wish is None and stage.guide is guide
+
+
+def test_a_number_in_the_list_of_cards(guide, tmp_path):
+    (tmp_path / "farm.json").write_text(json.dumps({"workers": [{"name": "one", "command": ["python", "{here}/worker.py", "home", "--most-gb", 5]}]}))
+    assert scantool.cards(tmp_path / "farm.json")[0][1][-1] == "5"
+    (tmp_path / "farm.json").write_text(json.dumps({"workers": [{"name": "one", "command": 5}]}))
+    assert scantool.ScanTool(scantool.settings(guide.a), of=guide).start_screen()["begin"][0] == "setup"

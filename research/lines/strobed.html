@@ -273,7 +273,7 @@ const ROOM = program(`layout(location=0) in vec3 p; layout(location=1) in vec2 n
   void main() { vec3 q = vec3(0., tall, 0.) + 1000. * (o + p * span) * vec3(1., -1., -1.); vec2 f = n * 2. - 1.; vec3 d = vec3(f, 1. - abs(f.x) - abs(f.y)); if (d.z < 0.) d.xy = (1. - abs(d.yx)) * vec2(d.x < 0. ? -1. : 1., d.y < 0. ? -1. : 1.);
   if (q.z > top || dot(d * vec3(1., -1., -1.), from - q) < 0.) { gl_Position = vec4(9., 9., 9., 1.); gl_PointSize = 1.; c = vec3(0.); return; }
   gl_Position = m * vec4(q, 1.); gl_PointSize = clamp(size / gl_Position.w, 1., 24.); c = dim * mix(k.rgb, hues[int(k.w * 255. + .5) % 6] * (.35 + .8 * dot(k.rgb, vec3(.33))), card); }`, `in vec3 c; out vec4 o; void main() { o = vec4(c, 1.); }`);
-const A = { pieces: new Map(), version: 0, begun: null, state: null, low: 0, high: 3000, middle: null };
+const A = { pieces: new Map(), version: 0, out: null, state: null, low: 0, high: 3000, middle: null };
 const placed = p => [1000 * p[0], B[1] * B[2] - 1000 * p[1], -1000 * p[2]];
 function drawRoom(k) {
   const g = A.state?.grid, dark = live.dim;
@@ -295,9 +295,9 @@ function drawRoom(k) {
   flat(p, true);
 }
 async function loadRoom() {
-  const s = await (await fetch("/room/state")).json(); if (!s.grid) return false;
-  if (A.begun !== s.begun) { for (const q of A.pieces.values()) { gl.deleteBuffer(q.buffer); gl.deleteVertexArray(q.vao); } A.pieces.clear(); A.version = 0; A.begun = s.begun; A.middle = null; }
-  A.state = s; if (s.version <= A.version) return false;
+  const s = await (await fetch("/room/state")).json();
+  if (A.out !== s.out) { for (const q of A.pieces.values()) { gl.deleteBuffer(q.buffer); gl.deleteVertexArray(q.vao); } A.pieces.clear(); A.version = 0; A.out = s.out; A.state = A.middle = null; }
+  if (!s.grid) return false; A.state = s; if (s.version <= A.version) return false;
   const b = await (await fetch("/room/cloud?have=" + A.version)).arrayBuffer(); if (b.byteLength < 9) return false; const f = new DataView(b), [, ny, nz] = s.grid.pieces, side = s.grid.side;
   A.version = Number(f.getBigInt64(0, true));
   for (let i = 8; i < b.byteLength;) {

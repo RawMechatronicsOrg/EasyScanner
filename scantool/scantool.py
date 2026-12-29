@@ -10,13 +10,14 @@ whether it comes up and how fast it is. `try` needs no phone: a walk filmed befo
 """
 
 import argparse
-import atexit
 import copy
+import http.client
 import json
 import queue
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -39,11 +40,12 @@ WAKING = 125  # s a card has to come up; build.py goes on without those that tak
 
 
 def settings(a):
-    """What the guide of the table was started with, for a room: its focus is another, so its calibrations are its own."""
+    """What the guide of the table was started with, for a room: its focus is another, so its calibrations are its own, and it takes
+    more light."""
     b = copy.copy(a)
     b.calibrations = str(Path(a.calibrations) / "room")
     Path(b.calibrations).mkdir(parents=True, exist_ok=True)
-    b.led_us, b.bitrate, b.focus, b.seconds, b.iso, b.rate = room.FILMED["led_us"], a.bitrate or room.FILMED["bitrate"], room.FOCUS, 240, None, None
+    b.led_us, b.bitrate, b.focus, b.seconds, b.show, b.rate = room.FILMED["led_us"], a.bitrate or room.FILMED["bitrate"], room.FOCUS, 240, None, None
     return b
 
 
@@ -65,6 +67,11 @@ class Built:
         self.folder, self.build, self.kept = Path(folder), build, None
 
     @property
+    def dead(self):
+        """Nobody is at it any more, and it was not finished."""
+        return not (self.build and self.build.poll() is None) and not self.done
+
+    @property
     def done(self):
         return (self.folder / "room.json").is_file()
 
@@ -79,7 +86,7 @@ class Built:
             return self.kept
         try:
             s = json.loads(ask("/state"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             return {}
         return s if s.get("out") == str(self.folder.resolve()) else {}  # the page of another may be there still
 
@@ -94,7 +101,8 @@ class ScanTool(room.Room):
     ORDER = STEPS = None
     FLOWS = {"scan": ("dark", "walk", "room"), "calibrate": ("sharp", "light", "camera", "laser", "walk", "room")}
     TITLES = strobed.Guide.TITLES | {"walk": "Walk", "room": "Room"}
-    built, lost, asked, said, file = None, 0, 0.0, {}, None
+    built, listed, lost, asked, said, file = None, None, 0, 0.0, {}, None
+    build = None  # build.py of the last walk, whatever room is looked at since
 
     # ── the start, and setting it up ──
 
@@ -102,7 +110,7 @@ class ScanTool(room.Room):
         """The start screen's row of them: whether they are there, a name, what to say, what a button does."""
         try:
             n, stamp = len(cards(self.a.farm)), Path(self.a.farm).stat().st_mtime
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             n = 0
         if not n:
             return [False, "Graphics cards", "Not set up. The scan tool takes your own, with a model you install.", ["setup", "Set up"]]
@@ -114,9 +122,27 @@ class ScanTool(room.Room):
     def kit(self):
         return [*super().kit(), self.cards()]
 
+    def calibrated(self):
+        ok, text = super().calibrated()
+        if ok and not Path(self.a.calibrations, "boardless.json").is_file():
+            return False, "It does not tell how the phone’s sensors sit, and without that nobody can be followed through a room."
+        return ok, text
+
     def start_screen(self):
+        if self.built and self.built is not self.listed and self.built.done:  # one that was broken off is finished after its walk
+            self.listed = self.built
+            threading.Thread(target=self.shelf.look, daemon=True).start()
         u = super().start_screen()
         return u if u["kit"][-1][0] else u | {"begin": ["setup", "Set up the graphics cards"], "ready": True, "text": ""}
+
+    def finish(self):
+        """The walk is over for build.py: it finishes what it has, and ends."""
+        if self.build and self.build.stdin and not self.build.stdin.closed:
+            self.build.stdin.close()
+
+    def close(self):
+        super().close()
+        self.finish()
 
     def home(self):
         while True:
@@ -170,8 +196,10 @@ class ScanTool(room.Room):
                 shown()
                 if all(r[0] is not None for r in rows):  # what follows is their going to sleep
                     keep()
-        except (OSError, ValueError, KeyError, TypeError) as e:
-            return [[False, "farm.json" if isinstance(e, (ValueError, KeyError, TypeError)) else str(getattr(e, "filename", None) or self.a.gpy), str(e)]]
+        except IndexError:
+            return [[False, "farm.json", "It was changed during the check. Check again."]]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            return [[False, "farm.json" if not isinstance(e, OSError) else str(getattr(e, "filename", None) or self.a.gpy), str(e)]]
         except subprocess.CalledProcessError:
             rows = [r if r[0] is not None else [False, r[1], "no answer"] for r in rows]
             keep()
@@ -191,16 +219,23 @@ class ScanTool(room.Room):
     def wake(self):
         if not self.without:
             raise Trouble("The place cannot be followed", "What the phone's sensors say of its turning is not known for this lens.", ["Calibrate again: the camera's step finds it out."])
-        if self.built:
-            end(self.built.build)
+        end(self.build)
         self.folder = Path(self.a.out) / time.strftime("room-%Y%m%d-%H%M%S")
         self.folder.mkdir(parents=True, exist_ok=True)
-        build = subprocess.Popen([self.a.gpy, str(HERE / "build.py"), "--live", f"http://127.0.0.1:{strobed.VIEW}", "--calibrations", str(self.a.calibrations), "--farm", str(self.a.farm),
+        self.build = build = subprocess.Popen([self.a.gpy, str(HERE / "build.py"), "--led", "--live", f"http://127.0.0.1:{strobed.VIEW}", "--calibrations", str(self.a.calibrations), "--farm", str(self.a.farm),
                                   "--out", str(self.folder), "--port", str(PORT), "--rate", str(self.rate())],
-                                 stdin=subprocess.DEVNULL, stdout=open(self.folder / "build.log", "w", encoding="utf8"), stderr=subprocess.STDOUT)
-        atexit.register(end, build)
+                                 stdin=subprocess.PIPE, stdout=open(self.folder / "build.log", "w", encoding="utf8"), stderr=subprocess.STDOUT)
         self.built = Built(self.folder, build)
         self.show("walk", "Waking your graphics cards", view="room", tone="turn", small="keep the phone over the board", say="Waking the graphics cards. Keep the phone over the board.")
+        try:
+            there = self.waking(build)
+        except BaseException:  # nothing is built yet: it has nothing to finish, and its cards are wanted
+            end(build)
+            raise
+        for w in there:
+            note(f"card    {w['name']}: {w['card'] or w['state']}")
+
+    def waking(self, build):
         t = time.monotonic()
         while True:
             self.check()
@@ -210,10 +245,9 @@ class ScanTool(room.Room):
             if there and (time.monotonic() - t > WAKING or not any(w["state"] == "starting" for w in there)):
                 break
             time.sleep(0.3)
-        for w in there:
-            note(f"card    {w['name']}: {w['card'] or w['state']}")
         if not any(w["state"] == "ready" for w in there):
             raise Trouble("No graphics card answered", "", ["Check them on the start screen: it says of each why it does not work."], self.built.log())
+        return there
 
     def ready(self):
         self.show("walk", "Keep the board in view", "Move the phone over it, from all sides. It gives the room its true size. From now on nothing in the room may be moved."
@@ -244,9 +278,14 @@ class ScanTool(room.Room):
         now = time.monotonic()
         if now - self.asked > 1:
             self.asked, self.said = now, self.built.state()
-            if self.built.build.poll() is not None and not self.built.done:
-                raise Trouble("The room is not built any more", f"The walk was filmed all the same, scantool.py try can build it from {self.run.status().get('capture_dir')}.", [], self.built.log())
+            if self.built.dead:
+                raise Trouble("The room is not built any more", f"The walk was filmed all the same, scantool.py try can build it from {strobed.windows(self.run.status().get('capture_dir') or '')}.", [], self.built.log())
+            if self.said.get("broken"):
+                self.voice.say("The room broke off.", once=True)
+                raise Stop("next")
         b = self.said
+        if s > self.a.seconds - 30 and tone == "ok":
+            small = f"the walk ends in {self.a.seconds - s:.0f} s"
         behind = f"the room is {b['behind_ms'] / 1000:.1f} s behind you" if b.get("behind_ms") else ""
         self.show(tone=tone, title=title, small=small or (behind if tone == "ok" else ""), nums=[*nums, ["walked, m", number(b.get("walked_m"), 1)], ["points", number(b.get("points"))], ["pictures in the room", number(b.get("used"))]])
 
@@ -260,7 +299,7 @@ class ScanTool(room.Room):
             t = time.monotonic()
             while not self.built.done:
                 self.check()
-                if self.built.build.poll() is not None and not self.built.done or time.monotonic() - t > 180:
+                if self.built.dead or time.monotonic() - t > 180:
                     raise Trouble("The room was not finished", "The walk is filmed: scantool.py try can build it anew.", [], self.built.log())
                 time.sleep(0.3)
         r, self.out, self.file = self.built.state(), None, self.built.folder / "room.ply"
@@ -277,8 +316,7 @@ class ScanTool(room.Room):
         c = self.shelf.capture(name)
         if c and shelf.is_room(c):
             self.built, self.opened, self.of, self.wish = Built(c), True, "tool", "open"
-        elif c:
-            of = (self.shelf.known.get(name) or {}).get("mode")
+        elif c and (of := (self.shelf.known.get(name) or {}).get("mode")) != "tool":
             self.elsewhere, self.mode = name, of if of in strobed.Guide.LEADS else "board"
 
     def answer(self, path, asked):
@@ -286,11 +324,11 @@ class ScanTool(room.Room):
             return None
         try:
             if path == "/room/state":
-                return json.dumps(self.built.state()).encode(), "application/json"
+                return json.dumps({"out": str(self.built.folder)} | self.built.state()).encode(), "application/json"
             if path == "/room/cloud":
                 return self.built.cloud(asked.get("have", 0)), "application/octet-stream"
-        except OSError:  # it comes up, or ends just now
-            return b"{}", "application/json"
+        except (OSError, http.client.HTTPException):  # it comes up, or ends just now
+            return b"", "application/octet-stream"
 
 
 # ── the cards by themselves ──

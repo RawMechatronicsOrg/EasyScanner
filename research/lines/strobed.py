@@ -495,7 +495,7 @@ class Guide:
             came, n = m != n, m
             last = time.monotonic() if came else last
             silent = time.monotonic() - last > 2.5
-            if self.run and silent != bool(self.ui.get("silent")) and self.ui["view"] in ("scan", "map", "laser", "range"):
+            if self.run and silent != bool(self.ui.get("silent")) and self.ui["view"] in ("scan", "map", "laser", "range", "room"):
                 self.show(silent=silent)
             if came:
                 if h is not None:
@@ -1104,9 +1104,11 @@ class Guide:
                     raise
 
     def program(self, *command):
-        """A program on this PC: each line it says, as it says it. It is ended, with all it started, when the person wants something else;
-        CalledProcessError where it ended badly."""
-        p = subprocess.Popen(list(map(str, command)), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf8", errors="replace")
+        """A program on this PC, begun; -> each line it says, as it says it. It is ended, with all it started, when the person wants
+        something else; CalledProcessError where it ended badly."""
+        return self.lines(subprocess.Popen(list(map(str, command)), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf8", errors="replace"))
+
+    def lines(self, p):
         lines = queue.Queue()
         threading.Thread(target=lambda: [lines.put(x.rstrip()) for x in p.stdout], daemon=True).start()
         try:
@@ -1120,19 +1122,21 @@ class Guide:
             if p.poll() is None:
                 subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if p.returncode:
-            raise subprocess.CalledProcessError(p.returncode, command)
+            raise subprocess.CalledProcessError(p.returncode, p.args)
 
     def after(self, tool, told, *options):
         """A program of ../postscan on the scans, `told` each line it says. -> whether it came to its end"""
         said = []
         try:
-            for x in self.program(self.a.gpy, "-u", POSTSCAN / tool, *self.captures, *options):
-                said.append(x)
-                note(x)
-                told(x)
+            lines = self.program(self.a.gpy, "-u", POSTSCAN / tool, *self.captures, *options)
         except OSError as e:             # another PC: the scan is there all the same
             self.saved(error=f"The gaps and the model cannot be worked out on this PC. --gpy {self.a.gpy}: {e.strerror}")
             return False
+        try:
+            for x in lines:
+                said.append(x)
+                note(x)
+                told(x)
         except subprocess.CalledProcessError:
             self.saved(error=" ".join([x for x in said if x][-1:]) or tool)
             self.voice.say("That did not work. The reason is on the screen.")
@@ -1248,9 +1252,10 @@ class Guide:
         at, start, self.a.start = "home", self.a.start, None
         if start:
             self.flow, at = "calibrate", start
-        if self.a.show:
+        show, self.a.show = self.a.show, None
+        if show:
             self.now, at = "result", None
-            self.show("result", "Scan", str(Path(self.a.show).resolve()), view="cloud", nums=self.cloud(self.a.show), buttons=[["home", "Back to the start"]])
+            self.show("result", "Scan", str(Path(show).resolve()), view="cloud", nums=self.cloud(show), buttons=[["home", "Back to the start"]])
         while True:
             try:
                 if at == "home":
@@ -1312,7 +1317,7 @@ class Stage:
                 import scantool
                 self.tool, g.a.start = scantool.ScanTool(scantool.settings(g.a), of=g), None
             g = self.tool
-        g.mode, g.ui, g.elsewhere = mode, self.guide.ui, None
+        g.mode, g.ui, g.elsewhere, g.wish = mode, self.guide.ui, None, None      # a click on its way was for the guide before
         self.first.kept(mode=mode)          # beside the first one's calibrations: it is asked for it the next time
         self.guide = g
         if scan:
@@ -1435,7 +1440,7 @@ def parser(about):
     p.add_argument("--open", action="store_true", help="opens the page in the browser once it is there")
     p.add_argument("--iso", type=int, help="the first tried")
     p.add_argument("--show", help="a cloud to begin with, .ply")
-    p.add_argument("--led-us", type=int, default=1500)
+    p.add_argument("--led-us", type=int, default=1500, help="how long the LEDs light the table; a room has 2000")
     p.add_argument("--laser-us", type=int, default=2500)
     p.add_argument("--readout-ns", type=int, default=29_650_000, help="a Galaxy A23's")
     p.add_argument("--port", type=int, default=8770)

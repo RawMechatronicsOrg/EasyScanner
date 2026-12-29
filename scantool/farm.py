@@ -19,14 +19,14 @@ AHEAD = 2  # jobs a worker holds: one it works on and one that has already trave
 def cards(file):
     """What FARM.json names, [(name, command)]: `python` is the one that runs this, `{here}` this folder."""
     here = str(Path(__file__).resolve().parent)
-    return [(w["name"], [sys.executable if c == "python" else c.replace("{here}", here) for c in w["command"]]) for w in json.loads(Path(file).read_text(encoding="utf8"))["workers"]]
+    return [(w["name"], [sys.executable if c == "python" else str(c).replace("{here}", here) for c in w["command"]]) for w in json.loads(Path(file).read_text(encoding="utf8"))["workers"]]
 
 
 class Worker:
     def __init__(self, farm, number, name, command, log):
         self.farm, self.number, self.name, self.card, self.state = farm, number, name, "", "starting"
         self.has, self.done, self.pictures, self.ms, self.recent = {}, 0, 0, deque(maxlen=30), deque(maxlen=400)
-        self.out, self.given = queue.Queue(), 0  # the number of the last job it was given
+        self.out, self.given, self.typical = queue.Queue(), 0, None  # the number of the last job it was given; ms it takes for one
         try:
             self.p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
         except OSError as e:
@@ -63,6 +63,7 @@ class Worker:
                 n, h, w = head["shape"]
                 self.done, self.pictures = self.done + 1, self.pictures + n
                 self.ms.append(head["ms"])
+                self.typical = float(np.median(self.ms))  # `ms` is this thread's alone
                 self.recent.append((time.monotonic(), n))
                 depth = np.frombuffer(body, "<u2", n * h * w).reshape(n, h, w)
                 sure = np.frombuffer(body, np.uint8, n * h * w, 2 * n * h * w).reshape(n, h, w)
@@ -85,7 +86,7 @@ class Worker:
     def told(self):
         now = time.monotonic()
         n = sum(k for t, k in list(self.recent) if now - t < 5)
-        return {"name": self.name, "card": self.card, "state": self.state, "pictures": self.pictures, "a_second": round(n / 5, 1), "ms": round(float(np.median(self.ms))) if self.ms else None}
+        return {"name": self.name, "card": self.card, "state": self.state, "pictures": self.pictures, "a_second": round(n / 5, 1), "ms": round(self.typical) if self.typical else None}
 
 
 class Job:
@@ -133,7 +134,7 @@ class Farm:
                 if not free or not self.waiting:
                     return
                 # to the one that has been idle longest, so that all share the work; when none is, to who will be through with it first
-                w = min(free, key=lambda w: (1, (len(w.has) + 1) * (np.median(w.ms) if w.ms else 200)) if w.has else (0, w.given))
+                w = min(free, key=lambda w: (1, (len(w.has) + 1) * (w.typical or 200)) if w.has else (0, w.given))
                 job = self.waiting.popleft()
                 w.has[job.head["id"]], w.given = job, self.count
             w.out.put(job)
