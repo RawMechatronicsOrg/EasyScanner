@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 470" width="1140" height="470" role="img">
+<title>The camera's rows and the flashes</title>
+<style>
+.w{fill:none;stroke:#1f2933;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.f{fill:#1f2933}.box{fill:#fff;stroke:#1f2933;stroke-width:2}
+text{font-family:Segoe UI,Arial,sans-serif;font-size:15px;fill:#1f2933}
+.v{font-size:14px;fill:#52606d}.net{font-weight:600;fill:#b42318}.h{font-size:20px;font-weight:600}
+.led{fill:#f7c948;stroke:#1f2933;stroke-width:1.5}.las{fill:#e12d39;stroke:#1f2933;stroke-width:1.5}
+.rows{fill:#d9e2ec;stroke:#829ab1;stroke-width:1.5}.open{fill:#c6f7e2}.dash{stroke-dasharray:5 5;stroke:#52606d;stroke-width:1.5;fill:none}
+</style>
+<rect width="1140" height="470" fill="#fff"/>
+<text x="40" y="34" class="h" text-anchor="start">Three frames of the A23: exposure 33 ms, readout 30 ms, a frame every 33.32 ms</text>
+<text x="40" y="94" class="v" text-anchor="start">first row</text>
+<text x="40" y="250" class="v" text-anchor="start">last row</text>
+<path class="rows" d="M150.0 80L453.6 80L726.4 250L422.8 250Z"/>
+<rect class="open" x="422.8" y="80" width="30.8" height="170"/>
+<path class="dash" d="M422.8 80V395M453.6 80V395"/>
+<rect class="led" x="429.0" y="300" width="18.4" height="30"/>
+<rect class="las" x="431.3" y="355" width="13.8" height="30"/>
+<text x="232.8" y="104" class="" text-anchor="start">frame 0</text>
+<text x="438.19" y="70" class="v" text-anchor="middle">all rows open</text>
+<path class="rows" d="M456.6 80L760.2 80L1032.9 250L729.3 250Z"/>
+<rect class="open" x="729.3" y="80" width="30.8" height="170"/>
+<path class="dash" d="M729.3 80V395M760.2 80V395"/>
+<rect class="led" x="735.5" y="300" width="18.4" height="30"/>
+<text x="539.3578" y="104" class="" text-anchor="start">frame 1</text>
+<text x="744.7478" y="70" class="v" text-anchor="middle">all rows open</text>
+<path class="rows" d="M763.1 80L1066.7 80L1339.5 250L1035.9 250Z"/>
+<rect class="open" x="1035.9" y="80" width="30.8" height="170"/>
+<path class="dash" d="M1035.9 80V395M1066.7 80V395"/>
+<rect class="led" x="1042.1" y="300" width="18.4" height="30"/>
+<rect class="las" x="1044.4" y="355" width="13.8" height="30"/>
+<text x="845.9155999999999" y="104" class="" text-anchor="start">frame 2</text>
+<text x="1051.3056" y="70" class="v" text-anchor="middle">all rows open</text>
+<text x="40" y="320" class="" text-anchor="start">LEDs</text>
+<text x="40" y="375" class="" text-anchor="start">Laser</text>
+<path class="w" d="M150 330L1110 330"/>
+<path class="w" d="M150 385L1110 385"/>
+<text x="40" y="430" class="v" text-anchor="start">In the 3.4 ms when every row is open, a flash reaches all of them at the same moment: a 2 ms pulse may be 0.7 ms early or late.</text>
+<text x="40" y="452" class="v" text-anchor="start">The laser fires in every other frame; the difference of two neighbours is the line alone.</text>
+</svg>

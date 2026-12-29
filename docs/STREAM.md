@@ -123,7 +123,7 @@ as [HOSTED.md](HOSTED.md#transport) allows, and nothing in it changes.
 ```json
 "stream": {"version": 1, "schema": "easyscanner.stream.v1",
            "routes": ["POST /stream/open", "POST /stream/close"], "port": 8081,
-           "video_timebase": "sensor", "imu": {"kinds": [1, 2, 3, 4], "max_hz": 500}},
+           "video_timebase": "sensor", "imu": {"kinds": [1, 2, 3, 4], "max_hz": 500}, "clock": true},
 "stream_refusal": null
 ```
 
@@ -134,6 +134,7 @@ whose camera has `record_refusal` (Android 12, `realtime`) can still stream:
 `port`: Settings → Hosted mode → Connection → *Stream port*
 (`node_stream_port`), default 8081; never the hosted port (the next one if it
 is). `GET /status` gains `"stream": {"stream_id", "connected"}`, or `null`.
+`clock`: `/stream/open` takes a `clock`; absent on an app from before it.
 
 ### Hosted: `POST /stream/open`
 
@@ -141,19 +142,20 @@ Opens the stream on a locked camera, as `/record/open` opens a recording.
 Body, every key optional:
 
 ```json
-{"fps": 30, "bitrate": 20000000, "bitrate_mode": "vbr", "max_long_side": 1920, "key_frame_s": 1,
+{"fps": 30, "bitrate": null, "bitrate_mode": "vbr", "max_long_side": 1920, "key_frame_s": 1,
  "imu_hz": 200, "low_latency": true, "exposure_ns": null, "iso": null, "results": true,
- "calibration": false}
+ "calibration": false, "clock": null}
 ```
 
 | Key | Meaning |
 |---|---|
-| `fps`, `bitrate`, `bitrate_mode`, `exposure_ns`, `iso`, `imu_hz` | Ranges and refusals as for [`/record/open`](HOSTED.md#post-recordopen). Defaults: `fps` 30, `bitrate` 20 000 000, `bitrate_mode` `vbr`, `exposure_ns` and `iso` the locked profile's, `imu_hz` 200 where the phone has a gyroscope or an accelerometer, else 0 |
+| `fps`, `bitrate`, `bitrate_mode`, `exposure_ns`, `iso`, `imu_hz` | Ranges and refusals as for [`/record/open`](HOSTED.md#post-recordopen). Defaults: `fps` 30, `bitrate` by the size the film gets: 20 000 000 at 1440x1080 and 30 fps, as many bits a pixel below it (8 888 888 at 960x720) down to 1 000 000, never more above it; `bitrate_mode` `vbr`, `exposure_ns` and `iso` the locked profile's, `imu_hz` 200 where the phone has a gyroscope or an accelerometer, else 0 |
 | `max_long_side` | 160–4096, default 1920: the film is the largest size of the sensor's aspect the encoder takes at `fps`, no longer than this |
 | `key_frame_s` | Whole seconds, 1–60, default 1 |
 | `low_latency` | Default `true`: ask for `KEY_LOW_LATENCY` where the encoder has `FEATURE_LowLatency`, and on a Qualcomm encoder (`c2.qti.*`) for its own low-latency mode (`vendor.qti-ext-enc-low-latency.enable`) |
 | `results` | Default `true`: the phone draws the host's results; with `false` its `HELLO` does not accept `RESULT` and `CLOUD` |
 | `calibration` | Default `false`: the phone keeps the calibrations the host's engine saves (its `HELLO` accepts [`CALIBRATION`](#calibration-72)) only when asked. A host that configures its engine with settings of its own may solve what the phone's own engine would not |
+| `clock` | The URL of another clock on the local network, answering as [HOSTED.md](HOSTED.md#the-reference)'s reference does: a [strobe](../strobe/README.md)'s. The phone exchanges times with it for as long as the stream is open, at the pace of [a recording's](HOSTED.md#the-exchanges), and sends the exchanges in its [`STATUS`](#status-7). The host's own clock exchange goes on beside it. Default `null`: none |
 | `codec` | `hevc` or `avc`: that codec only. Default `null`: HEVC where an encoder takes the film, else AVC |
 | `encoder_keys` | For experiments ([LATENCY.md](LATENCY.md)): `MediaFormat` keys the encoder is given after the stream's own, each an integer, or `null` to take one away, e.g. `{"latency": 1, "operating-rate": null}`. What the encoder took, and the vendor keys it offers, go to the phone's log (`adb logcat -s FilmEncoder`). Default none |
 
@@ -173,8 +175,9 @@ in the phone's [`HELLO`](#hello-1-and-64).
 
 | Status | Why |
 |---|---|
-| `400` | A bad body or value |
+| `400` | A bad body or value; `clock` not an [acceptable URL](HOSTED.md#the-reference) |
 | `404` | The phone cannot stream (`stream` is `null`) |
+| `502` | The `clock` did not answer |
 | `409` | A stream is open already (its id in the text); a recording is open; a scan of the app's own is open; no locked profile; the white balance is only frozen; the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 without a gyroscope or an accelerometer |
 | `503` | The camera is not ready, or busy with another operation; no encoder takes the sensor's aspect at `fps` within `max_long_side`; the camera refuses video next to full-size stills; the stream port cannot be opened |
 
@@ -456,6 +459,7 @@ Counters run from the stream's open, across connections.
 | `encoder_failure` | Why the video broke off; `null` |
 | `video_color` | A hosted phone only, once its encoder has given its output format: the camera block's [`video_color`](CAPTURE.md#camerajson), which the phone's first `HELLO` could not have (the encoder is fed only after a host connects). Absent before; a later `HELLO` of the same stream (a reconnection) has it in `camera` |
 | `device` | As `/status` has it: `battery_pct`, `charging`, `battery_temp_c`, `thermal` |
+| `clock` | Only of a stream opened with a `clock`: `exchanges`, those made since the last `STATUS` (at most 100), each as a line of [`clock_NNNN.jsonl`](HOSTED.md#clock_nnnnjsonl); `failed`, how many failed since the open; `last_error`, why the last one did, `null` once one works again |
 
 ### `STILL_REQUEST` (69) and `STILL` (8)
 
@@ -753,7 +757,12 @@ reconnection goes on in the same capture.
 - **`stream.jsonl`**: a line a second, the host's own view: `t_host_us`,
   frames and bytes received, latency from exposure to arrival (median, p95),
   frames missing by `frame_number`, the phone's `queue_ms`, and each
-  connection, reconnection and `KEY_FRAME` asked.
+  connection, reconnection and `KEY_FRAME` asked. With a
+  [strobe](../strobe/README.md), a `strobe` line for each thing it did:
+  `what` `measured` (`trim_us`), `not measured` (`why`) or `running`; `lit`,
+  whether the flash and not the room exposes the frames; and with `running`
+  `period_ns` and the `laser`: the `ts_ns` of one frame it is on in, and that
+  it is on in every `every`-th from there.
 - **`run.json`**, at the end: the keys of [CAPTURE.md](CAPTURE.md#runjson)
   (`film` holds each connection's stretch of frames written;
   `boot_minus_mono_ns_end` is the last `STATUS`'s), and `stream`:

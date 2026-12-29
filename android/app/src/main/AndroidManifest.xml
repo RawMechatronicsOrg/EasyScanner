@@ -73,11 +73,21 @@
             android:screenOrientation="portrait"
             android:theme="@style/Theme.EasyScanner.Settings" />
 
-        <!-- the hosted mode: a PC controls the phone; started and stopped from its screen only -->
+        <!-- the hosted mode: a PC controls the phone; started and stopped from its screen, or over adb (RemoteControl) -->
         <service
             android:name=".HostedService"
             android:exported="false"
             android:foregroundServiceType="camera" />
+
+        <!--
+          the PC's hand on the app, over adb: DUMP is held by adb's shell and the system, by no other app
+          (RemoteControl checks it again on every call)
+        -->
+        <provider
+            android:name=".RemoteControl"
+            android:authorities="com.rawmechatronics.easyscanner.remote"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
 
         <activity
             android:name=".LibraryActivity"

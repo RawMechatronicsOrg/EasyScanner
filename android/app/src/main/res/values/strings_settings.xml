@@ -255,7 +255,10 @@
     <string name="pref_node_open">Let a PC control this phone</string>
     <string name="pref_node_open_note">A program on a PC on this Wi-Fi takes over the camera and the motion sensors: it locks the camera, takes stills, films and sees the preview</string>
     <string name="pref_screen_hosted">Connection</string>
-    <string name="pref_screen_hosted_note">The port the phone listens on</string>
+    <string name="pref_screen_hosted_note">This phone\'s number, and the ports it listens on</string>
+    <string name="pref_sec_phone_number">Several phones</string>
+    <string name="phone_number">This phone\'s number</string>
+    <string name="pref_phone_number_message">With several phones at once: the number shown large on this phone\'s screen and told to the PC, 1 to 99. 0: no number.</string>
     <string name="pref_sec_hosted_port">Listening</string>
     <string name="pref_node_port">Port</string>
     <string name="pref_node_port_message">The port the phone listens on while a PC controls it, 1024 to 65535. The PC reaches the phone at http://, the phone\'s address, a colon and this port.</string>

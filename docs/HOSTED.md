@@ -21,7 +21,8 @@ format: [SCAN_SESSION.md](SCAN_SESSION.md). A recording becomes a capture
 when a host adds files to it, [CAPTURE.md](CAPTURE.md). The live stream to a
 host is [STREAM.md](STREAM.md): this protocol opens and closes it
 ([Stream](#stream-post-streamopen-post-streamclose)); its connection is that
-document's. A host on a PC that speaks this protocol: `easyscanner-host record`
+document's. The mode is switched on from the phone's screen, or from a PC over
+adb: [REMOTE.md](REMOTE.md). A host on a PC that speaks this protocol: `easyscanner-host record`
 (android/README.md, "The host on a PC"), checked against a fake phone, not yet
 against a phone.
 
@@ -105,7 +106,7 @@ A host recognises the phone by `/status` and polls it every few seconds.
 | `recording` | The open recording, `{"rec_id", "state"}`, or `null` |
 | `stream` | The open [stream](#stream-post-streamopen-post-streamclose), `{"stream_id", "connected"}` (`connected`: a host is on it now), or `null` |
 | `storage_free_bytes` | Free bytes on the phone's storage |
-| `device` | `battery_pct` (0–100), `charging`, `battery_temp_c`, `thermal` (Android's thermal status: `none`, `light`, `moderate`, `severe`, `critical`, `emergency`, `shutdown`). A value the phone does not give is left out. Also what the phone is, added within version 1: `manufacturer`, `model` (`Build.MANUFACTURER`, `Build.MODEL`) and `sdk_int` (`Build.VERSION.SDK_INT`), always present |
+| `device` | `battery_pct` (0–100), `charging`, `battery_temp_c`, `thermal` (Android's thermal status: `none`, `light`, `moderate`, `severe`, `critical`, `emergency`, `shutdown`). A value the phone does not give is left out. Also what the phone is, added within version 1: `manufacturer`, `model` (`Build.MANUFACTURER`, `Build.MODEL`) and `sdk_int` (`Build.VERSION.SDK_INT`), always present; and `phone_number` (1–99), the number shown large on the phone's screen to tell several apart, `null` when it has none |
 
 Code: `HostedApi.status()`, `HostedCamera2.state()`, `HostedCamera2.device()`;
 the version string in `HostedService.onStartCommand`.
@@ -639,14 +640,14 @@ go through its own `STILL_REQUEST`.
 Body, every key optional:
 
 ```json
-{"fps": 30, "bitrate": 20000000, "bitrate_mode": "vbr", "max_long_side": 1920, "key_frame_s": 1,
+{"fps": 30, "bitrate": null, "bitrate_mode": "vbr", "max_long_side": 1920, "key_frame_s": 1,
  "imu_hz": 200, "low_latency": true, "exposure_ns": null, "iso": null, "results": true,
  "calibration": false}
 ```
 
 | Key | Meaning |
 |---|---|
-| `fps`, `bitrate`, `bitrate_mode`, `exposure_ns`, `iso`, `imu_hz` | As for [`/record/open`](#post-recordopen). Defaults: `fps` 30, `bitrate` 20 000 000, `bitrate_mode` `vbr`, `exposure_ns` and `iso` the locked profile's, `imu_hz` 200 where the phone has a gyroscope or an accelerometer, else 0. `null` is the default |
+| `fps`, `bitrate`, `bitrate_mode`, `exposure_ns`, `iso`, `imu_hz` | As for [`/record/open`](#post-recordopen). Defaults: `fps` 30, `bitrate` by the size the film gets: 20 000 000 at 1440x1080 and 30 fps, as many bits a pixel below it (8 888 888 at 960x720) down to 1 000 000, never more above it; `bitrate_mode` `vbr`, `exposure_ns` and `iso` the locked profile's, `imu_hz` 200 where the phone has a gyroscope or an accelerometer, else 0. `null` is the default |
 | `max_long_side` | 160–4096, default 1920: the film is the largest size of the sensor's aspect the encoder takes at `fps`, no longer than this |
 | `key_frame_s` | Whole seconds, 1–60, default 1 |
 | `low_latency` | Default `true`: `KEY_LOW_LATENCY` where the encoder has `FEATURE_LowLatency`, and a Qualcomm encoder's own low-latency mode |
@@ -1046,7 +1047,7 @@ for the key (a phone from before them lacks it).
 |---|---|
 | `GET /calibration`, `GET /calibration/{name}` | The [calibration files](#calibration-get-calibration); `capabilities.calibration` lists them |
 | Shot record | `paired` |
-| `/status` `device` | `manufacturer`, `model`, `sdk_int` |
+| `/status` `device` | `manufacturer`, `model`, `sdk_int`, `phone_number` |
 | Camera block (`/record/open` and every record answer) | `boot_minus_mono_ns` |
 
 Unchanged: the routes of profile, shots and recording other than those

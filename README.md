@@ -17,6 +17,17 @@ posed full-resolution photos alongside the scan: the scan session
 ([docs/SCAN_SESSION.md](docs/SCAN_SESSION.md)) is meant for photogrammetry
 tools that import it to make a textured mesh.
 
+There are three ways to scan with it:
+
+| | What for | What it takes |
+|---|---|---|
+| **The app alone** ([Quick start](#quick-start)) | A thing on the board | A phone, a laser, a printed board |
+| **Guided from a PC** ([research/lines](research/lines/README.md)) | A thing on the board, in a dark room: flashes in step with the camera freeze the hand's shake, the scan goes on where the board is hidden, and a closed, coloured model comes out | The same, a PC, a flash controller ([strobe](strobe/README.md)) |
+| **[Scan Tool](scantool/README.md)** (advanced) | A room, built up on the screen while you walk through it | All of that, one or more graphics cards and a depth model that you set up yourself |
+
+The second and the third are research, in one workshop with one phone; the third
+has so far run on the film of a walk, not yet with a phone in the hand.
+
 This is **not a finished product**. It's a kit of working pieces — an Android
 app and printable parts — so other people can build something similar without
 re-deriving everything from scratch. Adapt it to whatever phone, laser and
@@ -210,6 +221,10 @@ sensors and pulls every file, while the app's own scan stands still. The
 phone speaks the `easyscanner.hosted` protocol, version 1, specified in
 [docs/HOSTED.md](docs/HOSTED.md); how to switch the mode on and what it
 holds on the phone: [android/README.md](android/README.md#hosted-mode).
+A phone attached with adb needs no hand on it at all: `android/tools/phone.py`
+starts the app, switches the mode, changes the settings and presses the scan's
+buttons from the PC, for one phone or several
+([docs/REMOTE.md](docs/REMOTE.md)).
 
 The heavy lifting can move to a PC as well. `easyscanner-host` runs the
 phone's engine on Linux: it replays a raw capture, records one from a phone
@@ -232,6 +247,8 @@ EasyScanner/
 │       └── LICENSE  ← CC BY-NC-SA 4.0
 ├── charuco/         ← ChArUco board generator and ready PDFs (A4–A0)
 ├── markers/         ← ring marker sheet and code table
+├── scantool/        ← Scan Tool: a room built up while you walk through it, on your own graphics cards
+├── strobe/          ← an ESP32 that flashes LEDs and the laser in step with a phone's frames: circuit, firmware
 └── docs/            ← ring-marker pose, the core shared with iOS, the hosted mode's protocol, the scan session, raw capture and live stream formats; images/: renders used here
 ```
 

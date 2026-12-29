@@ -12,6 +12,22 @@ object FilmVideo {
     /** The longest side a film is made at. */
     const val MAX_LONG_SIDE = 4096
 
+    /** A stream's bit rate where none is asked for, at 1440x1080 and 30 frames a second, and the most it is at any size. */
+    const val STREAM_BITRATE = 20_000_000
+    private const val STREAM_PIXELS_PER_S = 1440L * 1080 * 30
+    private const val MIN_STREAM_BITRATE = 1_000_000
+
+    /**
+     * The bit rate of a stream of [size] at [fps] that asks for none: as many
+     * bits a pixel as [STREAM_BITRATE] gives 1440x1080 at 30 fps, and never
+     * more than it. An encoder in vbr spends the whole rate whatever the
+     * size, and at 960x720 half of it brought fewer late and fewer dropped
+     * frames on a busy Wi-Fi (`docs/LATENCY.md`, experiment 8).
+     */
+    fun streamBitrate(size: Pair<Int, Int>, fps: Int): Int =
+        (STREAM_BITRATE * (size.first.toLong() * size.second * fps) / STREAM_PIXELS_PER_S)
+            .coerceIn(MIN_STREAM_BITRATE.toLong(), STREAM_BITRATE.toLong()).toInt()
+
     /**
      * The video sizes to try, largest first: those of [offered] (what the
      * camera streams to an encoder) with the aspect of the sensor's active

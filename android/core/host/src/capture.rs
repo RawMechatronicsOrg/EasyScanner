@@ -106,6 +106,9 @@ pub struct Device {
     pub model: Option<String>,
     pub sdk: Option<i64>,
     pub app_version: Option<String>,
+    /// The phone's number among several, where it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_number: Option<i64>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]

@@ -45,6 +45,20 @@ class FilmVideoTest {
     // ── the cut ─────────────────────────────────────────────────────────────
 
     @Test
+    fun aStreamsBitRateFollowsItsPicturesSizeAndNeverPassesTheLargest() {
+        assertEquals(20_000_000, FilmVideo.streamBitrate(1440 to 1080, 30))
+        assertEquals(8_888_888, FilmVideo.streamBitrate(960 to 720, 30))
+        assertEquals(3_950_617, FilmVideo.streamBitrate(640 to 480, 30))
+        // half the frames, half the bits
+        assertEquals(4_444_444, FilmVideo.streamBitrate(960 to 720, 15))
+        // a larger or a faster stream gets no more than before
+        assertEquals(20_000_000, FilmVideo.streamBitrate(1920 to 1440, 30))
+        assertEquals(20_000_000, FilmVideo.streamBitrate(4080 to 3060, 120))
+        assertEquals(20_000_000, FilmVideo.streamBitrate(1440 to 1080, 60))
+        assertEquals(1_000_000, FilmVideo.streamBitrate(320 to 240, 1))
+    }
+
+    @Test
     fun aChunkIsClosedAtTheFirstKeyFrameAtOrAfterItsLength() {
         val cut = ChunkCutter(5_000_000)
         // a frame duration a little over 1/30 s: 150 frames are just over 5 s

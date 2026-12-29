@@ -304,6 +304,10 @@ pub fn run_with(o: &RecordOptions, mut phone: Phone, clock: &ClockServer) -> Res
             script: vec![replay::Step::Calib, replay::Step::Plane, replay::Step::Scan],
             force: false,
             sidecar_meta: false,
+            adjust: Default::default(),
+            boardless: None,
+            pace: false,
+            view: None,
         };
         s.replay = Some(replay::run(&r)?);
     }
@@ -470,7 +474,14 @@ fn hosted_meta(
             session_id: None,
             notes: notes.to_vec(),
         },
-        device: Device { platform: Some("android".into()), manufacturer, model, sdk, app_version: Some(status.app_version.clone()) },
+        device: Device {
+            platform: Some("android".into()),
+            manufacturer,
+            model,
+            sdk,
+            app_version: Some(status.app_version.clone()),
+            phone_number: status.device.get("phone_number").and_then(Value::as_i64),
+        },
         clocks: Clocks {
             timestamp_source: cam["timestamp_source"].as_str().map(str::to_string),
             video_timebase: if has("video_") { video_timebase } else { None },

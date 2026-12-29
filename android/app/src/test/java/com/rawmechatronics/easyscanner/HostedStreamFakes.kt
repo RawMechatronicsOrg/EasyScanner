@@ -27,7 +27,7 @@ internal class FakeStreamVideo(
     /** A camera clock on CLOCK_BOOTTIME: far from the monotonic one. */
     override val clock: () -> Long = { System.nanoTime() - origin + 218_000_000_000_000L }
     @Volatile override var failure: String? = null
-    override val device = CaptureDevice("TestMaker", "Phone-1", 34, null)
+    override val device = CaptureDevice("TestMaker", "Phone-1", 34, null, phoneNumber = 3)
 
     @Volatile var sink: StreamVideoSink? = null
     @Volatile var opened: StreamFilm? = null
@@ -70,7 +70,8 @@ internal class FakeStreamVideo(
         opened = film
         this.sink = sink
         val spec = FilmSpec(
-            "0", "realtime", 4080 to 3060, 1920 to 1440, film.fps, "video/hevc", "fake.hevc.encoder", film.bitrate, film.bitrateMode, null,
+            "0", "realtime", 4080 to 3060, 1920 to 1440, film.fps, "video/hevc", "fake.hevc.encoder",
+            film.bitrate ?: FilmVideo.streamBitrate(1920 to 1440, film.fps), film.bitrateMode, null,
             film.keyFrameS, 0.0, 90, film.exposureNs ?: 10_000_000, film.iso ?: 100, 3.0, false,
         )
         val engine = JSONObject().put("id", "0")

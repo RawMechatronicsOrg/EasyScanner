@@ -25,7 +25,8 @@ import kotlin.concurrent.withLock
 /** What a stream is filmed with: `POST /stream/open`'s body with its defaults. */
 data class StreamFilm(
     val fps: Int = 30,
-    val bitrate: Int = 20_000_000,
+    /** Null: what [FilmVideo.streamBitrate] gives the size the stream gets. */
+    val bitrate: Int? = null,
     val bitrateMode: String = FilmFiles.MODE_VBR,
     /** The film is the largest size of the sensor's aspect the encoder takes at [fps], no longer than this. */
     val maxLongSide: Int = 1920,
@@ -45,6 +46,8 @@ data class StreamFilm(
     val codec: String? = null,
     /** For experiments: `MediaFormat` keys set on the encoder after the stream's own, each an integer, or null to take the key away. */
     val encoderKeys: Map<String, Int?> = emptyMap(),
+    /** Another clock the phone exchanges times with while it streams, at this URL (a strobe's); null: none but the host's. */
+    val clockUrl: String? = null,
 )
 
 /** What the encoder and the camera hand a stream, on their own threads; each call returns at once. */
@@ -150,6 +153,9 @@ class HostedStreamer(
     private val listen: (Int) -> ServerSocket,
     private val timing: StreamTiming = StreamTiming(),
     private val tickMs: Long = StreamUplink.TICK_MS,
+    /** The clock a stream exchanges times with besides its host's, at its URL. */
+    private val clockClient: (String) -> ClockClient = { ClockClient(it) },
+    private val clockPeriodMs: Long = ClockLogger.PERIOD_MS,
 ) {
     private val ops = ReentrantLock()
     @Volatile private var current: Stream? = null
@@ -169,7 +175,7 @@ class HostedStreamer(
             JSONObject().put("kinds", JSONArray(i.sensors.map { it.kind })).put("max_hz", i.maxHz)
         }
         return JSONObject().put("version", VERSION).put("schema", StreamProtocol.SCHEMA).put("routes", JSONArray(ROUTES))
-            .put("port", port).put("video_timebase", video.videoTimebase).put("imu", imu ?: JSONObject.NULL)
+            .put("port", port).put("video_timebase", video.videoTimebase).put("imu", imu ?: JSONObject.NULL).put("clock", true)
     }
 
     /** `capabilities.stream_refusal`: why not, on a phone that cannot stream. */
@@ -197,13 +203,20 @@ class HostedStreamer(
         if (film.exposureNs == null && profile.exposureNs > 1_000_000_000L / film.fps) {
             throw StreamException(409, "the locked exposure of ${profile.exposureNs / 1e6} ms does not fit a frame at ${film.fps} fps: send exposure_ns (and iso) for the stream")
         }
+        val clock = film.clockUrl?.let(clockClient)
+        try {
+            // a strobe that does not answer lights no frame
+            clock?.exchange(video.clock)
+        } catch (e: ClockException) {
+            throw StreamException(502, "the clock does not answer: ${e.message}")
+        }
         val server = try {
             listen(port)
         } catch (e: IOException) {
             throw StreamException(503, "the stream port $port cannot be opened: ${e.message}")
         }
         val s = try {
-            Stream(StreamProtocol.newStreamId(), film, video, imu?.takeIf { film.imuHz > 0 }).also { it.start(server) }
+            Stream(StreamProtocol.newStreamId(), film, video, imu?.takeIf { film.imuHz > 0 }, clock).also { it.start(server) }
         } catch (e: HostedCameraException) {
             close(server)
             throw StreamException(503, e.message ?: "the camera cannot stream")
@@ -238,7 +251,7 @@ class HostedStreamer(
             val v = (b.get("bitrate") as? Number)?.toDouble()
             if (v == null || v.isNaN() || v < 1e6 || v > 1e9) throw StreamException(400, "bitrate must be 1000000..1000000000")
             v.toInt()
-        } else DEFAULT_BITRATE
+        } else null
         val mode = if (given("bitrate_mode")) b.get("bitrate_mode") as? String else FilmFiles.MODE_VBR
         if (mode != FilmFiles.MODE_VBR && mode != FilmFiles.MODE_CQ) throw StreamException(400, "bitrate_mode must be vbr or cq")
         val exposure = positive("exposure_ns")
@@ -262,6 +275,10 @@ class HostedStreamer(
                 keys[k] = v.toInt()
             }
         }
+        val clockUrl = if (given("clock")) {
+            val text = b.get("clock") as? String ?: throw StreamException(400, "clock must be a URL")
+            LocalAddress.httpUrl(text) ?: throw StreamException(400, "clock: \"$text\" is not an http:// URL of a host on the local network")
+        } else null
         return StreamFilm(
             fps = fps, bitrate = bitrate, bitrateMode = mode,
             maxLongSide = whole("max_long_side", 160..4096, 1920),
@@ -273,6 +290,7 @@ class HostedStreamer(
             calibration = flag("calibration", false),
             codec = codec,
             encoderKeys = keys,
+            clockUrl = clockUrl,
         )
     }
 
@@ -327,7 +345,7 @@ class HostedStreamer(
 
     // ── one stream ──────────────────────────────────────────────────────────
 
-    private inner class Stream(val id: String, val film: StreamFilm, val video: HostedStreamVideo, val imu: HostedImu?) : StreamListener {
+    private inner class Stream(val id: String, val film: StreamFilm, val video: HostedStreamVideo, val imu: HostedImu?, clock: ClockClient?) : StreamListener {
         /** The address its socket listens on; null on every address. */
         var listensOn: String? = null
             private set
@@ -340,6 +358,9 @@ class HostedStreamer(
         /** The phone's half of the stream: the camera's encoder hands it its outputs and results; the codec is known once [start] set it up. */
         private val uplink = StreamUplink(video.clock, film.fps, { spec.film.codec }, if (monotonic) bootMinusMono else null, video::bootMinusMonoNs, imu)
         val session: StreamSession? get() = uplink.session
+        /** The exchanges with the clock the open named, sent in every `STATUS`. */
+        private val exchanges = ClockBatch()
+        private val clockLogger = clock?.let { ClockLogger(exchanges, { it.exchange(video.clock) }, video.clock, clockPeriodMs) }
         @Volatile private var feedFailure: String? = null
         /** One change of the feed at a time ([feedAsConnected]). */
         private val feedLock = Any()
@@ -366,12 +387,14 @@ class HostedStreamer(
                 }
                 screen.begin(video.clock)
                 val s = uplink.open(id, hello, this, timing, tickMs, "stream-tick")
+                clockLogger?.start(ClockLogger.BURST)
                 hosted = HostedStream(s, server).start()
                 answer = JSONObject().put("stream_id", id).put("port", server.localPort).put("state", "listening")
                     .put("video", videoJson()).put("clocks", clocksJson()).put("camera", cameraJson()).put("imu", imuJson() ?: JSONObject.NULL)
             } catch (e: Exception) {
                 // never opened: its close is this, and leaves no answer behind
                 over.set(true)
+                clockLogger?.stop(last = false)
                 uplink.stop()
                 session?.abandon("the stream could not be set up")
                 screen.end()
@@ -384,6 +407,7 @@ class HostedStreamer(
         private fun deviceJson() = video.device.let { d ->
             JSONObject().put("platform", "android").put("manufacturer", d.manufacturer ?: JSONObject.NULL)
                 .put("model", d.model ?: JSONObject.NULL).put("sdk", d.sdk ?: JSONObject.NULL).put("app_version", appVersion)
+                .apply { d.phoneNumber?.let { put("phone_number", it) } }
         }
 
         private fun videoJson() = JSONObject().put("encoder", spec.film.encoder)
@@ -456,11 +480,18 @@ class HostedStreamer(
             device.remove("storage_free_bytes")
             return uplink.status(counters, screen.latencyMs(), feedFailure ?: video.failure, device)
                 .also { s -> video.color()?.let { s.put("video_color", it) } }
+                .also { s -> clockLogger?.let { s.put("clock", clockJson(it)) } }
         }
+
+        /** `STATUS.clock`: the exchanges since the last one, each as a line of `clock_NNNN.jsonl`. */
+        private fun clockJson(l: ClockLogger) = JSONObject()
+            .put("exchanges", JSONArray(exchanges.take().map { JSONObject(it.line()) }))
+            .put("failed", l.failed).put("last_error", l.lastError ?: JSONObject.NULL)
 
         override fun closed(why: String) {
             if (!over.compareAndSet(false, true)) return
             try {
+                clockLogger?.stop(last = false)
                 uplink.stop()
                 screen.end()
                 synchronized(feedLock) { quietly { video.feed(false) } }
@@ -575,7 +606,6 @@ class HostedStreamer(
         /** `video_timebase`, as [SensorClock] names it. */
         const val MONOTONIC = SensorClock.MONOTONIC
         const val SENSOR = SensorClock.SENSOR
-        const val DEFAULT_BITRATE = 20_000_000
         /** `imu_hz` where the body gives none and the phone has the sensors. */
         const val DEFAULT_IMU_HZ = 200
         /** The `END` reason of `POST /stream/close`. */

@@ -96,6 +96,19 @@ pub struct FrameMeta {
     /// `SENSOR_FRAME_DURATION`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ns: Option<i64>,
+    /// The frame was lit by a flash of [`FrameMeta::flash_ns`] while every row
+    /// was open (`strobe/README.md`): from the timestamp to its middle. All
+    /// rows then saw the scene at that one moment, and only as long as the
+    /// flash: the readout and the exposure of the frame say nothing more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flash_at_ns: Option<i64>,
+    /// How long that flash was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flash_ns: Option<i64>,
+    /// Whether the laser was on in this frame, when it is switched frame by
+    /// frame; `None`: not known, it may be.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub laser: Option<bool>,
 }
 
 /// The longest exposure taken for one (a frame is never longer).
@@ -108,7 +121,7 @@ impl FrameMeta {
     /// the camera did not report.
     pub fn from_ns(exposure_ns: i64, skew_ns: i64, duration_ns: i64) -> FrameMeta {
         let known = |v: i64| (v >= 0).then_some(v);
-        FrameMeta { exposure_ns: known(exposure_ns), skew_ns: known(skew_ns), duration_ns: known(duration_ns) }
+        FrameMeta { exposure_ns: known(exposure_ns), skew_ns: known(skew_ns), duration_ns: known(duration_ns), ..FrameMeta::default() }
     }
 
     /// Nothing reported.
@@ -116,14 +129,28 @@ impl FrameMeta {
         *self == FrameMeta::default()
     }
 
-    /// The exposure, when reported and plausible (ns).
+    /// The flash that lit the frame, when there was one: from the timestamp to
+    /// its middle, and its length (ns).
+    fn flash(&self) -> Option<(i64, i64)> {
+        self.flash_at_ns.zip(self.flash_ns).filter(|&(at, long)| at >= 0 && long > 0 && long <= MAX_EXPOSURE_NS)
+    }
+
+    /// How long the scene was exposed, when reported and plausible (ns): the
+    /// flash, else the shutter.
     pub fn exposure(&self) -> Option<i64> {
+        if let Some((_, long)) = self.flash() {
+            return Some(long);
+        }
         self.exposure_ns.filter(|&e| e > 0 && e <= MAX_EXPOSURE_NS)
     }
 
     /// The readout skew, when reported and plausible (ns): not negative, and
     /// no longer than the frame's duration (or 100 ms when that is not known).
+    /// 0 for a frame lit by a flash.
     pub fn skew(&self) -> Option<i64> {
+        if self.flash().is_some() {
+            return Some(0);
+        }
         let max = self.duration_ns.filter(|&d| d > 0).unwrap_or(MAX_SKEW_NS);
         self.skew_ns.filter(|&s| s >= 0 && s <= max)
     }
@@ -138,6 +165,9 @@ impl FrameMeta {
     /// the exposure is known; `None` otherwise. The time the image of
     /// something on that row belongs to.
     pub fn row_time_ns(&self, ts_ns: i64, y: f64, height: usize) -> Option<i64> {
+        if let Some((at, _)) = self.flash() {
+            return Some(ts_ns + at);
+        }
         let e = self.exposure()?;
         Some(ts_ns + e / 2 + (self.row_start_s(y, height) * 1e9).round() as i64)
     }
@@ -392,7 +422,7 @@ mod tests {
 
     #[test]
     fn row_times_follow_androids_definitions() {
-        let m = FrameMeta { exposure_ns: Some(10_000_000), skew_ns: Some(30_000_000), duration_ns: Some(33_333_333) };
+        let m = FrameMeta { exposure_ns: Some(10_000_000), skew_ns: Some(30_000_000), duration_ns: Some(33_333_333), ..FrameMeta::default() };
         // the first image row's sensor rows start skew/2H in, the last's skew/2H before skew
         assert_eq!(m.row_time_ns(1_000, -0.5, 960), Some(1_000 + 5_000_000));
         assert_eq!(m.row_time_ns(1_000, 959.5, 960), Some(1_000 + 5_000_000 + 30_000_000));
@@ -405,8 +435,13 @@ mod tests {
         assert_eq!(FrameMeta { skew_ns: Some(40_000_000), ..m }.skew(), None, "longer than the frame");
         assert_eq!(FrameMeta { skew_ns: Some(-1), duration_ns: None, ..m }.skew(), None);
         assert_eq!(FrameMeta { exposure_ns: Some(0), ..m }.exposure(), None);
-        assert_eq!(FrameMeta::from_ns(-1, 16_500_000, -1), FrameMeta { exposure_ns: None, skew_ns: Some(16_500_000), duration_ns: None });
+        assert_eq!(FrameMeta::from_ns(-1, 16_500_000, -1), FrameMeta { exposure_ns: None, skew_ns: Some(16_500_000), ..FrameMeta::default() });
         assert!(FrameMeta::from_ns(-1, -1, -1).is_empty());
+        // lit by a flash: every row at its moment, for as long as it lasted
+        let f = FrameMeta { flash_at_ns: Some(24_000_000), flash_ns: Some(2_000_000), ..m };
+        assert_eq!((f.row_time_ns(1_000, 0.0, 960), f.row_time_ns(1_000, 959.0, 960)), (Some(24_001_000), Some(24_001_000)));
+        assert_eq!((f.exposure(), f.skew()), (Some(2_000_000), Some(0)));
+        assert_eq!(FrameMeta { flash_ns: None, ..f }.skew(), Some(30_000_000), "half a flash is none");
         // the log's form: only what was reported
         assert_eq!(serde_json::to_string(&FrameMeta { skew_ns: Some(5), ..FrameMeta::default() }).unwrap(), r#"{"skew_ns":5}"#);
         assert_eq!(serde_json::from_str::<FrameMeta>("{}").unwrap(), FrameMeta::default());
@@ -438,7 +473,7 @@ mod tests {
     #[test]
     fn each_row_is_mapped_from_its_own_pose() {
         let k = k();
-        let meta = FrameMeta { exposure_ns: Some(8_000_000), skew_ns: Some(30_000_000), duration_ns: Some(33_333_333) };
+        let meta = FrameMeta { exposure_ns: Some(8_000_000), skew_ns: Some(30_000_000), duration_ns: Some(33_333_333), ..FrameMeta::default() };
         let m = Motion { omega: [0.1, 0.5, 0.05], velocity: [100.0, 20.0, -10.0] }; // ~30°/s, ~100 mm/s
         // the truth: the camera's pose at any time (s after the moment of row 480)
         let truth = |dt: f64| pose_after(&base(), &m, dt);
@@ -477,7 +512,7 @@ mod tests {
     #[test]
     fn the_board_pose_is_solved_through_the_shutter() {
         let k = k();
-        let meta = FrameMeta { exposure_ns: Some(8_000_000), skew_ns: Some(30_000_000), duration_ns: Some(33_333_333) };
+        let meta = FrameMeta { exposure_ns: Some(8_000_000), skew_ns: Some(30_000_000), duration_ns: Some(33_333_333), ..FrameMeta::default() };
         let m = Motion { omega: [0.1, 0.5, 0.05], velocity: [100.0, 20.0, -10.0] };
         let truth = base();
         let y_ref = 400.0;

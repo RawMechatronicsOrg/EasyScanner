@@ -1,5 +1,6 @@
 package com.rawmechatronics.easyscanner
 
+import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -19,6 +20,11 @@ class FrameResult(capacity: Int = 32 * 1024) {
     fun flag(slot: Int) = data[slot] > 0.5f
     fun events() = data[H.EVENTS].toInt()
 
+    /** The header by name (`n_corners`, `reproj_rms`, …), for a PC; null where the core gave no number. */
+    fun numbers(): JSONObject = JSONObject().apply {
+        for ((name, slot) in SLOTS) put(name, data[slot].takeIf { it.isFinite() }?.toDouble() ?: JSONObject.NULL)
+    }
+
     /** Visit each layer: kind, floats per item, item count, offset of the first float. */
     inline fun forEachLayer(visit: (kind: Int, stride: Int, count: Int, offset: Int) -> Unit) {
         var i = H.LEN
@@ -29,6 +35,14 @@ class FrameResult(capacity: Int = 32 * 1024) {
             visit(kind, stride, count, i + 3)
             i += 3 + stride * count
         }
+    }
+
+    companion object {
+        /** Every slot of [H] by its name in lower case, in order. */
+        val SLOTS: Map<String, Int> = H::class.java.declaredFields
+            .filter { it.type == Int::class.javaPrimitiveType && it.name != "LEN" }
+            .associate { it.name.lowercase() to it.getInt(null) }
+            .toList().sortedBy { it.second }.toMap()
     }
 
     /** Header slots, mirroring `frame_out::h`. */

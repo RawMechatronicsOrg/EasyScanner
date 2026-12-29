@@ -23,6 +23,7 @@ import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The hosted stream (`docs/STREAM.md`, "Hosted") over real HTTP and a real
@@ -211,6 +212,7 @@ class HostedStreamTest {
         assertEquals(listOf("POST /stream/open", "POST /stream/close"), stream.getJSONArray("routes").let { a -> (0 until a.length()).map { a.getString(it) } })
         assertEquals(streamPort, stream.getInt("port"))
         assertEquals("sensor", stream.getString("video_timebase"))
+        assertTrue(stream.getBoolean("clock"))
         assertEquals("[1,2]", stream.getJSONObject("imu").getJSONArray("kinds").toString())
         assertEquals(500, stream.getJSONObject("imu").getInt("max_hz"))
         assertTrue(caps.isNull("stream_refusal"))
@@ -322,12 +324,18 @@ class HostedStreamTest {
             """{"imu_hz":-1}""", """{"imu_hz":1001}""", """{"low_latency":"yes"}""", """{"results":1}""", """{"calibration":"no"}""",
             """{"exposure_ns":-5}""", """{"exposure_ns":40000000}""", """{"iso":0}""",
             """{"codec":"vp9"}""", """{"codec":1}""", """{"encoder_keys":[1]}""", """{"encoder_keys":{"latency":1.5}}""", """{"encoder_keys":{"latency":"1"}}""",
+            """{"clock":5}""", """{"clock":"http://example.com/clock"}""", """{"clock":"https://192.168.0.5/clock"}""",
         )) {
             val r = call("POST", "/stream/open", bad)
             assertEquals(bad, 400, r.code)
         }
         // nulls are the defaults
-        open("""{"fps":null,"exposure_ns":null,"iso":null,"imu_hz":null}""")
+        open("""{"fps":null,"bitrate":null,"exposure_ns":null,"iso":null,"imu_hz":null}""")
+        // the camera gives the bit rate, by the size it streams at
+        assertNull(video.opened!!.bitrate)
+        call("POST", "/stream/close", "{}")
+        open("""{"bitrate":5000000}""")
+        assertEquals(5_000_000, video.opened!!.bitrate)
         call("POST", "/stream/close", "{}")
 
         fun refused(status: Int, contains: String, body: String = "{}") {
@@ -379,8 +387,8 @@ class HostedStreamTest {
         val o = open()
         assertTrue(o.isNull("imu"))
         assertEquals(0, noImu.opened!!.imuHz)
-        // a refused open left nothing open: only the three that went through were closed
-        assertEquals(3, video.closes.get())
+        // a refused open left nothing open: only the four that went through were closed
+        assertEquals(4, video.closes.get())
     }
 
     // ── a host on the stream ────────────────────────────────────────────────
@@ -415,6 +423,7 @@ class HostedStreamTest {
         assertEquals("TestMaker", device.getString("manufacturer"))
         assertEquals("Phone-1", device.getString("model"))
         assertEquals(34, device.getInt("sdk"))
+        assertEquals(3, device.getInt("phone_number"))
         assertEquals(o.getJSONObject("video").toString(), h.getJSONObject("video").toString())
         assertEquals(o.getJSONObject("clocks").toString(), h.getJSONObject("clocks").toString())
         assertTrue(h.getJSONObject("camera").isNull("chunk_s"))
@@ -614,6 +623,60 @@ class HostedStreamTest {
         assertTrue(stream.error, stream.error.contains("recording r1 is open"))
         assertNull(video.opened)
         call("POST", "/record/close", "{}")
+    }
+
+    @Test
+    fun aStreamExchangesTimesWithTheClockItWasGivenAndSendsThemInItsStatus() {
+        // a strobe's clock: 7 s ahead, answering 200 us after it is asked
+        val asked = AtomicInteger()
+        val clock = HostedHttpServer(loopback, 0) {
+            asked.incrementAndGet()
+            val t = System.nanoTime() / 1000 + 7_000_000
+            HostedResponse.json(200, JSONObject().put("t2_us", t).put("t3_us", t + 200).put("boot", 99).toString())
+        }
+        val url = "http://127.0.0.1:${clock.port}/clock"
+        val o = open("""{"clock":"$url"}""")
+        // the open asked it before it answered; the stream's own exchanges may have begun by now
+        assertTrue(asked.get() >= 1)
+        val host = Host(o.getInt("port"))
+        host.hello(o.getString("stream_id"))
+        host.startReading()
+        val seen = ArrayList<JSONObject>()
+        until("exchanges in the STATUS") {
+            val c = host.next<StreamMessage.Json>(StreamProtocol.STATUS).obj().getJSONObject("clock")
+            assertTrue(c.toString(), c.isNull("last_error"))
+            val xs = c.getJSONArray("exchanges")
+            for (i in 0 until xs.length()) seen += xs.getJSONObject(i)
+            seen.size >= 10
+        }
+        // each once, in the order made, on the camera's clock and the strobe's
+        assertEquals(seen.map { it.getLong("t1_ns") }.distinct().sorted(), seen.map { it.getLong("t1_ns") })
+        for (x in seen) {
+            assertEquals(99, x.getInt("boot"))
+            assertEquals(200, x.getLong("t3_us") - x.getLong("t2_us"))
+            assertTrue(x.getLong("t4_ns") > x.getLong("t1_ns"))
+        }
+        // the strobe goes: the stream does not, and its STATUS says why there are no more
+        clock.close()
+        until("the failure in the STATUS") {
+            val c = host.next<StreamMessage.Json>(StreamProtocol.STATUS).obj().getJSONObject("clock")
+            c.getLong("failed") > 0 && c.getString("last_error").contains(url)
+        }
+        assertEquals(200, call("POST", "/stream/close", "{}").code)
+        val after = asked.get()
+        Thread.sleep(300)
+        assertEquals(after, asked.get())
+        // one that does not answer opens nothing
+        val r = call("POST", "/stream/open", """{"clock":"$url"}""")
+        assertEquals(r.text, 502, r.code)
+        assertTrue(call("GET", "/status").json.isNull("stream"))
+        // and a stream without one says nothing of it
+        val plain = open()
+        val other = Host(plain.getInt("port"))
+        other.hello(plain.getString("stream_id"))
+        other.startReading()
+        assertFalse(other.next<StreamMessage.Json>(StreamProtocol.STATUS).obj().has("clock"))
+        call("POST", "/stream/close", "{}")
     }
 
     @Test

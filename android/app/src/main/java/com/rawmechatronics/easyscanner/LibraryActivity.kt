@@ -142,16 +142,9 @@ class LibraryActivity : AppCompatActivity() {
 
     /** The session folder or the export file, for good; its copy in Download is the user's and stays. */
     private fun delete(item: ScanLibrary.Item) {
-        val root = item.root ?: return
         val app = applicationContext
-        val session = item.dir
         io.execute {
-            val ok = root.deleteRecursively()
-            session?.let {
-                // the raw data kept beside it (Settings → Keep raw data) goes with it
-                CaptureFiles.of(it).forEach(File::deleteRecursively)
-                OpenSessions.forgotten(it)
-            }
+            val ok = ScanLibrary.delete(item)
             runOnUiThread {
                 val note = getString(if (ok) R.string.library_deleted else R.string.library_delete_failed, item.name)
                 Toast.makeText(app, note, Toast.LENGTH_LONG).show()

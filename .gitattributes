@@ -1,7 +1,8 @@
-# Line-ending policy. gradlew is a shell script and must stay LF; the Windows
+# Line-ending policy. Shell scripts must stay LF, run from WSL too; the Windows
 # batch wrapper stays CRLF.
 * text=auto
 gradlew text eol=lf
+*.sh text eol=lf
 *.bat text eol=crlf
 
 # Binary assets — never normalize.

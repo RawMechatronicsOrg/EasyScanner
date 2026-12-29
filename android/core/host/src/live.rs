@@ -41,11 +41,11 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-use easyscanner_engine::{Engine, FrameMeta, KIND_ACCEL, KIND_GYRO, PhotosStartArg, cmd, ev, h};
+use easyscanner_engine::{Engine, FrameMeta, KIND_ACCEL, KIND_GYRO, PhotosStartArg, YuvFrame, cmd, ev, h};
 use easyscanner_stream::clock::{self, Exchange, Fit, RefClock};
 use easyscanner_stream::framing::{Reader, Writer};
 use easyscanner_stream::hello::{self, Expect, HandshakeError, Hello};
@@ -55,13 +55,17 @@ use easyscanner_stream::message::{CALIBRATION_FILES, Cloud, Dot, Frame, FrameOut
 use serde_json::{Map, Value, json};
 
 use crate::annexb::{self, Codec, ParamSets, Picture};
+use crate::boardless::{self, Boardless};
 use crate::capture::{CalibrationInfo, Clocks, Device, ImuInfo, RecordInfo, Writer as CaptureApp};
 use crate::decode::{self, Decoded, Feed, LiveDecoder};
 use crate::hosted::Phone;
-use crate::replay::{Step, base_name, object, unused};
+use crate::refine::{Refiner, When};
+use crate::replay::{Step, base_name, object, unused, unused_export};
 use crate::stream_capture::{Filed, Notes, StreamCapture};
+use crate::strobe::{self, Strobe};
+use crate::view::View;
 use crate::writer::{CaptureWriter, NewCapture, utc};
-use crate::yuv::Colour;
+use crate::yuv::{Colour, Range};
 
 /// The types a host that runs an engine reads: all of the phone's.
 pub const ACCEPTS: [u8; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
@@ -93,9 +97,20 @@ pub struct LiveOptions {
     pub config: Option<Value>,
     /// Hosted: the script's steps, in order.
     pub script: Vec<Step>,
+    /// Fit the scan's frames to each other beside the engine ([`crate::refine`]).
+    pub adjust: When,
+    /// Carry the scan on where the board is out of sight ([`crate::boardless`]); its points are in the fit's cloud, so there is
+    /// a fit then, [`When::Live`] where `adjust` says none.
+    pub boardless: Option<boardless::Options>,
     /// Hosted: the scan takes photo keyframes, the phone's stills asked
     /// for with `STILL_REQUEST`.
     pub photos: bool,
+    /// Hosted: a strobe board run in step with the phone's frames.
+    pub strobe: Option<strobe::Options>,
+    /// How long the camera takes from its first row to its last, in place of what the phone reports.
+    pub readout_ns: Option<i64>,
+    /// The calibration files are this folder's, not the phone's: read from it at the start, written to it as the engine saves them.
+    pub calibrations: Option<PathBuf>,
     /// A line a second on the standard output.
     pub print: bool,
     /// A stream with no connection this long ends ([`life::GIVE_UP`]).
@@ -119,7 +134,12 @@ impl LiveOptions {
             max_side: None,
             config: None,
             script: vec![Step::Calib, Step::Plane, Step::Scan],
+            adjust: When::Off,
+            boardless: None,
             photos: false,
+            strobe: None,
+            readout_ns: None,
+            calibrations: None,
             print: true,
             give_up: life::GIVE_UP,
             max_queued_frames: 30,
@@ -187,6 +207,16 @@ fn spread(v: &[f64]) -> Option<Spread> {
 
 fn spread_json(s: Option<Spread>) -> Value {
     s.map_or(Value::Null, |s| json!({"median": round2(s.median), "p95": round2(s.p95)}))
+}
+
+/// The stream's last second for a program of this PC: what the phone is told, and the line of `stream.jsonl` over it, whose
+/// latencies say more.
+fn second(status: &Value, line: &Value) -> Value {
+    let mut all = status.clone();
+    if let (Some(a), Some(l)) = (all.as_object_mut(), line.as_object()) {
+        a.extend(l.clone());
+    }
+    all
 }
 
 fn round2(x: f64) -> f64 {
@@ -314,8 +344,8 @@ enum Input {
     Closed(u32, Option<String>),
     /// The host ends the stream.
     End(End),
-    /// A command typed on the host.
-    Command(i32, String),
+    /// A command given on the host, and who waits for the engine's answer.
+    Command(i32, String, Option<mpsc::Sender<String>>),
     /// A line for `stream.jsonl`.
     Log(Value),
     /// The host cannot go on with the stream, for this reason: it ends, failed.
@@ -341,7 +371,7 @@ struct Ready {
 enum Control {
     Config(Json),
     Command(Json),
-    Host(i32, String),
+    Host(i32, String, Option<mpsc::Sender<String>>),
     Still(Json, Vec<u8>),
 }
 
@@ -407,9 +437,40 @@ struct Shared {
     behind: AtomicBool,
     /// The ids of the `STILL_REQUEST`s whose `STILL` has not come.
     asked_stills: Mutex<BTreeSet<String>>,
+    seen: Mutex<Seen>,
+    strobe: OnceLock<Strobe>,
+    /// Set once somebody looks.
+    view: Arc<View>,
+    readout_ns: Option<i64>,
+    calibrations: Option<PathBuf>,
     done: Mutex<Option<StreamSummary>>,
     done_cv: Condvar,
 }
+
+/// The newest of what a status tells ([`Stream::status`]).
+#[derive(Default)]
+struct Seen {
+    second: Value,
+    messages: Value,
+    /// How the fit of the frames goes, when there is one.
+    adjust: Value,
+    /// How the pose without the board goes, when it is looked for.
+    boardless: Value,
+    /// The newest result's header.
+    header: Vec<f32>,
+}
+
+/// The numbers of a result's header a status gives, by name.
+const NUMBERS: [(&str, usize); 40] = {
+    macro_rules! named { ($($n:ident)*) => { [$((stringify!($n), h::$n)),*] } }
+    named!(
+        FRAME_W FRAME_H DETECTED N_CORNERS N_MARKERS DISTANCE REPROJ_RMS POSE_MARGIN POSE_SIGMA_MM POSE_FROM_MARKERS FOCUS_PCT
+        LASER_STATE LASER_POINTS IN_VOLUME CALIB_STATE CALIB_COUNT CALIB_TARGET CALIB_RMS K_OK
+        PLANE_ACTIVE PLANE_LINES PLANE_TARGET PLANE_SPREAD PLANE_RMS PLANE_OK
+        SCAN_ON CLOUD_POINTS CLOUD_RAW VOXELS VOXELS_CONFIRMED VOXELS_CONFLICT VOXELS_CARVED
+        GATE_REASON GATE_ACCEPT_PCT CAM_SPEED CAM_TURN PHOTO_STATE PHOTO_COUNT IMU_STATE T_TOTAL_MS
+    )
+};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -447,7 +508,14 @@ impl Shared {
                 if undecoded > 0 {
                     self.ask_key_frame("a frame did not decode");
                 }
-                let Some(fed) = fed else { return };
+                let Some(mut fed) = fed else { return };
+                if let Some(s) = self.strobe.get() {
+                    let mut core = s.core();
+                    if core.wants(fed.ts_ns) {
+                        core.picture(fed.ts_ns, &strobe::brightness(d.w, d.h, &d.planes, d.colour.range == Range::Limited));
+                    }
+                    core.light(fed.ts_ns, &mut fed.meta);
+                }
                 let now_us = self.clock.now_us();
                 {
                     let mut st = lock(&self.stats);
@@ -617,6 +685,7 @@ fn stream_meta(o: &Opening, chunk_s: f64, boot: u32, files: &[String], complete:
             model: text("model", "model"),
             sdk: dev.get("sdk").and_then(Value::as_i64).or(sd.get("sdk_int").and_then(Value::as_i64)),
             app_version: hj.str("app_version").map(str::to_string),
+            phone_number: dev.get("phone_number").and_then(Value::as_i64),
         },
         clocks: Clocks {
             timestamp_source: clocks.get("timestamp_source").and_then(Value::as_str).map(str::to_string),
@@ -705,13 +774,20 @@ impl Stream {
         cap.notes.extend(notes);
 
         // the engine: new, its log open before anything else
+        let adjust = if o.boardless.is_some() && o.adjust == When::Off { When::Live } else { o.adjust };
+        let mut cfg = json!({});
         let mut engine = match role {
             Role::Hosted => {
-                let cfg = hosted_config(o.config.as_ref(), &hj);
+                cfg = hosted_config(o.config.as_ref(), &hj);
+                if adjust != When::Off {
+                    Refiner::needs(&mut cfg);
+                }
                 Engine::with_config(engine_dir.clone(), &cfg.to_string())?
             }
             Role::PhoneLed => Engine::new(engine_dir.clone())?,
         };
+        let refine = Refiner::new(adjust, &engine_dir, &cfg)?;
+        let follow = o.boardless.as_ref().map(|b| Boardless::new(b, &engine_dir, &cfg)).transpose()?;
         let open = json!({"path": capture_dir.join(crate::capture::ENGINE_LOG), "app_version": format!("easyscanner-host {VERSION}")});
         let a = engine.command_from(cmd::LOG_OPEN, &open.to_string(), "host");
         if a != "ok" {
@@ -741,6 +817,11 @@ impl Stream {
             queued_bytes: AtomicUsize::new(0),
             behind: AtomicBool::new(false),
             asked_stills: Mutex::new(BTreeSet::new()),
+            seen: Mutex::new(Seen::default()),
+            strobe: OnceLock::new(),
+            view: Arc::default(),
+            readout_ns: o.readout_ns,
+            calibrations: o.calibrations.clone(),
             done: Mutex::new(None),
             done_cv: Condvar::new(),
         });
@@ -772,7 +853,7 @@ impl Stream {
             .name("stream-engine".into())
             .spawn(move || {
                 // a panic of the engine's ends the stream, failed, its capture written
-                let r = panic::catch_unwind(AssertUnwindSafe(|| run_engine(&eng_sh, engine, plan))).unwrap_or_else(|p| {
+                let r = panic::catch_unwind(AssertUnwindSafe(|| run_engine(&eng_sh, engine, follow, refine, plan))).unwrap_or_else(|p| {
                     eng_sh.input(Input::Failed(format!("the engine failed: {}", panic_text(&*p))));
                     EngineReport::default()
                 });
@@ -826,6 +907,12 @@ impl Stream {
             max_queued_frames: o.max_queued_frames,
             max_queued_bytes: o.max_queued_bytes,
         }))
+    }
+
+    /// The strobe that lights the stream's frames, given before its first
+    /// connection: run in step with them, and dark at the stream's end.
+    pub fn light_with(&self, s: Strobe) {
+        let _ = self.sh.strobe.set(s);
     }
 
     pub fn stream_id(&self) -> &str {
@@ -923,7 +1010,34 @@ impl Stream {
     /// A command for the engine, typed on the host: an `engine::cmd` name
     /// or code and its argument.
     pub fn command(&self, code: i32, arg: &str) {
-        self.sh.input(Input::Command(code, arg.to_string()));
+        self.sh.input(Input::Command(code, arg.to_string(), None));
+    }
+
+    /// [`Stream::command`], waiting for the engine's answer; `None` when it
+    /// does not come within `wait` (the stream is over, or the engine busy).
+    pub fn ask(&self, code: i32, arg: &str, wait: Duration) -> Option<String> {
+        let (tx, rx) = mpsc::channel();
+        self.sh.input(Input::Command(code, arg.to_string(), Some(tx)));
+        rx.recv_timeout(wait).ok()
+    }
+
+    /// How the stream goes, for a program on this PC ([`crate::control`]):
+    /// where it is written, the last second's counters and latencies, the
+    /// engine's status lines and the newest result's numbers by name.
+    pub fn status(&self) -> Value {
+        let seen = lock(&self.sh.seen);
+        let numbers: Map<String, Value> = NUMBERS.iter().filter_map(|&(n, i)| Some((n.to_lowercase(), json!(seen.header.get(i)?)))).collect();
+        json!({
+            "stream_id": self.sh.stream_id, "capture_id": self.sh.capture_id,
+            "capture_dir": self.sh.capture_dir, "engine_dir": self.sh.engine_dir,
+            "connected": self.is_connected(), "over": self.is_done(),
+            "last_second": seen.second, "messages": seen.messages, "numbers": numbers, "adjust": seen.adjust, "boardless": seen.boardless,
+        })
+    }
+
+    /// What is seen, for [`crate::view::serve`].
+    pub fn view(&self) -> Arc<View> {
+        self.sh.view.clone()
     }
 
     /// The stream is over and its capture written.
@@ -1171,7 +1285,7 @@ impl Ingest {
                 }
                 return true;
             }
-            Input::Command(code, arg) => self.control(Control::Host(code, arg)),
+            Input::Command(code, arg, reply) => self.control(Control::Host(code, arg, reply)),
             Input::Failed(why) => {
                 self.fail(why);
                 return true;
@@ -1227,6 +1341,9 @@ impl Ingest {
                     self.boot_mm = Some(self.boot_mm.map_or((b, b), |(lo, hi)| (lo.min(b), hi.max(b))));
                 }
                 self.queue_ms = s.get("queue_ms").and_then(Value::as_f64);
+                if let Some(b) = self.sh.strobe.get() {
+                    b.core().status(&s);
+                }
                 self.last_status = Some(s);
             }
             Message::Still(st) => {
@@ -1355,7 +1472,10 @@ impl Ingest {
         {
             let mut fed = lock(&self.sh.fed);
             let rec = &f.record;
-            let meta = FrameMeta { exposure_ns: rec.i64("exposure_ns"), skew_ns: rec.i64("skew_ns"), duration_ns: rec.i64("duration_ns") };
+            let meta = FrameMeta { exposure_ns: rec.i64("exposure_ns"), skew_ns: self.sh.readout_ns.or(rec.i64("skew_ns")), duration_ns: rec.i64("duration_ns"), ..FrameMeta::default() };
+            if let Some(s) = self.sh.strobe.get() {
+                s.core().frame(ts, &meta);
+            }
             fed.1.insert(k, Fed { ts_ns: ts, arrival_us: t_us, meta });
         }
         match d.feed(&au, key) {
@@ -1481,7 +1601,21 @@ impl Ingest {
             st.w_processed = 0;
             (line, status)
         };
+        let mut seen = second(&status, &line);
         self.log("second", line);
+        let said = self.sh.strobe.get().map(|s| {
+            let mut c = s.core();
+            seen["strobe"] = c.describe();
+            c.said()
+        });
+        for (text, line) in said.into_iter().flatten() {
+            eprintln!("strobe: {text}");
+            self.log("strobe", line);
+        }
+        if let Some(p) = seen["strobe"]["problem"].as_str().filter(|_| self.print && self.ticks.is_multiple_of(5)) {
+            eprintln!("strobe: {p}");
+        }
+        lock(&self.sh.seen).second = seen;
         if self.link.is_some() {
             self.sh.send(Message::HostStatus(Json::from_value(status).expect("an object")));
         }
@@ -1524,6 +1658,9 @@ impl Ingest {
         self.log("end", json!({"end": end.word(), "reason": end.reason()}));
         if let Err(e) = self.cap.lost() {
             self.note(e);
+        }
+        if let Some(s) = self.sh.strobe.get() {
+            s.stop();
         }
         // its last frames go to the engine as it finishes
         if let Some(d) = self.decoder.take() {
@@ -1665,6 +1802,8 @@ struct EngineReport {
 struct Driver<'a> {
     sh: &'a Shared,
     e: Engine,
+    follow: Option<Boardless>,
+    refine: Option<Refiner>,
     plan: Plan,
     /// The phone's session folders and export files, and the engine's.
     sessions: Vec<(String, PathBuf)>,
@@ -1674,23 +1813,26 @@ struct Driver<'a> {
     stills_asked: u32,
     /// `STILL_REQUEST`s waiting: id → the session they were asked for.
     pending: BTreeMap<String, Option<PathBuf>>,
-    preview_serial: u64,
+    /// Whose preview the phone has (the fit's, or the engine's), and which.
+    preview_serial: (bool, u64),
     at: usize,
     r: EngineReport,
 }
 
-fn run_engine(sh: &Shared, e: Engine, plan: Plan) -> EngineReport {
+fn run_engine(sh: &Shared, e: Engine, follow: Option<Boardless>, refine: Option<Refiner>, plan: Plan) -> EngineReport {
     let steps = plan.script.iter().map(|&s| (s, None)).collect();
     let mut d = Driver {
         sh,
         e,
+        follow,
+        refine,
         plan,
         sessions: Vec::new(),
         exports: Vec::new(),
         session: None,
         stills_asked: 0,
         pending: BTreeMap::new(),
-        preview_serial: 0,
+        preview_serial: (false, 0),
         at: 0,
         r: EngineReport { steps, ..EngineReport::default() },
     };
@@ -1731,6 +1873,12 @@ impl Driver<'_> {
             let ts: Vec<i64> = of.iter().map(|s| s.t_ns).collect();
             let xyz: Vec<f32> = of.iter().flat_map(|s| s.v).collect();
             self.e.imu_samples(kind, &ts, &xyz);
+            if let Some(b) = &mut self.follow {
+                b.imu(kind, &ts, &xyz);
+            }
+            if let Some(r) = &mut self.refine {
+                r.imu(kind, &ts, &xyz);
+            }
         }
     }
 
@@ -1740,7 +1888,7 @@ impl Driver<'_> {
             return;
         };
         let t0 = Instant::now();
-        let out = match self.e.process_with(&f.frame(), r.ts_ns, &r.meta, "film") {
+        let mut out = match self.e.process_with(&f.frame(), r.ts_ns, &r.meta, "film") {
             Ok(o) => o.to_vec(),
             Err(err) => {
                 self.e.clear_events();
@@ -1755,13 +1903,46 @@ impl Driver<'_> {
         let events = out[h::EVENTS] as u32;
         self.e.clear_events();
         self.r.processed += 1;
+        self.followed(&f.frame(), &r, &mut out);
+        lock(&self.sh.seen).header = out[..h::LEN].to_vec();
+        if self.sh.view.asked() {
+            self.sh.view.frame(r.ts_ns, (r.f.w, r.f.h), r.f.planes.clone(), r.f.colour, &out);
+        }
+        let kept = self.refine.is_some().then(|| out.clone());
         let sent = self.sh.send(Message::Result(FrameOut { ts_ns: r.ts_ns, header_len: h::LEN as u32, floats: out }));
         let sent_us = self.sh.clock.now_us();
-        let (serial, levels) = self.e.cloud_preview();
+        let doubt = self.follow.as_mut().and_then(Boardless::doubt);
+        let parts = self.follow.as_mut().map(Boardless::parts).unwrap_or_default();
+        // the phone has its result: the fit costs it no time
+        if let Some(out) = kept
+            && let Some((status, said)) = self.fitted(|fit| {
+                fit.parts(parts);
+                fit.frame(&f.frame(), r.ts_ns, &r.meta, &out);
+                let said = doubt.and_then(|since| fit.doubt(since));
+                (fit.status(), said)
+            })
+        {
+            lock(&self.sh.seen).adjust = status;
+            if let Some(said) = said {
+                eprintln!("{said}");
+                self.r.notes.push(said);
+            }
+        }
+        // the fitted scan where there is one: the phone's picture of the cloud follows the fit
+        let (serial, levels) = match self.refine.as_ref().and_then(Refiner::preview) {
+            Some((n, levels)) => ((true, n), levels),
+            None => {
+                let (n, levels) = self.e.cloud_preview();
+                ((false, n), levels)
+            }
+        };
         let mut cloud = false;
         if serial != self.preview_serial {
             self.preview_serial = serial;
             let dots: Vec<Dot> = levels.iter().enumerate().flat_map(|(l, v)| v.iter().map(move |p| Dot { p: *p, level: l as u8 })).collect();
+            if self.sh.view.asked() {
+                self.sh.view.cloud(dots.iter().flat_map(|d| [d.p[0], d.p[1], d.p[2], d.level as f32]).collect());
+            }
             cloud = self.sh.send(Message::Cloud(Cloud { ts_ns: r.ts_ns, dots }));
         }
         {
@@ -1847,15 +2028,57 @@ impl Driver<'_> {
         }
     }
 
+    /// The result written anew where the pose without the board is there.
+    fn followed(&mut self, f: &YuvFrame, r: &Ready, out: &mut Vec<f32>) {
+        let Some(b) = &mut self.follow else { return };
+        let dots = self.refine.as_ref().and_then(Refiner::preview).map_or_else(|| self.e.cloud_preview().1, |p| p.1);
+        b.frame(f, r.ts_ns, &r.meta, dots, self.refine.as_ref().and_then(Refiner::confirmed), out);
+        for n in b.notes.drain(..) {
+            eprintln!("{n}");
+            self.r.notes.push(n);
+        }
+        lock(&self.sh.seen).boardless = b.status();
+        if let Some(r) = &mut self.refine {
+            r.print(b.shape());
+        }
+    }
+
+    /// `f` of the fit beside the engine, when there is one. It is an extra: if
+    /// it fails the stream, the engine and the capture go on without it.
+    fn fitted<T>(&mut self, f: impl FnOnce(&mut Refiner) -> T) -> Option<T> {
+        let r = self.refine.as_mut()?;
+        match panic::catch_unwind(AssertUnwindSafe(|| f(r))) {
+            Ok(v) => Some(v),
+            Err(p) => {
+                self.r.notes.push(format!("adjust: failed, off from here on: {}", panic_text(&*p)));
+                self.refine = None;
+                None
+            }
+        }
+    }
+
     fn run(&mut self, code: i32, arg: &str, from: &str) -> String {
-        self.e.command_from(code, arg, from)
+        let answer = self.e.command_from(code, arg, from);
+        let fitted = self.fitted(|r| (r.after(code, arg, &answer), r.is_empty()));
+        if let Some(b) = &mut self.follow {
+            b.after(code, arg, &answer, fitted.as_ref().is_none_or(|f| f.1));
+            // who asks next is told of this scan, not of the frame before the command
+            lock(&self.sh.seen).boardless = b.status();
+        }
+        match fitted.and_then(|f| f.0) {
+            Some(said) => {
+                self.r.notes.push(said.clone());
+                format!("{answer}; {said}")
+            }
+            None => answer,
+        }
     }
 
     /// `MESSAGES`, the engine's paths in them the phone's, as in a `COMMAND_ANSWER`.
     fn messages(&mut self) {
-        if self.sh.accepts(ty::MESSAGES)
-            && let Ok(mut v) = serde_json::from_str::<Value>(&self.e.messages())
-        {
+        let Ok(mut v) = serde_json::from_str::<Value>(&self.e.messages()) else { return };
+        lock(&self.sh.seen).messages = v.clone();
+        if self.sh.accepts(ty::MESSAGES) {
             to_phone(&mut v, &self.phone_paths());
             if let Some(j) = Json::from_value(v) {
                 self.sh.send(Message::Messages(j));
@@ -1881,6 +2104,14 @@ impl Driver<'_> {
             },
             Err(_) => Value::Null,
         };
+        if let Some(dir) = &self.sh.calibrations {
+            let (from, to) = (self.sh.engine_dir.join(name), dir.join(name));
+            let kept = if content.is_null() { fs::remove_file(&to) } else { fs::create_dir_all(dir).and_then(|()| fs::copy(from, &to).map(drop)) };
+            if let Err(e) = kept {
+                self.r.notes.push(format!("{}: {e}", to.display()));
+            }
+            return;
+        }
         if let Some(j) = Json::from_value(json!({"name": name, "content": content})) {
             self.sh.send(Message::Calibration(j));
         }
@@ -1936,11 +2167,21 @@ impl Driver<'_> {
         match c {
             Control::Config(j) => {
                 let mut cfg = Value::Object(j.object().clone());
+                if self.follow.is_some() {
+                    Refiner::needs(&mut cfg);
+                }
                 for n in clamp_config(&mut cfg) {
                     self.r.notes.push(format!("the phone's configuration: {n}"));
                 }
                 if let Err(e) = self.e.configure(&cfg.to_string()) {
                     self.r.notes.push(format!("the phone's configuration: {e}"));
+                } else {
+                    if let Some(b) = &mut self.follow {
+                        b.configure(&cfg);
+                    }
+                    if let Some(r) = &mut self.refine {
+                        r.configure(&cfg);
+                    }
                 }
                 self.messages();
             }
@@ -1953,7 +2194,7 @@ impl Driver<'_> {
                 self.sh.send(Message::CommandAnswer(Json::from_value(a).expect("an object")));
                 self.messages();
             }
-            Control::Host(code, arg) => {
+            Control::Host(code, arg, reply) => {
                 let answer = match self.rewrite(code, &arg) {
                     Ok(a) => {
                         let ans = self.run(code, &a, "host");
@@ -1964,6 +2205,9 @@ impl Driver<'_> {
                 };
                 println!("{} {}: {answer}", cmd::name(code).unwrap_or("?"), arg);
                 self.messages();
+                if let Some(r) = reply {
+                    let _ = r.send(answer);
+                }
             }
             Control::Still(meta, jpeg) => self.still(meta, jpeg),
         }
@@ -2034,7 +2278,7 @@ impl Driver<'_> {
                 }
                 let dir = self.sh.engine_dir.join("exports");
                 fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-                let new = unused(dir.join(base_name(arg)));
+                let new = unused_export(dir.join(base_name(arg)));
                 self.exports.push((arg.to_string(), new.clone()));
                 Ok(new.display().to_string())
             }
@@ -2053,6 +2297,12 @@ impl Driver<'_> {
         if a != "ok" {
             self.r.notes.push(format!("the engine's log: {a}"));
         }
+        if let Some(b) = self.follow.take() {
+            self.r.notes.extend(b.close());
+        }
+        // a session the engine closed by itself, and what there is to say
+        let said = self.fitted(|r| r.close().into_iter().chain(std::mem::take(&mut r.notes)).collect::<Vec<_>>());
+        self.r.notes.extend(said.into_iter().flatten());
     }
 }
 
@@ -2108,6 +2358,10 @@ pub struct HostedOptions {
     pub seconds: Option<f64>,
     /// Read commands and the end from the standard input.
     pub stdin: bool,
+    /// Take them from programs on this PC too, on this port of 127.0.0.1 ([`crate::control`]).
+    pub control: Option<u16>,
+    /// Show them the newest frame and the cloud, on this port of 127.0.0.1 ([`crate::view`]).
+    pub view: Option<u16>,
 }
 
 /// `easyscanner-host live`: a phone in hosted mode streams to this PC, which
@@ -2137,8 +2391,27 @@ pub fn live(url: &str, o: &LiveOptions, ho: &HostedOptions) -> Result<StreamSumm
     }
     let mut notes = Vec::new();
     // the calibration files byte for byte where the phone serves them, else the HELLO's
-    let calibration = if caps.serves_calibration() { Some(phone.calibration_files(&mut notes)?) } else { None };
-    let opened = phone.stream_open(&ho.open)?;
+    let calibration = match &o.calibrations {
+        Some(dir) => Some(crate::hosted::CALIBRATION_FILES.iter().filter_map(|n| Some((n.to_string(), fs::read(dir.join(n)).ok()?))).collect()),
+        None if caps.serves_calibration() => Some(phone.calibration_files(&mut notes)?),
+        None => None,
+    };
+    let mut open = ho.open.clone();
+    let strobe = match &o.strobe {
+        Some(s) => {
+            if !caps.stream.as_ref().is_some_and(|c| c.clock) {
+                return Err("this phone's app is too old for a strobe: it cannot exchange times with its clock".into());
+            }
+            let board = strobe::Board::find(&s.url)?;
+            open["clock"] = json!(board.clock_url());
+            if open.get("exposure_ns").is_none_or(Value::is_null) {
+                open["exposure_ns"] = json!(strobe::EXPOSURE_NS);
+            }
+            Some(Strobe::start(board, s)?)
+        }
+        None => None,
+    };
+    let opened = phone.stream_open(&open)?;
     let stream_id = opened.get("stream_id").and_then(Value::as_str).unwrap_or("").to_string();
     if !valid_stream_id(&stream_id) {
         let _ = phone.stream_close(None);
@@ -2148,7 +2421,7 @@ pub fn live(url: &str, o: &LiveOptions, ho: &HostedOptions) -> Result<StreamSumm
     eprintln!("stream {stream_id} open on {}, port {port}", phone.address());
     let addr = SocketAddr::new(phone.socket_addr().ip(), port);
     // from here on the stream is closed on the phone whatever happens
-    let ran = run_hosted(o, ho, &mut phone, addr, &stream_id, opened, calibration, &status.device);
+    let ran = run_hosted(o, ho, &mut phone, addr, &stream_id, opened, calibration, &status.device, strobe);
     let closed = phone.stream_close(Some(&stream_id));
     let mut s = ran?;
     match closed {
@@ -2219,6 +2492,7 @@ fn run_hosted(
     opened: Value,
     calibration: Option<Vec<(String, Vec<u8>)>>,
     status_device: &Value,
+    strobe: Option<Strobe>,
 ) -> Result<StreamSummary, String> {
     let clock = RefClock::new();
     let capture_id = new_capture_id(&o.out, stream_id);
@@ -2242,12 +2516,32 @@ fn run_hosted(
         status_device: Some(status_device.clone()),
     };
     let stream = Stream::create(o, Role::Hosted, &capture_id, &clock, opening)?;
+    if let Some(s) = strobe {
+        stream.light_with(s);
+    }
     if let Err(e) = stream.attach(r, &s, &hello, format!("{addr}")) {
         stream.give_up(&format!("its first connection: {e}"));
         stream.wait(Duration::from_secs(60));
         return Err(e);
     }
     eprintln!("capture {}", stream.capture_dir().display());
+    let _control = match ho.control.map(|p| crate::control::Control::listen(p, stream.clone())) {
+        Some(Err(e)) => {
+            // told before the scan is under way: a program that counts on the port would find none
+            stream.end("the control port cannot be opened");
+            stream.wait(Duration::from_secs(60));
+            return Err(e);
+        }
+        c => c.and_then(Result::ok),
+    };
+    let _view = match ho.view.map(|p| crate::view::serve(p, stream.view())) {
+        Some(Err(e)) => {
+            stream.end("the view port cannot be opened");
+            stream.wait(Duration::from_secs(60));
+            return Err(e);
+        }
+        v => v.and_then(Result::ok),
+    };
     let input = ho.stdin.then(stdin_lines);
     if ho.stdin {
         eprintln!("streaming: Enter (or end) stops it; an engine command (SCAN_START, PLANE_START, …) runs it");
@@ -2519,6 +2813,20 @@ fn accept(s: TcpStream, peer: SocketAddr, n: u64, served: &Served, clock: &RefCl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_second_has_the_counters_and_the_whole_latencies() {
+        // research/lines/strobed.py reads these names: `frames`, `bytes`, and a `median` of each latency
+        let ms = spread_json(spread(&[4.0, 5.0, 6.0]));
+        let status = json!({"frames_received": 9, "engine_ms": 5.0, "latency_ms": {"arrival": ms, "result": ms}});
+        let line = json!({"frames": 3, "bytes": 1000, "latency_ms": ms, "decode_ms": ms, "engine_ms": ms, "result_ms": ms});
+        let s = second(&status, &line);
+        assert_eq!((&s["frames_received"], &s["frames"], &s["bytes"]), (&json!(9), &json!(3), &json!(1000)));
+        for k in ["latency_ms", "decode_ms", "engine_ms", "result_ms"] {
+            assert_eq!(s[k]["median"], 5.0, "{k}");
+        }
+        assert_eq!(status["engine_ms"], 5.0, "the phone is told what it was");
+    }
 
     #[test]
     fn spreads_and_commands() {

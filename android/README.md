@@ -243,7 +243,7 @@ real phone: a gated error source should cost about as much, not more.
 | tilt vs gravity | ≤ 5° | the accelerometer against where "down" was learned to be in the board's frame. It catches a wrong tilt the gyro has come to follow. Idle until the gyroscope is calibrated and while the phone is being pushed; a board that was moved is noticed after 2 s and learned again |
 | pose jump | ≤ 3 mm | the pose against a constant-velocity prediction from the posed frames of the last 250 ms (the pair of frames whose line explains the most of them, so a flipped frame in the history is outvoted), measured as the farthest any point of the working volume would move — max over its corners, which bounds every point inside. Catches single-frame flips and jitter that the 200 ms speed average smooths over |
 | blur | ≤ 8 px of a 1280-px-wide frame | with the frame's exposure known ([frame metadata](#frame-metadata-rolling-shutter-and-motion-blur)): the longest path a point of the board or the volume that the image shows draws on it while the shutter is open, from the gyro's turn and the pose track's speed, scaled to a 1280-px width. A blurred frame is refused on its own; only three in a row close the gate for the hysteresis below. Idle without the exposure, a pose or the motion |
-| speed / turn | ≤ 50 mm/s, ≤ 10°/s | a rolling shutter reads the frame out over ~20 ms: 10 ms × 50 mm/s = 0.5 mm, and 0.1° at 300 mm is 0.5 mm. With the frame's skew known the engine corrects for it ([below](#frame-metadata-rolling-shutter-and-motion-blur)); the limits stay until real scans say how far that goes |
+| speed / turn | ≤ 50 mm/s, ≤ 10°/s | a rolling shutter reads the frame out over ~20 ms: 10 ms × 50 mm/s = 0.5 mm, and 0.1° at 300 mm is 0.5 mm. With the frame's skew known the engine corrects for it ([below](#frame-metadata-rolling-shutter-and-motion-blur)); the limits stay until real scans say how far that goes. Where a flash lights the frames, all rows at one moment, and the PC follows the way without the board (`--boardless`), it allows 200 mm/s and 40°/s |
 | hysteresis | 5 frames | after any reject (a board loss included) the frame must pass 5 in a row before its points count: a pose coming back from a flip wobbles |
 
 **Point gate** (each in-volume point of an accepted frame): range from the
@@ -493,7 +493,8 @@ code map. This section is what the mode is on the phone.
   phone** → *Start serving the camera*. The screen then shows the address to
   enter on the PC, for example `http://192.168.1.23:8080`; the port is
   Settings → Hosted mode → Connection → *Port* (`node_port`). The mode is
-  switched on its own screen and nowhere else; it does not start while a
+  switched on its own screen, or by a PC over adb (`python tools/phone.py up`,
+  [`../docs/REMOTE.md`](../docs/REMOTE.md)); it does not start while a
   scan of the app's own is open, and while it runs the scan screen sends the
   user back to it.
 - **Which camera.** The screen names the camera the host gets, in words —
@@ -725,7 +726,8 @@ The `/stream/open` keys go as flags (`--fps`, `--bitrate`, `--bitrate-mode`,
 `--max-long-side`, `--key-frame-s`, `--imu-hz`, `--exposure-ns`, `--iso`,
 `--low-latency`, `--results`, `--codec`, `--encoder-keys`); `--echo-results` answers each frame with a
 `RESULT` of its size alone, so the phone's `STATUS` says how old a result
-is when drawn (`result_latency_ms`); `--save-video` keeps the film as it came
+is when drawn (`result_latency_ms`); `--lock-exposure-ns N` or `--lock-iso N`
+locks with that one fixed and the phone picks the other as bright; `--save-video` keeps the film as it came
 (Annex B). A line a second, a summary at the end, and in `--out`:
 `frames.csv` (a row a frame), `imu.csv`, `clock.jsonl` (the exchanges, as a
 capture's), `status.jsonl`, `hello.json` (the phone's `HELLO`, the open and
@@ -1213,7 +1215,8 @@ wsl.exe -d Ubuntu-24.04 -- bash -lc 'export PATH=$HOME/.cargo/bin:/usr/local/sbi
 `easyscanner-host record <phone> --out <dir> (--seconds <s> | --until-enter)`
 makes the PC the brain of a hosted recording ([`../docs/HOSTED.md`](../docs/HOSTED.md)).
 It refuses a phone that does not answer `easyscanner.hosted` version 1; locks
-the camera with `--lock` (else it must be locked already); writes the app's
+the camera with `--lock`, or with `--lock-exposure-ns` or `--lock-iso` at a
+given exposure or sensitivity (else it must be locked already); writes the app's
 calibration files as they are on the phone into `calibration/` (`GET
 /calibration`, each checked by its SHA-256; a phone from before that route
 gives only its camera calibration, from `/capabilities`, as
@@ -1262,8 +1265,8 @@ not run. It prints a summary.
 `easyscanner-host live <phone> --out <dir>` makes the PC the brain of a
 phone's live stream (`easyscanner.stream.v1`, the hosted way): it refuses a
 phone that does not answer `easyscanner.hosted` version 1 or cannot stream
-(`capabilities.stream`), locks the camera with `--lock` (else it must be
-locked), fetches the app's calibration files (`GET /calibration`, byte for
+(`capabilities.stream`), locks the camera with `--lock`, `--lock-exposure-ns`
+or `--lock-iso` (else it must be locked), fetches the app's calibration files (`GET /calibration`, byte for
 byte), opens the stream (`POST /stream/open`, its body from `--fps`,
 `--bitrate`, `--bitrate-mode`, `--max-long-side`, `--key-frame-s`,
 `--imu-hz`, `--exposure-ns`, `--iso`, `--calibration`, `--no-results`),
@@ -1320,9 +1323,126 @@ trusted. The phone's own age of a result, on its camera clock
 Phone-led needs the phone to reach the PC:
 from WSL 2, mirrored networking, as for `record`.
 
+### Fitting a scan's frames to each other
+
+`replay`, `live` and `serve` take `--adjust end` or `--adjust live` (`off` by
+default; `tools/phone.py live` passes `live`). On the PC only: the engine is
+the phone's, and nothing in it knows of the fit. Given the same frames it logs
+and writes the same to the bit. (Where the host makes the configuration, it
+turns `draw.corners` on: the board's corners are read from the result's layer.)
+
+The engine places each frame's stripe by that frame's own board pose, which is
+the weakest link: the stripe itself is several times better. `adjust` moves
+all frames at once until each still sees the board's corners where it saw them
+(through the rolling shutter, where that explains them), the stripes of
+different frames lie in one plane in every 4 mm cell they share, the camera
+turned as the gyroscope says, and the hand did not jerk: a bundle adjustment
+with lines in place of points. One line fixes two or three of a frame's six
+directions, so fitting each new line to what is there already gains far less
+than fitting all together. That is quick enough to be done over and over while
+the scan runs: 4360 frames take 0.5 s from the start and 0.2 s going on from
+the last fit (on the dev box, in WSL).
+
+- `live`: from the 60th frame, on half the PC's threads, each fit going on from
+  the one before; the phone's picture of the cloud (`CLOUD`) is then the fitted
+  one, and `status` on the control port says how it goes (`adjust`);
+- when a session pauses (`SCAN_STOP`, on a thread of its own, the stream going
+  on) or closes, and at `EXPORT_PLY`: from the start, whatever was fitted on the
+  way, so a capture always gives the same files. A long scan holds the engine up
+  for a few seconds at its close.
+
+Beside the engine's `scan.ply` (an export's names begin with its own) it writes
+
+| File | |
+|---|---|
+| `scan_adjusted.ply` | The frames fitted, the laser plane as calibrated |
+| `scan_adjusted_laser.ply` | The laser plane fitted too: only where the part faces enough ways to show it, never on a flat one |
+| `adjust.json` | What each fit did: how far apart visits to one place lay before and after; how far pieces of the scan kept out of the fit lie from its surface (`held_out_*`), with the others placed by their corners alone and fitted |
+
+On simulated scans with the noise measured on phones (`host/src/adjust_tests.rs`;
+a box, half a cylinder and a sphere's cap, 330 mm away; no glare, no motion
+blur, no film compression, a true lens), the points' rms off the part's own
+shape, mm:
+
+| Scan | Engine | Each frame's corners alone, refined | Fitted | With the true poses |
+|---|---|---|---|---|
+| Four passes | 0.26 | 0.17 | 0.12 | 0.12 |
+| Four passes at 100 mm/s | 0.35 | 0.17 | 0.12 | 0.12 |
+| Two passes 30° apart | 0.22 | 0.18 | 0.13 | 0.13 |
+| A flat plate | 0.26 | 0.20 | 0.15 | 0.15 |
+
+**Passes that agree do not prove the size.** With a laser plane 0.3° and 0.5 mm
+off, the fit still brings the visits together (0.5 to 0.2 mm) while the surface
+stays 0.75 mm out; with the plane fitted too it is 0.13. The pieces kept back
+show such a plane (0.40 against 0.12), an error of the lens may not. A real scan
+is judged by calipers: [`../research/lines`](../research/lines/README.md). No
+real scan has been yet.
+
+### Scanning on without the board
+
+`replay`, `live` and `serve` take `--boardless <file>`: the scan goes on where
+the board is hidden, out of the picture or taken away. On the PC only, beside
+the engine, as the fit above. `<file>` is the phone's `boardless.json`: the
+lens, and how the gyroscope and the accelerometer sit in the phone. `python
+research/boardless/phone.py <capture> --out <calibrations>` makes it from the
+film the camera is calibrated on, with a `live_intrinsics.json` of the same
+lens; the laser's plane is calibrated anew after.
+
+- While the board is seen, 25 views of it from different sides give the print's real
+  shape: a print lies up to 3 mm off flat, and by the poses of a flat one a fifth
+  fewer frames were within 1.2 mm on one film, 6 % fewer on the other. Then pieces of the picture about it are followed
+  and mapped, while the board gives ten more seconds of poses.
+- From then on the pose comes from those pieces, each looked for in a small
+  window where the phone's own motion puts it (`core/track`; how it works and
+  how far it is to be trusted: [`../research/boardless`](../research/boardless/README.md)).
+  The board is asked only where the way was lost, or where it is seen whole and near
+  and says half a second long that the map is over 1 mm off.
+- Where the way is lost for a third of a second and the laser's plane is known, it goes on in a part of its own:
+  a new map from where the sensors put the camera, its size by the laser's line. The board's map is
+  looked for all the while. Once both know the same place the part is laid on it, and only then do its laser
+  points go into the fitted clouds; those of a part never laid are left out, and it is said how many
+  frames that were. The board, seen, lays it too.
+- A board moved by hand is noticed while it is seen, or once it is seen again and lies
+  over 4 mm from its place, further where its pose is less sure. Its shape and what stands
+  about it are then found anew, and that needs the board in sight again, the camera moving
+  over it. **The scan goes on for what moved with the board**; for a thing that stayed
+  begin a new one. So a board to be taken away goes while the camera does not see it. Of
+  one moved out of sight nobody knows when: the frames since it was last seen in its place
+  are left out of the fitted clouds, and it is said how many. So before a pause to turn
+  the board with the thing on it, show the board once more. One moved and not seen again
+  is not noticed. A new session, or an emptied cloud, needs the board again too; a pause
+  does not.
+- The result of a frame with such a pose is written anew before anybody gets it:
+  the phone's screen, `--view` and the fit take it for a pose of ring markers
+  (`POSE_FROM_MARKERS`). Its points go into the fitted clouds (so there is a fit,
+  `live` or, in a replay, `end`, where `--adjust` says none), never into the
+  engine's own `scan.ply`; the fitted ones are written though the engine has
+  nothing confirmed of its own. The engine's log, and a replay of it, are the engine's.
+- `boardless.jsonl` in the engine's folder has each frame's pose, and of a board moved by
+  hand since when that is in doubt (`since_ns`). A pose in a part not laid yet is `"pose": "apart"` with the
+  part's number, in that part's own frame; the event `joined` tells how it is moved. [`../research/postscan`](../research/postscan/README.md)
+  builds the model from it. `status` on the
+  control port says how it goes (`boardless`), whether the board is still needed
+  (`needs_board`), how fast the camera may go, mm/s and deg/s (`limits`), whether a hand is turning it (`turning`), how often it was moved and how many seconds of the scan that put in
+  doubt the last time (`moved`, `left_out_s`) and, where nothing can be followed, `why`.
+
+`--board-s <s>` tries it out with the board on the table: from when the map begins it
+gives poses for so many seconds and then no more (again when all is found anew), and
+the summary tells how far the poses without it are from those it would have given.
+
+`--room` is for a walk through a room that begins at the board ([`../scantool`](../scantool/README.md)): the board gives poses
+for twelve seconds from when the map begins, and until the map stands or the walk has left it. After that it is only looked at.
+Seen again up to 40 cm and 10 deg from where the map has it, or while the way is lost, all goes on from the board and the map
+begins anew: the drift is out. Farther off it was carried away, and is not believed any more. The tracker takes in new places
+faster and farther off, and the laser's line is looked for in the whole picture and told as it was found, wherever it falls.
+`replay --view <port>` gives a program on the PC what is seen, as a live run does ([docs/REMOTE.md](../docs/REMOTE.md)). `replay --pace` gives the
+frames as the camera did and lets go those that come too fast: whether the PC
+keeps up.
+
 The library's modules: `capture` (the reader), `writer`
 (the writer), `yuv` (frames, the colour conversion, raw frames), `film`
-(FFmpeg), `replay`, `hosted` (the hosted protocol's client), `clock` (the
+(FFmpeg), `replay`, `adjust` (the frames fitted to each other) and `refine`
+(that, kept up beside the engine), `boardless` (the scan without the board), `hosted` (the hosted protocol's client), `clock` (the
 clock reference), `record`, `annexb` (a stream's access units), `mp4` (the
 MP4 a stream's film goes into), `decode` (the live decoder),
 `stream_capture` (a stream's capture) and `live` (`live` and `serve`), and

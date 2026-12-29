@@ -1,0 +1,167 @@
+"""Poses, the camera and a rolling shutter's rows.
+
+A pose (R, t) maps the board's frame (mm) into the camera's: x_cam = R x + t.
+The camera frame is OpenCV's (x right, y down, z forward). The board's frame
+is OpenCV's too: x and y along its printed face as it is read, z into it, so
+the object stands at z < 0.
+
+A frame's pose is the one of its middle row. A static point is seen by row y
+at tau = skew * ((y + 0.5) / H - 0.5) after it, when the camera has turned by
+w tau and moved by v tau (both in its own frame):
+x_cam(tau) = Exp(-w tau) x_cam - v tau.
+"""
+
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+from shared.lens import bend, unbend  # noqa: E402
+from shared.space import exp, log, ortho, skew  # noqa: E402
+
+
+@dataclass
+class Camera:
+    """Intrinsics for one image size, the first two radial and two tangential distortion terms and k3."""
+
+    K: np.ndarray
+    dist: np.ndarray
+    w: int
+    h: int
+
+    @staticmethod
+    def of(o, w, h):
+        """From the app's `live_intrinsics.json`, scaled to w x h (pixel centres at whole numbers)."""
+        s = w / o["width"]
+        K = np.array([[o["fx"] * s, 0, (o["cx"] + 0.5) * s - 0.5], [0, o["fy"] * s, (o["cy"] + 0.5) * s - 0.5], [0, 0, 1.0]])
+        return Camera(K, np.array(o.get("dist") or [0.0] * 5, float), w, h)
+
+    def __post_init__(self):
+        r = np.linspace(0, 3, 3001)
+        k1, k2, _, _, k3 = self.dist[:5]
+        turned = np.nonzero(1 + r**2 * (3 * k1 + r**2 * (5 * k2 + r**2 * 7 * k3)) <= 0)[0]
+        self.fold2 = r[turned[0]] ** 2 if len(turned) else np.inf
+        self._table = None
+
+    @property
+    def f(self):
+        return 0.5 * (self.K[0, 0] + self.K[1, 1])
+
+    def rays(self, px):
+        """Pixels as undistorted (x/z, y/z)."""
+        px = np.asarray(px, float).reshape(-1, 2)
+        inside = (px >= 0).all(1) & (px[:, 0] <= self.w - 1) & (px[:, 1] <= self.h - 1)
+        if not inside.all() or self.w * self.h > 4e6:
+            return self._rays(px)
+        # the picture's own pixels from a table: the lens is smooth, between two pixels it is a straight line
+        if self._table is None:
+            v, u = np.mgrid[0 : self.h, 0 : self.w]
+            self._table = self._rays(np.stack([u.ravel(), v.ravel()], 1).astype(float)).reshape(self.h, self.w, 2)
+        i = np.minimum(px.astype(int), [self.w - 2, self.h - 2])
+        a = px - i
+        T, x, y, ax, ay = self._table, i[:, 0], i[:, 1], a[:, :1], a[:, 1:]
+        return (T[y, x] * (1 - ax) + T[y, x + 1] * ax) * (1 - ay) + (T[y + 1, x] * (1 - ax) + T[y + 1, x + 1] * ax) * ay
+
+    def _rays(self, px):
+        xd, yd = (px[:, 0] - self.K[0, 2]) / self.K[0, 0], (px[:, 1] - self.K[1, 2]) / self.K[1, 1]
+        return np.stack(unbend(xd, yd, self.dist[:5], 25, self.fold2), 1)
+
+    def pixels(self, xc):
+        """Points of the camera's frame as pixels; points behind it are far outside."""
+        xc = np.asarray(xc, float)
+        z = np.where(xc[:, 2] > 1.0, xc[:, 2], np.nan)
+        x, y = xc[:, 0] / z, xc[:, 1] / z
+        # past the radius where the polynomial turns back, a point far outside would fold into the picture
+        x = np.where(x * x + y * y < self.fold2, x, np.nan)
+        u, v = bend(x, y, self.dist[:5])
+        out = np.stack([self.K[0, 0] * u + self.K[0, 2], self.K[1, 1] * v + self.K[1, 2]], 1)
+        return np.where(np.isfinite(out), out, -1e6)
+
+
+@dataclass
+class Motion:
+    """The camera's turn (rad/s) and velocity (mm/s) in its own frame, and the frame's readout (s)."""
+
+    w: np.ndarray
+    v: np.ndarray
+    readout: float
+
+    def tau(self, y, h):
+        return self.readout * ((np.asarray(y, float) + 0.5) / h - 0.5)
+
+    def at_rows(self, xc, y, h):
+        """Points of the frame's pose, as rows `y` saw them."""
+        t = self.tau(y, h)[:, None]
+        return np.einsum("nij,nj->ni", exp(-self.w * t), xc) - self.v * t
+
+
+STILL = Motion(np.zeros(3), np.zeros(3), 0.0)
+
+
+def project(cam, pose, X, motion=STILL):
+    """Where the points X are seen, each by the row it falls on."""
+    R, t = pose
+    xc = X @ R.T + t
+    px = cam.pixels(xc)
+    if motion.readout:
+        for _ in range(2):
+            px = cam.pixels(motion.at_rows(xc, np.clip(px[:, 1], 0, cam.h), cam.h))
+    return px
+
+
+def solve_pose(cam, X, px, start, motion=STILL, sigma_px=None, prior=None, iters=12, robust_px=1.5):
+    """The pose that sees X at px, from `start`: Gauss-Newton on undistorted reprojection with
+    Cauchy weights of scale `robust_px`. `sigma_px` is each point's error (n), or its information (n, 2, 2; 1/px2)
+    where one direction is known better than the other. `prior` is (pose, 6x6 information in rad and mm) or None.
+    Returns pose, per-point error (px), 6x6 information (rad, mm; at 1 px of noise or `sigma_px`)."""
+    R, t = np.array(start[0], float), np.array(start[1], float)
+    f = cam.f
+    z = cam.rays(px)
+    s = np.ones(len(X)) if sigma_px is None else np.asarray(sigma_px)
+    W0 = s if s.ndim == 3 else (1 / np.square(s))[:, None, None] * np.eye(2)
+    lam = 1e-9
+    for _ in range(iters):
+        xc = motion.at_rows(X @ R.T + t, px[:, 1], cam.h) if motion.readout else X @ R.T + t
+        iz = 1 / np.maximum(xc[:, 2], 1.0)
+        u, v = xc[:, 0] * iz, xc[:, 1] * iz
+        r = f * np.stack([u - z[:, 0], v - z[:, 1]], 1)
+        W = W0 / (1 + np.einsum("ni,nij,nj->n", r, W0, r) / robust_px**2)[:, None, None]
+        Jp = np.zeros((len(X), 2, 3))
+        Jp[:, 0, 0] = Jp[:, 1, 1] = f * iz
+        Jp[:, 0, 2], Jp[:, 1, 2] = -f * u * iz, -f * v * iz
+        J = np.concatenate([-Jp @ skew(xc), Jp], 2)
+        WJ = W @ J
+        H = np.einsum("nki,nkj->ij", J, WJ)
+        g = np.einsum("nki,nk->i", WJ, r)
+        if prior is not None:
+            (R0, t0), P = prior
+            dR = R @ R0.T
+            d = np.concatenate([log(dR), t - dR @ t0])
+            H, g = H + P, g + P @ d
+        step = -np.linalg.solve(H + lam * np.diag(np.diag(H)) + 1e-12 * np.eye(6), g)
+        dR = exp(step[:3])
+        R, t = ortho(dR @ R), dR @ t + step[3:]
+        if np.abs(step[:3]).max() < 1e-8 and np.abs(step[3:]).max() < 1e-5:
+            break
+    err = np.linalg.norm(project(cam, (R, t), X, motion) - px, axis=1)
+    return (R, t), err, H
+
+
+def centre(pose):
+    """Where the camera is, in the board's frame."""
+    return -pose[0].T @ pose[1]
+
+
+def volume_error(est, ref, probes):
+    """How far `est` puts points of the working volume from where `ref` has them, mm: what a scanned point would be off."""
+    (R, t), (R0, t0) = est, ref
+    return np.linalg.norm((probes @ R0.T + t0 - t) @ R - probes, axis=1)
+
+
+def volume(board, height_mm):
+    """Points of the working volume: over the board's middle part, from its face up to `height_mm`."""
+    w, h = board.size
+    g = np.meshgrid(np.linspace(0.2, 0.8, 3) * w, np.linspace(0.2, 0.8, 3) * h, -np.linspace(0, 1, 3) * height_mm, indexing="ij")
+    return np.stack([a.ravel() for a in g], 1)

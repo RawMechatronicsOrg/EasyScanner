@@ -19,7 +19,9 @@
 //! `MESSAGES`, `CALIBRATION`, `COMMAND_ANSWER`, `HOST_STATUS`), the capture
 //! the host wrote, the laser plane and the cloud against the truth, and that
 //! `easyscanner-host replay` of the capture reproduces the live run: every
-//! frame's events and check as logged, the same plane, the same cloud.
+//! frame's events and check as logged, the same plane, the same cloud. And a
+//! hosted scan with `--boardless`, the camera on a smooth way and its motion
+//! sensors on the same.
 //!
 //! Needs `ffmpeg` and `ffprobe` with libx264 on the PATH, and says so and
 //! passes without them.
@@ -39,14 +41,15 @@ use easyscanner_engine::synth::{Block, FRAME_NS, H, Renderer, W, pose, truth_k, 
 use easyscanner_engine::{cmd, h};
 use easyscanner_host::annexb::{self, Codec};
 use easyscanner_host::capture::Capture;
-use easyscanner_host::http::{Answer, Request, Server};
+use easyscanner_host::http::{Answer, Client, Request, Server};
 use easyscanner_host::sha256;
 use easyscanner_stream::clock::done;
 use easyscanner_stream::framing::{Reader, Writer};
 use easyscanner_stream::hello::{self, Expect, Hello};
 use easyscanner_stream::message::{ClockPing, Frame, ImuSample, Json, Message, Side, Still};
 use scan_algo::config::{self, IntrinsicsFile};
-use scan_algo::geom::{Pose, V3, dot, mat_vec, norm, sub};
+use scan_algo::geom::{M3, Pose, V3, add, dot, mat_mul, mat_t_vec, mat_vec, norm, quat_from_mat, scale, sub, transpose};
+use scan_algo::imu::q_log;
 use serde_json::{Map, Value, json};
 
 const BLOCK: Block = Block { x: [117.0, 171.0], y: [117.0, 171.0], height_mm: 40.0 };
@@ -116,6 +119,40 @@ fn film() -> &'static Film {
     static FILM: OnceLock<Film> = OnceLock::new();
     FILM.get_or_init(|| {
         let (views, scan_from) = views();
+        encoded(views, scan_from)
+    })
+}
+
+/// A hand's way about the block, `WALK_S` long, and a film of it.
+fn walk() -> &'static Film {
+    static FILM: OnceLock<Film> = OnceLock::new();
+    FILM.get_or_init(|| encoded((0..(WALK_S * 30.0) as usize).map(|i| (true, way(i as f64 * FRAME_NS as f64 * 1e-9))).collect(), 0))
+}
+
+const WALK_S: f64 = 17.0;
+
+fn way(t: f64) -> Pose {
+    let s = |a: f64, f: f64, p: f64| a * (f * t + p).sin();
+    pose(420.0 + s(15.0, 0.8, 0.0), 0.3 + s(0.16, 0.9, 0.0), s(0.2, 0.7, 1.0), 0.1 + s(0.08, 0.5, 2.0), [s(14.0, 0.6, 0.5), s(10.0, 0.8, 2.0)])
+}
+
+/// How the sensors sit in the phone: their axes the camera's, a quarter turn aside; the accelerometer from the lens, mm.
+const AXES: M3 = [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
+const LEVER: V3 = [-5.0, 21.0, -6.0];
+
+/// What the gyroscope (rad/s) and the accelerometer (m/s2) tell on that way.
+fn felt(t: f64) -> [[f32; 3]; 2] {
+    let h = 2e-3;
+    let place = |t: f64| add(way(t).camera_position(), mat_t_vec(&way(t).r, LEVER));
+    let w = scale(q_log(quat_from_mat(&mat_mul(&way(t + h).r, &transpose(&way(t - h).r)))), -0.5 / h);
+    let a = scale(sub(add(place(t + h), place(t - h)), scale(place(t), 2.0)), 1.0 / (h * h));
+    let f = mat_vec(&way(t).r, sub(a, [0.0, 0.0, 9810.0]));
+    [mat_t_vec(&AXES, w), scale(mat_t_vec(&AXES, f), 1e-3)].map(|v| v.map(|x| x as f32))
+}
+
+/// Encoded as a phone does it, and cut into its access units.
+fn encoded(views: Vec<(bool, Pose)>, scan_from: usize) -> Film {
+    {
         let mut c = Command::new("ffmpeg")
             .args(["-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{W}x{H}"), "-r", "30", "-i", "-"])
             .args(["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"])
@@ -166,7 +203,7 @@ fn film() -> &'static Film {
             })
             .collect();
         Film { shots, config, scan_from }
-    })
+    }
 }
 
 // ── the phone ───────────────────────────────────────────────────────────────
@@ -369,12 +406,19 @@ struct Plan {
     leads: bool,
     /// The connection drops after this frame; the phone comes back.
     drop_after: Option<usize>,
+    /// Frames that never come, as in a hole of the Wi-Fi; the film goes on at the key frame after them.
+    lost: std::ops::Range<usize>,
     /// Frames to send: all when `None`.
     frames: Option<usize>,
     /// Key frames go without their parameter sets (the `CODEC_CONFIG` has them).
     bare_keys: bool,
     /// `END` after the last frame; else the phone streams until the host's `END`.
     end: bool,
+    /// The clock of `/stream/open` (a strobe's): exchanged times with, in every `STATUS`; and the shutter
+    /// a strobe needs, open 28 ms and read out in 20.
+    clock: Option<String>,
+    /// The film of [`walk`], and what the sensors feel on that way.
+    walk: bool,
 }
 
 /// The phone streams the film: frames at 30 a second on its camera clock,
@@ -382,7 +426,7 @@ struct Plan {
 /// `connect` makes a connection whose `HELLO`s are done; it is called again
 /// after a drop.
 fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<BufReader<TcpStream>>, Writer<TcpStream>)) -> Got {
-    let film = film();
+    let film = if plan.walk { walk() } else { film() };
     let cam = CamClock(Instant::now());
     let got = Arc::new(Mutex::new(Got::default()));
     let stills: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -404,6 +448,8 @@ fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<Buf
     let t0 = cam.now() + 200_000_000;
     let mut imu_t = t0 - 500_000_000;
     let mut last_status = Instant::now();
+    let mut strobe = plan.clock.as_ref().map(|u| (Client::new(u["http://".len()..].trim_end_matches("/clock").parse().unwrap(), "board".into()), Vec::new()));
+    let (exposure_ns, skew_ns) = if strobe.is_some() { (33_000_000, 20_000_000) } else if plan.walk { (2, 0) } else { (4_000_000, 0) };
     let mut started = false;
     let n = plan.frames.unwrap_or(film.shots.len()).min(film.shots.len());
     if plan.leads {
@@ -420,8 +466,10 @@ fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<Buf
             let now = cam.now();
             let mut batch = Vec::new();
             while imu_t <= now {
-                batch.push(ImuSample { t_ns: imu_t, kind: 1, v: [0.001, -0.002, 0.0005] });
-                batch.push(ImuSample { t_ns: imu_t + 1_000_000, kind: 2, v: [0.0, 9.81, 0.3] });
+                let [gyro, accel] = if plan.walk { felt((imu_t - t0) as f64 * 1e-9) } else { [[0.001, -0.002, 0.0005], [0.0, 9.81, 0.3]] };
+                let late = if plan.walk { 0 } else { 1_000_000 };
+                batch.push(ImuSample { t_ns: imu_t, kind: 1, v: gyro });
+                batch.push(ImuSample { t_ns: imu_t + late, kind: 2, v: accel });
                 imu_t += 5_000_000;
             }
             if !batch.is_empty() {
@@ -433,12 +481,20 @@ fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<Buf
             }
             thread::sleep(Duration::from_nanos(((ts + PIPELINE_NS - now) as u64).min(20_000_000)));
         }
+        if let Some((board, exchanges)) = &mut strobe {
+            let t1 = cam.now();
+            let c = board.request("GET", "/clock", None, Duration::from_secs(1)).unwrap().json().unwrap();
+            exchanges.push(json!({"k": "x", "t1_ns": t1, "t2_us": c["t2_us"], "t3_us": c["t3_us"], "t4_ns": cam.now(), "boot": c["boot"]}));
+        }
         if last_status.elapsed() >= Duration::from_secs(1) {
             last_status = Instant::now();
-            let st = json!({"frames_encoded": i, "frames_sent": got.lock().unwrap().sent.len(), "frames_dropped": 0, "key_frames_asked": 0,
+            let mut st = json!({"frames_encoded": i, "frames_sent": got.lock().unwrap().sent.len(), "frames_dropped": 0, "key_frames_asked": 0,
                             "queue_ms": 0, "bytes_sent": 0, "imu_dropped": 0, "prepend_header_seen": !plan.bare_keys,
                             "boot_minus_mono_ns": BOOT_MINUS_MONO, "stills_sent": got.lock().unwrap().stills_sent.len(),
                             "results": 0, "result_latency_ms": null, "encoder_failure": null, "device": {"battery_pct": 80}});
+            if let Some((_, exchanges)) = &mut strobe {
+                st["clock"] = json!({"exchanges": std::mem::take(exchanges), "failed": 0, "last_error": null});
+            }
             conn.send(&Message::Status(Json::from_value(st).unwrap()));
         }
         if plan.leads && i == film.scan_from {
@@ -449,7 +505,7 @@ fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<Buf
             command(&conn, &mut seq, cmd::SCAN_START, None);
         }
         // after a connection began, the video starts at a key frame
-        started |= shot.key;
+        started = (started || shot.key) && !plan.lost.contains(&i);
         if started {
             let mut au = shot.au.clone();
             if plan.bare_keys && shot.key {
@@ -460,7 +516,7 @@ fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<Buf
                     .collect();
             }
             // the synthetic camera's shutter is global: no skew, which the engine would correct for
-            let record = json!({"ts_ns": ts, "frame_number": 4000 + i, "exposure_ns": 4000000, "iso": 200, "skew_ns": 0,
+            let record = json!({"ts_ns": ts, "frame_number": 4000 + i, "exposure_ns": exposure_ns, "iso": 200, "skew_ns": skew_ns,
                                 "duration_ns": FRAME_NS, "focus_diopters": null, "physical_id": null, "focal_length_mm": 5.43,
                                 "lens_state": "stationary", "intrinsic": null});
             let f = Frame { pts_us: ts / 1000, flags: u32::from(shot.key), record: Json::from_value(record).unwrap(), access_unit: au };
@@ -564,6 +620,20 @@ fn cloud_error(ply: &Path) -> (usize, f64, f64) {
         outside += (off > 1.5) as usize;
     }
     (n, worst, outside as f64 / n.max(1) as f64)
+}
+
+/// `scan.ply`'s points (Z up over the board) against the block's top: how
+/// many, and the band (mm) nine in ten of them lie in. Not the rms: a few
+/// points of the block's edge, a millimetre or two down its side, go in or
+/// stay out with where the voxels happen to be cut.
+fn scan_band(ply: &Path) -> (usize, f64) {
+    let b = fs::read(ply).unwrap();
+    let end = b.windows(11).position(|w| w == b"end_header\n").unwrap() + 11;
+    let mut z: Vec<f64> = b[end..].chunks_exact(15).map(|r| f32::from_le_bytes(r[8..12].try_into().unwrap()) as f64 - BLOCK.height_mm).collect();
+    z.sort_by(f64::total_cmp);
+    let at = |p: f64| z[(z.len() - 1) * (p * 100.0) as usize / 100];
+    assert!(at(0.5).abs() < 0.3, "the top is {:.2} mm off", at(0.5));
+    (z.len(), at(0.95) - at(0.05))
 }
 
 /// The poses of the `RESULT`s the phone got, against the truth: frames with
@@ -799,7 +869,7 @@ impl FakeHosted {
                     200,
                     &json!({"camera_id": "0", "record": null, "record_refusal": "a stream only",
                             "stream": {"version": 1, "schema": "easyscanner.stream.v1", "routes": ["POST /stream/open", "POST /stream/close"],
-                                       "port": 8081, "video_timebase": "sensor", "imu": {"kinds": [1, 2], "max_hz": 500}},
+                                       "port": 8081, "video_timebase": "sensor", "imu": {"kinds": [1, 2], "max_hz": 500}, "clock": true},
                             "stream_refusal": null,
                             "calibration": {"routes": ["GET /calibration", "GET /calibration/{name}"], "names": ["live_intrinsics.json"]}}),
                 ),
@@ -817,7 +887,8 @@ impl FakeHosted {
                     }
                     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
                     let port = listener.local_addr().unwrap().port();
-                    let plan = plan.clone();
+                    let body = r.json().unwrap_or(Value::Null);
+                    let plan = Plan { clock: body["clock"].as_str().map(str::to_string), ..plan.clone() };
                     let listener = Arc::new(listener);
                     s.phone = Some(thread::spawn(move || {
                         stream_phone(&plan, || {
@@ -833,7 +904,7 @@ impl FakeHosted {
                     let a = json!({"stream_id": STREAM_ID, "port": port, "state": "listening",
                                    "video": {"encoder": "libx264", "prepend_header_requested": true, "low_latency": false},
                                    "clocks": {"timestamp_source": "realtime", "video_timebase": "sensor", "boot_minus_mono_ns": BOOT_MINUS_MONO},
-                                   "camera": camera_block("0"), "imu": imu_header(), "body": r.json().unwrap_or(Value::Null)});
+                                   "camera": camera_block("0"), "imu": imu_header(), "body": body});
                     s.open = Some(a.clone());
                     Answer::json(200, &a)
                 }
@@ -878,7 +949,7 @@ fn hosted_the_host_drives_the_phone_and_leads_with_its_script() {
     }
     let fake = FakeHosted::start(Plan { end: true, ..Plan::default() });
     let out = root("hosted");
-    let text = finish(host(&["live", &fake.url, "--out", out.to_str().unwrap(), "--lock", "--photos", "--seconds", "60", "--no-stdin"]));
+    let text = finish(host(&["live", &fake.url, "--out", out.to_str().unwrap(), "--lock", "--photos", "--seconds", "60", "--no-stdin", "--adjust", "live"]));
     assert!(text.contains("ended: end (the user stopped); outcome done; 1 connection(s)"), "{text}");
     let script = text.lines().find(|l| l.trim_start().starts_with("script:")).expect("the script's line");
     assert!(script.contains("calib done at frame") && script.contains("plane done at frame") && script.contains("scan from frame"), "{text}");
@@ -900,7 +971,68 @@ fn hosted_the_host_drives_the_phone_and_leads_with_its_script() {
     assert_eq!(cap.meta.device.model.as_deref(), Some("streamer"));
     assert_eq!(cap.meta.record.address.as_deref(), Some(fake.url.as_str()));
     report_latency(&capture);
+    // the frames fitted beside the engine: its own files as ever (the replay below), the fit's with them
+    let session = fs::read_dir(engine.join("sessions")).unwrap().flatten().next().expect("the script's session").path();
+    let said: Value = serde_json::from_slice(&fs::read(session.join("adjust.json")).unwrap()).unwrap();
+    eprintln!("adjusted: {}", said["adjusted"]);
+    let ((n, engine_band), (fitted, band)) = (scan_band(&session.join("scan.ply")), scan_band(&session.join("scan_adjusted.ply")));
+    eprintln!("the block's top: the engine's {n} points in a band of {engine_band:.3} mm, the fit's {fitted} in {band:.3}");
+    assert!(fitted * 10 >= n * 9 && band < 0.9 * engine_band, "{fitted} points in {band:.3} mm, the engine's {n} in {engine_band:.3}");
+    assert!(text.contains("note: adjusted "), "{text}");
     check_capture_and_replay(&capture, &engine, got, "0", &out.join("replay"));
+}
+
+/// The board gives poses for four seconds of the scan, then none; as `research/lines/strobed.py` runs it, its calibrations in a
+/// folder on the PC.
+#[test]
+fn hosted_a_scan_goes_on_without_the_board() {
+    if !ready() {
+        return;
+    }
+    walk();
+    let out = root("boardless");
+    let cal = out.join("calibrations");
+    fs::create_dir_all(&cal).unwrap();
+    fs::write(cal.join("live_intrinsics.json"), intrinsics("0").to_string()).unwrap();
+    let (n, d) = truth_plane();
+    config::save_plane(&cal, "0", &config::SavedPlane { n, d, k: Some(truth_k()) }, 0.05, 1000).unwrap();
+    let mut told = json!({"schema": "easyscanner.boardless.v1", "camera": intrinsics("0"), "gyroscope": {"axes": AXES, "late_s": 0.0, "bias": [0.0, 0.0, 0.0]},
+                          "accelerometer": {"axes": AXES, "lever_mm": LEVER, "late_s": 0.0}});
+    told["camera"]["rms_px"] = json!(0.1);
+    let phone = cal.join("boardless.json");
+    fs::write(&phone, told.to_string()).unwrap();
+    let cfg = out.join("engine.json");
+    fs::write(&cfg, json!({"gate": {"max_speed_mm_s": 200, "max_turn_deg_s": 40}, "volume": {"height_mm": 90}}).to_string()).unwrap();
+
+    let fake = FakeHosted::start(Plan { end: true, walk: true, ..Plan::default() });
+    let text = finish(host(&[
+        "live", &fake.url, "--out", out.to_str().unwrap(), "--lock", "--script", "scan", "--seconds", "60", "--no-stdin", "--config", cfg.to_str().unwrap(),
+        "--calibrations", cal.to_str().unwrap(), "--boardless", phone.to_str().unwrap(), "--board-s", "4",
+    ]));
+    assert!(text.contains("outcome done"), "{text}");
+    let said = text.lines().find(|l| l.contains("boardless: ") && l.contains("without it")).unwrap_or_else(|| panic!("{text}"));
+    eprintln!("{said}");
+    // what the phone was sent: poses all along, those without the board as those of markers, near the truth
+    let s = fake.state.lock().unwrap();
+    let got = s.got.as_ref().expect("the phone streamed");
+    let (mut by_map, mut worst) = (0, 0.0f64);
+    for (ts, o) in got.results.iter().filter(|(_, o)| o[h::POSE_FROM_MARKERS] == 1.0) {
+        let i = got.sent.iter().position(|t| t == ts).expect("a frame that was sent");
+        let cam: V3 = [o[h::CAM_X] as f64, o[h::CAM_Y] as f64, o[h::CAM_Z] as f64];
+        worst = worst.max(norm(sub(cam, walk().shots[i].pose.camera_position())));
+        by_map += 1;
+    }
+    assert!(by_map > 60, "{by_map} frames without the board");
+    assert!(worst < 2.5, "the camera {worst:.2} mm off");
+    let last = got.results.iter().rev().take(30).filter(|(_, o)| o[h::DETECTED] == 1.0).count();
+    assert!(last > 25, "{last} of the last 30 with a pose");
+    // the fitted cloud has their points, the engine's own files are as ever
+    let (_, engine) = the_capture(&out);
+    assert!(lines(&engine.join("boardless.jsonl")).iter().filter(|l| l["pose"] == "map").count() >= by_map);
+    let session = fs::read_dir(engine.join("sessions")).unwrap().flatten().next().expect("the script's session").path();
+    let (fitted, band) = scan_band(&session.join("scan_adjusted.ply"));
+    eprintln!("the block's top: {fitted} points in a band of {band:.3} mm; the camera {worst:.2} mm off at the worst of {by_map} frames");
+    assert!(fitted > 3000 && band < 0.6, "{fitted} points in {band:.3} mm");
 }
 
 #[test]
@@ -925,4 +1057,111 @@ fn hosted_the_host_connects_again_and_ends_the_stream() {
     assert_eq!(records, got.sent);
     // the lost connection ended its chunk
     assert!(cap.film.len() >= 2);
+}
+
+#[test]
+fn hosted_the_laser_is_woken_again_after_a_hole_in_the_film() {
+    if !ready() {
+        return;
+    }
+    let (board, asked) = board();
+    // 2.7 s without a frame: the board has gone dark by itself, and the laser's driver has gone to sleep
+    let fake = FakeHosted::start(Plan { frames: Some(300), lost: 110..190, ..Plan::default() });
+    let out = root("strobe-hole");
+    let strobe = format!("http://{}", board.addr());
+    let text = finish(host(&[
+        "live", &fake.url, "--out", out.to_str().unwrap(), "--lock", "--script", "none", "--seconds", "10", "--no-stdin",
+        "--strobe", &strobe, "--flash", "a=2000", "--flash", "d=1500/2", "--no-measure", "--readout-ns", "29000000",
+    ]));
+    assert!(text.contains("outcome done"), "{text}");
+    let asked = asked.lock().unwrap();
+    let on: Vec<&(i64, String)> = asked.iter().filter(|a| a.1.starts_with("/strobe?")).collect();
+    let woken: Vec<usize> = (0..on.len()).filter(|&i| on[i].1.ends_with("&d=steady")).collect();
+    assert_eq!(woken.len(), 2, "at the beginning and after the hole: {asked:?}");
+    assert!(on[woken[1]].0 - on[woken[1] - 1].0 > 1_900_000, "{asked:?}");
+}
+
+/// A strobe's board on the synthetic camera's own clock, 5 s ahead of it,
+/// so that a train can be held against the frames to the microsecond.
+fn board() -> (Server, Arc<Mutex<Vec<(i64, String)>>>) {
+    let asked: Arc<Mutex<Vec<(i64, String)>>> = Arc::default();
+    let log = asked.clone();
+    let start = Instant::now();
+    let handler = move |r: &Request| -> Answer {
+        let now = start.elapsed().as_micros() as i64 + 5_000_000;
+        if r.path == "/clock" {
+            return Answer::json(200, &json!({"t2_us": now, "t3_us": now, "boot": 77}));
+        }
+        if r.method == "POST" {
+            let q: Vec<String> = r.query.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            log.lock().unwrap().push((now, format!("{}?{}", r.path, q.join("&"))));
+        }
+        let hold = r.query("hold_ms").and_then(|h| h.parse::<i64>().ok()).unwrap_or(0);
+        Answer::json(200, &json!({"device": "easyscanner-strobe", "version": 1, "boot": 77, "now_us": now, "until_us": now + hold * 1000}))
+    };
+    (Server::start(TcpListener::bind("127.0.0.1:0").unwrap(), Arc::new(handler)).unwrap(), asked)
+}
+
+#[test]
+fn hosted_a_strobe_is_run_in_step_with_the_frames() {
+    if !ready() {
+        return;
+    }
+    let (board, asked) = board();
+    let fake = FakeHosted::start(Plan { frames: Some(330), ..Plan::default() });
+    let out = root("strobe");
+    let strobe = format!("http://{}", board.addr());
+    let text = finish(host(&[
+        "live", &fake.url, "--out", out.to_str().unwrap(), "--lock", "--script", "none", "--seconds", "10", "--no-stdin",
+        "--strobe", &strobe, "--flash", "a=2000", "--flash", "d=1500/2", "--no-measure",
+        // the camera says 20 ms, as an A23 does
+        "--readout-ns", "29000000",
+    ]));
+    assert!(text.contains("outcome done"), "{text}");
+    let s = fake.state.lock().unwrap();
+    let body = &s.open.as_ref().unwrap()["body"];
+    assert_eq!((&body["clock"], &body["exposure_ns"]), (&json!(format!("{strobe}/clock")), &json!(33_000_000)));
+
+    // the frames as the engine was told of them, and the exchanges that join the clocks
+    let (capture, _) = the_capture(&out);
+    let frames: Vec<Value> = lines(&capture.join("engine.jsonl")).into_iter().filter(|l| l["k"] == "frame").collect();
+    let lit: Vec<&Value> = frames.iter().filter(|f| f["meta"]["flash_ns"] == 2_000_000).collect();
+    assert!(lit.len() > 60, "{} of {} frames told lit", lit.len(), frames.len());
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.last().unwrap().1, "/stop?");
+    let (woken, trains): (Vec<&(i64, String)>, Vec<_>) = asked.iter().filter(|a| a.1.starts_with("/strobe?")).partition(|a| a.1.ends_with("&d=steady"));
+    // the laser is woken once, before its first pulses
+    assert_eq!(woken.len(), 1, "{asked:?}");
+    assert!(woken[0].0 < trains[0].0 && trains[0].0 - woken[0].0 < 1_000_000, "{asked:?}");
+    assert!((6..=16).contains(&trains.len()), "{} trains", trains.len());
+
+    // each lit frame against the train the board ran then: both clocks are this process's
+    let num = |t: &str, k: &str| -> Vec<i64> {
+        let v = t.split(['?', '&']).find_map(|p| p.strip_prefix(&format!("{k}="))).unwrap_or_else(|| panic!("{k} in {t}"));
+        v.split(',').map(|n| n.parse().unwrap()).collect()
+    };
+    let ahead_us = {
+        // the camera's clock and the board's both run on Instant: their distance from any one train and frame, by the frames' pace
+        let st = lines(&capture.join("stream.jsonl"));
+        assert!(st.iter().any(|l| l["k"] == "strobe" && l["what"] == "running" && l["laser"]["every"] == 2), "{st:?}");
+        let run: Value = serde_json::from_str(&fs::read_to_string(capture.join("run.json")).unwrap()).unwrap();
+        let xs = run["stream"]["last_status"]["clock"]["exchanges"].as_array().unwrap().clone();
+        let x = xs.iter().min_by_key(|x| x["t4_ns"].as_i64().unwrap() - x["t1_ns"].as_i64().unwrap()).unwrap();
+        (x["t2_us"].as_i64().unwrap() as f64) - (x["t1_ns"].as_i64().unwrap() + x["t4_ns"].as_i64().unwrap()) as f64 / 2000.0
+    };
+    let mut worst = 0.0f64;
+    for f in &lit {
+        let ts_us = f["ts_ns"].as_i64().unwrap() as f64 / 1000.0 + ahead_us;
+        let t = &trains.iter().rev().find(|t| (t.0 as f64) < ts_us).unwrap_or(&trains[0]).1;
+        let (t0, period) = (num(t, "t0_us")[0] as f64, num(t, "period_ns")[0] as f64 / 1000.0);
+        let n = ((ts_us - t0) / period).round();
+        let off = |o: &str, width: f64| t0 + n * period + num(t, o)[1] as f64 + width / 2.0 - ts_us;
+        assert_eq!(num(t, "d")[2..], [2, 0]);
+        // the middle of the 4 ms in which every row is open
+        worst = worst.max((off("a", 2000.0) - 31_000.0).abs()).max((off("d", 1500.0) - 31_000.0).abs());
+        assert_eq!(f["meta"]["laser"], json!((n as i64).rem_euclid(2) == 0), "{f}");
+        assert_eq!((&f["meta"]["flash_at_ns"], &f["meta"]["skew_ns"]), (&json!(31_000_000), &json!(29_000_000)));
+    }
+    eprintln!("{} lit frames, the pulses at most {worst:.0} us off the middle of the window; {} trains", lit.len(), trains.len());
+    assert!(worst < 1000.0, "{worst} us");
 }

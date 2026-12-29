@@ -35,6 +35,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use easyscanner_engine::{Engine, FrameMeta, KIND_ACCEL, KIND_GYRO, PhotoAddArg, PhotosStartArg, cmd, ev, h};
@@ -43,9 +44,12 @@ use scan_algo::imu_record::Record;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::boardless::{self, Boardless};
 use crate::capture::{CAPTURE_JSON, Capture, LogCmd, LogFrame, LogLine, RUN_JSON};
 use crate::film::Film;
-use crate::yuv::{Clips, I420, MAX_SIDE};
+use crate::refine::{Refiner, When};
+use crate::view::View;
+use crate::yuv::{Clips, Colour, I420, MAX_SIDE};
 
 /// The IMU samples a frame is given without a log: up to this long past
 /// its time (about what a phone has been given when it processes a frame).
@@ -107,6 +111,16 @@ pub struct Options {
     /// rolling-shutter skew and duration (`--sidecar-meta`). Off, a capture
     /// replays as it did before the engine took them.
     pub sidecar_meta: bool,
+    /// Fit the scan's frames to each other beside the engine ([`crate::refine`]).
+    pub adjust: When,
+    /// Carry the scan on where the board is out of sight ([`crate::boardless`]); its points are in the fit's cloud, so there is
+    /// a fit then, [`When::End`] where `adjust` says none.
+    pub boardless: Option<boardless::Options>,
+    /// With a log: each frame no sooner than it came to the camera, and one let go when the next is there before its turn, as a
+    /// live run does: whether this PC keeps up.
+    pub pace: bool,
+    /// What is seen on this port of 127.0.0.1, as a live run gives it ([`crate::view`]).
+    pub view: Option<u16>,
 }
 
 /// How a replay of a log compares with it.
@@ -156,6 +170,8 @@ pub struct Summary {
     pub from_film: usize,
     /// Frames no file held.
     pub skipped: Vec<i64>,
+    /// Paced: frames let go, this PC behind.
+    pub behind: usize,
     pub imu_given: usize,
     /// Frames whose events say a calibration was saved or verified.
     pub saved: Vec<(i64, u32)>,
@@ -181,6 +197,9 @@ impl fmt::Display for Summary {
         writeln!(f, "{}", self.capture)?;
         for n in &self.notes {
             writeln!(f, "  note: {n}")?;
+        }
+        if self.behind > 0 {
+            writeln!(f, "  paced: {} frames let go, the next one there before their turn", self.behind)?;
         }
         match &self.log {
             Some(r) => {
@@ -331,20 +350,29 @@ pub(crate) fn object<T: serde::de::DeserializeOwned>(arg: &str) -> Result<T, Str
 /// taken in a row, so the first one free is found by doubling and halving,
 /// in a few looks however many there are.
 pub(crate) fn unused(p: PathBuf) -> PathBuf {
-    if !p.exists() {
+    unused_by(p, |p| p.exists())
+}
+
+/// [`unused`] for a cloud the engine is asked to export: the fitted one beside it may be there without it.
+pub(crate) fn unused_export(p: PathBuf) -> PathBuf {
+    unused_by(p, |p| p.exists() || p.with_file_name(crate::refine::exported(p)[2].clone()).exists())
+}
+
+fn unused_by(p: PathBuf, taken: impl Fn(&Path) -> bool) -> PathBuf {
+    if !taken(&p) {
         return p;
     }
     let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let nth = |i: u64| if i < 2 { p.clone() } else { p.with_file_name(format!("{name}-{i}")) };
     // `lo` taken (1 is `p` itself), `hi` free
     let mut hi = 2;
-    while nth(hi).exists() {
+    while taken(&nth(hi)) {
         hi *= 2;
     }
     let mut lo = hi / 2;
     while hi - lo > 1 {
         let mid = lo + (hi - lo) / 2;
-        if nth(mid).exists() {
+        if taken(&nth(mid)) {
             lo = mid;
         } else {
             hi = mid;
@@ -357,6 +385,8 @@ struct Replay<'a> {
     cap: &'a Capture,
     out: PathBuf,
     engine: Engine,
+    follow: Option<Boardless>,
+    refine: Option<Refiner>,
     source: Source,
     clips: Clips,
     film: Option<Film>,
@@ -369,6 +399,9 @@ struct Replay<'a> {
     exports: Vec<(String, PathBuf)>,
     /// A logged frame took a solve's outcome up: the next frame processed releases it.
     release_due: bool,
+    /// Paced: when the first frame was given, and its time.
+    pace: Option<Option<(Instant, i64)>>,
+    view: Arc<View>,
     s: Summary,
 }
 
@@ -392,6 +425,10 @@ fn resolved(p: &Path) -> PathBuf {
 
 pub fn run(o: &Options) -> Result<Summary, String> {
     let cap = Capture::open(&o.capture)?;
+    let adjust = match o.adjust {
+        When::Off if o.boardless.is_some() => if o.pace { When::Live } else { When::End },
+        a => a,
+    };
     // what the engine starts with, and whether the log can be replayed at all: before anything is written
     let (start, snapshot) = match &cap.engine_log {
         Some(lines) => {
@@ -404,7 +441,13 @@ pub fn run(o: &Options) -> Result<Summary, String> {
             }
             ((!open.config.is_null()).then(|| open.config.to_string()), !open.fresh && !cap.calibration.files.is_empty())
         }
-        None => (Some(script_config(&cap, o.config.clone().unwrap_or_else(|| json!({}))).to_string()), false),
+        None => {
+            let mut cfg = script_config(&cap, o.config.clone().unwrap_or_else(|| json!({})));
+            if adjust != When::Off {
+                Refiner::needs(&mut cfg);
+            }
+            (Some(cfg.to_string()), false)
+        }
     };
     let out = std::path::absolute(&o.out).map_err(|e| format!("{}: {e}", o.out.display()))?;
     let inside = std::path::absolute(&cap.dir).map_err(|e| e.to_string())?;
@@ -425,6 +468,9 @@ pub fn run(o: &Options) -> Result<Summary, String> {
     // what the writer had to give up, in its own words
     notes.extend(cap.meta.record.notes.iter().map(|n| format!("{CAPTURE_JSON}: {n}")));
     notes.extend(cap.run.iter().flat_map(|r| r.notes.iter()).map(|n| format!("{RUN_JSON}: {n}")));
+    let given = start.as_deref().map_or(json!({}), |s| serde_json::from_str(s).unwrap_or(json!({})));
+    let refine = Refiner::new(adjust, &engine_dir, &given)?;
+    let follow = o.boardless.as_ref().map(|b| Boardless::new(b, &engine_dir, &given)).transpose()?;
     // configured before it reads the calibrations, so it reads them once, for the capture's camera
     let mut engine = match &start {
         Some(cfg) => match Engine::with_config(engine_dir.clone(), cfg) {
@@ -446,9 +492,13 @@ pub fn run(o: &Options) -> Result<Summary, String> {
     let clips = if o.source == Source::Film { Clips::default() } else { Clips::index(&cap.yuv)? };
     let film = (o.source != Source::Raw && cap.film.iter().any(|c| c.mp4.is_some())).then(|| Film::new(&cap));
     let clock = fits(&cap.clock);
+    let view = Arc::<View>::default();
+    let _view = o.view.map(|p| crate::view::serve(p, view.clone())).transpose()?;
     let mut r = Replay {
         out: out.clone(),
         engine,
+        follow,
+        refine,
         source: o.source,
         clips,
         film,
@@ -459,6 +509,8 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         sessions: Vec::new(),
         exports: Vec::new(),
         release_due: false,
+        pace: o.pace.then_some(None),
+        view,
         s: Summary { capture: describe(&cap, &clock), clock, notes, out, ..Summary::default() },
         cap: &cap,
     };
@@ -467,6 +519,14 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         None => r.script(&o.script)?,
     }
     r.engine.command_from(cmd::LOG_CLOSE, "", "host");
+    if let Some(b) = r.follow.take() {
+        r.s.notes.extend(b.close());
+    }
+    // a session the engine closed by itself, or a log that ends in one
+    if let Some(mut f) = r.refine.take() {
+        r.s.notes.extend(f.close());
+        r.s.notes.extend(f.notes);
+    }
     r.results.flush().map_err(|e| e.to_string())?;
     r.s.notes.extend(r.clips.notes.iter().cloned());
     if let Some(f) = &r.film {
@@ -555,6 +615,12 @@ impl Replay<'_> {
         let ts: Vec<i64> = recs[a..b].iter().map(|r| r.t_ns).collect();
         let xyz: Vec<f32> = recs[a..b].iter().flat_map(|r| r.v).collect();
         self.engine.imu_samples(kind, &ts, &xyz);
+        if let Some(b) = &mut self.follow {
+            b.imu(kind, &ts, &xyz);
+        }
+        if let Some(r) = &mut self.refine {
+            r.imu(kind, &ts, &xyz);
+        }
         self.s.imu_given += ts.len();
     }
 
@@ -568,7 +634,26 @@ impl Replay<'_> {
     /// One frame through the engine, as the phone's JNI call does it: the
     /// result's events read, then cleared. Returns the result's header.
     fn step(&mut self, ts_ns: i64, f: &I420, src: &'static str, meta: &FrameMeta) -> Result<Vec<f32>, String> {
-        let o = self.engine.process_with(&f.frame(), ts_ns, meta, src)?[..h::LEN].to_vec();
+        let mut out = self.engine.process_with(&f.frame(), ts_ns, meta, src)?.to_vec();
+        // what is said of the frame, and compared with a log, is the engine's own
+        let o = out[..h::LEN].to_vec();
+        if let Some(b) = &mut self.follow {
+            let dots = self.refine.as_ref().and_then(Refiner::preview).map_or_else(|| self.engine.cloud_preview().1, |p| p.1);
+            b.frame(&f.frame(), ts_ns, meta, dots, self.refine.as_ref().and_then(Refiner::confirmed), &mut out);
+            if let Some(r) = &mut self.refine {
+                r.print(b.shape());
+                r.parts(b.parts());
+            }
+        }
+        if let Some(r) = &mut self.refine {
+            r.frame(&f.frame(), ts_ns, meta, &out);
+            if let Some(since) = self.follow.as_mut().and_then(Boardless::doubt) {
+                self.s.notes.extend(r.doubt(since));
+            }
+        }
+        if self.view.asked() {
+            self.view.frame(ts_ns, (f.w, f.h), [&f.y[..], &f.u, &f.v].concat(), Colour::CAMERA, &out);
+        }
         self.engine.clear_events();
         let e = o[h::EVENTS] as u32;
         if e & (ev::INTRINSICS_SAVED | ev::INTRINSICS_VERIFIED | ev::PLANE_SAVED | ev::IMU_CALIB_SAVED) != 0 {
@@ -606,6 +691,16 @@ impl Replay<'_> {
         Ok(o)
     }
 
+    /// What a command the engine ran means for the fit, noted.
+    fn refined(&mut self, code: i32, arg: &str, answer: &str) {
+        if let Some(said) = self.refine.as_mut().and_then(|r| r.after(code, arg, answer)) {
+            self.s.notes.push(said);
+        }
+        if let Some(b) = &mut self.follow {
+            b.after(code, arg, answer, self.refine.as_ref().is_none_or(Refiner::is_empty));
+        }
+    }
+
     // ── with the engine's log ───────────────────────────────────────────
 
     /// The log's lines through a new engine (configured with the open
@@ -634,7 +729,7 @@ impl Replay<'_> {
             }
         }
         let mut prev = open.imu.clone();
-        for line in &lines[1..] {
+        for (i, line) in lines.iter().enumerate().skip(1) {
             match line {
                 LogLine::Config(c) => {
                     let given = match &c.config {
@@ -642,6 +737,15 @@ impl Replay<'_> {
                         v => v.to_string(),
                     };
                     let ok = self.engine.configure(&given).is_ok();
+                    if ok {
+                        let given = serde_json::from_str(&given).unwrap_or(Value::Null);
+                        if let Some(b) = &mut self.follow {
+                            b.configure(&given);
+                        }
+                        if let Some(r) = &mut self.refine {
+                            r.configure(&given);
+                        }
+                    }
                     let r = self.s.log.as_mut().expect("set above");
                     r.configs += 1;
                     if ok == (c.result == "ok") {
@@ -658,7 +762,9 @@ impl Replay<'_> {
                         }
                     }
                     prev.extend(fl.imu.iter().map(|(k, t)| (*k, *t)));
-                    self.logged_frame(fl)?;
+                    let next = || lines[i + 1..].iter().find_map(|l| if let LogLine::Frame(f) = l { Some(f.ts_ns) } else { None });
+                    let late = self.pace.is_some() && self.late(fl.ts_ns, next());
+                    self.logged_frame(fl, late)?;
                 }
                 LogLine::Close(_) => break,
                 LogLine::Open(_) => {}
@@ -667,7 +773,17 @@ impl Replay<'_> {
         Ok(())
     }
 
-    fn logged_frame(&mut self, fl: &LogFrame) -> Result<(), String> {
+    /// Paced: waits for the frame's time, and whether the next one is there already.
+    fn late(&mut self, ts_ns: i64, next: Option<i64>) -> bool {
+        let Some(from) = &mut self.pace else { return false };
+        let (t0, first) = *from.get_or_insert_with(|| (Instant::now(), ts_ns));
+        let due = |ts: i64| Duration::from_nanos((ts - first).max(0) as u64);
+        std::thread::sleep(due(ts_ns).saturating_sub(t0.elapsed()));
+        next.is_some_and(|n| t0.elapsed() >= due(n))
+    }
+
+    /// `late`: decoded, and let go.
+    fn logged_frame(&mut self, fl: &LogFrame, late: bool) -> Result<(), String> {
         if !(16..=MAX_SIDE).contains(&fl.w) || !(16..=MAX_SIDE).contains(&fl.h) {
             self.s.differ(format!("frame {}: logged as {}x{}, not a frame's size: skipped", fl.ts_ns, fl.w, fl.h));
             self.s.skipped.push(fl.ts_ns);
@@ -680,6 +796,10 @@ impl Replay<'_> {
             self.s.skipped.push(fl.ts_ns);
             return Ok(());
         };
+        if late {
+            self.s.behind += 1;
+            return Ok(());
+        }
         if std::mem::take(&mut self.release_due) {
             self.wait_for_solve();
             self.engine.release_solve();
@@ -744,6 +864,7 @@ impl Replay<'_> {
             }
         };
         let answer = self.engine.command_from(c.code, &arg, &c.from);
+        self.refined(c.code, &arg, &answer);
         // the replay's paths back to the phone's, the longest first, so one never replaces part of another
         let mut paths: Vec<(String, String)> =
             self.sessions.iter().chain(&self.exports).map(|(orig, new)| (new.display().to_string(), orig.clone())).collect();
@@ -788,7 +909,7 @@ impl Replay<'_> {
                 }
                 let dir = self.out.join("exports");
                 fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-                let new = unused(dir.join(base_name(arg)));
+                let new = unused_export(dir.join(base_name(arg)));
                 self.exports.push((arg.to_string(), new.clone()));
                 Ok(new.display().to_string())
             }
@@ -867,7 +988,7 @@ impl Replay<'_> {
             };
             // asked for: the capture result's numbers from the film's record of the frame, raw or not
             let record = self.film.as_ref().filter(|_| self.sidecar_meta).and_then(|fm| fm.record(ts));
-            let meta = record.map(|r| FrameMeta { exposure_ns: r.exposure_ns, skew_ns: r.skew_ns, duration_ns: r.duration_ns }).unwrap_or_default();
+            let meta = record.map(|r| FrameMeta { exposure_ns: r.exposure_ns, skew_ns: r.skew_ns, duration_ns: r.duration_ns, ..FrameMeta::default() }).unwrap_or_default();
             let o = self.step(ts, &f, src, &meta)?;
             let e = o[h::EVENTS] as u32;
             let done = match steps.get(at) {
@@ -884,6 +1005,7 @@ impl Replay<'_> {
         if scanning {
             let a = self.engine.command_from(cmd::PHOTOS_STOP, "", "host");
             self.s.notes.push(format!("scan closed: {a}"));
+            self.refined(cmd::PHOTOS_STOP, "", &a);
         }
         Ok(())
     }
@@ -922,6 +1044,7 @@ impl Replay<'_> {
                     });
                     self.s.steps[*at].1 = Some(frame);
                     let opened = self.engine.command_from(cmd::PHOTOS_START, &arg.to_string(), "host");
+                    self.refined(cmd::PHOTOS_START, &arg.to_string(), &opened);
                     let started = self.engine.command_from(cmd::SCAN_START, "", "host");
                     *scanning = opened.starts_with("photos on");
                     if !started.starts_with("scanning") {

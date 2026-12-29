@@ -1,0 +1,249 @@
+# Strobe: LEDs and the laser flashed in step with the camera
+
+An ESP32 with four control outputs, three for LEDs and one for the line laser,
+pulsed in step with a camera's frames. The switches that carry the loads are
+not part of it.
+
+A phone's rolling shutter opens its rows one after another, but for a few
+milliseconds of a long exposure all of them are open at once. Light that comes
+only then reaches every row at the same moment, as with a global shutter: the
+picture is not sheared, and motion blurs it for the 2 ms of the flash instead
+of the 33 ms of the exposure. The room has to be dim, as it is exposed for all
+of the 33 ms.
+
+![When the rows are open and when the LEDs and the laser fire](timing.svg)
+
+The laser fires in every other frame. The frame without it is a clean
+picture, and the difference of the two is the line alone. (Taking that
+difference is not written: the engine looks for the line in the frames with
+the laser, and only for the board in the others.)
+
+**State (2026-12-27).** The firmware runs on an ESP32, the one of the old
+laser projector. Through the board in `prototype/` it flashed five LEDs for
+0.3, 1 and 2 ms and held the laser on. In step with a Galaxy A23 the LEDs lit
+every row of 940 frames in a row ([below](#how-well-it-holds)). The laser in
+every second frame does not work yet: [its module](#the-laser-module) is too
+slow to start.
+
+> **Flashing at 15 to 30 Hz can trigger a seizure in people with
+> photosensitive epilepsy**, and it is unpleasant for everyone else. Warn
+> whoever is in the room and keep the light out of your eyes. The laser is as
+> dangerous flashing as steady.
+
+## Outputs
+
+![The ESP32 and its connector](schematic.svg)
+
+| J1 | ESP32 | For | Longest pulse | Most of the time |
+|---|---|---|---|---|
+| A | GPIO25 | LED | 2.5 ms | 10 % |
+| B | GPIO26 | LED | 2.5 ms | 10 % |
+| C | GPIO27 | LED | 2.5 ms | 10 % |
+| D | GPIO33 | laser | none, may stay on | |
+| GND | GND | | | |
+
+High (3.3 V) is on. An output is low from reset on, and the 10 kΩ keep it low
+while the ESP32 starts, is being programmed or is not there. Should the
+firmware crash, it switches the outputs off before it restarts. The 220 Ω save the
+pin from a short: 3.2 V with nothing to drive, 2.2 V at 5 mA.
+
+What to put behind it:
+
+- **It turns on fully from 3 V.** Of MOSFETs an AO3400 does. An IRLZ44N is
+  specified from 4 V: right behind a gate driver, a gamble straight on the
+  output. An IRF520 or IRFZ44N, common on cheap modules, wants 10 V.
+- **High is on.** A switch that inverts lights its LED whenever the ESP32 is
+  not there to say otherwise.
+- **It is quick**: tens of microseconds, as an optocoupler is. No relay, and no
+  LED driver that takes milliseconds to start.
+- **The LED has something that sets its current**, a resistor at the least.
+- **GND of the loads' supply and of J1 are joined**, unless an optocoupler parts them.
+
+The limits are the firmware's (menuconfig), and hold however often it is asked
+for another train. Should it hang with an output high all the same, nothing here switches the LED off. For an LED driven beyond what it
+bears steadily, give the switch a limit of its own.
+[power-stage.md](power-stage.md) has one made of a single capacitor, in a
+draft of a whole power stage with the light and the resistors calculated.
+
+## First try
+
+1. A small LED with 1 kΩ from A to GND: `run --a 2000` flickers faintly,
+   `status` counts the pulses.
+2. The same LED on D: `run --d steady` stays lit, and goes out two seconds
+   after the tool is killed.
+3. The switch and its load, from short pulses up: 500 µs, then 2000 µs.
+
+## Firmware
+
+ESP-IDF 6.0:
+
+    cd firmware
+    idf.py menuconfig          # EasyScanner strobe: the Wi-Fi network, the limits
+    idf.py -p COM3 flash monitor
+
+It prints its address. The password stays in `sdkconfig`, which git ignores.
+From then on it is updated over Wi-Fi:
+
+    curl --data-binary @build/easyscanner_strobe.bin http://192.168.0.50/ota
+    curl http://192.168.0.50/ota        # what runs; "valid": it stays
+
+All outputs go off first. An image that is not on the network within two
+minutes, or crashes before, gives way to the one before it. So the first time
+send it twice: a board that had another firmware would otherwise go back to
+that one, whatever it does with these pins.
+
+**The laser projector's board** (`LaseerProjector/firmware`, on the network as
+`laser-projector`) has the same two slots and takes this firmware over Wi-Fi.
+Its own check wants the name `laser_projector`: for the first time build a copy
+with `project(laser_projector)` in `CMakeLists.txt`, then send the real one.
+The way back is `POST /ota?project=laser_projector` with its image.
+**Take the LEDs' 12 V off before that**: the projector's firmware has a PWM of
+50 % on GPIO25 to 27 all the time, also with its motors off, and the LEDs
+would stay on.
+
+The logic's tests run on the PC: `sh firmware/host_tests/run.sh` (Linux or WSL).
+
+Then, from the PC:
+
+    python strobe.py 192.168.0.50 clock
+    python strobe.py 192.168.0.50 run --a 500 --seconds 10
+
+### By hand
+
+`http://<board>/` is a stroboscope for output A: the rate from 1 to 60 Hz in
+steps of 0.01, the length of a flash, start and stop. A new rate goes on from
+the last flash. It stops two seconds after the page is closed.
+
+Falling drops stand still in it when there is one flash for each drop. The eye
+joins the flashes from ten or so a second on: a tap that drips two or three
+times a second shows a drop that blinks in one place.
+
+### HTTP
+
+| Request | |
+|---|---|
+| `POST /strobe?period_ns=33321484&t0_us=…&a=2000&d=1500,250,2` | Runs a train of pulses in place of the one running |
+| `POST /stop` | Everything off |
+| `GET /strobe` | What runs, the pulses counted, `late_max_us`: the latest edge so far |
+| `GET /` | The stroboscope by hand |
+| `GET /ota` | The firmware that runs, its slot, and whether it stays |
+| `POST /ota?project=…` | A new firmware, the body its image; `project` (default `easyscanner_strobe`) is the name it has to have |
+| `GET /clock` | `t2_us`, `t3_us`, `boot`: the clock reference of [HOSTED.md](../docs/HOSTED.md#clock) |
+
+- `t0_us` is the moment of frame 0 on the board's clock (default: now), `period_ns` one frame.
+- `a`, `b`, `c` (LEDs) and `d` (laser): `width[,delay[,every[,phase]]]`, the
+  first two in µs. The output fires on the frames `n` with `n % every == phase`.
+  `d=steady` keeps the laser on.
+- `owner` (default 0) names who asks: another one is answered `409` until the
+  train running has ended.
+- `hold_ms` (default 2000, at most 10000): the board goes dark by itself this
+  long after the request. Whoever drives it asks again in time.
+- A new train waits for the pulse under way and begins half a frame after it at
+  the earliest, so no frame is lit twice.
+- `t0_us` within an hour of now.
+- There is no login: anyone on the network can flash the LEDs, within the limits of the outputs, and can replace the firmware.
+
+## In step with a phone
+
+    python android/tools/phone.py live --build -- --strobe http://192.168.0.50 --iso 400 --readout-ns 29650000
+
+or `easyscanner-host live <phone> … --strobe http://192.168.0.50`. The phone,
+the board and the PC are on one network; the app on the phone must know the
+stream's `clock` ([STREAM.md](../docs/STREAM.md#hosted-post-streamopen)).
+
+- `--readout-ns` is how long the camera takes from its first row to its last.
+  **The A23 reports 20.09 ms and takes 29.65**
+  ([below](#the-cameras-readout)); without the option the flash misses rows at
+  the top and at the bottom.
+- The stream is exposed for 33 ms, unless `--exposure-ns` says other. **Give an
+  `--iso`**: the camera is locked on the room's light, and in a dim room that
+  is far too high for the flash.
+- `--flash a=2000 --flash d=1500/2`: the pulses, in µs, and in every how many
+  frames. By default all three LEDs for 2 ms in every frame and the laser for
+  1.5 ms in every second one.
+- For five seconds or so it reads the board's clock, then for two or three it
+  measures the flash, the laser dark. Hold the phone still and let the LEDs
+  light what it sees. `--no-measure` leaves the measuring out, and takes for
+  granted that the LEDs light the frames.
+- It says what it does: `the flash's moment measured 2 times: +0.8 ms from what
+  the clocks say … lit for 1 ms the picture is at 90 of 255`, then `flashing in
+  step`. `phone.py engine status` has it under `strobe`.
+- With no LED yet, or in a room brighter than the flash, it says so and goes
+  on: the laser is strobed all the same, and the engine takes the frames as
+  exposed by the room. Hold the phone still then: the line belongs to the
+  moment of its flash, the engine places it by the shutter, up to 10 ms off.
+- One program drives a board at a time; a second one is refused.
+
+### How it is done
+
+`android/core/host/src/strobe.rs`. The camera's frames come at an even pace, so the next
+ones are on the line through the last 300. The phone asks the board for its
+time ten times a second, so the frames' times are known on the board's clock;
+the PC's clock is not used, which in WSL is wrong by percents. Twice a second
+the board is told again when a frame is and how long one lasts, and flashes by
+its own clock in between.
+
+What the exchanges cannot show, how much longer one way takes than the other
+and how late the LED lights, the picture does. Flashed in the middle of the
+readout, the frame is lit down to the row that was just opening. The row says
+when the flash was, to a tenth of a millisecond or so. This is measured
+until two times in a row agree to 0.4 ms, four times at most.
+
+The engine is told of the flash and the laser with each frame (`meta` in
+[CAPTURE.md](../docs/CAPTURE.md)): the frame counts as taken at the flash's
+moment, all rows at once, and blurred for 2 ms, not 33. It is told nothing of
+a frame the board may have treated otherwise: right after a change, or when
+the board has not answered.
+
+### The camera's readout
+
+Measured on the A23 on 2026-12-27: a 0.5 ms flash with a period 0.1 ms longer
+than the frame's creeps down the picture, and the speed of its edge over the
+rows is the readout. 1080 rows took 29.72, 29.61 and 29.64 ms (exposures of 10
+and 28 ms), top row first; `SENSOR_ROLLING_SHUTTER_SKEW` says 20.09 at the same
+time. To repeat it on another phone: a stream without `--strobe`, meanwhile
+`strobe.py … run --a 500 --period-ns 33421484`.
+
+The engine places every row of an unflashed frame by this number too, so
+`--readout-ns` is for runs without a strobe as well. The phone's own engine
+goes by what the camera reports.
+
+### The laser module
+
+The one on the prototype has a driver that starts slowly. Seen by the camera
+(2026-12-27):
+
+| The laser's signal | Its light |
+|---|---|
+| on after half a second off | 21 ms late |
+| 26 ms in every second frame, or 20 ms in every frame | 1 ms late |
+| 1.5 or 2.5 ms in every frame, after 0.3 s on | in every frame |
+| 1.5, 2.5 or 12 ms in every second frame | none, also after 0.3 s on |
+
+It goes out at once. So the driver stays awake for 41 ms without its supply,
+not for 64. To try: 1 kΩ across the laser's switch, which should keep the
+driver supplied with less than the laser needs to light; or a module with a
+modulation input.
+
+### How well it holds
+
+A 2 ms flash may be 0.7 ms early or late before a row misses some of it, one
+of 1.5 ms 0.9 ms.
+
+| | The flash from where it should be |
+|---|---|
+| Simulated, 40 runs of a minute: clocks up to 60 ppm apart, one way 1.4 ms longer, frames lost | at most 0.45 ms, measured; 1.1 ms in one run by the clocks alone |
+| `live` against a stand-in phone and board, 10 s | at most 0.01 ms |
+| The A23, 35 s over Wi-Fi, the board a program on the PC, its clock asked over USB | wanders by 0.13 ms rms, at most 0.28 ms; how far off as a whole only a flash in the picture can show |
+| The A23 and the board, all over Wi-Fi, 30 s, read from the edge of the light in the picture | wanders by 0.3 ms rms, at most 0.65 ms |
+| The same with 33 ms and `--readout-ns`, 31 s | no row of 940 frames under 98 % of its usual light |
+
+Not known yet: what the camera's noise reduction makes of frames lit in turn
+(it may carry the laser's line into the frame without it), and how the
+exchanges fare between the phone and the ESP32. The PC gets the board's clock
+in 8 ms at best and 21 ms as a rule (150 exchanges, 2026-12-27).
+
+## Files
+
+`strobe.py` drives the board, `values.py` calculates the timing and the power
+stage, `draw.py` draws the pictures.

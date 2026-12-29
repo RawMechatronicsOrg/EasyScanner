@@ -1,0 +1,56 @@
+/*
+ * When each output is on: a train of pulses locked to a camera's frames.
+ *
+ * Plain C with no ESP-IDF in it, so that it is tested on the build machine
+ * (host_tests/). Nothing here keeps state: what is on at a moment, and when
+ * that next changes, follow from the train and the time alone. A late
+ * interrupt therefore costs one late edge and never shifts the ones after it.
+ *
+ * Times are microseconds of esp_timer, the clock GET /clock answers in.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define STROBE_CHANNELS 4
+#define STROBE_NEVER    INT64_MAX
+
+typedef struct {
+    bool     steady;    /* on for as long as the train runs */
+    uint32_t width_us;  /* 0: the channel is not used */
+    uint32_t delay_us;  /* from the frame's moment to the pulse */
+    uint16_t every;     /* fires on the frames n with n % every == phase */
+    uint16_t phase;
+} strobe_channel_t;
+
+typedef struct {
+    int64_t  t0_us;     /* the moment of frame 0 */
+    uint32_t period_ns; /* one frame; in ns, as 1 us a frame is 1 ms in 33 s */
+    int64_t  from_us;   /* no pulse begins before this */
+    int64_t  until_us;  /* everything is off from here on */
+    strobe_channel_t ch[STROBE_CHANNELS];
+} strobe_train_t;
+
+/* What an output may be asked for: what its load survives. */
+typedef struct {
+    uint32_t max_width_us;
+    uint16_t max_duty_permille;
+    bool     steady_ok;
+} strobe_limit_t;
+
+/* The outputs on at t_us, bit i for channel i. */
+uint8_t strobe_level(const strobe_train_t *t, int64_t t_us);
+
+/* The first moment after t_us at which an output changes; STROBE_NEVER when none does. */
+int64_t strobe_next_edge(const strobe_train_t *t, int64_t t_us);
+
+/* The outputs of the channels that are steady, bit i for channel i. */
+uint8_t strobe_steady(const strobe_train_t *t);
+
+/* NULL when the train keeps within the limits, else why it does not. */
+const char *strobe_refuse(const strobe_train_t *t, const strobe_limit_t limits[STROBE_CHANNELS]);
+
+/* "steady", or "width[,delay[,every[,phase]]]" (us, us, frames, frames). False when it is neither. */
+bool strobe_parse_channel(const char *s, strobe_channel_t *out);

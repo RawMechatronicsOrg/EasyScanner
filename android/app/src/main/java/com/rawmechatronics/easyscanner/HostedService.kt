@@ -163,6 +163,7 @@ class HostedService : Service() {
                     },
                     appScanOpen = OpenSessions::anyOpen,
                     calibrationDir = filesDir,
+                    deviceInfo = { HostedApi.buildInfo().put("phone_number", AppSettings.phoneNumber(this) ?: org.json.JSONObject.NULL) },
                 )
                 takeCamera(cam)
             }

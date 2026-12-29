@@ -349,7 +349,7 @@ mod tests {
         assert_eq!(e.command(cmd::LOG_OPEN, &json!({"path": path, "app_version": "t"}).to_string()), "ok");
         let (y, uv) = (vec![128u8; 320 * 240], vec![128u8; 160 * 120]);
         let f = YuvFrame { width: 320, height: 240, y: &y, y_stride: 320, u: &uv, v: &uv, uv_stride: 160, uv_pixel_stride: 1 };
-        let meta = FrameMeta { exposure_ns: Some(8_000_000), skew_ns: Some(16_500_000), duration_ns: None };
+        let meta = FrameMeta { exposure_ns: Some(8_000_000), skew_ns: Some(16_500_000), ..FrameMeta::default() };
         e.process_with(&f, 1_000, &meta, "film").unwrap();
         e.process_with(&f, 34_000_000, &FrameMeta::default(), "film").unwrap();
         let bad = YuvFrame { width: 8, ..f };

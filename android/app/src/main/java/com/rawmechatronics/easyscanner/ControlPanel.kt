@@ -6,8 +6,11 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.rawmechatronics.easyscanner.databinding.ActivityMainBinding
 
-/** One action of the panel; [onLong] is an optional second action on a long press. */
-class Act(val label: String, val enabled: Boolean = true, val onLong: (() -> Unit)? = null, val run: () -> Unit)
+/**
+ * One action of the panel; [onLong] is an optional second action on a long
+ * press. [id] names it for a PC ([RemoteControl]), whatever its label says.
+ */
+class Act(val id: String, val label: String, val enabled: Boolean = true, val onLong: (() -> Unit)? = null, val run: () -> Unit)
 
 /**
  * What the panel shows for the step (guided) or mode (expert) on screen:
@@ -21,7 +24,9 @@ data class PanelState(
     val readout: String,
     val primary: Act?,
     val secondary: List<Act> = emptyList(),
-)
+) {
+    val actions get() = listOfNotNull(primary) + secondary
+}
 
 /**
  * Puts a [PanelState] on the panel's views. The guided steps and the expert
@@ -34,7 +39,9 @@ data class PanelState(
  */
 class ControlPanel(private val b: ActivityMainBinding, private val afterAction: () -> Unit) {
 
-    private var state: PanelState? = null
+    /** What the panel shows now. */
+    var state: PanelState? = null
+        private set
     private val rowButtons: List<Button> = listOf(b.action2, b.action3, b.action4)
     private val inlineButtons: List<Button> = listOf(b.inline1, b.inline2)
     /** The secondary actions in on-screen order, whichever buttons carry them. */
@@ -83,6 +90,13 @@ class ControlPanel(private val b: ActivityMainBinding, private val afterAction: 
         btn.visibility = if (a == null) View.GONE else View.VISIBLE
         btn.setIfChanged(a?.label ?: "")
         btn.isEnabled = a?.enabled == true
+    }
+
+    /** Presses the action [id] as a tap on its button does; false when the panel has none, or not enabled. */
+    fun press(id: String): Boolean {
+        val a = state?.actions?.firstOrNull { it.id == id && it.enabled } ?: return false
+        click(a)
+        return true
     }
 
     private fun click(a: Act?) {

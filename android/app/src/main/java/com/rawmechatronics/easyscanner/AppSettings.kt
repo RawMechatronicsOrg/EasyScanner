@@ -53,6 +53,8 @@ data class AppSettings(
     val engineOnPc: Boolean = false,
     /** The PC's address as typed, `<ip>[:<port>]` ([StreamClient.parse]); empty when none was given. */
     val enginePc: String = "",
+    /** The phone's number among several, large on its screen and in what it tells a PC; null: it has none. */
+    val phoneNumber: Int? = null,
 ) {
     /** Where the engine runs: null on this phone, else the PC's host and port; a PC with no good address is ("", 0). */
     val engineAt: Pair<String, Int>? get() = if (!engineOnPc) null else StreamClient.parse(enginePc) ?: ("" to 0)
@@ -286,8 +288,15 @@ data class AppSettings(
                 boardConfirmed = p.getString("board_confirmed", null),
                 engineOnPc = p.getBoolean("engine_on_pc", false),
                 enginePc = str("engine_pc", "").trim(),
+                phoneNumber = phoneNumber(ctx),
             )
         }
+
+        const val MAX_PHONE_NUMBER = 99
+
+        /** [AppSettings.phoneNumber] alone. */
+        fun phoneNumber(ctx: Context): Int? = PreferenceManager.getDefaultSharedPreferences(ctx)
+            .getString("phone_number", null)?.trim()?.toIntOrNull()?.takeIf { it in 1..MAX_PHONE_NUMBER }
 
         val BOARD_PRESETS = listOf(
             BoardPreset("A4", Board(4, 6, 45.0, 33.3, 5)),

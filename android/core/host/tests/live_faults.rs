@@ -241,7 +241,7 @@ fn phone_side(s: TcpStream, n: u32) {
 fn hosted_the_host_connects_again_once_and_not_while_connected() {
     let fake = FakePhone::start();
     let o = options(root("hosted-again"));
-    let ho = HostedOptions { lock: None, open: json!({}), seconds: Some(4.0), stdin: false };
+    let ho = HostedOptions { lock: None, open: json!({}), seconds: Some(4.0), stdin: false, control: None, view: None };
     let s = live::live(&fake.url, &o, &ho).unwrap();
     assert_eq!(fake.connections.load(Ordering::SeqCst), 2, "one connection, then one again after the drop: {s}");
     assert_eq!((s.connections, s.outcome.as_str()), (2, "done"), "{s}");
@@ -731,7 +731,7 @@ fn a_connection_that_only_pings_is_not_silent() {
 fn hosted_a_stream_id_that_is_none_is_refused() {
     let fake = FakePhone::with_id("ünïcödé-strèam");
     let o = options(root("bad-id"));
-    let ho = HostedOptions { lock: None, open: json!({}), seconds: Some(1.0), stdin: false };
+    let ho = HostedOptions { lock: None, open: json!({}), seconds: Some(1.0), stdin: false, control: None, view: None };
     let e = live::live(&fake.url, &o, &ho).unwrap_err();
     assert!(e.contains("12 lower-case hex digits"), "{e}");
     assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
@@ -834,6 +834,10 @@ fn a_streams_clock_fit_is_its_replays() {
         script: Vec::new(),
         force: false,
         sidecar_meta: false,
+        adjust: Default::default(),
+        boardless: None,
+        pace: false,
+        view: None,
     };
     let r = replay::run(&o).unwrap();
     assert_eq!(r.clock, [live], "{}", r.capture);

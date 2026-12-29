@@ -39,6 +39,7 @@ import com.rawmechatronics.easyscanner.FrameResult.Ev
 import com.rawmechatronics.easyscanner.FrameResult.H
 import com.rawmechatronics.easyscanner.FrameResult.Photo
 import com.rawmechatronics.easyscanner.databinding.ActivityMainBinding
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -64,7 +65,7 @@ import kotlin.math.roundToInt
  * its engine through the same calls, the PC's results drawn and acted on
  * as the phone's own; a chip says how the PC is reached.
  */
-class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
+class MainActivity : AppCompatActivity(), FrameProcessor.Listener, RemoteScreen {
 
     private enum class Mode { VIEW, CAMERA, LASER, SCAN }
 
@@ -340,6 +341,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         if (!holdCamera()) return
         cameraStarted = true
         settings = st
+        b.phoneNumber.text = st.phoneNumber?.toString().orEmpty()
+        b.phoneNumber.visibility = if (st.phoneNumber == null) View.GONE else View.VISIBLE
         applyInterface()
         val ids = CameraInfo.backCameraIds(mgr)
         if (ids.isEmpty()) {
@@ -826,36 +829,35 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val kicker = getString(R.string.expert_kicker)
         panel.render(when (mode) {
             Mode.VIEW -> PanelState(kicker, getString(R.string.title_view), getString(R.string.hint_view), live,
-                Act(getString(if (laserEnabled()) R.string.act_laser_on else R.string.act_laser_off)) {
+                Act("laser", getString(if (laserEnabled()) R.string.act_laser_on else R.string.act_laser_off)) {
                     prefs().edit().putBoolean("laser_enabled", !laserEnabled()).apply()
                     applySettingsLive()
                 })
             Mode.CAMERA -> PanelState(kicker, getString(R.string.title_camera), getString(R.string.hint_camera), live,
-                Act(getString(if (calibCollecting()) R.string.act_pause else R.string.act_start)) {
+                act(if (calibCollecting()) R.string.act_pause else R.string.act_start) {
                     processor.command(if (calibCollecting()) Cmd.CALIB_STOP else Cmd.CALIB_START) { renderPanel() }
                 },
                 listOf(
-                    Act(getString(R.string.act_capture)) { processor.command(Cmd.CALIB_CAPTURE) { renderPanel() } },
-                    Act(getString(R.string.act_reset)) { processor.command(Cmd.CALIB_RESET) { renderPanel() } },
-                    Act(getString(R.string.act_forget_k)) { processor.command(Cmd.FORGET_INTRINSICS) { renderPanel() } },
+                    act(R.string.act_capture) { processor.command(Cmd.CALIB_CAPTURE) { renderPanel() } },
+                    act(R.string.act_reset) { processor.command(Cmd.CALIB_RESET) { renderPanel() } },
+                    act(R.string.act_forget_k) { processor.command(Cmd.FORGET_INTRINSICS) { renderPanel() } },
                 ))
             Mode.LASER -> PanelState(kicker, getString(R.string.title_laser), getString(R.string.hint_laser), live,
-                Act(getString(if (planeActive) R.string.act_pause else R.string.act_start)) {
+                act(if (planeActive) R.string.act_pause else R.string.act_start) {
                     processor.command(if (planeActive) Cmd.PLANE_STOP else Cmd.PLANE_START) { renderPanel() }
                 },
                 listOf(
-                    Act(getString(R.string.act_force)) { processor.command(Cmd.PLANE_FORCE) { renderPanel() } },
-                    Act(getString(R.string.act_forget_plane)) { processor.command(Cmd.FORGET_PLANE) { renderPanel() } },
+                    act(R.string.act_force) { processor.command(Cmd.PLANE_FORCE) { renderPanel() } },
+                    act(R.string.act_forget_plane) { processor.command(Cmd.FORGET_PLANE) { renderPanel() } },
                 ))
             Mode.SCAN -> PanelState(kicker, getString(R.string.title_scan), getString(R.string.hint_scan), live,
-                Act(getString(if (scanOn) R.string.act_stop else R.string.act_start)) {
+                act(if (scanOn) R.string.act_stop else R.string.act_start) {
                     processor.command(if (scanOn) Cmd.SCAN_STOP else Cmd.SCAN_START) { renderPanel() }
                 },
                 listOf(
-                    Act(getString(R.string.act_export)) { exportPly() },
-                    Act(getString(R.string.act_clear)) { processor.command(Cmd.CLOUD_CLEAR) { renderPanel() } },
-                    Act(
-                        getString(if (photoDir != null) R.string.act_photos_on else R.string.act_photos_off),
+                    act(R.string.act_export) { exportPly() },
+                    act(R.string.act_clear) { processor.command(Cmd.CLOUD_CLEAR) { renderPanel() } },
+                    Act("photos", getString(if (photoDir != null) R.string.act_photos_on else R.string.act_photos_off),
                         // a long press takes one photo now
                         onLong = { if (photoDir != null) processor.command(Cmd.PHOTO_SNAP) { renderPanel() } },
                     ) { if (photoDir == null) startPhotos() else stopPhotos() },
@@ -864,7 +866,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     /** Expert Scan → Export: a Z-up PLY of the confirmed cloud, copied to Download and offered to share. */
-    private fun exportPly() {
+    private fun exportPly(share: Boolean = true) {
         val dir = File(getExternalFilesDir(null), "scans").apply { mkdirs() }
         val name = "scan_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".ply"
         val file = File(dir, name)
@@ -872,9 +874,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             renderPanel()
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             // the PC's engine wrote it on the PC: there is nothing here to share
-            if (msg.startsWith("exported") && remote == null) shareScan(file)   // engine.rs export_ply
+            if (share && msg.startsWith("exported") && remote == null) shareScan(file)   // engine.rs export_ply
         }
     }
+
+    /** An action of the panel, its id the label's name without `act_`. */
+    private fun act(label: Int, enabled: Boolean = true, onLong: (() -> Unit)? = null, run: () -> Unit) =
+        Act(resources.getResourceEntryName(label).removePrefix("act_"), getString(label), enabled, onLong, run)
 
     private fun status(text: String) {
         b.status.text = text
@@ -948,40 +954,42 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.recalibrate_title)
             .setMessage(if (open) R.string.recalibrate_body_session else R.string.recalibrate_body)
-            .setPositiveButton(R.string.act_recalibrate) { _, _ ->
-                val reset = {
-                    processor.command(Cmd.CLOUD_CLEAR)
-                    launch.boardConfirmed = false
-                    launch.focusLocked = false
-                    launch.cameraReady = false
-                    launch.planeReady = false
-                    launch.setupDone = false
-                    renderPanel()
-                }
-                val dir = photoDir
-                if (dir != null && remote != null) {
-                    // the PC's engine closes the session first; refused, nothing changes
-                    stopOnPc(dir) {
-                        endPhotos()
-                        exportClosed(dir)
-                        OpenSessions.closed(dir)
-                        reset()
-                    }
-                    return@setPositiveButton
-                }
-                dir?.let {
-                    // the session is closed and kept, like a Finish without the Saved step
-                    processor.command(Cmd.PHOTOS_STOP) {
-                        exportClosed(dir)
-                        // the core has written the session's last files: only now is it closed
-                        OpenSessions.closed(dir)
-                    }
-                    endPhotos()
-                }
-                reset()
-            }
+            .setPositiveButton(R.string.act_recalibrate) { _, _ -> recalibrateNow() }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    private fun recalibrateNow() {
+        val reset = {
+            processor.command(Cmd.CLOUD_CLEAR)
+            launch.boardConfirmed = false
+            launch.focusLocked = false
+            launch.cameraReady = false
+            launch.planeReady = false
+            launch.setupDone = false
+            renderPanel()
+        }
+        val dir = photoDir
+        if (dir != null && remote != null) {
+            // the PC's engine closes the session first; refused, nothing changes
+            stopOnPc(dir) {
+                endPhotos()
+                exportClosed(dir)
+                OpenSessions.closed(dir)
+                reset()
+            }
+            return
+        }
+        dir?.let {
+            // the session is closed and kept, like a Finish without the Saved step
+            processor.command(Cmd.PHOTOS_STOP) {
+                exportClosed(dir)
+                // the core has written the session's last files: only now is it closed
+                OpenSessions.closed(dir)
+            }
+            endPhotos()
+        }
+        reset()
     }
 
     /** The scan screen's way back to its setup: only between scans, since a session keeps its setup. */
@@ -1045,7 +1053,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             Step.DONE -> getString(R.string.kicker_saved)
             else -> getString(R.string.kicker_calibration, CALIBRATION_STEPS.indexOf(step) + 1, CALIBRATION_STEPS.size)
         }
-        val backAct = Act(getString(R.string.act_back)) { back(step) }
+        val backAct = act(R.string.act_back) { back(step) }
 
         fun f(slot: Int) = r?.get(slot) ?: Float.NaN
         fun msg(key: String) = messages.optString(key, "").let { if (it.isEmpty()) "" else "\n$it" }
@@ -1063,8 +1071,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 }
                 PanelState(kicker, getString(R.string.title_board), getString(R.string.body_board),
                     kv(R.string.ro_board, name) + "\n" + kv(R.string.ro_seen, live),
-                    Act(getString(R.string.act_board_ok), enabled = seen && corners >= 12) { confirmBoard() },
-                    listOf(Act(getString(R.string.act_board_change)) { chooseBoard() }))
+                    act(R.string.act_board_ok, enabled = seen && corners >= 12) { confirmBoard() },
+                    listOf(act(R.string.act_board_change) { chooseBoard() }))
             }
             Step.FOCUS -> {
                 val d = camera.focusDiopters
@@ -1078,10 +1086,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 PanelState(kicker, getString(R.string.title_focus), getString(R.string.body_focus_launch),
                     kv(R.string.ro_focus, live) + calibrated,
                     // not only once settled: some autofocus never reports it on a flat board
-                    Act(getString(R.string.act_focus_lock), enabled = d != null) { d?.let { lockFocus(it) } },
+                    act(R.string.act_focus_lock, enabled = d != null) { d?.let { lockFocus(it) } },
                     listOfNotNull(
                         backAct,
-                        if (kFocus.isNaN()) null else Act(getString(R.string.act_focus_calibrated)) { lockFocus(kFocus) },
+                        if (kFocus.isNaN()) null else act(R.string.act_focus_calibrated) { lockFocus(kFocus) },
                     ))
             }
             Step.CAMERA -> {
@@ -1092,7 +1100,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     getString(if (saved) R.string.body_camera_check else R.string.body_camera),
                     kv(R.string.ro_views, getString(R.string.camera_live, f(H.CALIB_COUNT).toInt(), f(H.CALIB_TARGET).toInt())) + "\n" +
                         kv(R.string.ro_last_fit, if (rms.isNaN()) "-" else "%.2f px".format(rms)) + msg("calib"),
-                    Act(getString(if (calibActive) R.string.act_pause else if (saved) R.string.act_check else R.string.act_start)) {
+                    act(if (calibActive) R.string.act_pause else if (saved) R.string.act_check else R.string.act_start) {
                         processor.command(if (calibActive) Cmd.CALIB_STOP else Cmd.CALIB_CHECK)
                     },
                     listOf(backAct))
@@ -1102,7 +1110,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 PanelState(kicker, getString(R.string.title_laser), getString(R.string.body_laser_launch),
                     kv(R.string.ro_lines, getString(R.string.laser_live, f(H.PLANE_LINES).toInt(), f(H.PLANE_TARGET).toInt(), f(H.PLANE_SPREAD))) + "\n" +
                         kv(R.string.ro_last_fit, if (rms.isNaN()) "-" else "%.2f mm".format(rms)) + msg("plane"),
-                    Act(getString(if (planeActive) R.string.act_pause else R.string.act_start)) {
+                    act(if (planeActive) R.string.act_pause else R.string.act_start) {
                         if (planeActive) processor.command(Cmd.PLANE_STOP) else {
                             ensureLaserOn()
                             processor.command(Cmd.PLANE_START)
@@ -1110,7 +1118,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     },
                     listOfNotNull(
                         backAct,
-                        Act(getString(R.string.act_force), enabled = planeActive && f(H.PLANE_LINES) >= 3f) {
+                        act(R.string.act_force, enabled = planeActive && f(H.PLANE_LINES) >= 3f) {
                             processor.command(Cmd.PLANE_FORCE)
                         },
                     ))
@@ -1118,7 +1126,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             Step.SETUP -> {
                 renderSetupForm()
                 PanelState(kicker, getString(R.string.title_setup), "", "",
-                    Act(getString(R.string.act_start_scanning)) { applySetup() })
+                    act(R.string.act_start_scanning) { applySetup() })
             }
             Step.SCAN -> {
                 val open = photoDir != null
@@ -1143,13 +1151,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     kv(R.string.ro_object, objectLine(st)) + "\n" +
                         kv(R.string.ro_cloud, getString(R.string.scan_live, Hud.pointsText(confirmed), Hud.pointsText(pending))) + "\n" +
                         kv(R.string.ro_photos, photos) + held + msg("scan"),
-                    Act(getString(if (scanOn) R.string.act_pause else if (open) R.string.act_resume else R.string.act_start)) {
+                    act(if (scanOn) R.string.act_pause else if (open) R.string.act_resume else R.string.act_start) {
                         toggleScan()
                     },
                     listOfNotNull(
-                        Act(getString(R.string.act_finish), enabled = open) { finishScan() },
-                        Act(getString(R.string.act_discard), enabled = open) { discardScan() },
-                        if (open && photoState != Photo.NO_PHOTOS) Act(getString(R.string.act_photo_now)) {
+                        act(R.string.act_finish, enabled = open) { finishScan() },
+                        act(R.string.act_discard, enabled = open) { discardScan() },
+                        if (open && photoState != Photo.NO_PHOTOS) act(R.string.act_photo_now) {
                             processor.command(Cmd.PHOTO_SNAP)
                         } else null,
                     ))
@@ -1157,8 +1165,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             Step.DONE -> {
                 val uri = copied?.scanUri
                 PanelState(kicker, getString(R.string.title_done), copyNote, "",
-                    Act(getString(R.string.act_new_scan)) { newScan() },
-                    listOfNotNull(uri?.let { Act(getString(R.string.act_share_ply)) { sharePly(it) } }))
+                    act(R.string.act_new_scan) { newScan() },
+                    listOfNotNull(uri?.let { act(R.string.act_share_ply) { sharePly(it) } }))
             }
         }
         panel.render(p)
@@ -1228,6 +1236,70 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             else -> R.string.setup_trigger_both
         },
     ).lowercase(Locale.ROOT)
+
+    // ── a PC reads and presses the screen (RemoteControl, docs/REMOTE.md) ────
+
+    override fun remoteState(): JSONObject {
+        val p = panel.state
+        val actions = p?.actions.orEmpty().filter { it.id !in FINGERS_ONLY }.map { Triple(it.id, it.label, it.enabled) } + remoteExtras()
+        return JSONObject()
+            .put("in_front", lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+            .put("step", if (expert) mode.name.lowercase() else wizard.step.name.lowercase())
+            .put("expert", expert)
+            .put("title", p?.title).put("kicker", p?.kicker).put("body", p?.body).put("readout", p?.readout)
+            .put("actions", JSONArray(actions.map { (id, label, enabled) -> JSONObject().put("id", id).put("label", label).put("enabled", enabled) }))
+            .put("scanning", scanOn)
+            .put("session", photoDir?.name ?: JSONObject.NULL)
+            .put("engine", remote?.let { "${it.host}:${it.port}" } ?: "phone")
+            .put("fps", fps.fps)
+            .put("messages", messages)
+            .put("numbers", processor.results.latest()?.numbers() ?: JSONObject.NULL)
+    }
+
+    /** What the screen offers besides the panel's buttons: the bar over the scan, the expert strip, a long press. */
+    private fun remoteExtras(): List<Triple<String, String, Boolean>> = when {
+        expert -> Mode.entries.map { Triple(MODE_ACTION + it.name.lowercase(), getString(modeLabel(it)), it != mode) } +
+            listOfNotNull(Triple(PHOTO_NOW, getString(R.string.act_photo_now), true).takeIf { mode == Mode.SCAN && photoDir != null })
+        wizard.step == Step.SCAN -> listOf(
+            Triple("setup", getString(R.string.act_scan_setup), !scanOn && photoDir == null),
+            Triple("recalibrate", getString(R.string.act_recalibrate), !scanOn),
+        )
+        else -> emptyList()
+    }
+
+    override fun remoteAct(action: String): String? {
+        val (id, _, enabled) = (panel.state?.actions.orEmpty().map { Triple(it.id, it.label, it.enabled) } + remoteExtras())
+            .firstOrNull { it.first == action && it.first !in FINGERS_ONLY }
+            ?: return "$action is not on the screen now"
+        if (!enabled) return "$action is not possible now"
+        when {
+            id == "setup" -> reopenSetup()
+            // the questions these ask on the screen are the PC's to have asked
+            id == "recalibrate" -> recalibrateNow()
+            id == "discard" -> discardNow()
+            // the setup is the settings as they are: the form knows only its presets
+            id == "start_scanning" -> {
+                b.setupForm.tag = null
+                launch.setupDone = true
+            }
+            id == "export" -> exportPly(share = false)
+            expert && id == PHOTO_NOW -> processor.command(Cmd.PHOTO_SNAP)
+            id.startsWith(MODE_ACTION) -> setMode(Mode.valueOf(id.removePrefix(MODE_ACTION).uppercase()))
+            else -> panel.press(id)
+        }
+        renderPanel()
+        return null
+    }
+
+    override fun remoteSettingsChanged() {
+        // the setup's form shows the settings anew
+        b.setupForm.tag = null
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || HostedService.active) return
+        // as a visit to the Settings screen: the camera closes, and opens with what was chosen
+        if (photoDir != null) processor.command(Cmd.CHECKPOINT)
+        releaseCamera()
+        startCamera()
+    }
 
     /** The scan screen's reminder of the object size and laser its setup chose. */
     private fun objectLine(st: AppSettings): String {
@@ -1362,32 +1434,34 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.discard_title)
             .setMessage(R.string.discard_body)
-            .setPositiveButton(R.string.act_discard) { _, _ ->
-                val dir = photoDir
-                // cleared first, so closing the session writes no cloud just to delete it
-                processor.command(Cmd.CLOUD_CLEAR)
-                if (dir != null && remote != null) {
-                    // the PC's engine holds the session: it is gone here only once it is closed there
-                    stopOnPc(dir) {
-                        endPhotos(discard = true)
-                        OpenSessions.forgotten(dir)
-                        renderWizard()
-                    }
-                    return@setPositiveButton
-                }
-                processor.command(Cmd.PHOTOS_STOP) {
-                    dir?.let {
-                        Thread {
-                            it.deleteRecursively()
-                            OpenSessions.forgotten(it)
-                        }.start()
-                    }
-                }
-                endPhotos(discard = true)
-                renderWizard()
-            }
+            .setPositiveButton(R.string.act_discard) { _, _ -> discardNow() }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    private fun discardNow() {
+        val dir = photoDir
+        // cleared first, so closing the session writes no cloud just to delete it
+        processor.command(Cmd.CLOUD_CLEAR)
+        if (dir != null && remote != null) {
+            // the PC's engine holds the session: it is gone here only once it is closed there
+            stopOnPc(dir) {
+                endPhotos(discard = true)
+                OpenSessions.forgotten(dir)
+                renderWizard()
+            }
+            return
+        }
+        processor.command(Cmd.PHOTOS_STOP) {
+            dir?.let {
+                Thread {
+                    it.deleteRecursively()
+                    OpenSessions.forgotten(it)
+                }.start()
+            }
+        }
+        endPhotos(discard = true)
+        renderWizard()
     }
 
     /** After a saved scan: the next one asks for its setup again; the calibration holds. */
@@ -1633,6 +1707,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         const val KV_COLUMN = 11
         /** See [uiReview]. */
         const val EXTRA_UI_REVIEW = "ui_review"
+        /** Buttons that open a dialog or a share sheet: a PC has the `board` and `set` calls, and the files, instead. */
+        val FINGERS_ONLY = setOf("board_change", "share_ply")
+        /** An expert tool of the strip, as an action for a PC: `mode_scan`. */
+        const val MODE_ACTION = "mode_"
+        const val PHOTO_NOW = "photo_now"
         /** Who this screen is to the camera's lease. */
         const val SCAN_SCREEN = "the scan screen"
         /** How a command's answer begins when the engine, or the way to a PC's, did not run it (`docs/STREAM.md`, COMMAND_ANSWER). */

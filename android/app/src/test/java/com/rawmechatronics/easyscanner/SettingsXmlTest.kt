@@ -82,6 +82,7 @@ class SettingsXmlTest {
         SwitchPreferenceCompat draw_corners true -
         SwitchPreferenceCompat draw_volume true -
         SwitchPreferenceCompat draw_cloud true -
+        EditTextPreference phone_number 0 -
         EditTextPreference node_port 8080 -
         EditTextPreference node_stream_port 8081 -
         SwitchPreferenceCompat engine_on_pc false -

@@ -143,8 +143,10 @@ version = "0.1.0"
 dependencies = [
  "easyscanner-engine",
  "easyscanner-stream",
+ "easyscanner-track",
  "libc",
  "log",
+ "rayon",
  "scan-algo",
  "serde",
  "serde_json",
@@ -172,6 +174,16 @@ dependencies = [
 name = "easyscanner-stream"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "easyscanner-track"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "scan-algo",
  "serde",
  "serde_json",
 ]

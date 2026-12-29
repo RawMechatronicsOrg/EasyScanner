@@ -17,6 +17,9 @@ venv/
 # FreeCAD backups.
 *.FCBak
 
+# ── Scan Tool: whose cards, with logins and addresses ────────────────────
+farm.json
+
 # ── Agent/session state ──────────────────────────────────────────────────
 .omc/
 .claude/
@@ -39,3 +42,6 @@ desktop.ini
 *.jks
 *.keystore
 keystore.properties
+
+# Python
+__pycache__/

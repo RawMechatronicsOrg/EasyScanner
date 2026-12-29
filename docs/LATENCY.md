@@ -46,7 +46,8 @@ the encoder 17. What changed (commits on this branch):
 ## Method
 
 - **The probe.** `easyscanner-probe hosted http://<phone>:8080 --lock
-  --seconds 20 --max-long-side N [--codec avc] [--encoder-keys JSON]`
+  --seconds 20 --bitrate 20M --max-long-side N [--codec avc]
+  [--encoder-keys JSON]` (the 20 Mbit/s was the default at every size then)
   (`android/core/probe`, [android/README.md](../android/README.md#measuring-the-stream-easyscanner-probe)).
   It plays the host, maps the camera clock onto the PC's through the clock
   exchange, and writes a row per frame (`frames.csv`) with the `FRAME`
@@ -242,6 +243,73 @@ change). Stills keep working as they do. Turning the image processor's
 filters off saves 3–4 ms at the cost of a noisier picture; the template
 1–2 ms, within the runs' spread. None kept.
 
+## Experiment 6: a shorter exposure (2026-12-25)
+
+960x720, 20 Mbit/s, 8 s a run, the same dark fabric, thermal moderate; the
+ISO at the camera's highest, 3459, for the shorter exposures (the picture is
+darker by what the ISO cannot make up):
+
+| Exposure | 30 ms | 10 ms | 5 ms |
+|---|---|---|---|
+| Exposure + skew | 50 | 30 | 25 |
+| Readout end → encoder output | 47 / 54 | 47 / 55 | 47 / 54 |
+| **Exposure start → arrival** | 107 / 120 | **84 / 95** | **81 / 92** |
+
+What the exposure loses, the arrival loses; nothing else moves. This is the
+largest gain there is and costs light, not code. `POST /lock` with
+`{"exposure_ns": n}` fixes the exposure and lets the phone pick the ISO as
+bright; `easyscanner-probe` and `easyscanner-host` send it with
+`--lock-exposure-ns` (a lock at 8 ms: 87 / 102).
+
+## Experiment 7: the sensor's fast mode (not reachable)
+
+The skew, 20 ms, is the readout of the whole 4080x3060. The A23's camera
+service lists four modes for this sensor (`hi5021`, vendor tag
+`org.quic.camera2.sensormode.info.SensorModeTable`): 8160x6120 at 10 fps,
+4080x3060 at 30, 4080x2296 at 30 and 2032x1148 at 120, whose readout must
+fit 8.3 ms. A temporary build (not committed) asked for it in the ways
+below; the HAL's log (`FindBestSensorMode`) says what it took:
+
+| Session | Sensor mode the HAL took |
+|---|---|
+| Regular, no JPEG, `CONTROL_AE_TARGET_FPS_RANGE` 60 or 120 as session parameter and in the requests | 4080x3060 at 30 |
+| Regular, the encoder alone at 1280x720, frame duration 1/60 s | 4080x3060 at 30 |
+| Vendor session type 0xF040 (Qualcomm's fast shutter) | 4080x3060 at 30 |
+| Vendor session type with the mode's index (0x38000) | refused (-38) |
+| Constrained high speed, 1280x720 at 120 fps, one or two surfaces, with and without session parameters | logs 2032x1148 at 120, then runs 8160x6120 at 10: 32 ms of skew, 10 fps, 224 ms to arrive |
+
+So the size and the outputs of a session do not change the readout on this
+phone, and its advertised 120 fps session does not deliver for this app.
+Another phone may: the frame record's `skew_ns` says at once.
+
+## Experiment 8: the bit rate by the picture's size (kept)
+
+At 960x720 the encoder spent the same 20 Mbit/s as at 1440x1080: frames of
+75 kB for half the pixels. 8.9 Mbit/s are the bits a pixel 1440x1080 has. 24
+runs of 8 s in the order A B B A, a lock at 8 ms, thermal moderate, on a
+Wi-Fi with many stalls that night:
+
+| 960x720 | 8.9 Mbit/s | 20 Mbit/s |
+|---|---|---|
+| P frame, key frame (kB) | 36, 62 | 75, 143 |
+| Exposure start → arrival, all frames: median / p95 / p99 | 86 / 124 / 235 | 88 / 151 / 340 |
+| Frames later than 150 ms | 3.1 % | 5.1 % |
+| Frames missing (runs with any) | 6 (1 of 12) | 32 (4 of 12) |
+| Median of the runs' p95 / p99 | 108 / 146 | 112 / 168 |
+
+Kept as the default where the open names no `bitrate`
+(`FilmVideo.streamBitrate`), for hosted and phone-led streams. The gain is
+modest and the spread between runs is large: the worst run at 8.9 Mbit/s had
+a p99 of 566 ms, and of two short series before this one, three pairs put
+8.9 Mbit/s far ahead and two pairs put 20 ahead. Stalls of the Wi-Fi hit
+both rates. At 1440x1080 9
+against 20 Mbit/s (two runs each) gave 128 / 146 against 131 / 162; its
+default stays, as less would cost picture.
+
+Two of the encoder's vendor keys, at 960x720, 10 ms and 10 Mbit/s:
+`vbvdelay` 33 gave 83 / 95 and `slice.spacing` 10000 84 / 96, the two
+controls 85 / 99 and 85 / 102: within the runs' spread, dropped.
+
 ## Also seen
 
 - The hosted node already holds `WIFI_MODE_FULL_LOW_LATENCY`
@@ -256,7 +324,7 @@ filters off saves 3–4 ms at the cost of a noisier picture; the template
 
 ## Five minutes on Wi-Fi (2026-12-21, main 126bbf4)
 
-A hosted stream from the probe on Windows, 960x720, the defaults (HEVC
+A hosted stream from the probe on Windows, 960x720, the defaults then (HEVC
 20 Mbit/s vbr, the vendor's low-latency mode), the phone at thermal severe
 from start to end (skin 42–44 °C), on the charger: 8970 frames, none
 missing or dropped, `imu_dropped` 0.
@@ -283,14 +351,12 @@ scene (ISO 2702) the frames at 960x720 were larger than at 1440x1080
    the frame's size also sets its transfer. If the engine can work on
    960x720 (or less) while full-size stills carry the detail (they already
    come on `STILL_REQUEST`), that is 19 ms at once.
-2. **The exposure and the readout.** 50 of the 107–126 ms are the 30 ms
-   exposure and the 20 ms skew: light (the torch, a brighter laser) for a
-   5–10 ms exposure gains more than anything above. Whether a binned sensor
-   mode reads out faster is for the HAL to say; nothing tried here changed
-   the reported skew.
-3. **Encoder vendor keys** from the list above: `vbvdelay`, `qp-range`,
-   `roiinfo`, `slice.spacing`; and the bitrate at 960x720 (10 Mbit/s halves
-   the frames and their 4–5 ms transfer).
+2. **Light.** 50 of the 107–126 ms are the 30 ms exposure and the 20 ms
+   skew. The skew is the A23's (experiment 7); light (the torch, a brighter
+   laser) for a 5–10 ms exposure takes 20–25 ms off (experiment 6). Whether
+   the engine still finds the board and the line at such an exposure needs
+   a scene with a board.
+3. **Encoder vendor keys** from the list above: `qp-range`, `roiinfo`.
 4. **Frame-slice output.** The encoder hands out a frame when all of it is
    encoded (17–30 ms after its capture result). MediaCodec has no partial
    output for encoders; `slice.spacing` only cuts the frame inside one
@@ -301,3 +367,5 @@ scene (ISO 2702) the frames at 960x720 were larger than at 1440x1080
    reached 120 ms, once 415). A transport that drops a late frame and
    mends the picture with intra refresh or a long-term reference
    (`ltr`) would cap that; measure the p99 over minutes, not 20 s, first.
+   In experiment 8 this was the largest cost left: 3–5 % of
+   the frames came later than 150 ms, at either bit rate.

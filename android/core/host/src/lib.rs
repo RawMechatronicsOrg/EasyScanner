@@ -4,6 +4,11 @@
 //! driving a phone in hosted mode (`docs/HOSTED.md`) to record a capture; and
 //! the host of a phone's live stream (`docs/STREAM.md`).
 //!
+//! - [`adjust`]: a scan's frames fitted to each other by the laser's lines,
+//!   on a PC only;
+//! - [`refine`]: that fit kept up beside the engine, from the engine's results;
+//! - [`boardless`]: the scan carried on where the board is out of sight, on a
+//!   PC only;
 //! - [`capture`]: a capture's files, read by the format's rules;
 //! - [`yuv`]: frames as the engine takes them, the colour conversion a
 //!   decoded film needs, and the raw frame files;
@@ -22,11 +27,16 @@
 //! - [`stream_capture`]: the capture a host writes of a stream;
 //! - [`live`]: `easyscanner-host live` and `serve`, the host of a live
 //!   stream (`docs/STREAM.md`);
-//! - [`net`]: who may connect to `serve`.
+//! - [`net`]: who may connect to `serve`;
+//! - [`control`]: a port of this PC on which other programs drive a running
+//!   `live`.
 
+pub mod adjust;
 pub mod annexb;
+pub mod boardless;
 pub mod capture;
 pub mod clock;
+pub mod control;
 pub mod decode;
 pub mod film;
 pub mod hosted;
@@ -35,8 +45,11 @@ pub mod live;
 pub mod mp4;
 pub mod net;
 pub mod record;
+pub mod refine;
 pub mod replay;
 pub mod sha256;
 pub mod stream_capture;
+pub mod strobe;
+pub mod view;
 pub mod writer;
 pub mod yuv;
