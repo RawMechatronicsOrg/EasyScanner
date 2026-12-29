@@ -602,7 +602,8 @@ fn without_a_log_the_sidecars_metadata_is_given_only_when_asked_needs_ffmpeg() {
 /// engine did, so it replays exactly, however fast this machine solves.
 #[test]
 fn a_logged_calibration_solve_is_taken_up_where_the_phone_took_it() {
-    let base = root().join("solve");
+    // not in root(): the first test that needs the synthetic capture empties that while this one runs
+    let base = std::env::temp_dir().join(format!("easyscanner-host-solve-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     let capture = base.join("20261221-140000");
     let phone = base.join("phone");
