@@ -108,6 +108,10 @@ lens of `phone.py` and the laser's plane by it, all solved with the ranges and t
 - Every third of those 66 frames kept back, in short trainings on the old cameras and
   the new: 36.0 and 37.3 dB (+1.3, sure to 0.3), the depth at 90 % 33 and 13 mm off the laser. On the
   fifty frames spread over the whole walk nothing changed (30.76 and 30.86 dB).
+- The full training on the new cameras: 32.7 dB, the worst frame 22.1, the depth 10.6 mm off the laser
+  (median), 21.2 at 90 %, by the same fifty frames as the numbers above: no better on the whole. A
+  hole in the ceiling is closed and the window's edge is straight; the dark smears on the white
+  wall beside it are still there, one of them plainer. They are not the cameras' doing.
 - What mends the wall is the solve with the gyroscope, whichever start it has. The tracker saves
   the mapper's 20 minutes and places the frames the mapper gave up.
 - The lens found from every frame of the calibration film has its focal length 1.4 % shorter
