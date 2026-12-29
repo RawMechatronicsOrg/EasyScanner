@@ -11,7 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-import adjust
+import bundle
 import from_walk
 import screens
 import seed
@@ -133,8 +133,8 @@ def test_line():
 def test_room():
     with tempfile.TemporaryDirectory() as d:
         work = make(Path(d))
-        sys.argv = ["adjust.py", d, "--device", "cpu"]
-        adjust.main()
+        sys.argv = ["bundle.py", d, "--device", "cpu"]
+        bundle.main()
         scene = read(work / "scene.npz")
         eye = -np.einsum("nji,nj->ni", scene["R"], scene["t"])
         true = np.array([-R.T @ t for R, t in cameras()])
@@ -213,7 +213,7 @@ def test_gyroscope():
     start.append(false)
     off = {}
     for name, x in (("without", None), ("with", tied)):
-        R1, *_ = adjust.solve(R0, t0, np.concatenate(start), cam, pt, uv, z, WALK["lens"]["fx"], "cpu", x)
+        R1, *_ = bundle.solve(R0, t0, np.concatenate(start), cam, pt, uv, z, WALK["lens"]["fx"], "cpu", x)
         off[name] = max(np.degrees(np.linalg.norm(turns.log(R1[i] @ R1[20].T @ (R[i] @ R[20].T).T))) for i in wrong)
     print(f"gyroscope: eight frames 8 deg off, after the refinement {off['without']:.2f} deg without it, {off['with']:.2f} with it")
     assert off["without"] > 3 and off["with"] < 1.5

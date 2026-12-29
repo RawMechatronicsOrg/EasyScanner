@@ -36,11 +36,13 @@ class Pictures:
         self.depth = torch.zeros((most, *depth_shape), device=device)
         self.R, self.t = torch.zeros((most, 3, 3), device=device), torch.zeros((most, 3), device=device)
         self.w, self.h = w, h
+        self.n = []  # of each its frame's number
 
-    def put(self, rgb, K, depth, K_depth, pose):
+    def put(self, rgb, K, depth, K_depth, pose, n=0):
         """`rgb` (h, w, 3) bytes; `depth` (h, w) m, 0 where the picture is not to be asked. Every other of the older ones makes room."""
         with self.lock:
             self._put(rgb, K, depth, K_depth, pose)
+            self.n.append(n)
 
     def _put(self, rgb, K, depth, K_depth, pose):
         if self.count == self.most:
@@ -49,7 +51,7 @@ class Pictures:
                 for i, j in enumerate(stay.tolist()):  # in place: a copy of all would not fit
                     if i != j:
                         a[i] = a[j]
-            self.count = len(stay)
+            self.count, self.n = len(stay), [self.n[j] for j in stay.tolist()]
         i, dev = self.count, self.full.device
         x = torch.from_numpy(rgb).to(dev).permute(2, 0, 1)
         self.full[i] = x
@@ -59,6 +61,15 @@ class Pictures:
         self.R[i], self.t[i] = P[:3, :3], P[:3, 3]
         self.K, self.K_depth = (torch.tensor(np.asarray(k), dtype=torch.float32, device=dev) for k in (K, K_depth))
         self.count += 1
+
+    def move(self, poses, depths=None):
+        """`poses` (as many as there are, 4, 4): where they were taken from after all; `depths`: {frame's number: what was found for it}."""
+        with self.lock:
+            P = torch.tensor(np.asarray(poses), dtype=torch.float32, device=self.full.device)
+            self.R[:len(P)], self.t[:len(P)] = P[:, :3, :3], P[:, :3, 3]
+            for i, n in enumerate(self.n):
+                if depths and n in depths:
+                    self.depth[i] = torch.from_numpy(depths[n]).to(self.full.device)
 
     def one(self):
         """A full picture from the middle of the walk, (h, w, 3) BGR, and the pose it was taken from."""
@@ -121,7 +132,7 @@ class Pictures:
 
 class Skin:
     def __init__(self, room, pictures):
-        self.room, self.pictures, self.lock = room, pictures, threading.Lock()
+        self.room, self.pictures, self.lock, self.drawing = room, pictures, threading.Lock(), threading.Lock()
         self.dim = room.blocks
         self.pieces, self.version, self.points = {}, 0, 0  # number of a piece: (version, bytes)
         dev = room.device
@@ -179,6 +190,18 @@ class Skin:
 
     def update(self, most=256, least=2.0, all_of_it=False):
         """Draws again what has changed most; -> how many pieces are left that have changed."""
+        with self.drawing:
+            return self._update(most, least, all_of_it)
+
+    def turn_to(self, room, before=lambda: None):
+        """Another room is drawn from now on, the pieces of the one before anew or not at all; `before` is done while nothing is drawn."""
+        with self.drawing:
+            before()
+            self.room = room
+            if self.pieces:
+                room.changed.view(-1)[torch.tensor(list(self.pieces), device=room.device)] += 1000
+
+    def _update(self, most, least, all_of_it):
         changed = self.room.changed.flatten()
         ids = torch.nonzero(changed > (0 if all_of_it else 40))[:, 0]
         left = max(0, len(ids) - most)

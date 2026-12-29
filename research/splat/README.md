@@ -15,7 +15,7 @@ camera and the laser's plane on the board, then films. It leaves a capture with
 | `python frames.py CAPTURE WORK` | Frames to use, the line in each, its ranges, masks | 1.5 min |
 | `python poses.py WORK --colmap "..."` | Where each was taken from: COLMAP 4 | 20 min |
 | `python screens.py WORK --sheet f00274 ...` | Only if a screen was on in the room: read its corners off, write `screens.json` | by hand |
-| `python adjust.py WORK` | Metres: the scale by the laser, and all poses solved again with its ranges and the turns by the phone's gyroscope | 2 min |
+| `python bundle.py WORK` | Metres: the scale by the laser, and all poses solved again with its ranges and the turns by the phone's gyroscope | 2 min |
 | `python seed.py WORK` | Points for the blank walls; the room set upright | 2 min |
 | `.\run_gsplat.bat train.py WORK` | The splat | 23 min |
 | `.\run_gsplat.bat render.py WORK --film --ply` | A film along the walk, `room.ply` for viewers | 2 min |
@@ -38,7 +38,7 @@ gives the poses to start from, and a better lens goes with them:
 trains. The times are for a walk of 4 minutes on a Ryzen with 16 threads and an
 RTX 5060 Ti with nothing else on them.
 
-`adjust.py` and the last two need torch with CUDA (`adjust.py --device cpu` does
+`bundle.py` and the last two need torch with CUDA (`bundle.py --device cpu` does
 without, slowly), the last two gsplat 1.5. On Windows gsplat builds its kernels
 when first used, for some minutes, with Visual Studio 2022 and the CUDA toolkit
 torch was built for: `run_gsplat.bat` sets them up, `GSPLAT_PYTHON` names the
@@ -85,7 +85,7 @@ Joined is not right. Solved twice from the start, this walk came out the same to
 1.7 mm (median), but for some thirty frames at a blank wall that differed by 10 cm
 and 5 degrees, and the gyroscope had both wrong: by 12 degrees and by 8. A few false
 matches hold such frames together, and neither the pictures' errors nor the count of
-frames shows it. `adjust.py` therefore ties each frame to the next and to the
+frames shows it. `bundle.py` therefore ties each frame to the next and to the
 eighth after it by the gyroscope's turn; it prints how many pairs disagree by more
 than a degree before and after. With that the two solutions agree to 3.4 mm in nine
 frames of ten (8.5 without) and to 51 mm in the worst (225). In a short training on

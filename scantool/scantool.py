@@ -296,15 +296,18 @@ class ScanTool(room.Room):
         self.old, self.opened = self.opened, False
         if not self.old:
             self.show("room", "Putting the rest together", "The lights and the laser are off, you can put the phone down.", view="room", say="The walk is over. Putting the rest together.")
-            t = time.monotonic()
+            t, far = time.monotonic(), None
             while not self.built.done:
                 self.check()
+                if (now := self.built.state().get("finishing")) not in (None, far):
+                    t, far = time.monotonic(), now
+                    self.show(title="Straightening the room", text="All of it once more, by every place you came back to and everything the laser saw.", progress=now)
                 if self.built.dead or time.monotonic() - t > 180:
                     raise Trouble("The room was not finished", "The walk is filmed: scantool.py try can build it anew.", [], self.built.log())
                 time.sleep(0.3)
         r, self.out, self.file = self.built.state(), None, self.built.folder / "room.ply"
         off, t = r["judged"], r["t"] - r.get("since", 0)
-        self.show("room", "The room is ready", "It broke off before the walk was over: what there was till then is kept." if r.get("broken") else "It was built during the walk. A wall seen twice, minutes apart, can stand there double, some centimetres off.", view="room", done=True,
+        self.show("room", "The room is ready", "It broke off before the walk was over: what there was till then is kept." if r.get("broken") else "It is as it was built during the walk: it could not be straightened. A wall seen twice, minutes apart, can stand there double." if r.get("unsettled") else "Built during the walk, then straightened by the places you came back to." if r.get("known_again") else "Built during the walk, then straightened by all the laser saw. No place was seen twice, so what the walk drifted is still in it.", view="room", done=True, progress=None,
                   nums=[["walk", f"{int(t) // 60}:{int(t) % 60:02d}"], ["walked, m", number(r.get("walked_m"), 1)], ["points", number(r["points"])], ["off the laser, mm", number(off.get("median_mm"), 0)], ["90% within, mm", number(off.get("p90_mm"), 0)], ["pictures used", number(r["used"])]],
                   buttons=[["folder", "Show in folder"], ["scan", "Walk another room"], ["home", "Back to the start"]], say="The room is ready.")
         note(f"result: {self.file}")

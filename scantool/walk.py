@@ -31,6 +31,10 @@ class Shot:
     sure: bool
     filmed: object = b""  # the full picture as it came, BGR or .jpg
     turns: dict = field(default_factory=dict)
+    unsure: float = 1.0  # mm, of the pose, by the tracker's own word
+    board: bool = False  # the pose is the board's: the tracker begins a map anew
+    leg: int = 0  # which of its maps the pose is from
+    doubt: float = 0.0  # what `unsure` has added up to till then: its square over the seconds
 
     def given(self, K, k):
         """As a net is given it, turned by `k` quarters: (picture, K, pose, line, the picture as .jpg)."""
@@ -123,6 +127,8 @@ class Walk:
         self.at = {int(t): i for i, t in enumerate(self.ts)}
         self.length = float(self.ts[-1] - self.ts[0]) / 1e9
         self.R, self.T, self.sure = w["believed_R"], w["believed_T"] / 1000, np.isfinite(w["T"][:, 0])
+        self.unsure = np.nan_to_num(w["sure_mm"] if "sure_mm" in w else np.ones(len(self.ts)), nan=9.0)
+        self.by_board = w["how"].astype(str) == "board" if "how" in w else ~self.sure
 
     def pose(self, i):
         P = np.eye(4)
@@ -134,7 +140,7 @@ class Walk:
         uv = self.lens.at(q) if len(line) else np.zeros((0, 2))
         ok = (uv > 1).all(1) & (uv < [self.lens.w - 2, self.lens.h - 2]).all(1) if len(line) else np.zeros(0, bool)
         return Shot(i, (self.ts[i] - self.ts[0]) / 1e9, self.lens(bgr), self.pose(i), np.c_[uv[ok], line[ok, 2] / 1000] if len(line) else np.zeros((0, 3)), bool(self.sure[i]),
-                    cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes())
+                    cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes(), unsure=float(self.unsure[i]), board=bool(self.by_board[i]))
 
     def shots(self, start=0.0, until=None, step=1):
         """Every `step`-th of them from `start` to `until`, s, in order. Some processes read the film ahead: the lens and the line,

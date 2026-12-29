@@ -5,9 +5,9 @@ by any other poses to start from. COLMAP's matches are still used: they say whic
     python from_walk.py <work folder> --db DATABASE --scene scene.npz
 
 The work folder is as frames.py leaves it; DATABASE is COLMAP's, with the matches of these pictures. WAY is what
-../boardless/walk.py leaves, scene.npz what adjust.py does. All is solved together from coarse to fine, so that places come back
+../boardless/walk.py leaves, scene.npz what bundle.py does. All is solved together from coarse to fine, so that places come back
 to close the loops the way left open. Leaves colmap/model as poses.py does, and way.npz for the frames too bare to be in it;
-adjust.py goes on from there.
+bundle.py goes on from there.
 """
 
 import argparse
@@ -22,7 +22,7 @@ from scipy import sparse
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial.transform import Rotation
 
-import adjust
+import bundle
 from common import Work, beside_line, read
 from turns import turns
 
@@ -195,10 +195,9 @@ def main():
         s &= (np.bincount(j[s], minlength=len(X)) >= 2)[j]
         ids, j = np.unique(j[s], return_inverse=True)
         k, pic, X = k[s], pic[s], X[ids]
-        adjust.PX = loose
         some = [n for n, x in zip(names, there) if x]
-        r, v, X, e = adjust.solve(R[there], t[there], X, np.cumsum(there)[pic] - 1, j, q[k], ranges[k], focal, a.device, turns(work, some, R[there]), rounds=40)
-        R, t = adjust.carried(R0, t0, when, there, r, v)
+        r, v, X, e = bundle.solve(R[there], t[there], X, np.cumsum(there)[pic] - 1, j, q[k], ranges[k], focal, a.device, turns(work, some, R[there]), rounds=40, px=loose)
+        R, t = bundle.carried(R0, t0, when, there, r, v)
         torch.cuda.empty_cache()
     now = -np.einsum("nji,nj->ni", R, t)
     move = np.linalg.norm(now - start - np.median(now - start, 0), axis=1) * 1000
