@@ -58,7 +58,9 @@ numpy, scipy and opencv-python (4.11 or later); `synth.py` needs torch, and a GP
    the camera they agree on, near first, then about the places of the kept
    pictures. A place found far from the expected one, or after more than three
    lost frames, is taken only when no other about it, a square or two of a
-   chequered print aside, is nearly as good.
+   chequered print aside, is nearly as good. One turned by more than 0.16 to 0.3 deg
+   from what the gyroscope says (the Rust tracker only) is compared with the best that has the
+   gyroscope's turn: pieces that look alike a few millimetres aside agree with a turned pose, a hundred of them too.
 7. A pose that the sensors contradict by four sigma is not taken, until they have
    carried it alone for 20 frames. One that few of the points looked for agree with,
    or that by its own reckoning may be 2 mm off, is followed but not told, and
@@ -286,7 +288,17 @@ What is not proven or not good yet:
 - A part nobody could lay is left out of the scan. The first seconds of one, before it has its size, are too.
 - A part laid is moved as a whole. What it bent within itself stays, but for the pictures adjusted together a little later.
 - Once laid nothing asks again whether that was right; only the board would show it.
-- After three seconds of dark one start (run4, 64 s) finds the way 3 to 7 mm off, with parts and without.
+- **After eight seconds of dark the way is not found again within four seconds in 21 starts of 48**, after three in 8 of 52.
+
+Until 2026-12-29 one start in 52 with three seconds of dark (run4, 64 s) went on 3 to 8 mm off for good. The first pose after the
+dark was turned by 0.9 deg to suit 130 wrong pieces, while the gyroscope was 0.09 deg off, and the map was built on from there. Refusing
+such poses is no cure: the gyroscope is itself up to 0.9 deg off after three seconds now and then, and 3 starts of 22 got worse. Now
+both are looked for, and the one that more points agree with is taken:
+
+| Starts all along the two films | Frames with a pose in the 4 s after, % | Over 3 mm off, % |
+|---|---|---|
+| 3 s of dark, 52 starts: before, now | 78.8, 79.3 | 2.2, 0.2 |
+| 8 s of dark, 48 starts: before, now | 54.4, 52.9 | 0, 0 |
 
 ### A walk through a room (2026-12-28)
 

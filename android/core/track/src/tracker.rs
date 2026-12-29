@@ -39,6 +39,12 @@ const COARSE_MM: f64 = 30.0;
 /// A pose so many sigmas from where the sensors put it is not the camera's: a picture shown twice, say. The true ones of
 /// the strobed films are within 2.3 of them.
 const ASTRAY: f64 = 4.0;
+/// How far off the gyroscope's turn may be since the last pose, deg and deg a second, 1 sigma. On the films of 2026-12-27 it was,
+/// over 3, 10 and 30 s, 0.1, 0.3 to 0.5 and 0.7 deg off at the median, and 0.9, 0.9 and 1.9 at most.
+const STRAYS: (f64, f64) = (0.08, 0.03);
+/// A pose found after a loss that is turned by more of these than the gyroscope says, or by more than so many deg, is not taken before
+/// another was looked for: the one that more of the points agree with. On the films the wrong one had nine tenths of the right one's.
+const TURNED: (f64, f64) = (2.0, 0.3);
 /// Looks a point keeps.
 const REFS: usize = 6;
 /// The coarse search's level of the pyramid, how many pieces it asks, and how far, in that level's pixels, for a frame's
@@ -447,6 +453,8 @@ pub struct Tracker {
     lit: f64,
     /// When a pose was last found on a grown map, and where.
     sighted: Option<(f64, V3)>,
+    /// The part that was left for the one in hand by a loss.
+    from: usize,
 }
 
 impl Tracker {
@@ -503,6 +511,7 @@ impl Tracker {
             scene: 1.0,
             lit: f64::NEG_INFINITY,
             sighted: None,
+            from: usize::MAX,
         }
     }
 
@@ -797,6 +806,7 @@ impl Tracker {
                 rough[i][i] += self.opt.back_deg.to_radians().powi(2);
             }
         }
+        let turn = self.sighted.and_then(|(t, _)| self.strays(t, s.t));
         // near first: the farther a search goes, the more places look like the right one
         for reach in [REACH, (REACH * (1 + self.lost)).min(REACH_MOST)] {
             if got.is_some() || out.wide >= reach {
@@ -807,7 +817,7 @@ impl Tracker {
             if far && self.lost > 6 && !self.lost.is_multiple_of(4) {
                 start = self.elsewhere(&start);
             }
-            got = self.seek(s, known, &start, &rough, reach, far || adrift || self.lost > 3, out);
+            got = self.seek(s, known, &start, &rough, reach, far || adrift || self.lost > 3, turn, out);
         }
         if let (Some(g), Some(i), true, false) = (&got, &self.inertia, self.carried, adrift)
             && i.surprise(&g.pose, &g.cov) > ASTRAY
@@ -821,9 +831,48 @@ impl Tracker {
         got
     }
 
-    /// The pose within `reach` of `start`, by a coarse search first.
+    /// How far the gyroscope's turn may be off after the time from `t0` to `t1`, rad, 1 sigma; `None` where it did not tell of all that.
+    fn strays(&self, t0: f64, t1: f64) -> Option<f64> {
+        self.gyro.as_ref().filter(|g| g.covers(t0, t1)).map(|_| STRAYS.0.hypot(STRAYS.1 * (t1 - t0)).to_radians())
+    }
+
+    /// The pose found (`got`, `out`), or a better one where it is turned otherwise than the gyroscope says, `start`, known to `turn`
+    /// (rad, 1 sigma). Pieces that look alike a little aside agree with a pose that is turned to suit them, a hundred of them too. So
+    /// it is looked for from the gyroscope's turn as well, with the same place in the middle of the picture, and the one that more
+    /// of the points looked for agree with is taken: now and then the gyroscope is off, and the picture is right.
     #[allow(clippy::too_many_arguments)]
-    fn seek(&self, s: &Scene, known: &[usize], start: &Pose, rough: &M<6, 6>, reach: usize, anywhere: bool, out: &mut Out) -> Option<Settled> {
+    fn upright(&self, s: &Scene, known: &[usize], start: &Pose, mut got: Settled, rough: &M<6, 6>, anywhere: bool, turn: Option<f64>, out: &mut Out) -> Settled {
+        let Some(sigma) = turn else { return got };
+        if norm(log(&mat_mul(&got.pose.r, &transpose(&start.r)))) < (TURNED.0 * sigma).min(TURNED.1.to_radians()) {
+            return got;
+        }
+        let seen: Vec<V3> = got.found.iter().filter(|f| f.ok).map(|f| self.points[f.i].x).collect();
+        let middle = scale(seen.iter().fold([0.0; 3], |s, x| add(s, *x)), 1.0 / seen.len().max(1) as f64);
+        let again = Pose { r: start.r, t: sub(got.pose.to_cam(middle), mat_vec(&start.r, middle)) };
+        let mut held = *rough;
+        (0..3).for_each(|i| held[i][..3].copy_from_slice(&std::array::from_fn::<f64, 3, _>(|j| if i == j { sigma * sigma } else { 0.0 })));
+        let mut near = self.shifts(s, &again, &self.motion(&again, s), REACH, known, 2);
+        near.push(again);
+        let share = |o: &Out| o.points as f64 / o.looked as f64;
+        let first = share(out);
+        let mut least = first;
+        for p in &near {
+            let mut o = Out { wide: out.wide, ..Out::default() };
+            let Some(g) = self.settle(s, known, p, &held, &mut o, anywhere).filter(|_| share(&o) > least) else { continue };
+            least = share(&o);
+            (got, *out) = (g, o);
+            // from there by the picture: the gyroscope was held to for the search only
+            let mut o = Out { wide: out.wide, ..Out::default() };
+            if let Some(g) = self.settle(s, known, &got.pose, rough, &mut o, anywhere).filter(|_| share(&o) > first.max(0.9 * least)) {
+                (got, *out) = (g, o);
+            }
+        }
+        got
+    }
+
+    /// The pose within `reach` of `start`, by a coarse search first. `turn`: how well the turn of `start` is known, if it is.
+    #[allow(clippy::too_many_arguments)]
+    fn seek(&self, s: &Scene, known: &[usize], start: &Pose, rough: &M<6, 6>, reach: usize, anywhere: bool, turn: Option<f64>, out: &mut Out) -> Option<Settled> {
         let motion = self.motion(start, s);
         let far = reach > REACH;
         let mut peaks = self.shifts(s, start, &motion, reach, known, if far { 3 } else { 1 });
@@ -833,7 +882,14 @@ impl Tracker {
         }
         peaks.iter().find_map(|near| {
             let got = self.settle(s, known, near, rough, out, anywhere)?;
-            if anywhere { self.alone(s, known, got, rough, out) } else { Some(got) }
+            let got = self.upright(s, known, start, got, rough, anywhere, turn, out);
+            if !anywhere {
+                return Some(got);
+            }
+            let first = got.pose;
+            let got = self.alone(s, known, got, rough, out)?;
+            // another place was better, and may be turned to suit its points as well
+            Some(if got.pose.t == first.t { got } else { self.upright(s, known, start, got, rough, anywhere, turn, out) })
         })
     }
 
@@ -1361,6 +1417,7 @@ impl Tracker {
         (old.points, old.keyframes) = (std::mem::take(&mut self.points), std::mem::take(&mut self.keyframes));
         old.looks = None;
         if !self.young {
+            self.from = old.number;
             self.aside.push(old);
             if self.aside.iter().filter(|p| !p.laid).count() > PARTS
                 && let Some(i) = (0..self.aside.len()).filter(|i| !self.aside[*i].laid).min_by_key(|i| self.aside[*i].number)
@@ -1396,6 +1453,8 @@ impl Tracker {
         let known: Vec<usize> = (0..self.points.len()).filter(|i| self.points[*i].known(&self.opt)).collect();
         let mut rough = doubt(self.opt.back_deg, COARSE_MM * self.opt.far);
         let mut out = Out::default();
+        // the part in hand began where the gyroscope had come to since the last picture of the one it left; of the others it knows less
+        let turn = self.keyframes.last().filter(|_| self.now.number == self.from).and_then(|k| self.strays(k.t, s.t));
         let mut got = None;
         for &reach in if far { &[REACH, REACH_MOST][..] } else { &[REACH] } {
             // the turn is the gyroscope's
@@ -1406,7 +1465,7 @@ impl Tracker {
                     start = self.elsewhere(pose);
                 }
             }
-            got = self.seek(s, &known, &start, &rough, reach, true, &mut out);
+            got = self.seek(s, &known, &start, &rough, reach, true, turn, &mut out);
             if got.is_some() {
                 break;
             }
@@ -1501,6 +1560,7 @@ impl Tracker {
         keyframes.append(&mut self.keyframes);
         (self.points, self.keyframes) = (points, keyframes);
         if way {
+            self.from = usize::MAX;
             self.pose = self.pose.map(|p| j.pose(&p));
             self.speed = turned(self.speed);
             if let Some(i) = &mut self.inertia {
@@ -1530,6 +1590,7 @@ impl Tracker {
             i.moved(by);
         }
         (self.young, self.lost, self.relay, self.hint, self.left) = (false, self.opt.adrift + 1, None, None, None);
+        self.from = usize::MAX;
         (self.compared, self.scene, self.mute) = (0, 1.0, 0);
         self.met.clear();
     }
@@ -2054,15 +2115,20 @@ mod tests {
         assert!(o.iter().filter(|r| r.0 > 5.6).all(|r| r.1.is_some() && r.2 < 0.7), "{o:?}");
     }
 
-    /// Learnt a scene, given the place `off` mm aside of the true one: what `alone` makes of it, and how far that is from the truth.
-    fn aside(scene: &Grey, off: f64) -> Option<f64> {
+    /// A tracker that has learnt a scene, and where its camera is in the end.
+    fn learnt(scene: &Grey) -> (Tracker, Pose) {
         let mut k = Tracker::new(camera(), None, None, Options::default());
         let at = |i: usize| looking(rodrigues([0.3, 0.0, 0.0]), [100.0 + 3.0 * i as f64, 200.0, -420.0]);
         for i in 0..60 {
             let p = at(i);
             k.step(filmed(scene, &|_| p, i as f64 / 30.0, 0.0), Some((p, STILL)), None);
         }
-        let truth = at(59);
+        (k, at(59))
+    }
+
+    /// Learnt a scene, given the place `off` mm aside of the true one: what `alone` makes of it, and how far that is from the truth.
+    fn aside(scene: &Grey, off: f64) -> Option<f64> {
+        let (k, truth) = learnt(scene);
         let pyr = Pyramid::of(filmed(scene, &|_| truth, 0.0, 0.0).grey);
         let clear = k.valid.clone();
         let s = Scene { pyr: &pyr, clear: &clear, readout: 0.0, t: 2.0 };
@@ -2074,6 +2140,39 @@ mod tests {
         let got = k.settle(&s, &known, &start, &cov, &mut out, true).expect("a place found");
         assert!((norm(sub(got.pose.t, truth.t)) - off).abs() < 2.0);
         k.alone(&s, &known, got, &cov, &mut out).map(|g| norm(sub(g.pose.t, truth.t)))
+    }
+
+    /// A pose found that is turned otherwise than the gyroscope says: the one that more points agree with is taken, be it that one or
+    /// the gyroscope's.
+    #[test]
+    fn a_pose_turned_to_suit_a_few_points_gives_way_to_the_gyroscopes_and_a_good_one_does_not() {
+        let (k, truth) = learnt(&blots());
+        let pyr = Pyramid::of(filmed(&blots(), &|_| truth, 0.0, 0.0).grey);
+        let s = Scene { pyr: &pyr, clear: &k.valid, readout: 0.0, t: 2.0 };
+        let known: Vec<usize> = (0..k.points.len()).filter(|i| k.points[*i].known(&k.opt)).collect();
+        let (rough, turn) = (doubt(1.5, COARSE_MM), Some(0.12f64.to_radians()));
+        let mut all = Out::default();
+        let right = k.settle(&s, &known, &truth, &rough, &mut all, true).expect("the place itself");
+        let middle = k.about();
+        // about what is seen by so much, and 5 mm along
+        let wrong = |deg: f64| {
+            let r = mat_mul(&rodrigues([0.0, deg.to_radians(), 0.0]), &truth.r);
+            Pose { r, t: add(sub(truth.to_cam(middle), mat_vec(&r, middle)), [5.0, 0.0, 0.0]) }
+        };
+        let off = |g: &Settled| crate::board::off(&g.pose, &truth, 360.0, 450.0);
+        // a third of the points agree with a pose 0.9 degrees off
+        let mut out = Out { points: all.looked / 3, ..all.clone() };
+        let bad = Settled { pose: wrong(0.9), ..right.clone() };
+        assert!(off(&bad) > 4.0);
+        let got = k.upright(&s, &known, &truth, bad.clone(), &rough, true, turn, &mut out);
+        assert!(off(&got) < 0.5 && out.points > all.looked / 2, "{:.2} mm, {} of {}", off(&got), out.points, out.looked);
+        // the gyroscope is as far off, and the picture right
+        let mut out = all.clone();
+        let got = k.upright(&s, &known, &wrong(0.9), right.clone(), &rough, true, turn, &mut out);
+        assert!((got.pose.r, got.pose.t) == (right.pose.r, right.pose.t) && out.points == all.points, "{:.2} mm", off(&got));
+        // it did not tell of all the time: what was found stands
+        let mut out = Out { points: all.looked / 3, ..all.clone() };
+        assert!(off(&k.upright(&s, &known, &truth, bad, &rough, true, None, &mut out)) > 4.0);
     }
 
     #[test]
