@@ -21,8 +21,16 @@ env:
 
 jobs:
   engine:
+    name: ${{ matrix.part }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # boardless: the host's slow unit tests, a third in each, side by side (they read no clock);
+        # units: the host's other unit tests and all of the engine's; programs: the host's tests/.
+        # The last two watch the time: one by one.
+        part: [boardless 1/3, boardless 2/3, boardless 3/3, units, programs]
     steps:
       - uses: actions/checkout@v4
 
@@ -66,30 +74,35 @@ jobs:
           workspaces: android/core
           key: host
 
-      - name: Test engine
+      - name: Test
         working-directory: android/core
+        shell: bash
+        env:
+          PART: ${{ matrix.part }}
         run: |
-          pc=$(find "$OPENCV_PREFIX" -name 'opencv4.pc' | head -1)
-          test -n "$pc" || { echo "opencv4.pc not found under $OPENCV_PREFIX"; find "$OPENCV_PREFIX" -maxdepth 3 | head -30; exit 1; }
+          pc=$(find "$OPENCV_PREFIX" -name 'opencv4.pc' | head -1) || true
+          test -n "$pc" || { echo "opencv4.pc not found under $OPENCV_PREFIX"; find "$OPENCV_PREFIX" -maxdepth 3; exit 1; }
           export PKG_CONFIG_PATH="$(dirname "$pc")"
           export LD_LIBRARY_PATH="$(dirname "$(dirname "$pc")"):${LD_LIBRARY_PATH:-}"
           export LIBCLANG_PATH="$(dirname "$(ls /usr/lib/llvm-*/lib/libclang.so* | sort -V | tail -1)")"
           pkg-config --modversion opencv4
-          names=$(cargo metadata --no-deps --format-version 1 | grep -o '"name":"[^"]*"' | cut -d'"' -f4 | sort -u)
-          has() { echo "$names" | grep -qx "$1"; }
-          pkgs=""
-          if has easyscanner-engine; then
-            pkgs="-p easyscanner-engine"
-          else
-            echo "easyscanner-engine absent: trying the e2e tests of easyscanner-core on the host"
-            pkgs="-p easyscanner-core"
-          fi
-          has easyscanner-host && pkgs="$pkgs -p easyscanner-host"
-          echo "packages: $pkgs"
-          if cargo test --release $pkgs --no-run; then
-            cargo test --release $pkgs -- --test-threads=1
-          elif has easyscanner-engine; then
-            exit 1
-          else
-            echo "::warning::engine e2e skipped: easyscanner-core does not build for the host on this branch (it is android-targeted before easyscanner-engine exists)"
-          fi
+          case "$PART" in
+            boardless*)
+              k=${PART#boardless }
+              tests=$(cargo test --release -p easyscanner-host --lib -- boardless:: --list | sed -n 's/: test$//p' | awk -v k="${k%/*}" -v n="${k#*/}" 'NR % n == k - 1')
+              test -n "$tests" || { echo "no test in $PART"; exit 1; }
+              cargo test --release -p easyscanner-host --lib -- --exact $tests
+              ;;
+            units)
+              cargo test --release -p easyscanner-engine -- --test-threads=1
+              cargo test --release -p easyscanner-host --lib -- --test-threads=1 --skip boardless::
+              cargo test --release -p easyscanner-host --bins -- --test-threads=1
+              cargo test --release -p easyscanner-host --doc
+              ;;
+            programs)
+              cargo test --release -p easyscanner-host --test '*' -- --test-threads=1
+              ;;
+            *)
+              echo "no such part: $PART"; exit 1
+              ;;
+          esac

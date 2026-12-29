@@ -558,6 +558,29 @@ fn messages_past_what_may_wait_end_the_connection() {
     assert!(lines.contains("the host fell behind"), "{lines}");
 }
 
+/// A connection can be over before the stream has been handed it: the
+/// reason it ended is logged all the same.
+#[test]
+fn a_connection_over_before_it_was_handed_on_says_why() {
+    let o = options(root("over-at-once"));
+    let hello = phone_hello(STREAM_ID);
+    let st = new_stream(&o, &hello);
+    // which comes first is the threads' luck: often enough, the end does
+    for _ in 0..40 {
+        let (phone, host) = pair();
+        drop(phone);
+        let r = Reader::new(BufReader::new(host.try_clone().unwrap()), Side::Phone);
+        st.attach(r, &host, &checked(&hello), "tcp://127.0.0.1:2".into()).unwrap();
+        assert!(until(Duration::from_secs(3), || !st.is_connected()), "the connection is lost");
+    }
+    st.end("done");
+    let s = st.wait(Duration::from_secs(10)).unwrap();
+    let lines = fs::read_to_string(s.capture.join("stream.jsonl")).unwrap();
+    let lost: Vec<&str> = lines.lines().filter(|l| l.contains(r#""k":"lost""#)).collect();
+    assert_eq!(lost.len(), 40, "{lines}");
+    assert!(lost.iter().all(|l| l.contains("the phone closed the connection without END")), "{lost:#?}");
+}
+
 // ── what a phone may make the host write ────────────────────────────────────
 
 /// The phone's end of a connection, reading on a thread of its own: the
