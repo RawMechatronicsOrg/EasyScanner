@@ -131,6 +131,35 @@ class Without(unittest.TestCase):
         self.assertLess(np.percentile(off, 95), 0.35)
         self.assertLess(r["without_board_kept_back_mm"][0], 0.3)
 
+    def test_a_part_of_the_way_begun_anew_counts_once_it_is_laid(self):
+        n = 90
+        ts, R, t, whole = self.told(n=n)
+        A, b = camera.rotation(np.array([[0.05, -0.02, 0.3]]))[0], np.array([40.0, -25, 7])   # X_map = A X_part + b
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "boardless.jsonl"
+
+            def said(*events):
+                lines = []
+                for i, v in enumerate(ts):
+                    lines += [json.dumps({"t_s": i / 30, **e}) for at, e in events if at == i]
+                    r, x, px = whole.at[int(v)]
+                    r, x, part = np.array(r), np.array(x), 1 if 30 <= i < 50 else 2
+                    o = {"pose": "map", "r": r.tolist(), "t": x.tolist()} if i < 30 or i >= 70 else {"pose": "apart", "part": part, "r": (r @ A).tolist(), "t": (x + r @ b).tolist()}
+                    lines.append(json.dumps({"ts_ns": int(v), "t_s": i / 30, "sure_mm": 0.1 if i != 40 else 3.0, "px": px, **o}))
+                f.write_text("\n".join(lines))
+                return without.Told([f], 450.0)
+
+            joined = {"event": "joined", "part": 1, "r": A.tolist(), "t": b.tolist()}
+            told = said((60, joined))
+            want = [i for i in range(n) if (i < 50 or i >= 70) and i != 40]                     # the second part never was
+            self.assertEqual(sorted(told.at), [int(ts[i]) for i in want])
+            has, Rw, tw, _ = told.poses(ts)
+            _, R0, t0, _ = whole.poses(ts[has])
+            self.assertLess(np.abs(Rw - R0).max() + np.abs(tw - t0).max(), 1e-8)
+            # the map was begun anew before: the tracker counts its parts from one again, and this is another
+            told = said((55, {"event": "the parts not joined are given up", "parts": [1]}), (60, joined))
+            self.assertEqual(sorted(told.at), [int(ts[i]) for i in want if not 30 <= i < 50])
+
     def test_the_board_is_seen_for_the_first_seconds_only(self):
         gone = np.arange(1800) > 600                            # 20 s with it, 40 without
         (f, Rn, tn, _), R, t, r = self.fill(gone, n=1800, repeats=range(300))

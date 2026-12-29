@@ -23,21 +23,34 @@ FEWEST = 40  # frames with the board and the tracker's own pose
 
 class Told:
     """The tracker's poses by the frames' times, in the engine's board frame, from the logs of one run or several; when the
-    board was in doubt: (from, to), ns; where a new map begins."""
+    board was in doubt: (from, to), ns; where a new map begins. After a loss it goes on in a part of the way of its own: that
+    counts once it is laid on the map, by where it was laid, and a part that never was does not."""
 
     def __init__(self, paths, board_height):
         self.at, self.doubt, self.anew = {}, [], []
+        self.laid = set()  # the times of parts begun anew after a loss: how well they were laid on the map no stretch kept back tells
         for path in paths:
-            base, first, events = None, None, []
+            base, first, events, parts = None, None, [], {}
             for r in objects(path):
                 if "event" in r:
                     if "turned by hand" in r["event"]:
                         events.append((r.get("since_ns"), r["t_s"]))
+                    elif r["event"] == "joined":
+                        A, b = np.array(r["r"], float), np.array(r["t"], float)      # X_map = A X_part + b
+                        for ts, R, t, px in parts.pop(r["part"], []):
+                            self.at[ts] = R @ A.T, t - R @ A.T @ b, px
+                            self.laid.add(ts)
+                    elif "given up" in r["event"]:
+                        parts.clear()
                 elif "r" in r:
                     base, first = r["ts_ns"] - r["t_s"] * 1e9, first or r["ts_ns"]
                     # while it learns, and where it was lost, it only repeats the board's pose: that says nothing of its map
-                    if r["pose"] == "map" and (r["sure_mm"] or 9) <= SURE:
+                    if (r["sure_mm"] or 9) > SURE:
+                        continue
+                    if r["pose"] == "map":
                         self.at[r["ts_ns"]] = r["r"], r["t"], r["px"] or 9.0
+                    elif r["pose"] == "apart":
+                        parts.setdefault(r["part"], []).append((r["ts_ns"], np.array(r["r"], float), np.array(r["t"], float), r["px"] or 9.0))
             if first:
                 # nobody knows since when: since the run began
                 self.doubt += [(first - 1 if s is None else s, base + t * 1e9) for s, t in events]
@@ -53,7 +66,8 @@ class Told:
         return has, R @ self.turn, t + R @ self.up, np.array([g[2] for g in got], float)
 
     def doubted(self, ts):
-        return np.any([(ts > a) & (ts < b + 1e6) for a, b in self.doubt], axis=0)  # t_s is rounded if self.doubt else np.zeros(len(ts), bool)
+        # t_s is rounded
+        return np.any([(ts > a) & (ts < b + 1e6) for a, b in self.doubt], axis=0) if self.doubt else np.zeros(len(ts), bool)
 
     def stretch(self, ts):
         """Which map each time is of: a run has its own, and another after the board was turned by hand."""
@@ -136,6 +150,7 @@ def fill(cap, told, frame, R, t, solid, mid, report):
             take |= of
     report.update(without_board_kept_back_s=round(long, 1), without_board_longest_s=round(float(gap), 1), without_board=int(take.sum()))
     want, s = want[take], s[take]
+    report.update(without_board_in_parts=sum(int(v) in told.laid for v in cap.ts[want]))
     Rn, tn = _moved(Rm[m[want]], tm[m[want]], s, mid)
     return want, Rn, tn, px[m[want]]
 
