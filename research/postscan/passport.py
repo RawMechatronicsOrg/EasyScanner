@@ -17,16 +17,16 @@ import look
 
 # value: (good up to, bad from, words, unit). Between the two: usable, with a remark
 LIMITS = {
-    "kept_back_px": (0.65, 1.0, "Ошибка поз на отложенных углах доски", "px"),
-    "passes_spread_mm": (0.35, 0.6, "Разброс проходов лазера", "мм"),
-    "points_to_mesh_mm": (0.25, 0.5, "От точек лазера до модели, медиана", "мм"),
-    "guessed_share": (0.12, 0.3, "Доля поверхности, которой лазер не коснулся", "%"),
-    "missed_share": (0.08, 0.25, "Доля пропусков, за которыми стоит вернуться", "%"),
-    "stereo_minus_laser_mm": (0.15, 0.3, "Лазер против стерео, в среднем", "мм"),
-    "third_alike": (0.75, 0.5, "Сходство текстуры с отложенной третью кадров", ""),
+    "kept_back_px": (0.65, 1.0, "Pose error on board corners kept back", "px"),
+    "passes_spread_mm": (0.35, 0.6, "Spread between laser passes", "mm"),
+    "points_to_mesh_mm": (0.25, 0.5, "From laser points to the model, median", "mm"),
+    "guessed_share": (0.12, 0.3, "Share of the surface the laser did not reach", "%"),
+    "missed_share": (0.08, 0.25, "Share of gaps worth going back for", "%"),
+    "stereo_minus_laser_mm": (0.15, 0.3, "Laser against stereo, on average", "mm"),
+    "third_alike": (0.75, 0.5, "Texture likeness to the third of frames kept back", ""),
 }
 SPOILS = ("kept_back_px", "passes_spread_mm", "points_to_mesh_mm", "stereo_minus_laser_mm")  # bad here: no shooting more will help
-WORDS = {"good": "годен", "more": "доснять", "bad": "брак"}
+WORDS = {"good": "good", "more": "scan more", "bad": "unusable"}
 
 
 def values(report):
@@ -52,15 +52,15 @@ def verdict(report):
     flat, v = values(report)
     worst = [LIMITS[k][2] for k in SPOILS if k in v and grade(k, v[k]) == "bad"]
     if flat.get("posed", 1) < 0.5 * flat.get("frames", 1):
-        worst.append("Доска найдена меньше чем в половине кадров")
+        worst.append("The board was found in less than half of the frames")
     if worst:
         return "bad", worst
     if flat.get("never_touched_cm2", 0) or any(grade(k, v.get(k, 0)) != "good" for k in ("missed_share", "guessed_share")):
         holes = report.get("gaps with stereo", report.get("gaps"))
         if holes is None:  # two scans joined: there is nothing on the board any more to go back to
-            return "more", [f"И после склейки {v['guessed_share']:.0%} поверхности никто не измерил: где красное, нужен ещё один скан."]
+            return "more", [f"Even after joining, {v['guessed_share']:.0%} of the surface is not measured: where it is red, another scan is needed."]
         if not holes["stand"] and holes["out_of_reach_cm2"] == 0:
-            return "more", ["Больших дыр нет, но лазер пропустил много мелких мест: пройди линией по всему предмету ещё раз."]
+            return "more", ["No big holes, but the laser missed many small places: sweep the line over the whole object again."]
         return "more", gaps.advice(holes, report.get("surface", {}))
     return "good", []
 
@@ -69,32 +69,32 @@ def decisions(f):
     """What the program chose, in words."""
     out = []
     if "turned_deg" in f:
-        out.append(f"Второй скан повёрнут на {f['turned_deg']}° и лёг на первый с расхождением {f['apart_mm']:.2f} мм; спорит с ним {f['contradicts']:.0%} точек.")
+        out.append(f"The second scan was turned by {f['turned_deg']}° and laid on the first, {f['apart_mm']:.2f} mm apart; {f['contradicts']:.0%} of the points contradict it.")
     if "lens" in f:
-        out.append(f"Линза: {'уточнена по этой съёмке' if f['lens'] == 'refined' else 'взята из калибровки телефона'}.")
+        out.append(f"Lens: {'refined from this film' if f['lens'] == 'refined' else 'taken from the phone calibration'}.")
     off = [f[k][0] for k in ("without_board_kept_back_mm", "without_board_open_kept_back_mm") if k in f]
     if off:
-        out.append(f"Кадры без доски: {f['without_board']} шт. взяты по трекеру. На проверочных отрезках по {f['without_board_kept_back_s']:.0f} с он расходится с доской на {max(off):.2f} мм; "
-                   f"самый длинный кусок без доски {f['without_board_longest_s']:.0f} с.")
+        out.append(f"Frames without the board, placed by the tracker: {f['without_board']}. On test stretches of {f['without_board_kept_back_s']:.0f} s it is {max(off):.2f} mm off the board; "
+                   f"the longest stretch without the board is {f['without_board_longest_s']:.0f} s.")
     if any(k in f for k in ("without_board_why", "without_board_open_why")):
-        out.append("Часть кадров без доски не взята: доска и трекер слишком мало видели одно и то же место, проверить его не на чем.")
+        out.append("Some frames without the board were not used: the board and the tracker saw too little of the same place to check the tracker there.")
     if f.get("sheet") == "as calibrated":
-        out.append("Плоскость лазера: из калибровки телефона, она оказалась не хуже новой.")
+        out.append("Laser plane: from the phone calibration, which turned out no worse than a new one.")
     elif "sheet" in f:
-        was = f", калибровка телефона ошибалась на {abs(f['calibrated_sheet_bias_mm']):.1f} мм" if "calibrated_sheet_bias_mm" in f else ""
-        out.append(f"Плоскость лазера: подогнана по доске{was}.")
+        was = f", the phone calibration was off by {abs(f['calibrated_sheet_bias_mm']):.1f} mm" if "calibrated_sheet_bias_mm" in f else ""
+        out.append(f"Laser plane: fitted on the board{was}.")
     if "line_shifted" in f:
-        out.append("Линия каждого кадра сдвинута по доске: на предмете от этого стало точнее." if f["line_shifted"] else "Линия по кадрам не сдвигалась: на предмете от этого точнее не становилось.")
+        out.append("The line of each frame was shifted to fit the board: this made the object more accurate." if f["line_shifted"] else "The line was not shifted frame by frame: it did not make the object more accurate.")
     if "stereo_used" in f:
-        out.append("Стерео добавлено там, где лазера нет." if f["stereo_used"] else "Стерео не использовано: точек мало или они спорят с лазером.")
+        out.append("Stereo was added where there is no laser." if f["stereo_used"] else "Stereo was not used: too few points, or they contradict the laser.")
     if "lamp" in f:
-        out.append("Место вспышки найдено по белой бумаге." if f["lamp"] == "found" else "Вспышка считается стоящей у камеры: точнее по бумаге не вышло.")
+        out.append("The place of the flash was found from the white paper." if f["lamp"] == "found" else "The flash is taken to be at the camera: the paper gave nothing more accurate.")
     if "frames_laid_by_the_picture" in f:
-        out.append("Кадры дополнительно совмещены по рисунку." if f["frames_laid_by_the_picture"] else "Кадры по рисунку не совмещались: лучше не становилось.")
+        out.append("Frames were also aligned by the picture." if f["frames_laid_by_the_picture"] else "Frames were not aligned by the picture: it did not get better.")
     if f.get("thin_parts_left_out"):
-        out.append(f"Тонкие торчащие детали не вошли в модель: {f['thin_parts_left_out']} шт. Проволоку и кольца лазер так не измеряет.")
+        out.append(f"Thin parts that stick out, left out of the model: {f['thin_parts_left_out']}. The laser does not measure wires and rings this way.")
     if f.get("also_on_the_board"):
-        out.append(f"На доске лежало что-то ещё ({f['also_on_the_board']} шт.), взят самый большой предмет.")
+        out.append(f"Other things on the board besides the object: {f['also_on_the_board']}. The biggest one was taken.")
     return out
 
 
@@ -105,21 +105,21 @@ def write(job, mesh, name):
     if "colour" in job.report:
         im = cv2.imread(str(job.out / "colour.png"))[..., ::-1]
         paint = look.textured(mesh, np.load(job.work / "uv.npz")["uv"], im)
-        pictures.append(("Модель", look.sheet([look.picture(mesh, d, colour=paint) for d in look.ring()])))
-    pictures.append(("Красное никто не измерил, оно додумано", look.sheet([look.picture(mesh, d, 560, 380, look.guessed(mesh)) for d in [*look.ring(), (0.3, -0.4, -0.8), (0, 0, 1)]], 3)))
+        pictures.append(("Model", look.sheet([look.picture(mesh, d, colour=paint) for d in look.ring()])))
+    pictures.append(("Red was not measured, it is guessed", look.sheet([look.picture(mesh, d, 560, 380, look.guessed(mesh)) for d in [*look.ring(), (0.3, -0.4, -0.8), (0, 0, 1)]], 3)))
     last = "gaps with stereo" if "gaps with stereo" in job.report else "gaps"
     if last in job.report:
-        pictures.append(("Пропуски и откуда их снять", cv2.imread(str(job.out / f"{last}.png"))[..., ::-1]))
-    rows = [("Габарит по измеренным точкам, мм", " × ".join(f"{x:.1f}" for x in flat["size_mm"]), "")]
+        pictures.append(("Gaps and where to scan them from", cv2.imread(str(job.out / f"{last}.png"))[..., ::-1]))
+    rows = [("Size over the measured points, mm", " × ".join(f"{x:.1f}" for x in flat["size_mm"]), "")]
     if flat.get("flat_sides_mm"):
-        rows.append(("Между плоскими сторонами, мм", " × ".join(f"{x:.2f}" for x in flat["flat_sides_mm"]), ""))
-    rows += [("Объём, см³", f"{flat['volume_cm3']:.0f}", "")]
+        rows.append(("Between flat sides, mm", " × ".join(f"{x:.2f}" for x in flat["flat_sides_mm"]), ""))
+    rows += [("Volume, cm³", f"{flat['volume_cm3']:.0f}", "")]
     for k, x in v.items():
         good, _, words, unit = LIMITS[k]
         s = 100 if unit == "%" else 1
-        rows.append((f"{words}{', ' + unit if unit else ''}", f"{x * s:.{0 if s == 100 else 2}f}", grade(k, x), f"{'до' if LIMITS[k][0] < LIMITS[k][1] else 'от'} {good * s:g}"))
+        rows.append((f"{words}{', ' + unit if unit else ''}", f"{x * s:.{0 if s == 100 else 2}f}", grade(k, x), f"{'up to' if LIMITS[k][0] < LIMITS[k][1] else 'from'} {good * s:g}"))
     if "finest_real_pairs_per_mm" in flat:
-        rows.append(("Мельчайшая настоящая деталь текстуры, мм", f"{0.5 / flat['finest_real_pairs_per_mm']:.2f}" if flat["finest_real_pairs_per_mm"] else "нет", ""))
+        rows.append(("Finest real detail of the texture, mm", f"{0.5 / flat['finest_real_pairs_per_mm']:.2f}" if flat["finest_real_pairs_per_mm"] else "none", ""))
     table = "".join(f"<tr class='{r[2]}'><td>{html.escape(r[0])}</td><td>{r[1]}</td><td>{r[3] if len(r) > 3 else ''}</td></tr>" for r in rows)
     images = "".join(f"<h2>{t}</h2><img alt='{t}' src='data:image/jpeg;base64,{_jpeg(im)}'>" for t, im in pictures)
     items = lambda x: "<ul>" + "".join(f"<li>{html.escape(s)}</li>" for s in x) + "</ul>"
@@ -136,8 +136,8 @@ def _jpeg(im):
     return base64.b64encode(cv2.imencode(".jpg", im[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 88])[1]).decode()
 
 
-PAGE = """<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Паспорт скана {name}</title>
+PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Scan passport {name}</title>
 <style>
 body {{ font: 16px/1.5 system-ui, sans-serif; max-width: 960px; margin: 24px auto; padding: 0 16px; color: #1c1e21; background: #fff }}
 h1 {{ font-size: 24px; margin: 0 0 12px }} h2 {{ font-size: 18px; margin: 32px 0 8px }}
@@ -147,13 +147,13 @@ table {{ border-collapse: collapse; width: 100% }} td, th {{ text-align: left; p
 tr.good td:nth-child(2) {{ color: #1f7a43; font-weight: 600 }} tr.fair td:nth-child(2) {{ color: #9a5b00; font-weight: 600 }} tr.bad td:nth-child(2) {{ color: #b3261e; font-weight: 600 }}
 img {{ max-width: 100%; border: 1px solid #ddd; border-radius: 6px }} small {{ color: #666 }}
 </style>
-<h1>Скан {name}</h1>
+<h1>Scan {name}</h1>
 <div class="verdict {kind}"><b>{word}</b>{why}</div>
-<h2>Числа</h2><table><tr><th>Что</th><th>Вышло</th><th>Хорошо</th></tr>{table}</table>
-<p><small>Масштаб взят из клетки доски: если распечатка не в размер, во столько же раз не в размер и модель. Числа говорят, насколько измерения
-согласны между собой, а не с предметом: это проверяет только штангенциркуль. Счёт занял {minutes} мин.</small></p>
+<h2>Numbers</h2><table><tr><th>What</th><th>Result</th><th>Good</th></tr>{table}</table>
+<p><small>The scale comes from the board's square: if the print is off size, the model is off by the same factor. The numbers say how far the measurements
+agree with each other, not with the object: only calipers check that. Processing time: {minutes} min.</small></p>
 {images}
-<h2>Что решила программа</h2>{decisions}
+<h2>What the program decided</h2>{decisions}
 </html>"""
 
 

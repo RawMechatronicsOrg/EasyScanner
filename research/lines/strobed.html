@@ -1,79 +1,163 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EasyScanner: скан со вспышкой</title>
+<title>EasyScanner</title>
 <style>
-  /* Read across a dark room: big letters, hardly any light. */
-  :root { color-scheme: dark; --bg: #050506; --panel: #0e0f12; --line: #24262c; --text: #c9ccd4; --dim: #7b808c; --good: #35c37a; --warn: #e0a03c; --bad: #e0574f; }
-  * { box-sizing: border-box; }
-  html, body { height: 100%; }
-  body { margin: 0; display: grid; grid-template-rows: auto 1fr auto; background: var(--bg); color: var(--text); font: 17px/1.4 system-ui, "Segoe UI", sans-serif; }
-  ol { display: flex; gap: 6px; margin: 0; padding: 12px 16px; list-style: none; }
-  ol li { flex: 1; padding: 7px 12px; border-radius: 8px; background: var(--panel); color: var(--dim); font-size: 15px; }
-  ol li.done { color: var(--good); }
-  ol li.now { background: #1a2a22; color: var(--text); font-weight: 600; }
-  main { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(340px, 1fr); gap: 16px; padding: 0 16px; min-height: 0; }
-  .see { position: relative; min-height: 0; display: flex; align-items: center; justify-content: center; background: #000; border-radius: 12px; overflow: hidden; }
-  #picture { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; }
-  #alert { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 10px 22px; border-radius: 10px; background: #2b1b06e6; color: #ffc46b; font-size: 28px; font-weight: 600; text-align: center; }
-  #alert:empty { display: none; }
-  aside { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
-  h1 { margin: 0; font-size: 34px; line-height: 1.15; }
-  #text { margin: 0; font-size: 21px; min-height: 2.8em; overflow-wrap: anywhere; white-space: pre-line; }
-  #error { margin: 0; color: var(--bad); font-size: 15px; overflow-wrap: anywhere; }
-  #error:empty { display: none; }
-  .bar { height: 10px; border-radius: 5px; background: var(--panel); overflow: hidden; visibility: hidden; }
-  .bar div { height: 100%; background: var(--good); transition: width .2s; }
-  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
-  .chips div { padding: 6px 12px; border-radius: 8px; background: var(--panel); font-size: 15px; color: var(--dim); }
-  .chips b { display: block; font-size: 21px; color: var(--warn); font-variant-numeric: tabular-nums; }
-  .chips .ok b { color: var(--good); }
-  #side { flex: 1; min-height: 0; position: relative; }
-  #side canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-  footer { display: flex; gap: 10px; padding: 12px 16px; }
-  button { min-height: 52px; padding: 0 22px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit; font-size: 18px; cursor: pointer; }
-  button:hover { border-color: var(--dim); }
-  button:focus-visible { outline: 2px solid var(--good); outline-offset: 2px; }
-  #own { display: flex; gap: 10px; }
-  #own button:first-child { background: #17553a; border-color: #17553a; font-weight: 600; }
-  .gap { flex: 1; }
+@font-face { font-family: Geist; font-weight: 400; src: url(/font/geist_regular.ttf); }
+@font-face { font-family: Geist; font-weight: 600; src: url(/font/geist_semibold.ttf); }
+@font-face { font-family: "Geist Mono"; src: url(/font/geist_mono_regular.ttf); }
+@font-face { font-family: Rajdhani; font-weight: 600; src: url(/font/rajdhani_semibold.ttf); }
+
+/* The phone app's colours (values/colors.xml). Amber is what the program says, green is only what the laser measured, red is what is missing. */
+:root {
+  color-scheme: dark;
+  --canvas: #080808; --surface: #141414; --raised: #1f1f1f; --line: #2e2e2e; --line-strong: #4d4d4d;
+  --text: #fafafa; --soft: #b7b7b7; --quiet: #8f8f8f;
+  --amber: #ffa746; --amber-deep: #f59300; --on-amber: #0f0703; --laser: #35d39a; --missing: #f0503c;
+  --picture: 1; --gap: 24px;
+}
+/* The room is dark and the flash must outshine it: the screen gives as little light as can still be read from two metres. */
+:root[data-room="dark"] {
+  --canvas: #000; --surface: #0d0a07; --raised: #1a130b; --line: #2b2013; --line-strong: #54401f;
+  --text: #e2b684; --soft: #a98357; --quiet: #997648; --amber: #d98324; --amber-deep: #c26f10; --laser: #2bb585;
+  --picture: .55;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: grid; grid-template-rows: 64px minmax(0, 1fr); background: var(--canvas); color: var(--text); font: 400 17px/1.45 Geist, system-ui, sans-serif; font-feature-settings: "tnum"; transition: background-color 1.2s, color 1.2s; }
+h1, h2, p, ol, ul, fieldset { margin: 0; padding: 0; border: 0; } ol, ul { list-style: none; }
+button, input { font: inherit; color: inherit; } button { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--amber); outline-offset: 3px; }
+[hidden] { display: none !important; } :is(p, h1, .small, .checks, .nums, .chips, .acts, .holds, .places, .jobs):empty { display: none; }
+.soft { color: var(--soft); } .quiet { color: var(--quiet); }
+h1 { font-size: 34px; line-height: 1.15; font-weight: 600; text-wrap: balance; } h2 { font-size: 22px; line-height: 1.25; font-weight: 600; }
+
+header { display: flex; align-items: center; gap: 40px; padding: 0 var(--gap); }
+.mark { padding: 0; border: 0; background: none; font: 600 26px/1 Rajdhani, Geist, sans-serif; }
+#path { display: flex; gap: 28px; color: var(--quiet); } #path li { padding: 6px 0; } #path .done { color: var(--soft); } #path .now { color: var(--text); font-weight: 600; box-shadow: inset 0 -3px var(--amber); }
+.end { margin-left: auto; display: flex; align-items: center; gap: 18px; color: var(--quiet); }
+#voice { width: 48px; height: 44px; padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: 6px; background: none; color: var(--quiet); } #voice:hover { background: var(--raised); color: var(--text); }
+#voice svg { display: block; width: 28px; height: 28px; margin: auto; } #voice .waves { display: none; } #voice[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); } #voice[aria-pressed="true"] .waves { display: inline; } #voice[aria-pressed="true"] .slash { display: none; }
+#kill { min-height: 44px; padding: 0 20px; border: 2px solid var(--missing); border-radius: 6px; background: none; color: var(--missing); font-weight: 600; } #kill:hover { background: var(--missing); color: #000; }
+
+.act { min-height: 56px; padding: 0 26px; border: 1px solid var(--line-strong); border-radius: 6px; background: none; font-weight: 600; font-size: 18px; } .act:hover { border-color: var(--soft); background: var(--raised); }
+.act.main { border-color: var(--amber); background: var(--amber); color: var(--on-amber); } .act.main:hover { background: var(--amber-deep); border-color: var(--amber-deep); }
+.act:disabled { border-color: var(--line); background: none; color: var(--quiet); cursor: not-allowed; }
+.text-act { padding: 0; border: 0; background: none; color: var(--amber); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--amber) 40%, transparent); text-underline-offset: 4px; } .text-act:hover { text-decoration-color: currentColor; }
+.acts { display: grid; gap: 10px; margin-top: auto; } .acts p { margin-top: -4px; font-size: 15px; color: var(--quiet); } .acts .rest { display: flex; flex-wrap: wrap; gap: 10px; } .acts .rest .act { flex: 1; min-height: 48px; padding: 0 16px; font-size: 16px; white-space: nowrap; }
+.see { position: relative; overflow: hidden; background: #000; border-radius: 6px; } .see canvas { display: block; width: 100%; height: 100%; object-fit: cover; filter: brightness(var(--picture)); transition: filter 1.2s; }
+#alert { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); padding: 8px 20px; border-radius: 6px; background: var(--amber); color: var(--on-amber); font-size: 28px; font-weight: 600; white-space: nowrap; } #alert:empty { display: none; }
+.none { position: absolute; inset: 0; display: grid; place-content: center; padding: 20px; border: 2px dashed var(--line-strong); border-radius: 6px; background: var(--canvas); color: var(--soft); text-align: center; }
+.log { margin: 0; padding: 10px var(--gap) 8px; display: flex; flex-direction: column; justify-content: flex-end; height: 158px; overflow: hidden; border-top: 1px solid var(--line); color: var(--quiet); font: 13px/1.55 "Geist Mono", ui-monospace, monospace; white-space: pre; mask-image: linear-gradient(transparent, #000 34%); }
+.log span:last-child { color: var(--soft); } .log i { font-style: normal; color: var(--amber); }
+.nums { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px 14px; } .nums div { font-size: 13px; line-height: 1.3; color: var(--soft); white-space: nowrap; } .nums b { display: block; color: var(--text); font-size: 18px; font-weight: 600; } .nums .wide { grid-column: span 2; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 14px; color: var(--soft); } .chips b { display: block; font-size: 20px; color: var(--amber); } .chips .ok b { color: var(--text); }
+.long { height: 10px; border-radius: 3px; background: var(--raised); overflow: hidden; } .long i { display: block; height: 100%; background: var(--amber); transition: width .3s; }
+.error { color: var(--missing); overflow-wrap: anywhere; }
+
+/* ── the start ── */
+#home { display: grid; grid-template-columns: minmax(380px, 460px) minmax(0, 1fr); gap: 56px; padding: 8px var(--gap) var(--gap); min-height: 0; overflow: auto; }
+#home aside { display: flex; flex-direction: column; gap: 16px; } #home .see { aspect-ratio: 2.4; flex: none; }
+.kit { display: grid; gap: 8px; } .kit li { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 0 12px; } .kit svg, .jobs svg { width: 22px; height: 22px; margin-top: 2px; } .kit b { font-weight: 600; margin-right: 10px; } .kit span { color: var(--soft); } .kit .bad b { color: var(--missing); } .kit .bad span { display: block; }
+.modes { display: grid; gap: 8px; } .modes legend { padding: 0 0 10px; font-weight: 600; }
+.modes label { position: relative; display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 0 14px; align-content: center; min-height: 72px; padding: 7px 14px 8px 8px; border: 2px solid var(--line); border-radius: 6px; cursor: pointer; } .modes label:hover { border-color: var(--line-strong); }
+.modes input { position: absolute; opacity: 0; } .modes svg { grid-row: span 2; align-self: center; width: 112px; height: 54px; opacity: .55; } .modes b { font-weight: 600; align-self: end; } .modes .what { grid-column: 2; color: var(--soft); font-size: 15px; line-height: 1.3; }
+.modes i { margin-left: 8px; padding: 1px 7px; border: 1px solid var(--line-strong); border-radius: 4px; color: var(--soft); font-style: normal; font-weight: 400; font-size: 13px; }
+.modes label:has(:checked) { border-color: var(--amber); background: var(--surface); } .modes label:has(:checked) svg { opacity: 1; } .modes label:has(:focus-visible) { outline: 3px solid var(--amber); outline-offset: 3px; }
+#begin { position: sticky; bottom: calc(-1 * var(--gap)); z-index: 1; display: grid; gap: 8px; margin-bottom: calc(-1 * var(--gap)); padding: 8px 0 var(--gap); background: var(--canvas); }
+.scans { display: flex; flex-direction: column; min-width: 0; } .scans h2 { padding-bottom: 12px; } .scans .log { flex: none; margin-top: auto; height: 236px; padding: 0; border: 0; } #scans { margin-bottom: 28px; }
+.scan { display: grid; grid-template-columns: 176px minmax(150px, 1.1fr) minmax(150px, 1fr) minmax(110px, .7fr) auto; align-items: center; gap: 24px; padding: 12px 0; border-top: 1px solid var(--line); }
+.scan img, .scan .blank { width: 176px; height: 116px; object-fit: cover; border-radius: 4px; display: block; background: var(--surface); }
+.scan input { width: 100%; padding: 2px 6px; margin-left: -6px; border: 1px solid transparent; border-radius: 4px; background: none; font: 600 20px/1.3 Geist, sans-serif; } .scan input:hover { border-color: var(--line-strong); }
+
+/* ── the picture beside words: light, calibration, trouble ── */
+#pair { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(360px, 1fr); gap: 40px; padding: 8px var(--gap) 0 var(--gap); min-height: 0; }
+.desk { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; min-height: 0; } #pair .log { padding-left: 0; }
+.words { display: flex; flex-direction: column; gap: 20px; min-height: 0; overflow: auto; padding-bottom: var(--gap); } .words h1 { font-size: 44px; line-height: 1.1; }
+.lead { font-size: 22px; line-height: 1.4; color: var(--soft); max-width: 34em; overflow-wrap: anywhere; white-space: pre-line; }
+.meter { display: grid; gap: 10px; } .meter .rail { position: relative; height: 22px; background: var(--raised); border-radius: 3px; } .meter .fill { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--amber); transition: width 1s; } .meter .need { position: absolute; top: -7px; bottom: -7px; width: 3px; background: var(--text); } .meter .names { position: relative; height: 1.5em; color: var(--soft); } .meter .names span { position: absolute; transform: translateX(-50%); }
+#wheel { flex: 1; min-height: 240px; max-height: 480px; } #wheel path { stroke: var(--canvas); stroke-width: 2.5; }
+.bars { display: grid; gap: 18px; font-size: 20px; } .bars div { display: flex; justify-content: space-between; } .bars .long { margin-top: 8px; height: 16px; } .bars .full i { background: var(--laser); }
+#range { flex: 1; width: 100%; min-height: 200px; }
+.checks { counter-reset: n; display: grid; gap: 16px; } .checks li { counter-increment: n; display: grid; grid-template-columns: 30px 1fr; font-size: 20px; } .checks li::before { content: counter(n) "."; color: var(--quiet); }
+details summary { cursor: pointer; color: var(--soft); } details pre { margin: 10px 0 0; padding: 14px; background: var(--surface); border-radius: 6px; font: 14px/1.5 "Geist Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--soft); }
+
+/* ── the table with the thing on it: scan, gaps, model ── */
+#work { display: grid; grid-template-columns: minmax(0, 1fr) clamp(360px, 29vw, 500px); gap: var(--gap); padding: 0 var(--gap) 0 0; min-height: 0; }
+#stage { position: relative; min-height: 0; overflow: hidden; } #gl { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; } #gl:active { cursor: grabbing; }
+#say { position: absolute; left: 0; right: 0; top: 0; display: grid; gap: 6px; padding: 12px var(--gap) 14px; font-size: clamp(38px, 4.1vw, 66px); line-height: 1.05; font-weight: 600; pointer-events: none; transition: background-color .25s, color .25s; }
+#say small { font-size: 22px; font-weight: 400; color: var(--soft); } #say[data-tone="turn"] { color: var(--amber); } #say[data-tone="slow"], #say[data-tone="slow"] small { background: var(--amber); color: var(--on-amber); } #say:is([data-tone="board"], [data-tone="lost"]) { box-shadow: inset 0 0 0 4px var(--amber); color: var(--amber); }
+#tabs { position: absolute; left: var(--gap); top: 12px; display: flex; border: 1px solid var(--line-strong); border-radius: 6px; overflow: hidden; } #tabs button { min-height: 44px; padding: 0 20px; border: 0; background: var(--canvas); color: var(--soft); } #tabs button + button { border-left: 1px solid var(--line-strong); } #tabs [aria-pressed="true"] { background: var(--raised); color: var(--text); font-weight: 600; } #tabs button:focus-visible { outline-offset: -4px; }
+.pin { position: absolute; width: 44px; height: 44px; margin: -22px 0 0 -22px; padding: 0; border: 3px solid var(--amber); border-radius: 50%; background: #000; color: var(--amber); font-weight: 600; font-size: 20px; }
+#legend { position: absolute; left: var(--gap); bottom: 14px; color: var(--soft); pointer-events: none; } #legend i { display: inline-block; width: 12px; height: 12px; margin-right: 8px; border-radius: 2px; background: var(--missing); }
+.side { display: flex; flex-direction: column; gap: 16px; min-height: 0; overflow: auto; padding: 4px 0 var(--gap); } .side .see { aspect-ratio: 16 / 9; flex: none; } .side .lead { font-size: 19px; }
+#sides { display: flex; align-items: baseline; gap: 14px; } #sides b { font-size: 44px; line-height: 1; font-weight: 600; } #sides + .lead { margin-top: -10px; font-size: 20px; }
+.holds { display: grid; gap: 2px; padding: 12px 14px; border-left: 4px solid var(--amber); background: var(--surface); } .holds b { font-size: 20px; font-weight: 600; } .holds.lost { border-color: var(--missing); }
+.places { display: grid; gap: 10px; } .places button { width: 100%; display: grid; grid-template-columns: 44px 1fr; gap: 2px 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 6px; background: none; text-align: left; } .places button:hover { border-color: var(--line-strong); } .places [aria-pressed="true"] { border-color: var(--amber); background: var(--raised); } .places .n { grid-row: span 2; align-self: center; width: 38px; height: 38px; display: grid; place-content: center; border: 3px solid var(--amber); border-radius: 50%; color: var(--amber); font-weight: 600; } .places b { font-weight: 600; } .places span:last-child { color: var(--soft); }
+.jobs { display: grid; gap: 12px; } .jobs li { display: grid; grid-template-columns: 26px 1fr auto; gap: 12px; align-items: center; color: var(--quiet); } .jobs .done { color: var(--soft); } .jobs .now { color: var(--text); font-weight: 600; }
+#gone { position: fixed; inset: 0; display: grid; place-content: center; gap: 8px; background: #000c; text-align: center; }
+@media (max-width: 1080px) {
+  html, body { height: auto; } body { grid-template-rows: auto auto; } header { flex-wrap: wrap; gap: 12px 20px; padding: 10px var(--gap); }
+  #home, #pair, #work { grid-template-columns: minmax(0, 1fr); } #work { padding: 0 var(--gap); } #stage { height: 60vh; margin: 0 calc(-1 * var(--gap)); } #pair .see { aspect-ratio: 4 / 3; } .scan { grid-template-columns: 120px 1fr; gap: 4px 16px; } .scan :is(img, .blank) { width: 120px; height: 90px; grid-row: span 4; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
 <body>
-<ol id="steps"></ol>
-<main>
-  <div class="see"><canvas id="picture" width="1440" height="1080"></canvas><div id="alert" role="status"></div></div>
-  <aside>
-    <h1 id="title">Подключаюсь</h1>
-    <p id="text"></p>
-    <p id="error"></p>
-    <div class="bar" id="bar"><div></div></div>
-    <div class="chips" id="chips"></div>
-    <div id="side"><canvas id="flat"></canvas><canvas id="solid"></canvas></div>
-  </aside>
-</main>
-<footer>
-  <div id="own"></div><div class="gap"></div>
-  <button data-do="again">Шаг заново</button><button data-do="mute" id="mute">Выключить голос</button><button data-do="quit">Стоп, погасить всё</button>
-</footer>
-<script>
-const $ = id => document.getElementById(id), css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-let n = 0, ui = {}, cloud = -1;
-document.addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (b) fetch('/do/' + b.dataset.do, { method: 'POST' }); });
+<header>
+  <button class="mark" data-do="home">EasyScanner</button><ol id="path"></ol><span class="quiet" id="mode"></span>
+  <div class="end"><span id="lit"></span><span id="told" class="soft" role="status"></span>
+    <button id="voice" data-do="mute" aria-pressed="false" aria-label="Voice guidance"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v8h5l7 6V6L9 12z" fill="currentColor"/><g class="waves"><path d="M20.5 12a5.500 5.500 0 0 1 0 8"/><path d="M24.500 8a11 11 0 0 1 0 16"/></g><path class="slash" d="M21.500 12.500l7 7M28.500 12.500l-7 7"/></svg></button>
+    <button id="kill" data-do="home" hidden>Turn off laser and flash</button></div>
+</header>
 
-/* ── the picture and what the engine found in it ── */
-const LAYER = { 1: ['#39d98a', 5], 3: ['#4a7bd0', 2], 4: ['#e05a5a', 5], 5: ['#4fc36b', 5], 6: ['#4f86e0', 5], 7: ['#6b7280', 1.5], 9: ['#b6ff4d', 4], 19: ['#ffd166', 9], 10: ['#b6ff4d', 5], 11: ['#5b7f3a', 3], 13: ['#7a6a3a', 3], 14: ['#3f8fd0', 3], 15: ['#48b9d8', 3], 16: ['#9be7ff', 3], 17: ['#ff9d3c', 5], 18: ['#ff5d5d', 4] };
+<main id="home" hidden>
+  <aside>
+    <div class="see" data-picture><div class="none" id="blind">The phone’s picture will be here</div></div>
+    <ul class="kit" id="kit"></ul>
+    <fieldset class="modes" id="modes" hidden></fieldset>
+    <div id="begin"></div>
+  </aside>
+  <section class="scans"><h2>Scans</h2><div id="scans"></div><pre class="log" aria-label="Log"></pre></section>
+</main>
+
+<main id="pair" hidden>
+  <div class="desk"><div class="see" data-picture></div><pre class="log" aria-label="Log"></pre></div>
+  <div class="words"><h1 data-t="title"></h1><p class="soft" data-t="small"></p><p class="lead" data-t="text"></p><p class="error" data-t="error"></p><ol class="checks" data-h="checks"></ol>
+    <div class="meter" id="meter" hidden><div class="names"><span style="left:46%">3× needed</span></div><div class="rail"><div class="fill"></div><div class="need" style="left:46%"></div></div><p class="soft"></p></div>
+    <svg id="wheel" viewBox="-104 -104 208 208" role="img" aria-label="Map of the views: the dot is the phone, seen from above" hidden></svg><div class="bars" id="bars" hidden></div><canvas id="range" hidden></canvas>
+    <div class="long" data-bar><i></i></div><div class="chips" data-h="chips"></div><div class="nums" data-h="nums"></div><div class="acts" data-h="buttons"></div>
+    <details id="details"><summary>What the program reported</summary><pre></pre></details></div>
+</main>
+
+<main id="work" hidden>
+  <div class="desk"><div id="stage"><canvas id="gl" aria-label="The table with the board and the object. Drag to turn it, scroll to zoom."></canvas><div id="say" role="status"></div>
+      <div id="tabs" hidden><button data-tab="model">Model</button><button data-tab="gaps">Gaps</button><button data-tab="points">Points</button></div><div id="pins"></div><div id="legend" hidden><i></i>not reached by the laser</div></div>
+    <pre class="log" aria-label="Log"></pre></div>
+  <div class="side"><div class="see" data-picture></div><h1 data-t="title"></h1><div id="sides"></div><p class="lead" data-t="text"></p><p class="error" data-t="error"></p><div class="holds" id="holds"></div>
+    <div class="long" data-bar><i></i></div><ol class="jobs" id="jobs"></ol><ol class="places" id="places"></ol><div class="chips" data-h="chips"></div><div class="nums" data-h="nums"></div><p class="quiet" id="foot"></p><div class="acts" data-h="buttons"></div></div>
+</main>
+<div id="gone" hidden><h1>The program does not answer</h1><p class="soft">It has ended or was not started yet. This page goes on by itself once it is there.</p></div>
+<div hidden><canvas id="picture" width="1440" height="1080"></canvas><div id="alert" role="status"></div></div>
+
+<script>
+const $ = id => document.getElementById(id), all = (s, e = document) => [...e.querySelectorAll(s)], still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const safe = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]), bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const put = (e, html) => { if (e.was !== html) e.innerHTML = e.was = html; }, post = (path, body) => fetch(path, { method: "POST", body });
+const icon = (d, c) => `<svg viewBox="0 0 22 22" fill="none" stroke="var(--${c})" stroke-width="2.5">${d}</svg>`, YES = icon('<path d="M4 11.5l5 5L18.5 6"/>', "soft"), NO = icon('<path d="M5 5l12 12M17 5L5 17"/>', "missing"), WAIT = icon('<circle cx="11" cy="11" r="7"/>', "line-strong"), NOW = icon('<circle cx="11" cy="11" r="7"/>', "amber");
+let n = 0, l = -1, ui = {}, live = {}, clouds = -1, solids = -1, tab = "model", spot = null, stage = "", lines = [], clicked = -1e4;
+
+/* ── the camera's picture and what the engine found in it ── */
+const LAYER = { 1: ["#ffa746", 6], 3: ["#8f6a3a", 2], 9: ["#35d39a", 4], 19: ["#ffd166", 9], 10: ["#7dffce", 5], 11: ["#2a7a5c", 3], 17: ["#ff9d3c", 5], 18: ["#ff5d5d", 4] };
 function picture(img, size, draw) {
-  const c = $('picture'), g = c.getContext('2d');
-  if (c.width !== size[0]) { c.width = size[0]; c.height = size[1]; }
+  const c = $("picture"), g = c.getContext("2d");
+  if (c.width !== size[0] || c.height !== size[1]) { c.width = size[0]; c.height = size[1]; }
   g.drawImage(img, 0, 0, c.width, c.height);
   const f = new Float32Array(draw.buffer);
   for (let i = 0; i + 3 <= f.length;) {
-    const [kind, dim, m] = [f[i], f[i + 1], f[i + 2]], s = LAYER[kind];
-    i += 3;
+    const [kind, dim, m] = [f[i], f[i + 1], f[i + 2]], s = LAYER[kind]; i += 3;
     if (s) {
       g.fillStyle = g.strokeStyle = s[0]; g.lineWidth = s[1];
       if (dim === 4) { g.beginPath(); for (let k = 0; k < m; k++) { g.moveTo(f[i + 4 * k], f[i + 4 * k + 1]); g.lineTo(f[i + 4 * k + 2], f[i + 4 * k + 3]); } g.stroke(); }
@@ -81,103 +165,186 @@ function picture(img, size, draw) {
     }
     i += dim * m;
   }
-  const area = ui.view === 'map' && ui.map && ui.map.area;
-  if (area) area.forEach((r, y) => r.forEach((v, x) => { if (!v) { g.fillStyle = '#e0a03c22'; g.fillRect(x * c.width / 6 + 4, y * c.height / 4 + 4, c.width / 6 - 8, c.height / 4 - 8); } }));
+  if (ui.view === "map" && ui.map?.area) ui.map.area.forEach((r, y) => r.forEach((v, x) => { if (!v) { g.fillStyle = "#ffa74626"; g.fillRect(x * c.width / 6 + 4, y * c.height / 4 + 4, c.width / 6 - 8, c.height / 4 - 8); } }));
 }
 
-/* ── the maps beside it ── */
-function sheet(c) {
-  const r = c.parentElement.getBoundingClientRect(), k = devicePixelRatio || 1;
-  if (c.width !== Math.round(r.width * k) || c.height !== Math.round(r.height * k)) { c.width = Math.round(r.width * k); c.height = Math.round(r.height * k); }
-  const g = c.getContext('2d'); g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, r.width, r.height); return [g, r.width, r.height];
+/* ── the stage: mm, the board's frame, z up ── */
+const canvas = $("gl"), gl = canvas.getContext("webgl2", { antialias: true, alpha: false });
+const program = (v, f) => {
+  const p = gl.createProgram(), u = {};
+  for (const [t, s] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) { const o = gl.createShader(t); gl.shaderSource(o, "#version 300 es\nprecision highp float;\n" + s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(o)); gl.attachShader(p, o); }
+  gl.linkProgram(p); for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); } return { p, u };
+};
+const DOTS = program(`layout(location=0) in vec4 p; uniform mat4 m; uniform float size, dim, low, high; out vec3 c; void main() { gl_Position = m * vec4(p.xyz, 1.); gl_PointSize = clamp(size / gl_Position.w, 1.5, 9.);
+  c = dim * (p.w < .5 ? .5 : 1.) * mix(vec3(.05, .36, .27), vec3(.42, .98, .73), clamp((p.z - low) / (high - low), 0., 1.)); }`, `in vec3 c; out vec4 o; void main() { vec2 d = gl_PointCoord - .5; if (dot(d, d) > .25) discard; o = vec4(c, 1.); }`);
+const SKIN = program(`layout(location=0) in vec3 p; layout(location=1) in vec2 uv; layout(location=2) in float lack; layout(location=3) in vec3 n; uniform mat4 m; out vec2 a; out float b; out vec3 q; void main() { gl_Position = m * vec4(p, 1.); a = uv; b = lack; q = n; }`,
+  `in vec2 a; in float b; in vec3 q; uniform sampler2D s; uniform float coloured, red, dim; uniform vec3 eye; out vec4 o; void main() { vec3 n = normalize(q); float l = .42 + .5 * max(dot(n, normalize(vec3(-.35, -.5, .8))), 0.) + .22 * max(dot(n, eye), 0.);
+  vec3 c = mix(vec3(.52), texture(s, a).rgb * 1.25, coloured) * l * dim * (1. - .35 * red); o = vec4(mix(c, vec3(1., .27, .19) * (.75 + .25 * l), red * step(.5, b)), 1.); }`);
+const FLAT = program(`layout(location=0) in vec3 p; layout(location=1) in vec4 k; uniform mat4 m; out vec4 c; void main() { gl_Position = m * vec4(p, 1.); c = k; }`, `in vec4 c; out vec4 o; void main() { o = vec4(c.rgb * c.a, c.a); }`);
+const MARK = program(`layout(location=0) in vec3 p; uniform mat4 m; uniform vec3 at, look; uniform float lit, size; out vec4 c; void main() { gl_Position = m * vec4(p, 1.); float on = lit * step(.79, dot(normalize(p - at), look)); gl_PointSize = size * (1. + .5 * on); c = mix(vec4(.42, .31, .17, .5), vec4(1., .7, .32, 1.), on); }`, `in vec4 c; out vec4 o; void main() { vec2 d = gl_PointCoord - .5; if (dot(d, d) > .25) discard; o = vec4(c.rgb * c.a, c.a); }`);
+const mul = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[4 * c + r] += a[4 * k + r] * b[4 * c + k]; return o; };
+const sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0), cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], unit = a => { const l = Math.hypot(...a) || 1; return a.map(v => v / l); }, wrap = a => ((a + 540) % 360 + 360) % 360 - 180;
+const vao = f => { const v = gl.createVertexArray(); gl.bindVertexArray(v); f(); gl.bindVertexArray(null); return v; }, buffer = (data, kind = gl.ARRAY_BUFFER) => { const b = gl.createBuffer(); gl.bindBuffer(kind, b); gl.bufferData(kind, data, gl.STATIC_DRAW); return b; }, attr = (i, n, type, norm, stride = 0, off = 0) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, type, norm, stride, off); };
+const AMBER = [.95, .6, .22], GREEN = [.21, .83, .6], VIEW = { place: [-118, 50, 1150], scan: [-118, 52, 1150], cloud: [-66, 34, 480], gaps: [-84, 46, 760], build: [-66, 32, 480], model: [-58, 30, 420] };
+const cam = { az: -118, el: 50, r: 1100, at: [180, 225, 10] }, goal = structuredClone(cam), G = { cloudBuf: gl.createBuffer(), flatBuf: gl.createBuffer(), n: 0, low: 0, high: 40, mid: null };
+let M, eye, W = 1, HH = 1, held = null, off = 0, B = [8, 10, 45], mid = [180, 225, 12];
+G.cloud = vao(() => { gl.bindBuffer(gl.ARRAY_BUFFER, G.cloudBuf); attr(0, 4, gl.FLOAT, false); }); G.flat = vao(() => { gl.bindBuffer(gl.ARRAY_BUFFER, G.flatBuf); attr(0, 3, gl.FLOAT, false, 28); attr(1, 4, gl.FLOAT, false, 28, 12); });
+const look = (az, el, r, at) => { goal.az = cam.az + wrap(az - cam.az); goal.el = el; goal.r = r; goal.at = at || mid; if (still) Object.assign(cam, structuredClone(goal)); };
+function board(b) {      // squares across, squares up, mm
+  if (G.corners && String(b) === String(B)) return; B = b; mid = [b[0] * b[2] / 2, b[1] * b[2] / 2, 12]; const p = []; for (let y = 1; y < b[1]; y++) for (let x = 1; x < b[0]; x++) p.push(x * b[2], y * b[2], .5);
+  G.corners = vao(() => { buffer(new Float32Array(p)); attr(0, 3, gl.FLOAT, false); }); G.nCorners = p.length / 3;
 }
-function slice(g, x, y, r0, r1, a0, a1, fill) { g.beginPath(); g.arc(x, y, r1, a0, a1); g.arc(x, y, r0, a1, a0, true); g.closePath(); g.fillStyle = fill; g.fill(); g.strokeStyle = css('--bg'); g.lineWidth = 3; g.stroke(); }
-const shade = v => v >= 1 ? '#2a9a61' : v > 0 ? `rgb(${40 + 10 * v}, ${60 + 60 * v}, ${52 + 30 * v})` : '#1b1d22';
-function flat() {
-  const [g, w, h] = sheet($('flat')), x = w / 2, R = Math.min(w, h - 30) / 2 - 6, y = R + 8;
-  g.font = '15px system-ui'; g.textAlign = 'center';
-  if (ui.view === 'map' && ui.map) {
-    const m = ui.map, r = [0, R * 11 / 52, R * .52, R];
-    for (let ring = 2; ring >= 1; ring--) for (let s = 0; s < 8; s++) { const a = (s * 45 - 22.5) * Math.PI / 180; slice(g, x, y, r[ring], r[ring + 1], a, a + Math.PI / 4, shade(m.cells[1 + 8 * (ring - 1) + s] / m.need)); }
-    slice(g, x, y, 0, r[1], 0, 2 * Math.PI, shade(m.cells[0] / m.need));
-    if (m.dot) { g.beginPath(); g.arc(x + m.dot[0] * R, y + m.dot[1] * R, 11, 0, 2 * Math.PI); g.fillStyle = '#ffd166'; g.fill(); g.strokeStyle = '#000'; g.lineWidth = 2; g.stroke(); }
-    g.fillStyle = css('--dim'); g.fillText('Вид сверху: центр доски в середине, точка это телефон' + (m.distance ? `, ${(m.distance / 10).toFixed(0)} см` : ''), x, h - 6, w);
-  } else if (ui.view === 'laser' && ui.laser) {
-    const l = ui.laser; g.textAlign = 'left';
-    [['Линии с разных мест', l.lines, l.lines_need, v => v.toFixed(0)], ['Разная высота, мм', l.depth, l.depth_need, v => v.toFixed(0)], ['Разные повороты', l.spread, l.spread_need, v => v.toFixed(2)]].forEach(([t, v, need, show], i) => {
-      const top = 20 + i * 74, p = Math.min(1, v / need);
-      g.fillStyle = css('--text'); g.font = '18px system-ui'; g.fillText(t, 0, top + 6); g.textAlign = 'right'; g.fillText(`${show(v)} из ${show(need)}`, w, top + 6); g.textAlign = 'left';
-      g.fillStyle = '#1b1d22'; g.fillRect(0, top + 18, w, 16); g.fillStyle = p >= 1 ? css('--good') : css('--warn'); g.fillRect(0, top + 18, w * p, 16);
-    });
-  } else if (ui.view === 'range' && ui.range) {
-    /* from above: the phone at the bottom, what the laser's line lies on before it */
-    const far = ui.range.far, k = (h - 40) / far, oy = h - 26; g.textAlign = 'left';
-    for (let m = 1000; m <= far; m += 1000) { g.beginPath(); g.arc(x, oy, m * k, Math.PI * 1.15, Math.PI * 1.85); g.strokeStyle = '#24262c'; g.lineWidth = 1.5; g.stroke(); g.fillStyle = css('--dim'); g.fillText(m / 1000 + ' м', x + 4, oy - m * k - 4); }
-    g.fillStyle = '#b6ff4d'; for (const [a, z] of ui.range.points) g.fillRect(x + a * k - 1.5, oy - z * k - 1.5, 3, 3);
-    g.beginPath(); g.arc(x, oy, 7, 0, 2 * Math.PI); g.fillStyle = '#ffd166'; g.fill();
-  } else if (ui.view === 'scan' && ui.scan) {
-    const q = Math.min(64, h / 5), cx = w - q - 6, cy = q + 6;
-    ui.scan.sides.forEach((v, s) => { const a = (s * 45 - 112.5) * Math.PI / 180; slice(g, cx, cy, q * .55, q, a, a + Math.PI / 4, shade(v)); });
-    if (ui.scan.dot !== null) { const a = ui.scan.dot - Math.PI / 2; g.beginPath(); g.arc(cx + Math.cos(a) * q * .78, cy + Math.sin(a) * q * .78, 7, 0, 2 * Math.PI); g.fillStyle = '#ffd166'; g.fill(); }
+async function loadCloud() {
+  const f = new Float32Array(await (await fetch("/cloud")).arrayBuffer()); G.n = f.length / 4; gl.bindBuffer(gl.ARRAY_BUFFER, G.cloudBuf); gl.bufferData(gl.ARRAY_BUFFER, f, gl.DYNAMIC_DRAW); if (!G.n) { G.mid = null; return; }
+  const col = k => { const v = []; for (let i = k; i < f.length; i += 4 * Math.max(1, Math.floor(G.n / 4000))) v.push(f[i]); v.sort((a, b) => a - b); return [v[Math.floor(v.length * .02)], v[Math.floor(v.length * .98)]]; }, b = [col(0), col(1), col(2)];
+  [G.low, G.high] = b[2]; if (G.high - G.low < 5) G.high = G.low + 5; G.mid = b.map(([p, q]) => (p + q) / 2);
+}
+async function loadSolid() {
+  const b = await (await fetch("/solid")).arrayBuffer(); if (!b.byteLength) return; const u8 = new Uint8Array(b), e = u8.indexOf(10), h = JSON.parse(new TextDecoder().decode(u8.subarray(0, e))); let i = e + 1; const take = k => b.slice(i, i += k);
+  const V = new Float32Array(take(12 * h.v)), lack = new Uint8Array(take(h.v)), uv = h.uv ? new Float32Array(take(8 * h.v)) : null, F = new Uint32Array(take(12 * h.f)), N = new Float32Array(V.length), img = h.picture ? new Blob([take(h.picture)], { type: "image/jpeg" }) : null;
+  for (let i = 0; i < F.length; i += 3) { const [a, b, c] = [3 * F[i], 3 * F[i + 1], 3 * F[i + 2]], n = cross([V[b] - V[a], V[b + 1] - V[a + 1], V[b + 2] - V[a + 2]], [V[c] - V[a], V[c + 1] - V[a + 1], V[c + 2] - V[a + 2]]); for (const k of [a, b, c]) for (let j = 0; j < 3; j++) N[k + j] += n[j]; }
+  if (G.tex) gl.deleteTexture(G.tex); G.tex = null;
+  if (img) { const t = gl.createTexture(), m = await createImageBitmap(img); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, m); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); G.tex = t; }
+  if (G.skin) { gl.deleteVertexArray(G.skin); G.bufs.forEach(b => gl.deleteBuffer(b)); }
+  G.bufs = []; G.skin = vao(() => { G.bufs.push(buffer(V)); attr(0, 3, gl.FLOAT, false); if (uv) { G.bufs.push(buffer(uv)); attr(1, 2, gl.FLOAT, false); } G.bufs.push(buffer(lack)); attr(2, 1, gl.UNSIGNED_BYTE, false); G.bufs.push(buffer(N)); attr(3, 3, gl.FLOAT, false); G.bufs.push(buffer(F, gl.ELEMENT_ARRAY_BUFFER)); }); G.nSkin = F.length;
+  const box = [0, 1, 2].map(k => { let a = 1e9, b = -1e9; for (let i = k; i < V.length; i += 3) { a = Math.min(a, V[i]); b = Math.max(b, V[i]); } return (a + b) / 2; }); G.mid = [box[0], box[1], box[2]]; aim();
+}
+function matrix() {
+  const a = cam.az * Math.PI / 180, e = cam.el * Math.PI / 180; eye = [cam.at[0] + cam.r * Math.cos(e) * Math.cos(a), cam.at[1] + cam.r * Math.cos(e) * Math.sin(a), cam.at[2] + cam.r * Math.sin(e)];
+  const f = unit(sub(cam.at, eye)), s = unit(cross(f, [0, 0, 1])), u = cross(s, f), k = 1 / Math.tan(.36), n = 20, z = 4000, down = ui.view === "scan" || ui.view === "place" ? -.13 : 0;      // the words over the stage take its top
+  M = mul(new Float32Array([k * HH / W, 0, 0, 0, 0, k, 0, 0, 0, -down, (z + n) / (n - z), -1, 0, 0, 2 * z * n / (n - z), 0]), new Float32Array([s[0], u[0], -f[0], 0, s[1], u[1], -f[1], 0, s[2], u[2], -f[2], 0, -dot(s, eye), -dot(u, eye), dot(f, eye), 1]));
+}
+const project = p => { const w = M[3] * p[0] + M[7] * p[1] + M[11] * p[2] + M[15]; return [(1 + (M[0] * p[0] + M[4] * p[1] + M[8] * p[2] + M[12]) / w) * W / 2, (1 - (M[1] * p[0] + M[5] * p[1] + M[9] * p[2] + M[13]) / w) * HH / 2]; };
+function flat(v, over = false) {
+  if (!v.length) return; gl.useProgram(FLAT.p); gl.uniformMatrix4fv(FLAT.u.m, false, M); gl.bindVertexArray(G.flat); gl.bindBuffer(gl.ARRAY_BUFFER, G.flatBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.DYNAMIC_DRAW);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); if (over) gl.disable(gl.DEPTH_TEST); gl.drawArrays(gl.TRIANGLES, 0, v.length / 7); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND);
+}
+const quad = (o, a, b, c, d, k) => { for (const p of [a, b, c, a, c, d]) o.push(...p, ...k); }, round = (r, a, z) => [mid[0] + r * Math.cos(a), mid[1] + r * Math.sin(a), z];
+function arc(o, r0, r1, a0, a1, k, z = .5) { const n = Math.max(2, Math.ceil((a1 - a0) / .05)); for (let i = 0; i < n; i++) { const p = a0 + (a1 - a0) * i / n, q = a0 + (a1 - a0) * (i + 1) / n; quad(o, round(r0, p, z), round(r1, p, z), round(r1, q, z), round(r0, q, z), k); } }
+function thick(o, a, b, w, k) { const s = unit(cross(sub(b, a), sub(eye, a))).map(v => v * w / 2); quad(o, a.map((v, i) => v + s[i]), b.map((v, i) => v + s[i]), b.map((v, i) => v - s[i]), a.map((v, i) => v - s[i]), k); }
+function phone(o, at, k, f = unit(sub(mid, at))) {
+  const s = unit(cross(f, [0, 0, 1])), u = cross(s, f), c = (x, y) => at.map((v, i) => v + .42 * (s[i] * x + u[i] * y)), w = 9;
+  for (const [x0, y0, x1, y1] of [[-82, -38, 82, -38 + w], [-82, 38 - w, 82, 38], [-82, -38 + w, -82 + w, 38 - w], [82 - w, -38 + w, 82, 38 - w]]) quad(o, c(x0, y0), c(x1, y0), c(x1, y1), c(x0, y1), [...k, .95]); quad(o, c(-82, -38), c(82, -38), c(82, 38), c(-82, 38), [...k, .1]);
+}
+function arrow(o, from, to, r, k) {      // round the board, the way it is to be turned
+  const a = from * Math.PI / 180, b = to * Math.PI / 180, d = Math.sign(b - a), end = b - d * .13; if (Math.abs(b - a) < .3) return;
+  arc(o, r - 5, r + 5, Math.min(a, end), Math.max(a, end), k, 1); for (const p of [round(r - 22, end, 1), round(r + 22, end, 1), round(r, b, 1)]) o.push(...p, ...k);
+}
+const rim = at => { const a = Math.atan2(at[1] - mid[1], at[0] - mid[0]); return round(Math.hypot(mid[0], mid[1]) * .85, a, 4); };
+function draw(ms) {
+  requestAnimationFrame(draw); if ($("work").hidden || !G.corners) return;
+  const r = canvas.getBoundingClientRect(), k = Math.min(2, devicePixelRatio || 1), v = ui.view, sc = v === "scan" ? ui.scan : null, turns = live.mode === "board"; W = r.width; HH = r.height; if (!W || !HH) return;
+  if (canvas.width !== Math.round(W * k) || canvas.height !== Math.round(HH * k)) { canvas.width = Math.round(W * k); canvas.height = Math.round(HH * k); }
+  if (sc?.bearing != null && turns) goal.az = cam.az + wrap(sc.bearing + off - cam.az);      // the board turns on the screen as it does on the table, the phone stays before it
+  for (const n of ["az", "el", "r"]) cam[n] += (goal[n] - cam[n]) * .09; cam.at = cam.at.map((x, i) => x + (goal.at[i] - x) * .09);
+  matrix(); gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
+  const dark = live.dim, o = [], [bx, by, q] = B, e = q / 2, R = Math.hypot(mid[0], mid[1]) + 12;
+  quad(o, [-e, -e, -1], [bx * q + e, -e, -1], [bx * q + e, by * q + e, -1], [-e, by * q + e, -1], dark ? [.1, .085, .065, 1] : [.115, .115, .115, 1]);
+  for (let y = 0; y < by; y++) for (let x = 0; x < bx; x++) if ((x + y) % 2) quad(o, [x * q, y * q, -.6], [x * q + q, y * q, -.6], [x * q + q, y * q + q, -.6], [x * q, y * q + q, -.6], dark ? [.03, .027, .022, 1] : [.05, .05, .05, 1]);
+  if (sc || v === "place") (sc?.sides || Array(8).fill(0)).forEach((s, i) => {
+    const a = i * Math.PI / 4 + .025, b = (i + 1) * Math.PI / 4 - .025; arc(o, R, R + 30, a, b, [.3, .24, .16, .55]); if (s > 0) arc(o, R, R + 30, a, a + (b - a) * s, [...GREEN, s >= 1 ? .75 : .4], .8);
+    if (sc && i === sc.to) arc(o, R - 8, R + 38, a, b, [...AMBER, still ? .6 : .35 + .35 * Math.sin(ms / 260)], 1);
+  });
+  if (sc && turns && sc.to != null && sc.bearing != null && ui.tone !== "turn") { const d = wrap(45 * sc.to + 22.5 - sc.bearing); if (Math.abs(d) > 25) arrow(o, sc.bearing + d, sc.bearing, R + 66, [...AMBER, .9]); }
+  flat(o);
+  if (sc || v === "place") {
+    gl.useProgram(MARK.p); gl.uniformMatrix4fv(MARK.u.m, false, M); gl.uniform3fv(MARK.u.at, sc?.at || [0, 0, 1e4]); gl.uniform3fv(MARK.u.look, sc?.look || [0, 0, 1]); gl.uniform1f(MARK.u.lit, sc?.at ? 1 : 0); gl.uniform1f(MARK.u.size, 6 * k);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.bindVertexArray(G.corners); gl.drawArrays(gl.POINTS, 0, G.nCorners); gl.depthMask(true); gl.disable(gl.BLEND);
   }
+  const solid = G.skin && (v === "gaps" || v === "build" && ui.jobs?.[2]?.[1] === "done" || v === "model" && tab !== "points"), red = v === "gaps" || v === "model" && tab === "gaps" ? 1 : 0;
+  if (!solid && G.n && v !== "place") { gl.useProgram(DOTS.p); gl.uniformMatrix4fv(DOTS.u.m, false, M); gl.uniform1f(DOTS.u.size, 1.3 * HH * k); gl.uniform1f(DOTS.u.dim, dark ? .85 : 1); gl.uniform1f(DOTS.u.low, G.low); gl.uniform1f(DOTS.u.high, G.high); gl.bindVertexArray(G.cloud); gl.drawArrays(gl.POINTS, 0, G.n); }
+  if (solid) { gl.useProgram(SKIN.p); gl.uniformMatrix4fv(SKIN.u.m, false, M); gl.uniform1f(SKIN.u.coloured, G.tex ? (red ? .55 : 1) : 0); gl.uniform1f(SKIN.u.red, red); gl.uniform1f(SKIN.u.dim, dark ? .8 : 1); gl.uniform3fv(SKIN.u.eye, unit(sub(eye, cam.at))); gl.bindTexture(gl.TEXTURE_2D, G.tex); gl.bindVertexArray(G.skin); gl.drawElements(gl.TRIANGLES, G.nSkin, gl.UNSIGNED_INT, 0); }
+  const p = []; if (sc?.at) phone(p, sc.at, AMBER, unit(sc.look));
+  const spots = v === "gaps" ? ui.places || [] : [], centre = G.mid || mid;
+  if (spot === null) spots.forEach(s => { const at = ui.board ? rim(s.at) : s.at; thick(p, at, at.map((x, i) => centre[i] + (x - centre[i]) * .3), 2.5, [...AMBER, .7]); if (!ui.board) phone(p, s.at, AMBER); });
+  flat(p, true);
+  all(".pin").forEach((b, i) => { b.hidden = spot !== null || !spots[i]; if (!b.hidden) { const [x, y] = project(ui.board ? rim(spots[i].at) : [spots[i].at[0], spots[i].at[1], spots[i].at[2] + 42]); b.style.left = x + "px"; b.style.top = y + "px"; } });
 }
+function aim() {
+  const v = VIEW[ui.view]; if (!v || spot !== null) return; const near = !["place", "scan"].includes(ui.view); off = 0; look(ui.view === "gaps" && ui.board ? ui.stood : v[0], v[1], v[2], near && G.mid ? G.mid : mid);
+}
+canvas.onpointerdown = e => { held = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); }; canvas.onpointerup = canvas.onpointercancel = () => held = null;
+canvas.onpointermove = e => { if (!held) return; const d = -(e.clientX - held[0]) * .35; if (ui.view === "scan" && live.mode === "board") off += d; else goal.az += d; goal.el = Math.min(89, Math.max(4, goal.el + (e.clientY - held[1]) * .3)); held = [e.clientX, e.clientY]; if (spot !== null) { spot = null; goal.r = VIEW.gaps[2]; pressed(); } };
+canvas.addEventListener("wheel", e => { goal.r = Math.min(1900, Math.max(160, goal.r * Math.exp(e.deltaY * .001))); e.preventDefault(); }, { passive: false });
+const pressed = () => { all("[data-spot]").forEach(b => b.setAttribute("aria-pressed", String(spot === +b.dataset.spot))); all("[data-tab]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tab === tab))); $("legend").hidden = !(ui.view === "gaps" || ui.view === "model" && tab === "gaps"); };
 
-/* ── the cloud ── */
-const gl = $('solid').getContext('webgl', { alpha: true, antialias: true });
-let count = 0, mid = [0, 0, 0], reach = 100, turn = 0, lift = .9, held = null, lo = 0, hi = 1;
-const prog = gl.createProgram(), buf = gl.createBuffer();
-[[gl.VERTEX_SHADER, `attribute vec4 p; uniform vec3 m; uniform float r, t, l, a, lo, hi, s; varying vec3 c;
-  void main() { vec3 q = (p.xyz - m) / r; q = vec3(cos(t) * q.x - sin(t) * q.y, sin(t) * q.x + cos(t) * q.y, q.z); float y = q.y * cos(l) + q.z * sin(l), z = q.y * sin(l) - q.z * cos(l);
-  gl_Position = vec4(q.x / a, y, z * .3, 1.0 + z * .25); gl_PointSize = s; float h = clamp((p.z - lo) / (hi - lo), 0.0, 1.0);
-  c = (p.w < .5 ? .45 : 1.0) * mix(mix(vec3(.12, .3, .62), vec3(.16, .72, .55), min(h * 2.0, 1.0)), vec3(.95, .86, .45), max(h * 2.0 - 1.0, 0.0)); }`],
- [gl.FRAGMENT_SHADER, 'precision mediump float; varying vec3 c; void main() { gl_FragColor = vec4(c, 1.0); }']].forEach(([t, s]) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); gl.attachShader(prog, o); });
-gl.linkProgram(prog); gl.useProgram(prog);
-const at = u => gl.getUniformLocation(prog, u), U = Object.fromEntries('m r t l a lo hi s'.split(' ').map(u => [u, at(u)]));
-async function load() {
-  const f = new Float32Array(await (await fetch('/cloud')).arrayBuffer()); count = f.length / 4;
-  if (!count) return;
-  const col = k => { const v = []; for (let i = k; i < f.length; i += 4 * Math.max(1, Math.floor(count / 4000))) v.push(f[i]); v.sort((a, b) => a - b); return [v[Math.floor(v.length * .02)], v[Math.floor(v.length * .98)]]; };
-  const b = [col(0), col(1), col(2)]; mid = b.map(([p, q]) => (p + q) / 2); reach = Math.max(20, Math.hypot(...b.map(([p, q]) => q - p)) * .62); [lo, hi] = b[2]; if (hi - lo < 1) hi = lo + 1;
-  gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, f, gl.DYNAMIC_DRAW); gl.enableVertexAttribArray(0); gl.bindAttribLocation(prog, 0, 'p'); const p = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(p); gl.vertexAttribPointer(p, 4, gl.FLOAT, false, 0, 0);
+/* ── what goes beside the picture ── */
+function wheel(m) {
+  const xy = (r, a) => `${(r * Math.cos(a)).toFixed(2)} ${(r * Math.sin(a)).toFixed(2)}`, part = (r0, r1, a) => `M${xy(r1, a)}A${r1} ${r1} 0 0 1 ${xy(r1, a + Math.PI / 4)}L${xy(r0, a + Math.PI / 4)}A${r0} ${r0} 0 0 0 ${xy(r0, a)}Z`;
+  const fill = i => m.to === i ? "var(--amber)" : m.cells[i] >= m.need ? "var(--laser)" : m.cells[i] ? "color-mix(in srgb, var(--laser) 40%, var(--raised))" : "var(--raised)", blink = i => m.to === i && !still ? '<animate attributeName="opacity" values="1;.35;1" dur="1.6s" repeatCount="indefinite"/>' : "";
+  let s = ""; for (let ring = 2; ring >= 1; ring--) for (let i = 0; i < 8; i++) { const c = 1 + 8 * (ring - 1) + i; s += `<path d="${part(ring === 2 ? 50 : 21, ring === 2 ? 100 : 50, (i * 45 - 22.5) * Math.PI / 180)}" fill="${fill(c)}">${blink(c)}</path>`; }
+  put($("wheel"), s + `<circle r="20" fill="${fill(0)}">${blink(0)}</circle><circle id="dot" r="7" fill="var(--text)" stroke="#000" stroke-width="2.5"/>`);
+  const d = $("dot"); d.setAttribute("visibility", m.dot ? "visible" : "hidden"); if (m.dot) { const k = 100 / Math.max(1, Math.hypot(...m.dot)); d.setAttribute("cx", k * m.dot[0]); d.setAttribute("cy", k * m.dot[1]); }
 }
-function solid() {
-  requestAnimationFrame(solid);
-  const c = $('solid'), show = (ui.view === 'scan' || ui.view === 'cloud') && count, r = c.parentElement.getBoundingClientRect(), k = devicePixelRatio || 1;
-  c.style.display = show ? '' : 'none';
-  if (!show) return;
-  if (c.width !== Math.round(r.width * k) || c.height !== Math.round(r.height * k)) { c.width = Math.round(r.width * k); c.height = Math.round(r.height * k); }
-  if (!held) turn += .004;
-  gl.viewport(0, 0, c.width, c.height); gl.enable(gl.DEPTH_TEST); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  gl.uniform3fv(U.m, mid); gl.uniform1f(U.r, reach); gl.uniform1f(U.t, turn); gl.uniform1f(U.l, lift); gl.uniform1f(U.a, c.width / c.height); gl.uniform1f(U.lo, lo); gl.uniform1f(U.hi, hi); gl.uniform1f(U.s, Math.max(1.5, c.height / 320));
-  gl.drawArrays(gl.POINTS, 0, count);
+function range(q) {      // from above: the phone at the bottom, what the laser's line lies on before it
+  const c = $("range"), r = c.getBoundingClientRect(), k = devicePixelRatio || 1, g = c.getContext("2d"), css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim(); c.width = r.width * k; c.height = r.height * k; g.scale(k, k);
+  const s = (r.height - 40) / q.far, x = r.width / 2, y = r.height - 26; g.font = "15px Geist, sans-serif";
+  for (let m = 1000; m <= q.far; m += 1000) { g.beginPath(); g.arc(x, y, m * s, Math.PI * 1.15, Math.PI * 1.85); g.strokeStyle = css("--line"); g.lineWidth = 1.5; g.stroke(); g.fillStyle = css("--quiet"); g.fillText(m / 1000 + " m", x + 4, y - m * s - 4); }
+  g.fillStyle = css("--laser"); for (const [a, z] of q.points) g.fillRect(x + a * s - 1.5, y - z * s - 1.5, 3, 3); g.beginPath(); g.arc(x, y, 7, 0, 2 * Math.PI); g.fillStyle = css("--amber"); g.fill();
 }
-$('solid').onpointerdown = e => { held = [e.clientX, e.clientY]; e.target.setPointerCapture(e.pointerId); };
-$('solid').onpointermove = e => { if (held) { turn += (e.clientX - held[0]) * .01; lift = Math.min(1.57, Math.max(-.2, lift + (e.clientY - held[1]) * .01)); held = [e.clientX, e.clientY]; } };
-$('solid').onpointerup = () => held = null;
-$('solid').onwheel = e => { reach *= Math.exp(e.deltaY * .001); e.preventDefault(); };
 
 /* ── the words ── */
-const put = (e, html) => { if (e.dataset.was !== html) { e.innerHTML = html; e.dataset.was = html; } };
-const safe = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-function words(j) {
-  put($('steps'), j.steps.map((s, i) => `<li class="${i < ui.step ? 'done' : i === ui.step ? 'now' : ''}">${i + 1}. ${s}</li>`).join(''));
-  for (const k of ['title', 'text', 'alert', 'error']) if ($(k).textContent !== ui[k]) $(k).textContent = ui[k];
-  $('bar').style.visibility = ui.progress === null ? 'hidden' : 'visible'; $('bar').firstElementChild.style.width = 100 * (ui.progress || 0) + '%';
-  put($('chips'), ui.chips.map(([a, b, ok]) => `<div class="${ok ? 'ok' : ''}">${safe(a)}<b>${safe(b)}</b></div>`).join(''));
-  put($('own'), ui.buttons.map(([a, b]) => `<button data-do="${safe(a)}">${safe(b)}</button>`).join(''));
-  $('mute').textContent = j.muted ? 'Включить голос' : 'Выключить голос';
+const ART = { board: '<g stroke="var(--amber)"><path d="M84 22l54 25-54 25-54-25z"/><path d="M57 34.500l54 25M57 59.500l54-25"/><path d="M68 42v-11l17-8 15 7v11l-16 8zM68 31l16 8 16-9M84 39v10" fill="var(--canvas)"/><path d="M20 58c10 22 44 32 78 28M88 79l11 7-10 8"/></g><g stroke="var(--quiet)"><rect x="160" y="16" width="16" height="30" rx="3" transform="rotate(24 168 31)"/><path d="M155 34l-36 8" stroke-dasharray="1 6"/></g>',
+  world: '<g stroke="var(--quiet)"><path d="M100 20l46 21-46 21-46-21z"/><path d="M87 38v-10l14-7 13 6v10l-13 7zM87 28l14 6 13-7M101 34v10" fill="var(--canvas)"/><path d="M32 20v.1M46 12v.1M22 34v.1M160 12v.1M174 22v.1M148 6v.1M184 36v.1M60 6v.1" stroke-width="5"/></g><g stroke="var(--amber)"><path d="M26 52c10 24 40 34 74 34s60-9 72-28M174 70l-1-13-12 5"/><rect x="14" y="40" width="14" height="25" rx="3" transform="rotate(-24 21 52)"/><rect x="93" y="70" width="14" height="25" rx="3" fill="var(--canvas)"/></g>',
+  tool: '<g stroke="var(--quiet)"><path d="M150 12v40l-26 14M150 52l40 20M150 12l-26 9M150 12l40 12M124 21v45M190 24v48"/></g><g stroke="var(--amber)"><path d="M26 34h54v22H50l-7 26H27l6-26h-7z"/><path d="M80 40h14v9H80M94 44.500h6"/><path d="M22 12h34v22H22z" fill="var(--canvas)"/><path d="M28 19h17M28 26h10"/><path d="M106 44l40-14M106 45l40 8M106 46l26 12" stroke-dasharray="1 6"/></g>' };
+const size = s => !s ? "" : Math.max(...s) > 1500 ? s.map(v => (v / 1000).toFixed(1)).join(" × ") + " m" : s.map(v => Math.round(v)).join(" × ") + " mm";
+const when = t => { const d = new Date(t); return d.toLocaleDateString("en-GB", { day: "numeric", month: "long", ...(d.getFullYear() !== new Date().getFullYear() && { year: "numeric" }) }) + ", " + d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }); };
+function home() {
+  put($("kit"), ui.kit.map(([ok, name, text]) => `<li class="${ok === false ? "bad" : ""}">${ok === null ? WAIT : ok ? YES : NO}<div><b>${safe(name)}</b><span>${safe(text)}</span>${name === "Calibration" && ok ? ' <button class="text-act" data-do="calibrate">Calibrate again</button>' : ""}</div></li>`).join(""));
+  $("modes").hidden = !ui.modes.length; put($("modes"), "<legend>How do you scan?</legend>" + ui.modes.map(([m, name, text, tag]) => `<label><input type="radio" name="mode" value="${m}"><svg viewBox="0 0 200 96" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ART[m] || ""}</svg><b>${safe(name)}${tag ? ` <i>${safe(tag)}</i>` : ""}</b><span class="what">${safe(text)}</span></label>`).join(""));
+  all("[name=mode]").forEach(i => { if (document.activeElement !== i) i.checked = i.value === ui.mode; });
+  put($("begin"), `<button class="act main" data-do="${ui.begin[0]}" ${ui.ready ? "" : "disabled"}>${safe(ui.begin[1])}</button><p class="soft">${safe(ui.text)}</p>`);
+  const e = $("scans"); if (e.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;      // a name is being typed
+  put(e, ui.scans.length ? ui.scans.map(s => `<div class="scan">${s.picture ? `<img alt="" src="/picture/${s.id}.jpg">` : '<div class="blank"></div>'}<div><input data-name="${s.id}" aria-label="Name of the scan" maxlength="60" value="${safe(s.name)}"><span class="quiet">${when(s.when)}</span></div><span class="soft">${size(s.size)}<br><span class="quiet">${safe(ui.mode_names[s.mode] || "")}</span></span><span class="soft">${s.points.toLocaleString("en-US")}<br><span class="quiet">points</span></span>${ui.opens ? `<button class="act" data-open="${s.id}">Open</button>` : ""}</div>`).join("") : '<p class="soft">None yet. What you scan is listed here.</p>');
 }
+const buttons = b => { const [first, ...rest] = b, one = ([d, t, more], main) => `<button class="act ${main ? "main" : ""}" data-do="${d}">${safe(t)}</button>${more ? `<p>${safe(more)}</p>` : ""}`, explained = rest.some(r => r[2]); return first ? one(first, true) + (explained ? rest.map(r => one(r)).join("") : rest.length ? `<div class="rest">${rest.map(r => one(r)).join("")}</div>` : "") : ""; };
+const HTML = { checks: c => c.map(x => `<li>${safe(x)}</li>`).join(""), chips: c => c.map(([a, b, ok]) => `<div class="${ok ? "ok" : ""}">${safe(a)}<b>${safe(b)}</b></div>`).join(""), nums: c => c.map(([a, b]) => `<div class="${String(b).length > 13 ? "wide" : ""}"><b>${safe(b)}</b>${safe(a)}</div>`).join(""), buttons };
+function step(root) {
+  const work = root.id === "work", v = ui.view, talks = work && (v === "scan" || v === "place");
+  all("[data-t]", root).forEach(e => { const t = talks && e.dataset.t === "title" ? "" : ui[e.dataset.t] || ""; if (e.textContent !== t) e.textContent = t; }); all("[data-h]", root).forEach(e => put(e, HTML[e.dataset.h](ui[e.dataset.h] || [])));
+  const bar = root.querySelector("[data-bar]"); bar.hidden = ui.progress === null || v === "scan"; bar.firstElementChild.style.width = 100 * (ui.progress || 0) + "%";
+  if (!work) {
+    $("wheel").toggleAttribute("hidden", v !== "map" || !ui.map); if (v === "map" && ui.map) wheel(ui.map); $("range").hidden = v !== "range"; if (v === "range" && ui.range) range(ui.range);
+    $("bars").hidden = v !== "laser" || !ui.laser; if (v === "laser" && ui.laser) { const q = ui.laser; put($("bars"), [["Lines from different places", q.lines, q.lines_need, 0], ["Different heights, mm", q.depth, q.depth_need, 0], ["Different turns", q.spread, q.spread_need, 2]].map(([t, a, b, d]) => `<section><div><span>${t}</span><span>${a.toFixed(d)} of ${b.toFixed(d)}</span></div><div class="long ${a >= b ? "full" : ""}"><i style="width:${100 * Math.min(1, a / b)}%"></i></div></section>`).join("")); }
+    const m = $("meter"); m.hidden = ui.ratio === undefined || ui.ratio === null; if (!m.hidden) { m.querySelector(".fill").style.width = Math.min(100, 46 * Math.log(Math.max(1, ui.ratio)) / Math.log(3)) + "%"; m.querySelector("p").textContent = `The flash is ${ui.ratio.toFixed(1)}× as bright as the room`; }
+    $("details").hidden = !ui.details; $("details").lastElementChild.textContent = ui.details || ""; return;
+  }
+  root.querySelector(".see").hidden = !talks; $("say").hidden = !talks; $("say").dataset.tone = ui.silent ? "lost" : ui.tone; put($("say"), ui.silent ? "<span>No picture from the phone</span><small>is it still on the Wi-Fi?</small>" : `<span>${safe(ui.title)}</span>${ui.small ? `<small>${safe(ui.small)}</small>` : ""}`);
+  put($("sides"), v === "scan" && ui.scan?.sides ? `<b>${ui.scan.sides.filter(s => s >= 1).length} of 8</b><span class="soft">sides done</span>` : ""); $("sides").hidden = v !== "scan";
+  const h = v === "scan" && ui.holds; put($("holds"), h ? `<span class="soft">Position from</span><b>${safe(h[0])}</b><span class="soft">${safe(h[1])}</span>` : ""); $("holds").className = "holds" + (h && h[2] ? " lost" : "");
+  put($("jobs"), v === "build" ? (ui.jobs || []).map(([t, s, d]) => `<li class="${s}">${s === "done" ? YES : s === "now" ? NOW : WAIT}<span>${safe(t)}</span><span>${safe(d)}</span></li>`).join("") : "");
+  const p = v === "gaps" ? ui.places || [] : []; put($("places"), p.map((s, i) => `<li><button data-spot="${i}"><span class="n">${i + 1}</span><b>${safe(s.title)}</b><span>${safe(s.text)}</span></button></li>`).join("")); put($("pins"), p.map((_, i) => `<button class="pin" data-spot="${i}" aria-label="Place ${i + 1}">${i + 1}</button>`).join(""));
+  $("foot").textContent = v === "gaps" ? ui.foot || "" : ""; $("tabs").hidden = v !== "model"; pressed();
+}
+function words(j) {
+  const page = ui.screen === "home" ? "home" : ["place", "scan", "gaps", "build", "model", "cloud"].includes(ui.view) ? "work" : "pair", root = $(page);
+  document.documentElement.dataset.room = j.dim ? "dark" : "lit"; for (const m of all("main")) m.hidden = m !== root;
+  const slot = root.querySelector("[data-picture]"); if ($("picture").parentElement !== slot) slot.append($("picture"), $("alert")); $("alert").textContent = ui.silent && page === "pair" ? "No picture from the phone" : ui.alert || ""; $("blind").hidden = !!j.seen;
+  put($("path"), ui.screen === "home" ? "" : ui.path.map((s, i) => `<li class="${i < ui.step ? "done" : i === ui.step ? "now" : ""}"${i === ui.step ? ' aria-current="step"' : ""}>${safe(s)}</li>`).join(""));
+  $("mode").textContent = ui.screen === "home" || !j.mode ? "" : { board: "Board-driven", world: "World-anchored" }[j.mode] || ""; $("kill").hidden = !j.lit; $("lit").textContent = j.lit ? "" : "Laser and flash are off";
+  const on = String(!j.muted), b = $("voice"); if (b.getAttribute("aria-pressed") !== on) { if (b.title) { $("told").textContent = `Voice guidance is ${j.muted ? "off" : "on"}`; setTimeout(() => $("told").textContent = "", 2500); } b.setAttribute("aria-pressed", on); } b.title = `Voice guidance is ${j.muted ? "off" : "on"}`;
+  if (page === "home") home(); else step(root);
+  if (stage !== ui.view + page) { stage = ui.view + page; spot = null; tab = "model"; aim(); pressed(); }
+  if (j.log.length) lines = lines.concat(j.log).slice(-60); put(root.querySelector(".log"), lines.slice(-18).map(x => `<span>${safe(x).replace(/ (\*\*|!) .*/, m => `<i>${m}</i>`)}</span>`).join(""));
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-do], [data-open], [data-spot], [data-tab]"); if (!b) return;
+  if (b.id !== "kill" && (b.dataset.do || b.dataset.open)) { if (e.timeStamp - clicked < 600) return; clicked = e.timeStamp; }      // the second of a double click would land on the next screen
+  if (b.dataset.do) return post("/do/" + b.dataset.do + (b.closest(".acts") ? "?k=" + ui.k : "")); if (b.dataset.open) return post("/open/" + b.dataset.open); if (b.dataset.tab) { tab = b.dataset.tab; return pressed(); }
+  const i = +b.dataset.spot; spot = spot === i ? null : i; if (spot === null) aim(); else { const c = G.mid || mid, p = sub(ui.places[i].at, c); look(Math.atan2(p[1], p[0]) * 180 / Math.PI, Math.asin(p[2] / Math.hypot(...p)) * 180 / Math.PI, Math.hypot(...p) * 1.25, c); } pressed();
+});
+document.addEventListener("change", e => { if (e.target.name === "mode") { post("/mode/" + e.target.value); e.target.blur(); } else if (e.target.dataset.name) post("/name/" + e.target.dataset.name, e.target.value); });
+document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.dataset?.name) e.target.blur(); });
 async function loop() {
-  for (;;) {
+  for (let seen = false; ;) {
     try {
-      const j = await (await fetch('/live?n=' + n)).json();
-      ui = j.ui; words(j); flat();
-      if (j.jpg) { n = j.n; const img = await createImageBitmap(new Blob([bytes(j.jpg)], { type: 'image/jpeg' })); picture(img, j.size, bytes(j.draw)); }
-      if (j.cloud !== cloud) { cloud = j.cloud; load(); }
-    } catch (e) { $('title').textContent = 'Нет связи с программой'; $('text').textContent = 'Она закончилась или ещё не запущена.'; await new Promise(r => setTimeout(r, 1000)); }
+      const j = await (await fetch(`/live?n=${n}&l=${Math.max(0, l)}`)).json(); live = j; ui = j.ui; l = j.l; $("gone").hidden = true; board(j.board);
+      if (j.jpg !== undefined) { n = j.n; seen = !!j.jpg; if (seen) picture(await createImageBitmap(new Blob([bytes(j.jpg)], { type: "image/jpeg" })), j.size, bytes(j.draw)); }
+      j.seen = seen; words(j); if (j.cloud !== clouds) { clouds = j.cloud; await loadCloud(); if (ui.view !== "scan") aim(); } if (j.solid !== solids) { solids = j.solid; loadSolid(); }
+    } catch (e) { if (!(e instanceof TypeError)) console.error(e); $("gone").hidden = false; n = 0; l = -1; clouds = solids = -1; lines = []; await new Promise(r => setTimeout(r, 1000)); }
   }
 }
-loop(); solid();
+loop(); requestAnimationFrame(draw);
 </script>
 </body>
 </html>
