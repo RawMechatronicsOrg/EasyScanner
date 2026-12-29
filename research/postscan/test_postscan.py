@@ -1,0 +1,313 @@
+"""The parts on exactly known data: python research/postscan/test_postscan.py (some 40 s; needs no capture, no graphics card)."""
+
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import open3d as o3d
+
+import board
+import camera
+import cloud
+import gaps
+import join
+import laser
+import mesh
+import passport
+import stages
+
+CAM = np.array([1081.0, 1079, 744, 545, 0.2, -0.9, 3e-4, -2e-4, 1.1])
+
+
+def around(n, far=300, seed=0):
+    """n cameras on a dome that look at the middle of the board, world to camera."""
+    rng = np.random.default_rng(seed)
+    R, t = [], []
+    for a, u in zip(np.linspace(0, 4 * np.pi, n), rng.uniform(0.6, 1.4, n)):
+        c = np.array([180, 225, 0]) + far * np.array([np.cos(a) * np.cos(u), np.sin(a) * np.cos(u), np.sin(u)])
+        z = np.array([180, 225, 0]) + rng.normal(0, 25, 3) * [1, 1, 0] - c
+        z /= np.linalg.norm(z)
+        x = np.cross(z, [0.1, 0, 1])
+        x /= np.linalg.norm(x)
+        R.append(np.stack([x, np.cross(z, x), z]))
+        t.append(-R[-1] @ c)
+    return np.stack(R), np.stack(t)
+
+
+def angle(A, B):
+    return np.degrees(np.arccos(np.clip((np.trace(A @ B.T) - 1) / 2, -1, 1)))
+
+
+class Camera(unittest.TestCase):
+    def test_a_ray_goes_where_its_pixel_is(self):
+        uv = np.random.default_rng(0).uniform([5, 5], [1435, 1075], (500, 2))
+        self.assertLess(np.abs(camera.project(camera.rays(uv, CAM) * 250, CAM) - uv).max(), 1e-3)
+
+    def test_grouped_median(self):
+        k, m, n = camera.grouped_median(np.array([3, 1, 3, 3, 1, 7]), np.array([5.0, 1, 9, 7, 2, 4]), least=2)
+        self.assertEqual((k.tolist(), m.tolist(), n.tolist()), ([1, 3], [1.5, 7.0], [2, 3]))
+
+
+class Board(unittest.TestCase):
+    def test_a_bent_board_and_a_wrong_lens_are_both_found(self):
+        rng = np.random.default_rng(1)
+        X0 = np.array([[45 * i, 45 * j, 0] for j in range(1, 10) for i in range(1, 8)], float)
+        X = X0 + np.c_[np.zeros((63, 2)), 2 * np.sin(X0[:, 0] / 70) * np.cos(X0[:, 1] / 90)]
+        R, t = around(150)
+        fi = np.repeat(np.arange(150), 30)
+        pi = np.concatenate([rng.permutation(63)[:30] for _ in range(150)])
+        uv = camera.project(np.einsum("nij,nj->ni", R[fi], X[pi]) + t[fi], CAM) + rng.normal(0, 0.1, (len(fi), 2))
+        uv[::20] += rng.normal(0, 8, uv[::20].shape)  # corners that are none
+        R1 = camera.rotation(rng.normal(0, 0.004, (150, 3))) @ R
+        near = CAM + [5, 5, -3, 2, -0.05, 0.2, 0, 0, -0.3]
+        Rb, tb, cam, Xb, _ = board.adjust(fi, pi, uv, R1, t + rng.normal(0, 1, t.shape), near, X0)
+        Rb, tb, Xb = board._to_print(Rb, tb, Xb, X, np.ones(63, bool))  # held against the truth itself
+        self.assertLess(np.sqrt(((Xb - X) ** 2).sum(1).mean()), 0.03)
+        self.assertLess(np.median(np.linalg.norm(camera.centres(Rb, tb) - camera.centres(R, t), axis=1)), 0.15)
+        self.assertLess(abs(cam[0] - CAM[0]), 1.0)
+
+
+class Laser(unittest.TestCase):
+    def test_depth_on_the_sheet_lying_and_standing(self):
+        for n, standing in ((np.array([0.37, -0.91, -0.17]), False), (np.array([-0.93, 0.2, -0.3]), True)):
+            n = n / np.linalg.norm(n)
+            P = np.random.default_rng(0).uniform([-60, -60, 200], [60, 60, 400], (200, 3))
+            P -= ((P @ n) + 83)[:, None] * n / (n @ n)
+            P = P[P[:, 2] > 50]
+            z = laser.Sheet.of_plane(np.r_[n, -83], standing).depth(P / P[:, 2:])
+            self.assertLess(np.abs(z - P[:, 2]).max(), 1e-6)
+
+    def test_the_line_is_found_on_a_thing_of_its_own_colour(self):
+        im = np.full((400, 300, 3), 60, np.uint8)
+        im[200:] = (60, 120, 60)
+        for u in range(300):
+            v = 0.3 * u + 150.4
+            y = np.arange(400)
+            im[:, u, 1] = np.clip(im[:, u, 1] + 90 * np.exp(-((y - v) ** 2) / 4), 0, 255)
+        at, strength, _, _ = laser.line(im, "green", False, None)
+        off = np.abs(at - (0.3 * np.arange(300) + 150.4))
+        self.assertLess(np.percentile(off, 80), 0.1)
+        self.assertLess(np.percentile(off, 95), 1.3)  # a few places where the line crosses the thing's edge are further off
+        self.assertGreater(np.median(strength), 40)
+
+
+def sampled(name="box", hide=None, noise=0.2, n=160000):
+    """A body standing on a flat board as the laser would leave it: only what cameras on a dome really see. -> its own
+    vertices and faces, the surface step's arrays, the ground. `hide(P, N)`: what the scan missed."""
+    from synth import body
+    V, F, _ = body(name)
+    V = V - [0, 0, V[:, 2].min()] + [180, 225, 0]
+    m = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(V), o3d.utility.Vector3iVector(F))
+    m.compute_triangle_normals()
+    o3d.utility.random.seed(0)
+    pc = m.sample_points_uniformly(n, use_triangle_normal=True)
+    rng = np.random.default_rng(0)
+    paper = np.c_[rng.uniform([60, 100], [300, 350], (n // 3, 2)), np.zeros(n // 3)]
+    P = np.concatenate([np.asarray(pc.points), paper])
+    N = np.concatenate([np.asarray(pc.normals), np.tile([0, 0, 1.0], (len(paper), 1))])
+    s = o3d.t.geometry.RaycastingScene()
+    s.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(m))
+    eye = np.full_like(P, np.nan)
+    for a in np.linspace(0, 2 * np.pi, 48, endpoint=False):
+        u = rng.uniform(0.5, 1.4)
+        c = np.array([180, 225, 0]) + 300 * np.array([np.cos(a) * np.cos(u), np.sin(a) * np.cos(u), np.sin(u)])
+        d = c - P
+        r = np.linalg.norm(d, axis=1, keepdims=True)
+        sees = ((d * N).sum(1) / r[:, 0] > 0.2) & ~s.test_occlusions(o3d.core.Tensor(np.c_[P + N * 0.05, d / r].astype(np.float32))).numpy()
+        eye[sees & (np.isnan(eye[:, 0]) | (rng.random(len(P)) < 0.3))] = c
+    ok = np.isfinite(eye[:, 0])
+    if hide is not None:
+        ok &= ~hide(P, N) | (P[:, 2] == 0)
+    P, N, eye = P[ok], N[ok], eye[ok]
+    raw = P + rng.normal(0, noise, len(P))[:, None] * N
+    c, u, count, spread = cloud.surfels(raw, N, 0.8, 0.6)
+    body_ = (c[:, 2] > 1) & (count > 20)
+    s = dict(P=c[body_], n=u[body_], count=count[body_], spread=spread[body_], raw=raw, eye=eye)
+    return V, F, s, cloud.Ground(np.ones((200, 240), bool), (-20.0, -20.0), lambda xy: np.zeros(len(xy)))
+
+
+class Surface(unittest.TestCase):
+    def test_a_noisy_plane_with_a_step_keeps_its_step(self):
+        rng = np.random.default_rng(0)
+        P = np.c_[rng.uniform(0, 40, (120000, 2)), np.zeros(120000)]
+        P[:, 2] = np.where(P[:, 0] > 20, 1.5, 0) + rng.normal(0, 0.3, len(P))
+        c, n, count, _ = cloud.surfels(P, np.tile([0, 0, 1.0], (len(P), 1)), 0.6, 0.5)
+        c, n = cloud.smooth(c, n, count)
+        for x0, x1, z in ((3, 18, 0), (22, 37, 1.5)):
+            q = c[(c[:, 0] > x0) & (c[:, 0] < x1) & (c[:, 1] > 2) & (c[:, 1] < 38)]
+            self.assertLess(abs(np.median(q[:, 2]) - z), 0.03)
+            self.assertLess(np.std(q[:, 2]), 0.08)
+
+    def test_a_box_has_its_size_and_is_closed(self):
+        _, _, s, g = sampled()
+        r = {}
+        m = mesh.build(s, g, r)
+        self.assertTrue(m.closed())
+        self.assertLess(np.abs(np.array(r["size_mm"]) - [90.02, 60.05, 40.1]).max(), 0.6)
+        self.assertLess(r["guessed_share"], 0.05)
+        self.assertGreater(m.area[m.under].sum(), 4000)
+
+    def test_a_surface_that_touches_itself_unrolls(self):
+        def cube(at):
+            m = o3d.geometry.TriangleMesh.create_box().translate(at)
+            return np.asarray(m.vertices), np.asarray(m.triangles)
+        for at in ((1, 1, 0), (1, 1, 1)):  # two cubes on one edge, on one corner
+            (a, f), (b, g) = cube((0, 0, 0)), cube(at)
+            V, i = np.unique(np.concatenate([a, b]), axis=0, return_inverse=True)
+            F = i.ravel()[np.concatenate([f, g + len(a)])]
+            F = np.concatenate([F, [[0, 1, 2], [0, 2, 1]]])
+            v, h = mesh._split_touching(V, F)
+            self.assertEqual((len(v), len(h)), (16, 24))
+            m = mesh.Mesh(v, h, np.zeros(len(v)), np.eye(3), np.zeros(3))
+            self.assertTrue(m.closed())
+            self.assertAlmostEqual(m.volume(), 2.0)
+
+    def test_a_small_ball(self):
+        P = np.random.default_rng(0).normal(size=(1200, 3))
+        P = P / np.linalg.norm(P, axis=1, keepdims=True) * 12.5 + [0, 0, 12.5]
+        self.assertIsNone(mesh._flat(P[P[:, 2] > 1]))
+
+    def test_a_joined_underside_keeps_its_footprint(self):
+        """The points of the second scan on the underside lie at the height of the first one's paper."""
+        _, _, s, g = sampled()
+        x, y = np.random.default_rng(0).uniform([136, 196], [224, 254], (30000, 2)).T
+        under = np.c_[x, y, np.zeros(30000)]
+        s2 = dict(s, raw=np.concatenate([s["raw"], under]), eye=np.concatenate([s["eye"], under - [0, 0, 300]]),
+                  whose=np.r_[np.zeros(len(s["raw"]), np.int8), np.ones(30000, np.int8)])
+        r = {}
+        m = mesh.build(s2, g, r, (under[::5], np.tile([0, 0, -1.0], (6000, 1))))
+        self.assertTrue(m.closed())
+        self.assertLess(abs(m.volume() / 216769 - 1), 0.03)
+        self.assertLess(m.area[m.under].sum(), 500)
+
+    def test_a_hollow_corner_is_not_filled(self):
+        V, F, s, g = sampled("bracket")
+        m = mesh.build(s, g, {})
+        a = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+        self.assertLess(abs(m.volume() / (np.einsum("ij,ij->i", a[0], np.cross(a[1], a[2])).sum() / 6) - 1), 0.03)
+
+    def test_what_nobody_measured_is_marked(self):
+        _, _, s, g = sampled(hide=lambda P, N: N[:, 0] > 0.5)
+        r = {}
+        m = mesh.build(s, g, r)
+        end = (m.Fn[:, 0] > 0.7) & ~m.under
+        self.assertGreater(m.area[end & m.unseen].sum() / m.area[end].sum(), 0.8)
+
+
+class Join(unittest.TestCase):
+    def side(self, name):
+        _, _, s, g = sampled(name)
+        m = mesh.build(s, g, {})
+        P, n = m.object_frame(s["P"]), s["n"] @ m.R.T
+        p, u = join.spread_out(m, ~m.unseen)
+        return SimpleNamespace(mesh=m, P=P, n=n, p=p, u=u, scene=m.scene(), known=~m.unseen, folder=None)
+
+    def turned(self, a, R, t):
+        """The side as if its body lay turned: the same measured surface in another frame."""
+        m = mesh.Mesh(a.mesh.V @ R.T + t, a.mesh.F, a.mesh.guessed, np.eye(3), np.zeros(3))
+        return SimpleNamespace(mesh=m, P=a.P @ R.T + t, n=a.n @ R.T, p=a.p @ R.T + t, u=a.u @ R.T, scene=m.scene(), known=a.known, folder=None)
+
+    def test_a_turned_bracket_finds_its_place(self):
+        a = self.side("bracket")
+        R = camera.rotation(np.radians([[180.0, 0, 0]]))[0] @ camera.rotation(np.radians([[0, 0, 37.0]]))[0]
+        b = self.turned(a, R, np.array([5, -3, 45.0]))
+        r = {}
+        join.colours = lambda side, P: np.full((len(P), 3), np.nan)
+        Q, t = join.register(a, b, r)
+        self.assertLess(angle(Q @ R, np.eye(3)), 0.3)
+        self.assertLess(np.linalg.norm(Q @ np.array([5, -3, 45.0]) + t), 0.3)
+
+    def test_a_plain_box_is_refused(self):
+        a = self.side("box")
+        b = self.turned(a, camera.rotation(np.radians([[0, 0, 180.0]]))[0], np.zeros(3))
+        join.colours = lambda side, P: np.zeros((len(P), 3))
+        with self.assertRaises(SystemExit):
+            join.register(a, b, {})
+
+
+class Steps(unittest.TestCase):
+    def test_a_stopped_rerun_leaves_nothing_old_behind(self):
+        with tempfile.TemporaryDirectory() as d:
+            ran = []
+
+            def make(name, fail=False):
+                def run(r):
+                    if fail:
+                        raise SystemExit("no memory")
+                    ran.append(name)
+                    (Path(d) / f"{name}.x").write_text(name)
+                return run
+
+            def go(on=None, fail=False):
+                j = stages.Job(d)
+                j.step("mesh", ["mesh.x"], make("mesh"), on)
+                j.step("colour", ["colour.x"], make("colour", fail))
+                j.step("blender", ["blender.x"], make("blender"))
+
+            go()
+            go()
+            self.assertEqual(ran, ["mesh", "colour", "blender"])
+            with self.assertRaises(SystemExit):
+                go(on="another film", fail=True)
+            self.assertFalse((Path(d) / "blender.x").exists() or (Path(d) / "colour.x").exists())
+            go(on="another film")
+            self.assertEqual(ran[3:], ["mesh", "colour", "blender"])
+
+
+class Sheets(unittest.TestCase):
+    def test_a_big_flat_lid_is_not_taken_for_the_paper(self):
+        """Lines on a 180 x 250 mm box 40 mm high in the middle of the board, the camera always as high."""
+        rng = np.random.default_rng(0)
+        R, t = around(200)
+        C = camera.centres(R, t) * [1, 1, 0] + [0, 0, 260]
+        t = -np.einsum("nij,nj->ni", R, C)
+        p = np.array([-0.186, 0.404, 90.35])
+        at = np.full((200, 1440), np.nan, np.float32)
+        a = np.arange(1440)
+        for k in range(200):
+            v = np.arange(1080.0)
+            for u in a[::6]:
+                ray = camera.rays(np.stack([np.full(1080, float(u)), v], 1), CAM)
+                z = p[2] / (ray[:, 1] - p[0] - p[1] * ray[:, 0])
+                P = (ray * z[:, None] - t[k]) @ R[k]
+                on = (np.abs(P[:, 0] - 180) < 90) & (np.abs(P[:, 1] - 225) < 125)
+                e = np.where(z > 0, P[:, 2] - 40 * on, np.nan)
+                i = np.where(np.diff(np.sign(e)) != 0)[0]
+                i = i[np.abs(e[i]) < 5]
+                if len(i):
+                    at[k, u] = i[0] + rng.normal(0, 0.2)
+        ok = np.isfinite(at)
+        s = laser.Stripes(np.nan_to_num(at), ok * 50.0, ok * 0.0, ok * 2.0, False)
+        poses = board.Poses(frame=np.arange(200), R=R, t=t, cam=CAM, corners=np.zeros((63, 3)), known=np.ones(63, bool), rms=np.full(200, 0.2), seen=np.full(200, 30), sharp=np.ones(200))
+        cap = SimpleNamespace(board_size=(360, 450), plane0=None)
+        got = laser.fit_sheet(cap, poses, s, lambda xy: np.zeros(len(xy)), {})
+        self.assertLess(abs(got.p[2] - 90.35), 1.0)
+
+
+class Words(unittest.TestCase):
+    good = {"poses": {"frames": 100, "posed": 99, "kept_back_px": 0.4, "lens": "refined"}, "surface": {"passes_spread_mm": 0.25, "line_shifted": True},
+            "mesh": {"points_to_mesh_mm": [0.2, 0.7], "guessed_share": 0.05}, "gaps": {"missed_share": 0.02, "never_touched_cm2": 0, "missed_cm2": 1, "out_of_reach_cm2": 0, "stand": []}}
+
+    def but(self, step, **k):
+        return {**self.good, step: {**self.good[step], **k}}
+
+    def test_verdicts(self):
+        self.assertEqual(passport.verdict(self.good)[0], "good")
+        self.assertEqual(passport.verdict(self.but("gaps", missed_share=0.2))[0], "more")
+        self.assertEqual(passport.verdict(self.but("gaps", never_touched_cm2=12.0))[0], "more")
+        self.assertEqual(passport.verdict(self.but("mesh", guessed_share=0.2))[0], "more")
+        self.assertEqual(passport.verdict(self.but("poses", kept_back_px=1.1))[0], "bad")
+        self.assertEqual(passport.verdict(self.but("poses", posed=30))[0], "bad")
+
+    def test_advice(self):
+        self.assertIn("убирать", gaps.advice(self.good["gaps"])[0])
+        s = {"place_mm": [200, 0, 150], "up_deg": 37, "shows_cm2": 20.0}
+        a = gaps.advice({"missed_cm2": 30.0, "never_touched_cm2": 0, "out_of_reach_cm2": 10.0, "stand": [s]})
+        self.assertIn("стрелки 1", a[0])
+        self.assertIn("перевернуть", a[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

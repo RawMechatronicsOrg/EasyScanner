@@ -1,0 +1,97 @@
+# After the scan
+
+Python on a PC: from the film of a strobed scan ([docs/CAPTURE.md](../../docs/CAPTURE.md)) to a cloud, a textured model
+and a page that says whether the scan is any good. Nothing is asked and nothing is judged by eye: every choice is made
+by a number measured on data kept back from it, and where a step does not help it is not taken.
+
+```
+gpy postscan.py <capture>                  the model: .blend, .glb, colours, cloud, passport
+gpy postscan.py <capture> --level cloud    the cloud, the map of gaps and the passport only
+gpy postscan.py <capture> --level full     stereo of the same frames too: fills what the laser missed, checks the rest
+gpy gaps.py <capture>                      in a minute or two: what was missed and where to stand to get it
+gpy join.py <A.post> <B.post> --out <dir>  two scans of an object, turned over in between, into one model
+gpy passport.py <folder>                   the page again
+```
+
+`gpy` is `D:\tools\gpu-kit\gpy.cmd`: Python with torch for the graphics card, OpenCV, Open3D, SciPy, scikit-image and
+numba. The colours and the stereo need an NVIDIA card with 6 GB free; the cloud and the gaps need none. Blender makes
+the scene. Results go to `<capture>.post`. A step that is done is not run again, unless
+the film's part or an earlier step has changed (`--again` runs all).
+
+**It needs the strobe.** Frames are taken as seen at one moment, which only the flash makes true; a scan in steady light
+is refused.
+
+## What comes out
+
+| File | |
+|---|---|
+| `passport.html` | good, more to scan, or bad; the numbers, pictures, what the program decided |
+| `gaps.png` | what is missing in red on a frame of the film, an arrow for each place to stand |
+| `cloud.ply` | the object's surface as the laser measured it, board frame, mm, the engine's layout |
+| `model.blend`, `model.glb` | real size, standing on z = 0, colours packed. In the .blend the node "Show guessed" at 1 paints in red what nobody measured |
+| `colour.png`, `guessed.png` | the texture, and the same map of what was guessed |
+| `report.json` | every number and decision |
+
+## How it works, and what judges each step
+
+| Step | Does | Kept if |
+|---|---|---|
+| poses | every frame's pose, the corners' real places on the bent sheet, the lens | the lens is refined only if a fifth of the corners, kept back, says so |
+| surface | the laser's sheet fitted on the board | kept back stretches of frames lie better on the paper than with the phone's calibration |
+| | each frame's line shifted until it lies on the paper | the object, which had no say in it, gains |
+| | passes averaged along the normal, wide on plain places, narrow at edges | |
+| mesh | closed (Poisson); flat underside where the object stands: inside its lowest outline and under the rest of it, except where paper was seen; nothing where the camera looked through, nothing outside the hull of what was measured | |
+| stereo | PatchMatch with the laser masked out | in blocks where it was not told of the laser's surface it finds the same one: 0.3 mm off at most on average, six places of ten within 1 mm |
+| colour | the lamp's place found on the white paper, its light and shadows undone | light on kept back frames is told better than by a lamp at the camera |
+| | frames laid on each other by the picture | a third of the frames that had no part in it is then more like the texture |
+| | 2048 texels, or 4096 | the halves agree on finer detail than 2048 can hold |
+
+What is guessed is always guessed the same way: the underside is flat, a hole is closed smoothly, colour is carried over
+from beside it. Wires, rings and other parts thinner than 3 mm that stick out are left out, and the passport says so.
+
+## The numbers in the passport
+
+They say how far the measurements agree with each other. Whether they agree with the object only calipers can say
+([research/lines](../lines/README.md); `size.py` there reads `cloud.ply`). The scale is the board's square: a print that is
+off by a percent makes a model off by a percent. The limits are in `passport.py`; they were set on two scans of one
+object (2026-12-28) and will want moving when there are more.
+
+## Checked on
+
+Bodies whose truth is known, scanned in the computer: a bent board, a lens and a laser calibration that are off, noise, a
+real film codec (`synth.py`, 800 frames each, 2026-12-28).
+
+| | Truth | Came out |
+|---|---|---|
+| box, between flat sides, mm | 90.02 x 60.05 x 40.10 | 90.0 x 60.0 x 39.9 |
+| cloud against the box | | +0.07 mm on average, 95 % within 0.27 mm |
+| model where measured | | +0.06 mm, 95 % within 0.43 mm |
+| colour | | 0.99 of the true brightness, half of the places within 5 % |
+| place of the lamp, mm from the camera | 130, 87, 64 | 130, 87, 61 |
+| the box and the same turned over, joined | | 180 degrees, 0.10 mm apart; 1 % guessed instead of 8 and 10 % |
+| L-shaped bracket, volume from noisy points | 185.7 cm3 | 185.7 cm3 |
+
+Real films: two scans of one pencil case. The complete one comes out "more to scan" with the far end in red and the first
+arrow at it, which is the end that really was not filmed. Stereo, where it was not told of the laser's surface, lay
+0.01 mm from it on average, nine places of ten within 1 mm. The other the phone had given up on (0 points confirmed); here
+half of the case comes out, and both ends that are missing are found. **No real object measured with calipers has gone
+through yet**, nor has a real pair of scans for `join.py`.
+
+```
+gpy test_postscan.py                        the parts, on known data; about two minutes
+gpy synth.py <dir> --body box --frames 800  a synthetic scan (`--down 180`: turned over)
+gpy synth.py <dir> --judge <dir>.post       what came out of it against the truth
+```
+
+## Known to be weak
+
+- Shiny and thin things: a ring or a chain comes out as crumbs or not at all.
+- Two scans of something soft: turned over it is another shape, and `join.py` says so and stops.
+- A plain box or cylinder of one colour cannot be joined: it fits itself in several ways. Put a mark on it.
+- The board's own corners must be seen, 12 or nearly half of them: an object that covers most of the board is refused.
+- A dent some 3 mm wide is left on the pencil case's lid; its cause is not found.
+- Not tried on anything yet: a board with few corners, a laser line that stands, a red laser.
+- Stereo added next to nothing to the laser on the pencil case (271 points): there it is a check more than a help.
+- Time: on the 4.5 minutes of film of the pencil case, with the machine busy with other work, 6 minutes to the passport,
+  6 more to the model, 14 more with stereo; the quick map of gaps, 2. The working files take about a gigabyte a scan
+  (`work/`, needed only by `join.py`).
