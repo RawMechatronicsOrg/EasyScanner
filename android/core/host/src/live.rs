@@ -40,7 +40,7 @@ use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -433,8 +433,6 @@ struct Shared {
     /// What waits for the ingest thread: `FRAME`s, and the bytes of every message.
     queued_frames: AtomicUsize,
     queued_bytes: AtomicUsize,
-    /// A connection was cut because more waited for the ingest than it may.
-    behind: AtomicBool,
     /// The ids of the `STILL_REQUEST`s whose `STILL` has not come.
     asked_stills: Mutex<BTreeSet<String>>,
     seen: Mutex<Seen>,
@@ -815,7 +813,6 @@ impl Stream {
             latest: AtomicU32::new(0),
             queued_frames: AtomicUsize::new(0),
             queued_bytes: AtomicUsize::new(0),
-            behind: AtomicBool::new(false),
             asked_stills: Mutex::new(BTreeSet::new()),
             seen: Mutex::new(Seen::default()),
             strobe: OnceLock::new(),
@@ -880,7 +877,7 @@ impl Stream {
             need_key: true,
             current: 0,
             link: None,
-            closed_early: None,
+            closed_early: BTreeMap::new(),
             connections: 0,
             end: None,
             exchanges: Vec::new(),
@@ -964,6 +961,8 @@ impl Stream {
         let (max_frames, max_bytes) = (self.max_queued_frames, self.max_queued_bytes);
         // the ingest is behind: video goes again from a key frame
         let mut dropping = false;
+        // the connection was cut because what is never dropped did not fit
+        let mut behind = false;
         let link = HostLink::start(reader, stream, peer.accepts, self.sh.clock.clone(), move |ev, _tx| {
             lock(&sh.liveness).heard(Instant::now());
             let i = match ev {
@@ -983,11 +982,12 @@ impl Stream {
                     let w = m.weight();
                     if sh.queued_bytes.fetch_add(w, Ordering::SeqCst) + w > max_bytes {
                         // what is never dropped does not fit: the connection ends, lost
-                        sh.behind.store(true, Ordering::SeqCst);
+                        behind = true;
                         let _ = cut.shutdown(std::net::Shutdown::Both);
                     }
                     Input::Msg(n, m, t)
                 }
+                Event::Closed(_) if behind => Input::Closed(n, Some("the host fell behind: more of the phone's messages waited for it than it keeps".into())),
                 Event::Closed(why) => Input::Closed(n, why),
             };
             sh.input(i);
@@ -1084,8 +1084,8 @@ struct Ingest {
     /// The connection whose messages count.
     current: u32,
     link: Option<HostLink>,
-    /// A connection that closed before its link was handed on, and why.
-    closed_early: Option<(u32, Option<String>)>,
+    /// The connections that closed before their links were handed on, and why.
+    closed_early: BTreeMap<u32, Option<String>>,
     connections: u32,
     end: Option<End>,
     exchanges: Vec<Exchange>,
@@ -1255,7 +1255,7 @@ impl Ingest {
                     *lock(&self.sh.sender) = Some(link.sender());
                     self.log("peer", json!({"connection": self.connections, "address": addr}));
                     self.link = Some(link);
-                    if let Some((_, why)) = self.closed_early.take().filter(|c| c.0 == n) {
+                    if let Some(why) = self.closed_early.remove(&n) {
                         return self.over(why);
                     }
                 } else {
@@ -1271,16 +1271,11 @@ impl Ingest {
                 }
             }
             Input::Closed(n, why) => {
-                let why = if self.sh.behind.swap(false, Ordering::SeqCst) {
-                    Some("the host fell behind: more of the phone's messages waited for it than it keeps".to_string())
-                } else {
-                    why
-                };
                 if n == self.current && self.link.is_some() {
                     return self.over(why);
                 }
                 if n >= self.current {
-                    self.closed_early = Some((n, why));
+                    self.closed_early.insert(n, why);
                 }
             }
             Input::End(end) => {
