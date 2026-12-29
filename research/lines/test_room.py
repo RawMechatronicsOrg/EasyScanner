@@ -1,9 +1,16 @@
 """The range finder's plane on lines whose place is known: python test_room.py"""
 
+import json
+import tempfile
+from argparse import Namespace
+from pathlib import Path
+from unittest import mock
+
 import cv2
 import numpy as np
 
-from room import fit_plane, on_board, ranges
+import strobed
+from room import ENOUGH, Room, fit_plane, on_board, ranges
 
 K, DIST = np.array([[1454.0, 0, 994], [0, 1454, 732], [0, 0, 1]]), np.array([0.12, -0.27, 0, 0, 0])
 N, D = np.array([0.368, -0.9136, -0.1729]) / np.linalg.norm([0.368, -0.9136, -0.1729]), -83.0
@@ -56,6 +63,39 @@ def test_plane():
         print(f"noise {noise} px, board {mm} mm {deg} deg: off by {off[0]:.2f} mm at 1.2 m, {off[1]:.2f} at 2 m; it expects {sure:.2f} at 1.2 m; baseline {d:.2f}")
         assert off[0] < worst and off[1] < worst * 3.5
         assert abs(abs(d) - 83) < 0.01 + worst / 4
+
+
+def test_enough_keeps_the_plane():
+    """Who will not go on after 25 lines gets the plane of these, and it is the laser's."""
+    rng, now = np.random.default_rng(8), {}
+    grid = np.array([[x * 45.0, y * 45.0, 0] for y in range(1, 10) for x in range(1, 8)], np.float32)
+
+    def frames(limit):
+        for _ in range(ENOUGH + 8):
+            line, r, t = board_line(rng, 0.2, 0.0, 0.0)
+            now.update(line=line.astype(np.float32), corners=cv2.projectPoints(grid, r, t, K, DIST)[0][:, 0].astype(np.float32))
+            h = np.zeros(78, np.float32)
+            a, e = r.T, strobed.H["euler"]
+            h[strobed.H["distance"]], h[e:e + 3] = t[2], np.degrees([np.arctan2(a[2, 1], a[2, 2]), -np.arcsin(a[2, 0]), np.arctan2(a[1, 0], a[0, 0])])
+            yield h
+        raise strobed.Stop("next")
+
+    with tempfile.TemporaryDirectory() as d:
+        at = Path(d)
+        (at / "engine.json").write_text(json.dumps({"board": {"squares_x": 8, "squares_y": 10, "square_mm": 45, "marker_mm": 33.3, "dict": 5}}))
+        (at / "live_intrinsics.json").write_text(json.dumps({"fx": K[0, 0], "fy": K[1, 1], "cx": K[0, 2], "cy": K[1, 2], "dist": DIST.tolist(), "width": 1920, "height": 1440}))
+        a = Namespace(phone="", strobe="", config=str(at / "engine.json"), out=str(at / "out"), calibrations=d, iso=None, voice=False, led_us=1, laser_us=1, boardless=True)
+        with mock.patch.object(strobed.Eyes, "start"), mock.patch.object(strobed.Bench, "start"), mock.patch.object(strobed.Voice, "start"), mock.patch("time.sleep"):
+            g = Room(a)
+            g.start, g.run, g.frames = lambda *x: (5.0, True), mock.Mock(), frames
+            g.layer = lambda kind: now["corners"] if kind == 1 else now["line"] if kind == 9 else np.zeros((0, 2), np.float32)
+            g.numbered = lambda h, corners: (grid, corners)
+            g.laser()
+        j = json.loads((at / "laser_plane.json").read_text())
+    n, dist = np.array(j["n"]), j["d"]
+    if n @ N * dist * D < 0 or dist * D < 0:
+        n, dist = -n, -dist
+    assert np.degrees(np.arccos(np.clip(n @ N, -1, 1))) < 0.3 and abs(dist - D) < 3, (n, dist)
 
 
 if __name__ == "__main__":

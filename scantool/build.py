@@ -3,10 +3,11 @@
     python build.py --live http://127.0.0.1:8192 --calibrations FOLDER --farm FARM.json --out FOLDER
     python build.py CAPTURE --way WAY.npz --walk WALK.json --farm FARM.json --out FOLDER
 
-then http://127.0.0.1:8772. The first takes what `easyscanner-host live --boardless ... --room --view 8192` sees and is what
+The guide draws it from http://127.0.0.1:8772/state and /cloud meanwhile. The first takes what `easyscanner-host live --boardless ... --room --view 8192` sees and is what
 `scantool.py` runs. The second is given a recorded walk, at the pace it was filmed at, with a way found before: WAY is what
 research/boardless/walk.py leaves, WALK the walk.json with the lens of that way. FARM names the cards:
 {"workers": [{"name": "...", "command": ["python", "worker.py", "HOME"]}, ...]}, see README.md.
+What it leaves: room.ply; room.bin, the same as /cloud gives it; room.jpg, a picture of it; and at last room.json.
 """
 
 import argparse
@@ -33,7 +34,6 @@ from walk import Lens, Walk, quarters
 
 from shared import ply
 
-HERE = Path(__file__).resolve().parent
 KEEP_M, KEEP_DEG = 0.12, 7.0  # a picture is kept for later ones to be compared with when the camera has moved or turned so far
 CONTEXT = 3  # kept pictures given along with the new ones
 HELD = 10  # of so many pictures one is not used, but asked: its laser's points are held against the room
@@ -60,7 +60,8 @@ class Build:
         self.skin = Skin(self.room, Pictures((self.full.w, self.full.h), (h // 2, w // 2), a.pictures, self.room.device))
         self.last = None  # the picture last kept for its colours
         self.kept, self.lines, self.held = deque(maxlen=60), Lines(), []
-        self.stats = {"frames": 0, "used": 0, "poor": 0, "behind_ms": 0, "t": 0.0, "length": self.walk.length}
+        self.stats = {"frames": 0, "used": 0, "poor": 0, "behind_ms": 0, "t": 0.0, "walked_m": 0.0, "length": self.walk.length}
+        self.stood = None  # where the way was measured up to
         self.behind, self.path, self.over = deque(maxlen=60), [], False
         self.started = None
         self.begun = time.time_ns()  # the page tells by it one room from the next
@@ -105,7 +106,11 @@ class Build:
             if not shot.sure:
                 continue
             c = -shot.pose[:3, :3].T @ shot.pose[:3, 3]
+            self.stats.setdefault("since", shot.t)
             self.path.append((c.tolist(), shot.pose[2, :3].tolist()))
+            far = 0.0 if self.stood is None else float(np.linalg.norm(c - self.stood))
+            if self.stood is None or far > 0.05:  # the hand's tremble is no way
+                self.stats["walked_m"], self.stood = round(self.stats["walked_m"] + far, 2), c
             if self.stats["frames"] % HELD == 0:
                 shot.filmed = shot.picture = None  # only its line is asked for
                 self.held.append(shot)
@@ -176,6 +181,11 @@ class Build:
             s["path"] = [[round(x, 3) for x in (p[0], -p[1], -p[2])] for p, _ in self.path[:: max(1, len(self.path) // 400)]]
         return s
 
+    def cloud(self, have, most=6_000_000):
+        """The version somebody has who takes this, <i8, and what they lack who have `have`: Skin.since."""
+        version, body = self.skin.since(have, most)
+        return np.array([version], "<i8").tobytes() + body
+
     def judge(self):
         """How far the laser's points of the pictures held back are from the room's surface."""
         P, _, _ = self.room.surface()
@@ -214,12 +224,18 @@ class Build:
         self.room.changed += 1
         while self.skin.update(all_of_it=True):
             pass
-        s = self.state()
-        s.pop("path", None)
+        s, out = self.state(), Path(self.a.out)
         P, C = self.skin.cloud()
-        ply.write(Path(self.a.out) / "room.ply", P * [1, -1, -1], C)
+        ply.write(out / "room.ply", P * [1, -1, -1], C)
+        (out / "room.bin").write_bytes(self.cloud(-1, 1 << 62))
+        picture, pose = self.skin.pictures.one()
+        picture = np.rot90(picture, -quarters(pose))  # upright, and as wide as the list has them
+        h = min(picture.shape[0], picture.shape[1] * 3 // 4)
+        top = (picture.shape[0] - h) // 2
+        cv2.imwrite(str(out / "room.jpg"), cv2.resize(picture[top:top + h], (480, 360), interpolation=cv2.INTER_AREA))
+        s["size_mm"] = (1000 * (np.quantile(P, 0.995, 0) - np.quantile(P, 0.005, 0))).round().tolist() if len(P) else None
         s["took_s"], s["judged"] = round(took, 1), self.judge()
-        (Path(self.a.out) / "room.json").write_text(json.dumps(s, indent=1))  # the last: whoever waits for it finds all of it
+        (out / "room.json").write_text(json.dumps(s, indent=1))  # the last: whoever waits for it finds all of it
         print(json.dumps(s, indent=1), flush=True)
 
 
@@ -231,13 +247,10 @@ def serve(build, port):
             if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
                 return self.send_error(403)
             path, _, query = self.path.partition("?")
-            if path == "/":
-                body, kind = (HERE / "build.html").read_bytes(), "text/html; charset=utf-8"
-            elif path == "/state":
+            if path == "/state":
                 body, kind = json.dumps(build.state()).encode(), "application/json"
             elif path == "/cloud":
-                version, body = build.skin.since(int(query.partition("=")[2] or 0))
-                body, kind = np.array([version], "<i8").tobytes() + body, "application/octet-stream"
+                body, kind = build.cloud(int(query.partition("=")[2] or 0)), "application/octet-stream"
             else:
                 return self.send_error(404)
             self.send_response(200)
@@ -277,7 +290,6 @@ def main():
     p.add_argument("--high", type=float, nargs=3, default=(4, 4, 1.2), metavar=("X", "Y", "Z"))
     p.add_argument("--pictures", type=int, default=420, help="full pictures kept on the card for the colours, 5 MB each")
     p.add_argument("--port", type=int, default=8772)
-    p.add_argument("--stay", action="store_true", help="the page stays when the walk is over")
     a = p.parse_args()
     if not (a.calibrations if a.live else a.capture and a.way and a.walk):
         p.error("either --live with --calibrations, or CAPTURE with --way and --walk")
@@ -287,9 +299,6 @@ def main():
     try:
         serve(o, a.port)
         o.run()
-        o.farm.end()  # the cards are free again
-        while a.stay:
-            time.sleep(1)
     except KeyboardInterrupt:
         pass
     finally:

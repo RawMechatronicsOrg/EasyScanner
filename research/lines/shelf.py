@@ -28,8 +28,13 @@ def size(P):
     return (np.quantile(P, 0.995, 0) - np.quantile(P, 0.005, 0)).tolist()
 
 
+def is_room(folder):
+    """Whether it is what the scan tool (../../scantool) left of a walk."""
+    return all((Path(folder) / n).is_file() for n in ("room.json", "room.bin"))
+
+
 class Shelf:
-    """The captures in the folders under `root` that have a scan's cloud, the newest first. What is known of them, their names among
+    """The captures in the folders under `root` that have a scan's cloud and the rooms of the scan tool, the newest first. What is known of them, their names among
     it, and a small picture of each are kept in `root`/.guide."""
 
     def __init__(self, root):
@@ -87,11 +92,28 @@ class Shelf:
                 print(f"! {capture}: left out of the list, {e!r}", flush=True)
                 continue
             rows.append(row)
+        for f in self.root.glob("*/room-*/room.json"):
+            try:
+                if is_room(f.parent):
+                    rows.append(self._room(f.parent))
+            except Exception as e:  # noqa: BLE001
+                print(f"! {f.parent}: left out of the list, {e!r}", flush=True)
         with self.lock:
             for r in rows:      # a name may have been given meanwhile
-                r.update(name=self.known[r["id"]].get("name") or "Scan", mode=self.known[r["id"]].get("mode"))
+                r.update(name=self.known[r["id"]].get("name") or r["name"], mode=self.known[r["id"]].get("mode"))
             self.rows = sorted(rows, key=lambda r: r["when"], reverse=True)
         self._save()
+
+    def _room(self, folder):
+        r = json.loads((folder / "room.json").read_text(encoding="utf8"))
+        with self.lock:
+            self.known.setdefault(folder.name, {})["mode"] = "tool"
+        to = self.keep / f"{folder.name}.jpg"
+        if not to.is_file() and (folder / "room.jpg").is_file():
+            self.keep.mkdir(parents=True, exist_ok=True)
+            to.write_bytes((folder / "room.jpg").read_bytes())
+        return {"id": folder.name, "folder": str(folder), "name": "Room", "when": datetime.fromtimestamp((folder / "room.json").stat().st_mtime).astimezone().isoformat(timespec="minutes"), "size": r.get("size_mm"), "points": r["points"],
+                "mode": "tool", "model": False, "picture": to.is_file()}
 
     def _picture(self, capture, session):
         """Whether there is a small picture of it; it is taken from the film once."""

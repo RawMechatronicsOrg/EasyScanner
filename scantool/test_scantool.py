@@ -157,3 +157,15 @@ def test_a_command_that_is_not_there_is_said_and_the_others_work(tmp_path):
     assert answers(g, 1)[0][0].about == 7
     g.end()
     f.end()
+
+
+def test_all_cards_share_the_work_though_one_is_faster():
+    f = farm((0, 0, 0.01), (0, 0, 0.04), (0, 0, 0.04))
+    while any(w.state == "starting" for w in f.workers):
+        time.sleep(0.02)
+    for i in range(30):  # as pictures come: each before the next
+        f.put(Job([(b"x", np.eye(3), np.eye(4))], 1, i))
+        time.sleep(0.03)
+    answers(f, 30)
+    assert min(w.done for w in f.workers) >= 7, [w.done for w in f.workers]
+    f.end()

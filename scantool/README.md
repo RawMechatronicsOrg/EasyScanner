@@ -62,7 +62,7 @@ the worker ends with it (where the network broke off, once that machine notices)
 keeps a worker from taking more of a card that others use too; while that card is full, its work goes to the rest. `--device
 cuda:1` is the second card.
 
-**3. See that they work.** With the same Python:
+**3. See that they work.** The guide does it on its set-up screen (below), with the same Python from a console:
 
 ```
 python scantool/scantool.py check --farm farm.json
@@ -73,35 +73,39 @@ It wakes every card, gives each the work of a walk and says how fast it is, or w
 ```
 This PC: RTX 5060 Ti, 208 ms for three pictures, 14 a second
 Second PC, card 0: RTX 2060 SUPER, 299 ms for three pictures, 10 a second
-together 24 pictures a second; ask for no more than two thirds of it, --rate 16
+together 24 pictures a second; the guide asks for no more than two thirds of it, 16
 ```
 
-One card is enough to begin with: fewer pictures a second make the room thinner where you walk fast.
+One card is enough to begin with: fewer pictures a second make the room thinner where you walk fast. With several, all share the
+work.
 
 ## Walk
 
 ```
-python scantool/scantool.py --phone http://PHONE:8080 --strobe http://BOARD --config engine.json --farm farm.json --rate 16 --host /home/YOU/EasyScanner/android/core/target/release/easyscanner-host --out D:/scans/rooms
+python research/lines/strobed.py --phone http://PHONE:8080 --strobe http://BOARD --config engine.json --farm farm.json --gpy PYTHON --host /home/YOU/EasyScanner/android/core/target/release/easyscanner-host --out D:/scans/now --open
 ```
 
-`--host` is where `cargo` left the host in WSL, the rest is as for `strobed.py`. Keep `--out` outside this repository: it is a film
-of your home.
+This is the guide of all three ways to scan, http://127.0.0.1:8770: pick "Scan tool" on its start screen. (`scantool/scantool.py` with
+the same options begins with it picked.) `--gpy` is the Python with PyTorch, `--host` where `cargo` left the host in WSL. Keep `--out`
+outside this repository: it is a film of your home. Without `--farm` the list of the cards is looked for beside `--out`.
 
-http://127.0.0.1:8770 leads: the focus, the flash, the camera and the laser's plane are set on the board, once; `--from walk` goes
-straight to the walk with what was kept. Then
+The start screen says what is there and what is not; "Set up" beside the graphics cards leads to this instruction in short and to the
+check. The first time, "Calibrate and scan" sets the focus, the flash, the camera and the laser's plane on the board; a room has
+calibrations of its own, in `room/` of the guide's folder, for its focus is another. Then
 
-1. it wakes the cards, and the room's page opens, http://127.0.0.1:8772;
+1. it wakes the cards;
 2. you move the phone over the board for some fifteen seconds: the board gives the room its size, and the tracker learns what stands
    around. After that nobody asks the board any more, and it may be put away;
-3. you walk, slowly and sideways, half a metre to two and a half from the walls, and come back to places from another side. When it
-   says that it is lost, go back to where you have been;
+3. you walk, slowly and sideways, half a metre to two and a half from the walls, and come back to places from another side. The room
+   grows on the screen. When it says that you are lost, go back to where you have been. Away from the screen, switch the voice on;
 4. a hand over the camera for two seconds ends it.
 
-In the folder it names are `room.ply`, points 5 mm apart in their own colours, in metres, z up from the board, and `room.json`,
-how it went. The film is kept as every capture is, so the same walk can be built again, with other settings or without the phone:
+The folder it names, `room-…` in `--out`, has `room.ply`: points 5 mm apart in their own colours, in metres, z up from the board; and
+`room.json`: how it went. The room is in the start screen's list from then on. The film is kept as every capture is, so the same
+walk can be built again, with other settings or without the phone:
 
 ```
-python scantool/scantool.py try CAPTURE --calibrations DIR --farm farm.json --host … --out D:/scans/rooms
+python scantool/scantool.py try CAPTURE --calibrations DIR --farm farm.json --gpy PYTHON --host … --out D:/scans/now
 ```
 
 `DIR` holds the `live_intrinsics.json`, `laser_plane.json` and `boardless.json` of that walk.
@@ -114,13 +118,13 @@ Dark and shiny things, glass and mirrors come out badly or not at all. Turn moni
 |---|---|---|
 | `easyscanner-host --boardless … --room` | The film, the engine, the tracker that finds the camera's place without the board, the laser's line | this PC |
 | `live.py` | Takes each frame, its pose and its line from the host; `walk.py` does the same for a recorded walk whose way was found before | this PC |
-| `farm.py`, `wire.py` | Three new frames and three kept before them make a job; each goes to the card that will be through with it first. What a machine that goes away had in hand goes to the others | this PC |
+| `farm.py`, `wire.py` | Three new frames and three kept before them make a job; each goes to the card that has been idle longest. What a machine that goes away had in hand goes to the others | this PC |
 | `worker.py`, `net.py` | Depth of these frames by the net, told where each was taken from | every card |
 | `lines.py` | The laser puts the depth right: the lines of the last six seconds, brought into the new picture, say all over it how far off it is | this PC |
 | `fuse.py` | All of it averaged in a grid of cubes of 15 mm; the surface is where it passes between two | this PC's card |
 | `skin.py` | Points 5 mm apart on that surface, each coloured from the full picture that shows it best | this PC's card |
-| `build.py`, `build.html` | Runs all of it; the room as it grows, the way, and what each card does | |
-| `scantool.py` | The guided walk, `check` and `try` | |
+| `build.py` | Runs all of it, and tells the guide's page of the room as it grows | this PC |
+| `scantool.py` | The mode in the guide, `check` and `try` | |
 
 The laser makes it. Of 110 frames of a walk, off the laser's own points that had no say, all over the picture:
 

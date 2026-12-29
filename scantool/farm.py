@@ -26,7 +26,7 @@ class Worker:
     def __init__(self, farm, number, name, command, log):
         self.farm, self.number, self.name, self.card, self.state = farm, number, name, "", "starting"
         self.has, self.done, self.pictures, self.ms, self.recent = {}, 0, 0, deque(maxlen=30), deque(maxlen=400)
-        self.out = queue.Queue()
+        self.out, self.given = queue.Queue(), 0  # the number of the last job it was given
         try:
             self.p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
         except OSError as e:
@@ -101,15 +101,16 @@ class Farm:
     """`workers`: [(name, command)]; `log`: an open file for what they say. `answers`: (job, worker, depth, sure) of each job:
     depth (new, h, w) in 1/4000 m, sure in 1/16."""
 
-    def __init__(self, workers, log=None, most=60):
+    def __init__(self, workers, log=None, most=60, quiet=False):
         self.waiting, self.lock, self.answers, self.notes, self.count, self.most, self.dropped = deque(), threading.Lock(), queue.Queue(), [], 0, most, 0
-        self.workers = []
+        self.quiet, self.workers = quiet, []
         for i, (name, command) in enumerate(workers):
             self.workers.append(Worker(self, i, name, command, log))
 
     def note(self, text):
         self.notes.append(text)
-        print("!", text, flush=True)
+        if not self.quiet:
+            print("!", text, flush=True)
 
     def put(self, job):
         with self.lock:
@@ -131,10 +132,10 @@ class Farm:
                 free = [w for w in self.workers if w.state == "ready" and len(w.has) < AHEAD]
                 if not free or not self.waiting:
                     return
-                # to the one that will be through with it first
-                w = min(free, key=lambda w: (len(w.has) + 1) * (np.median(w.ms) if w.ms else 200))
+                # to the one that has been idle longest, so that all share the work; when none is, to who will be through with it first
+                w = min(free, key=lambda w: (1, (len(w.has) + 1) * (np.median(w.ms) if w.ms else 200)) if w.has else (0, w.given))
                 job = self.waiting.popleft()
-                w.has[job.head["id"]] = job
+                w.has[job.head["id"]], w.given = job, self.count
             w.out.put(job)
 
     def left(self):

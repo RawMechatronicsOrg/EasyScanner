@@ -434,7 +434,7 @@ class Page(Made):
         with socket.socket() as q:
             q.bind(("127.0.0.1", 0))
             port = q.getsockname()[1]
-        s = st.serve(g, port)
+        s = st.serve(st.Stage(g), port)
         self.addCleanup(s.server_close)
         self.addCleanup(s.shutdown)
 
@@ -466,7 +466,7 @@ class Page(Made):
         ask(f"/do/next?k={g.ui['k']}", b"")
         self.assertEqual(g.wish, "next")
         with self.assertRaises(SystemExit):
-            st.serve(g, port)
+            st.serve(st.Stage(g), port)
         st.note("a line")
         j = json.loads(ask("/live?n=0&l=0")[1])
         self.assertTrue(j["log"][-1].endswith("a line"))

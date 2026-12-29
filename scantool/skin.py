@@ -60,6 +60,14 @@ class Pictures:
         self.K, self.K_depth = (torch.tensor(np.asarray(k), dtype=torch.float32, device=dev) for k in (K, K_depth))
         self.count += 1
 
+    def one(self):
+        """A full picture from the middle of the walk, (h, w, 3) BGR, and the pose it was taken from."""
+        with self.lock:
+            i = self.count // 2
+            P = np.eye(4)
+            P[:3, :3], P[:3, 3] = self.R[i].cpu().numpy(), self.t[i].cpu().numpy()
+            return self.full[i].permute(1, 2, 0).flip(2).cpu().numpy(), P
+
     def _look(self, a, f, u, v):
         """Between the pixels of a[f] at (u, v): (n, 3)."""
         h, w = a.shape[2:]
