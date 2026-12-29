@@ -9,6 +9,8 @@
 //! - [`refine`]: that fit kept up beside the engine, from the engine's results;
 //! - [`boardless`]: the scan carried on where the board is out of sight, on a
 //!   PC only;
+//! - [`rig`], [`joint`]: two phones on one mount, and what both saw of one
+//!   flash joined (docs/TWO_PHONES.md);
 //! - [`capture`]: a capture's files, read by the format's rules;
 //! - [`yuv`]: frames as the engine takes them, the colour conversion a
 //!   decoded film needs, and the raw frame files;
@@ -41,12 +43,14 @@ pub mod decode;
 pub mod film;
 pub mod hosted;
 pub mod http;
+pub mod joint;
 pub mod live;
 pub mod mp4;
 pub mod net;
 pub mod record;
 pub mod refine;
 pub mod replay;
+pub mod rig;
 pub mod sha256;
 pub mod stream_capture;
 pub mod strobe;
