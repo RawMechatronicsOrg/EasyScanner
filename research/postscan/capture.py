@@ -95,7 +95,7 @@ def _lit(film, seconds):
         first = next(iter(film.metas))
         start, stop = first + int(seconds[0] * 1e9), first + int(seconds[1] * 1e9)
     rows = []
-    for v in film.videos:
+    for v in filter(Path.is_file, film.videos):        # a folder may have been copied in part
         for i, f in enumerate(records(v)):
             ts = f["ts_ns"]
             m = film.metas.get(ts, {})

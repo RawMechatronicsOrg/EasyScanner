@@ -135,6 +135,9 @@ class Files(unittest.TestCase):
             self.assertEqual(got, [(0, 1000, 0), (1, 1001, 1), (3, 1003, 3), (4, 1004, 4), (5, 1005, 5)])
             self.assertEqual([i for i, *_ in film.pictures(f.videos[0], lambda i, r: r["ts_ns"] == 1004)], [4])
             self.assertEqual(list(film.pictures(f.videos[0], lambda i, r: False)), [])
+            whole = (d / "engine.jsonl").read_text()
+            (d / "engine.jsonl").write_text(whole.replace("\n", "\n{spoiled\n\n[1]\n", 1) + '\n{"k": "frame", "ts_')      # and the writer died
+            self.assertEqual(film.Film(d).metas, f.metas)
             self.assertEqual(len(film.sensor(d, film.GYRO)[0]), 0)
             rows = np.zeros(3, film.IMU)
             rows["t"], rows["kind"], rows["x"] = [30, 20, 25], [1, 1, 2], [3, 2, 9]
@@ -152,6 +155,10 @@ class Files(unittest.TestCase):
             head = "ply\nformat ascii 1.0\ncomment x\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\nend_header\n1 2 3\n4 5 6\n"
             (Path(d) / "b.ply").write_text(head, newline="\n")
             self.assertEqual(ply.read(Path(d) / "b.ply").tolist(), [[1, 2, 3], [4, 5, 6]])
+            for cut in ("", head[:60]):
+                (Path(d) / "c.ply").write_text(cut, newline="\n")
+                with self.assertRaises(ValueError):
+                    ply.read(Path(d) / "c.ply")
 
 
 if __name__ == "__main__":

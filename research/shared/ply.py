@@ -11,7 +11,10 @@ def read(path):
     """The points' places (n, 3), float32."""
     with open(path, "rb") as f:
         n, props, text = 0, [], False
-        while (line := f.readline().decode("ascii", "replace").split()) != ["end_header"]:
+        while (raw := f.readline()).split() != [b"end_header"]:
+            if not raw:
+                raise ValueError(f"{path}: no .ply, or cut short in its header")
+            line = raw.decode("ascii", "replace").split()
             if line[:2] == ["element", "vertex"]:
                 n = int(line[2])
             elif line and line[0] == "property":

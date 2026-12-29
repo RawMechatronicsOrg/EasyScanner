@@ -6,13 +6,13 @@ How good that is, is measured on stretches of such frames kept back. Not good en
 added, and the report says why.
 """
 
-import json
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 from camera import rotation
+from shared.film import objects
 
 SURE = 1.0  # mm: what the tracker may think it is off by
 NEAR = 15  # frames on each side the step is taken from
@@ -29,8 +29,7 @@ class Told:
         self.at, self.doubt, self.anew = {}, [], []
         for path in paths:
             base, first, events = None, None, []
-            for line in Path(path).read_text(encoding="utf-8").splitlines():
-                r = json.loads(line)
+            for r in objects(path):
                 if "event" in r:
                     if "turned by hand" in r["event"]:
                         events.append((r.get("since_ns"), r["t_s"]))

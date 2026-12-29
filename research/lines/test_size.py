@@ -40,5 +40,6 @@ def test_the_exports_format_is_read(tmp_path):
     r = np.zeros(len(p), np.dtype([("p", "<f4", 3), ("c", "u1", 3)]))
     r["p"] = p
     f = tmp_path / "scan.ply"
-    f.write_bytes(b"ply\nformat binary_little_endian 1.0\nelement vertex %d\nend_header\n" % len(p) + r.tobytes())
+    f.write_bytes(b"ply\nformat binary_little_endian 1.0\nelement vertex %d\n" % len(p)
+                  + b"".join(b"property float %c\n" % c for c in b"xyz") + b"".join(b"property uchar %s\n" % c for c in (b"red", b"green", b"blue")) + b"end_header\n" + r.tobytes())
     assert np.allclose(size.ply.read(f), p, atol=1e-4)

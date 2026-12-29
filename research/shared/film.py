@@ -12,6 +12,21 @@ IMU = np.dtype([("t", "<i8"), ("kind", "<u4"), ("x", "<f4"), ("y", "<f4"), ("z",
 GYRO, ACC = 1, 2
 
 
+def objects(log):
+    """The JSON objects of a file that grows line by line. A last line cut short, its writer died over it, is left out; so is
+    a spoiled one before it, with a note."""
+    with open(log, encoding="utf8", errors="replace") as lines:
+        for n, line in enumerate(lines, 1):
+            try:
+                r = json.loads(line)
+            except ValueError:
+                r = None
+            if isinstance(r, dict):
+                yield r
+            elif line.endswith("\n"):
+                print(f"! {log}: line {n} is spoiled, left out", flush=True)
+
+
 def records(video):
     """The records of a film file's frames, in its order."""
     return json.loads(Path(video).with_suffix(".json").read_text(encoding="utf8"))["frames"]
@@ -46,15 +61,14 @@ class Film:
         log = self.folder / "engine.jsonl"
         self.logged = log.is_file()
         if self.logged:
-            with log.open(encoding="utf8") as lines:
-                for r in map(json.loads, lines):
-                    if r["k"] == "frame":
-                        last = r["ts_ns"]
-                        self.metas[last] = r.get("meta") or {}
-                    elif r["k"] == "open":
-                        self.config = r.get("config") or {}
-                    elif r["k"] == "cmd":
-                        self.commands.append((r["name"], last))
+            for r in objects(log):
+                if r["k"] == "frame":
+                    last = r["ts_ns"]
+                    self.metas[last] = r.get("meta") or {}
+                elif r["k"] == "open":
+                    self.config = r.get("config") or {}
+                elif r["k"] == "cmd":
+                    self.commands.append((r["name"], last))
 
     @property
     def board(self):
