@@ -129,6 +129,16 @@ static esp_err_t post_stop(httpd_req_t *r)
     return send_state(r);
 }
 
+/* A stroboscope by hand: index.html. */
+extern const char index_html_start[] asm("_binary_index_html_start");
+extern const char index_html_end[]   asm("_binary_index_html_end");
+
+static esp_err_t get_page(httpd_req_t *r)
+{
+    httpd_resp_set_type(r, "text/html; charset=utf-8");
+    return httpd_resp_send(r, index_html_start, index_html_end - index_html_start - 1); /* less the NUL */
+}
+
 /* What runs, and whether an update stuck. */
 static esp_err_t get_ota(httpd_req_t *r)
 {
@@ -179,6 +189,7 @@ void http_start(void)
     httpd_handle_t server;
     ESP_ERROR_CHECK(httpd_start(&server, &cfg));
     const httpd_uri_t routes[] = {
+        { .uri = "/", .method = HTTP_GET, .handler = get_page },
         { .uri = "/clock", .method = HTTP_GET, .handler = get_clock },
         { .uri = "/strobe", .method = HTTP_GET, .handler = send_state },
         { .uri = "/strobe", .method = HTTP_POST, .handler = post_strobe },

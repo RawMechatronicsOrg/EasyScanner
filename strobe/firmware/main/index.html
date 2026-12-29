@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strobe</title>
+<style>
+  /* Served by the board, possibly with no internet: nothing external. */
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; padding: 16px; max-width: 480px; background: #101012; color: #ececf0; font: 17px/1.4 system-ui, sans-serif; }
+  #hz { font-size: 64px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; margin: 4px 0 0; }
+  #hz small { font-size: 24px; color: #9a9aa6; font-weight: 400; }
+  .row { display: flex; gap: 8px; margin: 10px 0; }
+  button { flex: 1; min-height: 56px; border: 1px solid #34343c; border-radius: 10px; background: #1b1b20; color: inherit; font: inherit; touch-action: manipulation; }
+  button:active { background: #2a2a32; }
+  #go { min-height: 72px; font-size: 22px; font-weight: 600; background: #1e7a46; border-color: #1e7a46; }
+  #go.on { background: #a33030; border-color: #a33030; }
+  label { display: block; margin-top: 14px; color: #9a9aa6; }
+  input { width: 100%; height: 40px; accent-color: #3ddc84; }
+  p { color: #9a9aa6; font-size: 14px; }
+  #say { min-height: 1.4em; color: #ffb454; }
+</style>
+</head>
+<body>
+<div id="hz">8.00 <small>Hz</small></div>
+<input id="s" type="range" min="0" max="1000" aria-label="Flashes a second">
+<div class="row"><button data-d="-1">−1</button><button data-d="-.1">−0.1</button><button data-d="-.01">−0.01</button></div>
+<div class="row"><button data-d=".01">+0.01</button><button data-d=".1">+0.1</button><button data-d="1">+1</button></div>
+<div class="row"><button data-m=".5">half</button><button data-m="2">double</button></div>
+<label>Flash <span id="w"></span><input id="us" type="range" min="100" max="2500" step="50" value="700"></label>
+<div class="row"><button id="go">Start</button></div>
+<div id="say" role="status"></div>
+<p>Drops seem to stand still when there is one flash for each of them. If they creep down, flash a little faster; if they creep up, a little slower. Seen at half the right rate they stand too, but dimmer.</p>
+<p>Flashing light can trigger a seizure in people with photosensitive epilepsy. It stops by itself two seconds after this page is closed.</p>
+<script>
+const LO = 1, HI = 60, $ = id => document.getElementById(id), owner = 1 + Math.floor(Math.random() * 4e9);
+let hz = 8, on = false, t0 = null, p = 0, at = null, busy = false, again = false;
+const board = () => at.us + (performance.now() - at.ms) * 1000;
+function show() {
+  $('hz').firstChild.data = hz.toFixed(2) + ' ';
+  $('s').value = 1000 * Math.log(hz / LO) / Math.log(HI / LO);
+  $('w').textContent = (us() / 1000).toFixed(2) + ' ms';
+  $('go').textContent = on ? 'Stop' : 'Start';
+  $('go').className = on ? 'on' : '';
+}
+/* the board takes no more than a tenth of the time */
+const us = () => Math.floor(Math.min(+$('us').value, 95000 / hz));
+async function send() {
+  if (busy) { again = true; return; }
+  busy = true;
+  try {
+    if (!on) { await fetch('/stop', { method: 'POST' }); t0 = null; return; }
+    const next = Math.round(1e9 / hz);
+    /* a new rate goes on from the last flash, so that the picture does not jump */
+    if (t0 !== null) t0 += Math.floor(Math.floor((board() - t0) * 1000 / p) * p / 1000);
+    p = next;
+    const sent = performance.now();
+    const r = await fetch(`/strobe?owner=${owner}&period_ns=${p}&hold_ms=2000&a=${us()}` + (t0 === null ? '' : `&t0_us=${t0}`), { method: 'POST' });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    at = { us: j.now_us, ms: (sent + performance.now()) / 2 };
+    if (t0 === null) t0 = j.t0_us;
+    $('say').textContent = '';
+  } catch (e) {
+    $('say').textContent = e.message;
+  } finally {
+    busy = false;
+    if (again) { again = false; send(); }
+  }
+}
+function set(v) { hz = Math.min(HI, Math.max(LO, Math.round(v * 100) / 100)); show(); if (on) send(); }
+$('s').oninput = e => set(LO * Math.pow(HI / LO, e.target.value / 1000));
+$('us').oninput = () => { show(); if (on) send(); };
+document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => set(hz + +b.dataset.d));
+document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => set(hz * b.dataset.m));
+$('go').onclick = () => { on = !on; show(); send(); };
+setInterval(() => on && send(), 700);
+show();
+</script>
+</body>
+</html>

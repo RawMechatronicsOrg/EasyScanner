@@ -108,6 +108,16 @@ Then, from the PC:
     python strobe.py 192.168.0.50 clock
     python strobe.py 192.168.0.50 run --a 500 --seconds 10
 
+### By hand
+
+`http://<board>/` is a stroboscope for output A: the rate from 1 to 60 Hz in
+steps of 0.01, the length of a flash, start and stop. A new rate goes on from
+the last flash. It stops two seconds after the page is closed.
+
+Falling drops stand still in it when there is one flash for each drop. The eye
+joins the flashes from ten or so a second on: a tap that drips two or three
+times a second shows a drop that blinks in one place.
+
 ### HTTP
 
 | Request | |
@@ -115,6 +125,7 @@ Then, from the PC:
 | `POST /strobe?period_ns=33321484&t0_us=…&a=2000&d=1500,250,2` | Runs a train of pulses in place of the one running |
 | `POST /stop` | Everything off |
 | `GET /strobe` | What runs, the pulses counted, `late_max_us`: the latest edge so far |
+| `GET /` | The stroboscope by hand |
 | `GET /ota` | The firmware that runs, its slot, and whether it stays |
 | `POST /ota?project=…` | A new firmware, the body its image; `project` (default `easyscanner_strobe`) is the name it has to have |
 | `GET /clock` | `t2_us`, `t3_us`, `boot`: the clock reference of [HOSTED.md](../docs/HOSTED.md#clock) |
