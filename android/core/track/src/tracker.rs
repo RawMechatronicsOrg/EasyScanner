@@ -146,6 +146,14 @@ impl Default for Options {
     }
 }
 
+impl Options {
+    /// For a walk through a room, from half a metre to three from its walls. New places come fast there: pictures are kept more
+    /// often, a pose is told by fewer points, and the many the map has elsewhere and behind things count for little.
+    pub fn room() -> Options {
+        Options { far: 4.0, bridge: 90, keep_deg: 1.0, keep_mm: 4.0, points: 500, tell: 30, tell_seen: 0.1, seen: 0.02, adrift: 90, ..Options::default() }
+    }
+}
+
 /// Where a pose came from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]

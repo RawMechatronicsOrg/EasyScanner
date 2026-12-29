@@ -1,4 +1,4 @@
-"""The parts on exactly known data: python -m pytest research/online"""
+"""The parts on exactly known data: python -m pytest scantool"""
 
 import sys
 import time
@@ -78,7 +78,7 @@ def test_a_line_is_where_it_was_seen_from_and_is_forgotten():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a graphics card")
 def test_a_wall_seen_from_two_places_stands_where_it_is():
-    room = Room((-1, 0, -1), (1, 2.5, 1), 0.02)
+    room, rng = Room((-1, 0, -1), (1, 2.5, 1), 0.02), np.random.default_rng(0)
     K = np.array([[190.0, 0, 94], [0, 190, 126], [0, 0, 1]])
     for x in (-0.2, 0.2):
         pose = np.eye(4)
@@ -86,8 +86,8 @@ def test_a_wall_seen_from_two_places_stands_where_it_is():
         pose[:3, :3] = np.diag([-1, 1, -1]) @ pose[:3, :3]  # ... and towards +y
         pose[:3, 3] = -pose[:3, :3] @ [x, 0, 0]
         for _ in range(4):
-            depth = torch.full((252, 189), 1.5, device="cuda") + 0.01 * torch.randn(252, 189, device="cuda")
-            assert room.add(depth, torch.rand(252, 189, device="cuda"), torch.full((252, 189, 3), 200, dtype=torch.uint8, device="cuda"), K, pose, who=3) > 1000
+            depth = 1.5 + rng.normal(0, 0.01, (252, 189))
+            assert room.add(depth, rng.random((252, 189)), np.full((252, 189, 3), 200, np.uint8), K, pose, who=3) > 1000
     P, C, who = room.surface()
     assert len(P) > 2000 and np.median(np.abs(P[:, 1] - 1.5)) < 0.004 and np.percentile(np.abs(P[:, 1] - 1.5), 95) < 0.02
     assert np.abs(C.astype(int) - 200).max() < 3 and (who == 3).all()
@@ -146,4 +146,14 @@ def test_the_oldest_are_let_go_where_the_cards_do_not_keep_up():
         f.put(Job([(b"x", np.eye(3), np.eye(4))], 1, i))
     got = [job.about for job, *_ in answers(f, 7)]
     assert f.dropped == 23 and got[-5:] == list(range(25, 30))
+    f.end()
+
+
+def test_a_command_that_is_not_there_is_said_and_the_others_work(tmp_path):
+    f = farm((0, 0, 0.01))
+    g = Farm([("nobody", ["no-such-program-anywhere"]), ("w", f.workers[0].p.args)])
+    assert g.workers[0].state == "gone" and "no-such-program-anywhere" in g.notes[0]
+    g.put(Job([(b"x", np.eye(3), np.eye(4))], 1, 7))
+    assert answers(g, 1)[0][0].about == 7
+    g.end()
     f.end()

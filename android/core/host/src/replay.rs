@@ -35,6 +35,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use easyscanner_engine::{Engine, FrameMeta, KIND_ACCEL, KIND_GYRO, PhotoAddArg, PhotosStartArg, cmd, ev, h};
@@ -47,7 +48,8 @@ use crate::boardless::{self, Boardless};
 use crate::capture::{CAPTURE_JSON, Capture, LogCmd, LogFrame, LogLine, RUN_JSON};
 use crate::film::Film;
 use crate::refine::{Refiner, When};
-use crate::yuv::{Clips, I420, MAX_SIDE};
+use crate::view::View;
+use crate::yuv::{Clips, Colour, I420, MAX_SIDE};
 
 /// The IMU samples a frame is given without a log: up to this long past
 /// its time (about what a phone has been given when it processes a frame).
@@ -117,6 +119,8 @@ pub struct Options {
     /// With a log: each frame no sooner than it came to the camera, and one let go when the next is there before its turn, as a
     /// live run does: whether this PC keeps up.
     pub pace: bool,
+    /// What is seen on this port of 127.0.0.1, as a live run gives it ([`crate::view`]).
+    pub view: Option<u16>,
 }
 
 /// How a replay of a log compares with it.
@@ -397,6 +401,7 @@ struct Replay<'a> {
     release_due: bool,
     /// Paced: when the first frame was given, and its time.
     pace: Option<Option<(Instant, i64)>>,
+    view: Arc<View>,
     s: Summary,
 }
 
@@ -487,6 +492,8 @@ pub fn run(o: &Options) -> Result<Summary, String> {
     let clips = if o.source == Source::Film { Clips::default() } else { Clips::index(&cap.yuv)? };
     let film = (o.source != Source::Raw && cap.film.iter().any(|c| c.mp4.is_some())).then(|| Film::new(&cap));
     let clock = fits(&cap.clock);
+    let view = Arc::<View>::default();
+    let _view = o.view.map(|p| crate::view::serve(p, view.clone())).transpose()?;
     let mut r = Replay {
         out: out.clone(),
         engine,
@@ -503,6 +510,7 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         exports: Vec::new(),
         release_due: false,
         pace: o.pace.then_some(None),
+        view,
         s: Summary { capture: describe(&cap, &clock), clock, notes, out, ..Summary::default() },
         cap: &cap,
     };
@@ -641,6 +649,9 @@ impl Replay<'_> {
             if let Some(since) = self.follow.as_mut().and_then(Boardless::doubt) {
                 self.s.notes.extend(r.doubt(since));
             }
+        }
+        if self.view.asked() {
+            self.view.frame(ts_ns, (f.w, f.h), [&f.y[..], &f.u, &f.v].concat(), Colour::CAMERA, &out);
         }
         self.engine.clear_events();
         let e = o[h::EVENTS] as u32;

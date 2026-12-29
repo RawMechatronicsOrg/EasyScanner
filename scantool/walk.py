@@ -11,7 +11,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-sys.path += [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parents[1] / "splat")]
+RESEARCH = Path(__file__).resolve().parents[1] / "research"
+sys.path += [str(RESEARCH), str(RESEARCH / "splat")]
 from frames import Finder  # noqa: E402
 from shared.film import pictures, records  # noqa: E402
 
@@ -28,6 +29,7 @@ class Shot:
     pose: np.ndarray
     line: np.ndarray
     sure: bool
+    filmed: object = b""  # the full picture as it came, BGR or .jpg
     turns: dict = field(default_factory=dict)
 
     def given(self, K, k):
@@ -56,10 +58,10 @@ class Lens:
                 break
             s *= 1.005
         self.maps = cv2.convertMaps(x, y, cv2.CV_16SC2)
-        self.blur = 0.35 / s  # a smaller picture of a sharp one sparkles
+        self.blur = 0.35 / s if s < 0.9 else 0  # a smaller picture of a sharp one sparkles
 
     def __call__(self, bgr):
-        im = cv2.remap(cv2.GaussianBlur(bgr, (0, 0), self.blur), *self.maps, cv2.INTER_LINEAR)[..., ::-1]
+        im = cv2.remap(cv2.GaussianBlur(bgr, (0, 0), self.blur) if self.blur else bgr, *self.maps, cv2.INTER_LINEAR)[..., ::-1]
         # the flash leaves what is far dark
         k = 200 / max(float(np.percentile(im[::8, ::8].max(2), 90)), 40)
         return cv2.LUT(im, np.clip(255 * (np.arange(256) / 255 * k) ** 0.8, 0, 255).astype(np.uint8)) if k > 1 else im.copy()
@@ -94,8 +96,8 @@ def turned(picture, K, pose, line, k):
     return cv2.rotate(picture, [cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE][k - 1]) if k else picture, K, P, line
 
 
-class _Told:
-    """What `Finder` asks of splat's work folder."""
+class Rays:
+    """Where the pixels of the full picture look, and the laser's plane: what `Finder` asks of splat's work folder."""
 
     def __init__(self, walk):
         lens, plane = walk["lens"], walk["laser_plane"]
@@ -108,17 +110,18 @@ class _Told:
 
 
 class Walk:
-    """`capture`: its film; `way`: the tracker's poses by the frames' times (../boardless/walk.py); `told`: a walk.json with the
+    """`capture`: its film; `way`: the tracker's poses by the frames' times (research/boardless/walk.py); `told`: a walk.json with the
     lens and the laser's plane the way was found with."""
 
     def __init__(self, capture, way, told, size=SIZE):
         self.args = capture, way, told, size
         self.told = json.loads(Path(told).read_text(encoding="utf8"))
         self.videos = sorted(Path(capture).glob("video_*.mp4"))
-        self.lens, self.find = Lens(self.told["lens"], size), Finder(_Told(self.told))
+        self.lens, self.find = Lens(self.told["lens"], size), Finder(Rays(self.told))
         w = np.load(way, allow_pickle=True)
         self.ts = w["ts"].astype(np.int64)
         self.at = {int(t): i for i, t in enumerate(self.ts)}
+        self.length = float(self.ts[-1] - self.ts[0]) / 1e9
         self.R, self.T, self.sure = w["believed_R"], w["believed_T"] / 1000, np.isfinite(w["T"][:, 0])
 
     def pose(self, i):
@@ -130,7 +133,8 @@ class Walk:
         line, q = self.find(bgr)
         uv = self.lens.at(q) if len(line) else np.zeros((0, 2))
         ok = (uv > 1).all(1) & (uv < [self.lens.w - 2, self.lens.h - 2]).all(1) if len(line) else np.zeros(0, bool)
-        return Shot(i, (self.ts[i] - self.ts[0]) / 1e9, self.lens(bgr), self.pose(i), np.c_[uv[ok], line[ok, 2] / 1000] if len(line) else np.zeros((0, 3)), bool(self.sure[i]))
+        return Shot(i, (self.ts[i] - self.ts[0]) / 1e9, self.lens(bgr), self.pose(i), np.c_[uv[ok], line[ok, 2] / 1000] if len(line) else np.zeros((0, 3)), bool(self.sure[i]),
+                    cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes())
 
     def shots(self, start=0.0, until=None, step=1):
         """Every `step`-th of them from `start` to `until`, s, in order. Some processes read the film ahead: the lens and the line,

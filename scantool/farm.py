@@ -1,10 +1,13 @@
 """Jobs given out to several cards on several machines at once, each to whoever is free; the answers come as they are done."""
 
+import json
 import queue
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
+from pathlib import Path
 
 import numpy as np
 
@@ -13,13 +16,37 @@ from wire import receive, send
 AHEAD = 2  # jobs a worker holds: one it works on and one that has already travelled
 
 
+def cards(file):
+    """What FARM.json names, [(name, command)]: `python` is the one that runs this, `{here}` this folder."""
+    here = str(Path(__file__).resolve().parent)
+    return [(w["name"], [sys.executable if c == "python" else c.replace("{here}", here) for c in w["command"]]) for w in json.loads(Path(file).read_text(encoding="utf8"))["workers"]]
+
+
 class Worker:
     def __init__(self, farm, number, name, command, log):
         self.farm, self.number, self.name, self.card, self.state = farm, number, name, "", "starting"
         self.has, self.done, self.pictures, self.ms, self.recent = {}, 0, 0, deque(maxlen=30), deque(maxlen=400)
-        self.out = threading.Lock()
-        self.p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
+        self.out = queue.Queue()
+        try:
+            self.p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
+        except OSError as e:
+            self.p, self.state = None, "gone"
+            farm.note(f"{name}: {command[0]}: {e}")
+            return
         threading.Thread(target=self.listen, daemon=True).start()
+        threading.Thread(target=self.speak, daemon=True).start()
+
+    def speak(self):
+        """A worker at work does not listen: whoever has a job for it must not wait till it does."""
+        while (job := self.out.get()) is not None:
+            try:
+                send(self.p.stdin, job.head, job.body)
+            except (OSError, ValueError):
+                return  # `listen` sees that it is gone
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
 
     def listen(self):
         while (got := receive(self.p.stdout)) is not None:
@@ -41,24 +68,19 @@ class Worker:
                 sure = np.frombuffer(body, np.uint8, n * h * w, 2 * n * h * w).reshape(n, h, w)
                 self.farm.answers.put((job, self, depth, sure))
             self.farm.give()
-        if self.state != "ended":
+        with self.farm.lock:  # from here on nobody gives it a job
+            if self.state == "ended":
+                return
             self.state = "gone"
-            self.farm.note(f"{self.name} is gone, its jobs go to the others")
-            for i in list(self.has):
-                self.farm.back(self, i)
-            self.farm.give()
+        self.farm.note(f"{self.name} is gone, its jobs go to the others")
+        for i in list(self.has):
+            self.farm.back(self, i)
+        self.farm.give()
 
     def again(self):
         if self.state == "no room on the card":
             self.state = "ready"
             self.farm.give()
-
-    def take(self, job):
-        try:
-            with self.out:
-                send(self.p.stdin, job.head, job.body)
-        except OSError:
-            pass  # `listen` sees that it is gone
 
     def told(self):
         now = time.monotonic()
@@ -113,20 +135,18 @@ class Farm:
                 w = min(free, key=lambda w: (len(w.has) + 1) * (np.median(w.ms) if w.ms else 200))
                 job = self.waiting.popleft()
                 w.has[job.head["id"]] = job
-            w.take(job)
+            w.out.put(job)
 
     def left(self):
         with self.lock:
             return len(self.waiting) + sum(len(w.has) for w in self.workers) if any(w.state in ("ready", "starting", "no room on the card") for w in self.workers) else 0
 
     def end(self):
-        for w in self.workers:
+        there = [w for w in self.workers if w.p]
+        for w in there:
             w.state = "ended"
-            try:
-                w.p.stdin.close()
-            except OSError:
-                pass
-        for w in self.workers:
+            w.out.put(None)
+        for w in there:
             try:
                 w.p.wait(15)
             except subprocess.TimeoutExpired:

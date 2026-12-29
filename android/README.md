@@ -1422,7 +1422,12 @@ lens; the laser's plane is calibrated anew after.
 
 `--board-s <s>` tries it out with the board on the table: from when the map begins it
 gives poses for so many seconds and then no more (again when all is found anew), and
-the summary tells how far the poses without it are from those it would have given. `replay --pace` gives the
+the summary tells how far the poses without it are from those it would have given.
+
+`--room` is for a walk through a room that begins at the board ([`../scantool`](../scantool/README.md)): the board gives poses
+for twelve seconds from when the map begins and is not asked any more, the tracker takes in new places faster and farther
+off, and the laser's line is looked for in the whole picture and told as it was found, wherever it falls.
+`replay --view <port>` gives a program on the PC what is seen, as a live run does ([docs/REMOTE.md](../docs/REMOTE.md)). `replay --pace` gives the
 frames as the camera did and lets go those that come too fast: whether the PC
 keeps up.
 

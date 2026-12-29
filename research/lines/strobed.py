@@ -315,11 +315,8 @@ class Guide:
         if self.focus is None:
             s = json.loads(http("GET", self.a.phone + "/status")[1])
             self.focus = (s.get("profile") or {}).get("focus_diopters")
-        told = Path(self.a.calibrations, "boardless.json")
-        self.without = self.a.boardless and name.startswith("scan") and self.told(told)
         self.iso = self.iso or self.kept().get("iso") or 400
-        extra = ["--boardless", wsl(told), *(["--board-s", str(self.a.board_s)] if self.a.board_s else [])] if self.without else []
-        self.run = Live(self.a, self.eyes, name, "--iso", str(self.iso), "--adjust", "live", *extra, *(x for f in flashes for x in ("--flash", f)))
+        self.run = Live(self.a, self.eyes, name, "--iso", str(self.iso), "--adjust", "live", *self.beside(name), *(x for f in flashes for x in ("--flash", f)))
         self.show(text="Телефон над доской, не двигайте: ловлю момент вспышки.", alert="", progress=0.02)
         t, seen, ratio = time.monotonic(), 0, None
         for h in self.frames(75):
@@ -338,6 +335,12 @@ class Guide:
             if "cannot be measured" in log:
                 return ratio, False
         raise RuntimeError("вспышка не поймана: " + self.run.text()[-500:])
+
+    def beside(self, name):
+        """What the host is asked for beside the engine in the stream `name`."""
+        told = Path(self.a.calibrations, "boardless.json")
+        self.without = self.a.boardless and name.startswith("scan") and self.told(told)
+        return ["--boardless", wsl(told), *(["--board-s", str(self.a.board_s)] if self.a.board_s else [])] if self.without else []
 
     def told(self, file):
         """Whether the file on the phone's sensors is there, and of the lens the engine has."""
