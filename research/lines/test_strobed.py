@@ -202,6 +202,17 @@ class Scan(Made):
         self.assertEqual((g.shown[50]["title"], g.shown[85]["title"], g.shown[110]["title"], g.shown[-1]["title"]), ("Steady", "The board is turning", "The board is turning", "Steady"))
         self.assertEqual({u["title"] for u in self.scan("world", frames, hand).shown}, {"Steady"})
 
+    def test_a_stretch_whose_place_is_not_known_is_not_said_to_be_held(self):
+        def lost(g, i):         # the way is lost, goes on in a map of its own, and that is laid on the board's
+            pose, now = ("map", False) if i < 40 or i >= 120 else ("lost", False) if i < 80 else ("apart", True)
+            g.run.boardless.update(pose=pose, unlaid={"now": now, "frames": 45 if now else 0, "left_out": 0})
+
+        for mode, held in (("world", "everything in sight"), ("board", "the board and what lies around")):
+            g = self.scan(mode, [result(270)] * 40 + [result(270, gate=1)] * 80 + [result(270)] * 60, lost)
+            said = [g.shown[i]["holds"] for i in (35, 75, 115, -1)]
+            self.assertEqual([h[0] for h in said], [held, "nothing, the place is lost", "a new stretch, not placed yet", held])
+            self.assertEqual(said[2][1:], ["show the board or a scanned place; 45 frames wait", False])
+
     def test_the_mode_changed_in_a_scan(self):
         def hand(g, i):
             g.run.boardless.update(moved=int(i >= 50), needs_board=i >= 50)

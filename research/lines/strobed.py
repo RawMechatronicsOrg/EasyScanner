@@ -927,6 +927,10 @@ class Guide:
             return ["the board alone", seen, False]
         if b.get("pose") == "lost" and free:
             return ["nothing, the place is lost", "look at what was already scanned", True]
+        apart = b.get("unlaid") or {}
+        if apart.get("now"):        # the tracker goes on in a map of its own; what it scans is taken once that is laid on the board's
+            wait = f"; {apart['frames']} frames wait" if apart.get("frames") else ""
+            return ["a new stretch, not placed yet", f"show the board or a scanned place{wait}", False]
         if not free:
             return ["the board, for now", f"what lies around is being learnt, {seen}", False]
         return ["the board and what lies around" if self.mode == "board" else "everything in sight", f"{b.get('points') or 0} points held" + (f", {seen}" if self.mode == "board" else ", the board may leave the picture"), False]
