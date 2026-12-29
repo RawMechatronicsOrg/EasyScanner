@@ -95,7 +95,8 @@ calibrations of its own, in `room/` of the guide's folder, for its focus is anot
 
 1. it wakes the cards;
 2. you move the phone over the board for some fifteen seconds: the board gives the room its size, and the tracker learns what stands
-   around. After that nobody asks the board any more, and it may be put away;
+   around. After that the board may leave the picture. Leave it where it lies: when it is seen again, what the map has drifted
+   since is taken out, and who is lost is found there. One that was carried away is not believed any more;
 3. you walk, slowly and sideways, half a metre to two and a half from the walls, and come back to places from another side. The room
    grows on the screen. When it says that you are lost, go back to where you have been. Away from the screen, switch the voice on;
 4. a hand over the camera for two seconds ends it; else it ends after four minutes.
@@ -141,16 +142,17 @@ guided walk on 2026-12-29; one RTX 5060 Ti in this PC and three RTX 2060 SUPER i
 
 | | |
 |---|---|
-| Frames a second that the host followed and the room saw | 28 of 30 |
-| Frames with a pose, from where the map alone told it | 99.4 % |
-| Pictures in the room, too poor, too late | 5835, 228, 0 |
-| From a frame's coming to its being in the room | 0.35 s at the median |
+| Frames a second that the host followed and the room saw | 29 of 30 |
+| Frames with a pose, from where the map alone told it | 99.1 % |
+| Pictures in the room, too poor, too late | 5678, 229, 0 |
+| From a frame's coming to its being in the room | 0.39 s at the median |
 | Points | 2.8 million, 5 mm apart |
 | The laser's points of every tenth picture, which was not used, from the surface | 13 mm at the median, 51 at 90 %; 2 % had none within 0.3 m |
-| The map's pose from the board's, when the board came into sight again after two minutes | 7 to 10 cm |
+| The map's pose from the board's, when the board came into sight again after two minutes | 4 to 7 cm, 3 deg |
 
-The trained splat of the same walk is 10 and 19 mm off the laser, after about an hour. The last line is the tracker's drift, and
-the reason why a wall seen twice can stand there twice.
+The trained splat of the same walk is 10 and 19 mm off the laser, after about an hour. The last line is the tracker's drift: it
+is taken out there, but not of what was built before, so a wall seen twice can stand there twice. Without the board in its place that
+walk was lost for good after two minutes.
 
 
 What a card does, BASE, 504 x 378: RTX 5060 Ti 30 ms a picture with the card to itself, RTX 2060 SUPER 47 ms, about 4 GB.

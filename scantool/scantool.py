@@ -250,7 +250,7 @@ class ScanTool(room.Room):
         return there
 
     def ready(self):
-        self.show("walk", "Keep the board in view", "Move the phone over it, from all sides. It gives the room its true size. From now on nothing in the room may be moved."
+        self.show("walk", "Keep the board in view", "Move the phone over it, from all sides. It gives the room its true size. From now on nothing in the room may be moved, the board neither."
                   + (" Switch the voice on, above: it tells you when you are lost." if self.voice.muted else ""),
                   view="room", tone="turn", small="learning the place", say="Move the phone over the board, from all sides. I learn what stands around.")
         since, t, b = None, 0.0, {}
@@ -265,14 +265,14 @@ class ScanTool(room.Room):
             self.show(tone="turn" if seen or by_map else "board", title="Keep the board in view" if seen or by_map else "Show the board",
                       small="learning the place" if not b else f"learning the place, {b['views']} of {b['views_needed']} views" if b.get("views", 0) < b.get("views_needed", 0) else f"learning the place, {b.get('learnt_s') or 0:.0f} of 10 s")
             if since and now - since > 0.7:
-                note("** the place is learnt, the board is not needed any more")
+                note("** the place is learnt, the board may leave the picture")
                 self.show(title="Steady", small="", tone="ok", text="Slowly along the walls, half a metre to two and a half away. A hand over the camera finishes it.", buttons=[["next", "Finish the walk"]])
                 return
         raise Trouble("The place was not learnt", "", ["Was the whole board in the picture for some twenty seconds?", "Did the phone move over it, seen from different sides?"], str(b.get("why") or ""))
 
     def amiss(self, h):
         self.lost = 0 if h[BY_MAP] == 1 else self.lost + 1
-        return ("lost", "Lost, go back a little", "to what is already on the screen") if self.lost > 20 else None
+        return ("lost", "Lost, go back a little", "to what is on the screen, or to the board") if self.lost > 20 else None
 
     def walking(self, tone, title, small, s, p, nums):
         now = time.monotonic()
