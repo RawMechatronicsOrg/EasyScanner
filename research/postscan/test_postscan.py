@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 import open3d as o3d
@@ -19,6 +20,7 @@ import mesh
 import passport
 import sofar
 import stages
+import thin
 import without
 from capture import Capture
 
@@ -283,7 +285,8 @@ def sampled(name="box", hide=None, noise=0.2, n=160000):
         ok &= ~hide(P, N) | (P[:, 2] == 0)
     P, N, eye = P[ok], N[ok], eye[ok]
     raw = P + rng.normal(0, noise, len(P))[:, None] * N
-    c, u, count, spread = cloud.surfels(raw, N, 0.8, 0.6)
+    view = eye - raw
+    c, u, count, spread = cloud.surfels(raw, view / np.linalg.norm(view, axis=1, keepdims=True), 0.8, 0.6)
     body_ = (c[:, 2] > 1) & (count > 20)
     s = dict(P=c[body_], n=u[body_], count=count[body_], spread=spread[body_], raw=raw, eye=eye)
     return V, F, s, cloud.Ground(np.ones((200, 240), bool), (-20.0, -20.0), lambda xy: np.zeros(len(xy)))
@@ -407,12 +410,135 @@ class Join(unittest.TestCase):
         self.assertLess(angle(Q @ R, np.eye(3)), 0.3)
         self.assertLess(np.linalg.norm(Q @ np.array([5, -3, 45.0]) + t), 0.3)
 
+    def test_the_second_scan_is_eased_onto_the_first(self):
+        x, y = np.meshgrid(np.arange(0, 60, 0.8), np.arange(0, 30, 0.8))
+        side = lambda ok, z: SimpleNamespace(P=np.c_[x[ok], y[ok], np.full(ok.sum(), z)], n=np.tile([0, 0, 1.0], (ok.sum(), 1)))
+        a, b = side(x < 35, 0.0), side(x > 15, 0.4)
+        P, much = join.ease(a, b, np.eye(3), np.zeros(3))
+        self.assertAlmostEqual(much, 0.4, delta=0.08)
+        self.assertLess(np.abs(P[b.P[:, 0] < 36, 2]).max(), 0.12)  # over the first, and where it ends
+        self.assertGreater(P[b.P[:, 0] > 50, 2].min(), 0.35)  # far from it nothing is known, and nothing moved
+
+    def test_a_thin_lip_both_scans_measured_stays(self):
+        solid = np.zeros((60, 40, 40), bool)
+        solid[5:30, 5:35, 5:35] = True
+        solid[30:50, 5:35, 19:21] = True  # 1.4 mm thick, 14 long
+        lo = np.array([10.0, 20, 30])
+        lip = np.argwhere(solid[30:50]) * 0.7 + lo + [21, 0, 0]
+        self.assertTrue(mesh._thin(solid, 0.7, {}, lo)[40, 20, 20])
+        both = np.where(np.arange(len(lip)) % 2, 1, -1)[:, None] * [0, 0, 1.0]
+        self.assertTrue(mesh._thin(solid, 0.7, {}, lo, (lip + 50, both))[40, 20, 20])
+        self.assertTrue(mesh._thin(solid, 0.7, {}, lo, (lip, np.abs(both)))[40, 20, 20])  # seen from one side: it may be a wire
+        self.assertFalse(mesh._thin(solid, 0.7, {}, lo, (lip, both)).any())
+
     def test_a_plain_box_is_refused(self):
         a = self.side("box")
         b = self.turned(a, camera.rotation(np.radians([[0, 0, 180.0]]))[0], np.zeros(3))
         join.colours = lambda side, P: np.zeros((len(P), 3))
         with self.assertRaises(SystemExit):
             join.register(a, b, {})
+
+
+class Thin(unittest.TestCase):
+    """A tray with walls of 1.5 mm and a floor of 2.2, scanned standing and turned over."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.a, cls.b = cls.side("tray"), cls.side("tray over")
+        U, _, W = np.linalg.svd((cls.b.V - cls.b.V.mean(0)).T @ (cls.a.V - cls.a.V.mean(0)))
+        cls.R = (U @ np.diag([1, 1, np.linalg.det(U @ W)]) @ W).T  # the truth: how the second lies on the first
+        cls.t = cls.a.V.mean(0) - cls.R @ cls.b.V.mean(0)
+
+    @staticmethod
+    def side(name):
+        V, F, s, g = sampled(name, n=300000)
+        m = mesh.build(s, g, {})
+        p, u = join.spread_out(m, ~m.unseen)
+        return SimpleNamespace(s=s, mesh=m, P=m.object_frame(s["P"]), n=s["n"] @ m.R.T, V=m.object_frame(V), F=F, p=p, u=u, scene=m.scene(), known=~m.unseen, folder=None)
+
+    def test_both_sides_of_a_wall_stay_where_they_are(self):
+        rng = np.random.default_rng(0)
+        n = 60000
+        side = np.repeat([1, -1], n // 2)
+        x, z = rng.uniform(0, 40, (2, n))
+        P = np.c_[x, np.where(side > 0, 0, -1.0) + rng.normal(0, 0.2, n), z]
+        view = np.c_[rng.normal(0, 0.4, n), side, rng.normal(0, 0.4, n)]
+        c, u, _, _ = cloud.surfels(P, view / np.linalg.norm(view, axis=1, keepdims=True), 0.8, 0.6)
+        ok = ((c[:, [0, 2]] > 3) & (c[:, [0, 2]] < 37)).all(1)
+        for way, at in ((1, 0.0), (-1, -1.0)):
+            y = c[ok & (u[:, 1] * way > 0.8), 1]
+            self.assertGreater(len(y), 1000)
+            self.assertLess(np.percentile(np.abs(y - at), 95), 0.1)
+
+    def test_a_thin_tray_from_both_sides(self):
+        join.colours = lambda side, P: np.full((len(P), 3), np.nan)
+        r = {}
+        R, t, is_thin = join.place(self.a, self.b, r)
+        self.assertTrue(is_thin)
+        self.assertLess(np.linalg.norm(self.b.V @ R.T + t - self.a.V, axis=1).max(), 0.35)
+        self.assertTrue(1.35 < r["wall_mm"] < 2.35)
+        m = thin.skin(self.a, self.b, R, t, r, wall=r["wall_mm"])
+        self.assertLess(r["one_side_share"], 0.02)
+        self.assertLess(r["open_edges_mm"], 60)
+        true = mesh.Mesh(self.a.V, self.a.F, np.zeros(len(self.a.V)), np.eye(3), np.zeros(3))
+        self.assertLess(abs(m.volume() / true.volume() - 1), 0.05)
+        V = self.a.mesh.object_frame(m.V @ m.R + m.o)
+        self.assertLess(np.percentile(true.scene().compute_distance(o3d.core.Tensor(V.astype(np.float32))).numpy(), 95), 0.4)
+
+    def test_three_sheets_on_one_edge(self):
+        """Nothing of the kind may reach the unrolling, which dies of it without a word."""
+        V = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 0.5], [1, 1, 0], [1, -1, 0]], float)
+        F = np.array([[0, 1, 2], [1, 0, 3], [0, 1, 4], [1, 5, 2], [1, 3, 6]])
+        with mock.patch.object(mesh, "_split_touching", lambda V, F: (V, F)):  # as if the sheets hung together elsewhere
+            v, f = thin._sound(V, F)
+        e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1)
+        self.assertEqual(f.tolist(), F[[0, 1, 3, 4]].tolist())
+        self.assertLessEqual(np.unique(e, axis=0, return_counts=True)[1].max(), 2)
+
+    def test_where_the_part_has_a_hole_the_whole_closes_it(self):
+        x, y = (v.ravel() for v in np.meshgrid(np.arange(0, 40, 0.8), np.arange(0, 40, 0.8)))
+        up = np.tile([0, 0, 1.0], (len(x), 1))
+        inner = (np.hypot(x - 20, y - 20) > 4) & (x < 30)  # the inside was not seen in one place, and the part ends at 30
+        own = thin.of_the_part(np.c_[x, y, 0 * x], up, np.c_[x, y, 0 * x - 1.2][inner], -up[inner])
+        self.assertTrue(own[x < 28].all())
+        self.assertFalse(own[x > 34].any())
+
+    def test_a_solid_thing_is_not_thin(self):
+        a = self.side("bracket")
+        self.assertIsNone(thin.place(a, a, {}))
+        self.assertIsNone(thin.place(a, a, {}, whole=True))
+
+    def test_a_rim_that_was_not_measured_does_not_pull(self):
+        """The tray's upper edge, on which it lay turned over, is missing in the first scan."""
+        a = SimpleNamespace(**vars(self.a))
+        low = a.P[:, 2] < a.V[:, 2].max() - 1.5
+        a.P, a.n = a.P[low], a.n[low]
+        R, t = thin.place(a, self.b, {})
+        self.assertLess(np.linalg.norm(self.b.V @ R.T + t - a.V, axis=1).max(), 0.7)
+
+    def test_half_a_scan_is_not_good(self):
+        b = SimpleNamespace(**vars(self.b))
+        half = b.P[:, 0] < 0
+        b.P, b.n = b.P[half], b.n[half]
+        r = {}
+        thin.skin(self.a, b, self.R, self.t, r)
+        self.assertGreater(r["one_side_share"], 0.1)
+        r.update(turned_deg=180, wall_mm=1.5)
+        self.assertEqual(passport.verdict({"fit": {}, "mesh": r})[0], "more")
+
+    def test_a_part_is_found_in_the_scan_of_the_whole(self):
+        """On the turned tray stands a block, with a gap under it, and all of it was scanned as one thing."""
+        b = SimpleNamespace(**vars(self.b))
+        x, y = np.random.default_rng(0).uniform([-25, -20], [25, 20], (9000, 2)).T
+        n = np.tile([0, 0, 1.0], (9000, 1))
+        b.P, b.n = np.r_[b.P, np.c_[x, y, np.full(9000, b.V[:, 2].max() + 7)]], np.r_[b.n, n]
+        r = {}
+        R, t, _ = join.place(self.a, b, r, whole=True)
+        self.assertLess(np.linalg.norm(self.b.V @ R.T + t - self.a.V, axis=1).max(), 0.35)
+        m = thin.skin(self.a, b, R, t, r, whole=True)
+        self.assertGreater(m.V[:, 2].min(), -0.01)
+        self.assertLess(m.V[:, 2].max(), 23.5)  # nothing of the block
+        self.assertLess(r["one_side_share"], 0.05)
 
 
 class Steps(unittest.TestCase):

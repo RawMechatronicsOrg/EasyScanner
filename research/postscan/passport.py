@@ -21,6 +21,7 @@ LIMITS = {
     "passes_spread_mm": (0.35, 0.6, "Spread between laser passes", "mm"),
     "points_to_mesh_mm": (0.25, 0.5, "From laser points to the model, median", "mm"),
     "guessed_share": (0.12, 0.3, "Share of the surface the laser did not reach", "%"),
+    "one_side_share": (0.08, 0.25, "Share of a thin part seen from one side only", "%"),
     "missed_share": (0.08, 0.25, "Share of gaps worth going back for", "%"),
     "stereo_minus_laser_mm": (0.15, 0.3, "Laser against stereo, on average", "mm"),
     "third_alike": (0.75, 0.5, "Texture likeness to the third of frames kept back", ""),
@@ -55,10 +56,12 @@ def verdict(report):
         worst.append("The board was found in less than half of the frames")
     if worst:
         return "bad", worst
-    if flat.get("never_touched_cm2", 0) or any(grade(k, v.get(k, 0)) != "good" for k in ("missed_share", "guessed_share")):
+    if flat.get("never_touched_cm2", 0) or any(grade(k, v.get(k, 0)) != "good" for k in ("missed_share", "guessed_share", "one_side_share")):
         holes = report.get("gaps with stereo", report.get("gaps"))
         if holes is None:  # two scans joined: there is nothing on the board any more to go back to
-            return "more", [f"Even after joining, {v['guessed_share']:.0%} of the surface is not measured: where it is red, another scan is needed."]
+            why = {"guessed_share": "Even after joining, {:.0%} of the surface is not measured: where it is red, another scan is needed.",
+                   "one_side_share": "{:.0%} of this thin part was seen from one side only: another scan has to show what is behind it."}
+            return "more", [words.format(v[k]) for k, words in why.items() if grade(k, v.get(k, 0)) != "good"]
         if not holes["stand"] and holes["out_of_reach_cm2"] == 0:
             return "more", ["No big holes, but the laser missed many small places: sweep the line over the whole object again."]
         return "more", gaps.advice(holes, report.get("surface", {}))
@@ -68,7 +71,14 @@ def verdict(report):
 def decisions(f):
     """What the program chose, in words."""
     out = []
-    if "turned_deg" in f:
+    if "wall_mm" in f:
+        out.append(f"A thin part: the two scans lie back to back. The second was turned by {f['turned_deg']}° and laid where its side runs as evenly behind the first "
+                   f"as can be, {f['wall_mm']:.1f} mm on most of it. Its sides are kept at least 0.8 mm apart, so of a thinner wall the thickness is not true.")
+        if f.get("next_way", 0) > 0.7:
+            out.append("It fits in another way nearly as well, and the better one was taken because it was asked for: look whether it is the right one.")
+        if "of_the_whole" in f:
+            out.append(f"Of the scan of the whole {f['of_the_whole']:.0%} was taken for this part.")
+    elif "turned_deg" in f:
         out.append(f"The second scan was turned by {f['turned_deg']}° and laid on the first, {f['apart_mm']:.2f} mm apart; {f['contradicts']:.0%} of the points contradict it.")
     if "lens" in f:
         out.append(f"Lens: {'refined from this film' if f['lens'] == 'refined' else 'taken from the phone calibration'}.")

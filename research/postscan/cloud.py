@@ -92,8 +92,9 @@ class PaperMap:
 
 
 @nb.njit(parallel=True, cache=True)
-def _offsets(centre, normal, P, start, order, lo, dim, cell, wide, thick, rounds):
-    """For each centre the place along its normal where the raw points about it gather; how many; their spread."""
+def _offsets(centre, normal, P, view, start, order, lo, dim, cell, wide, thick, rounds):
+    """For each centre the place along its normal where the raw points about it gather, of those seen from that side: a
+    millimetre behind them may lie the other side of a wall. How many; their spread."""
     n = len(centre)
     out, count, spread = np.empty(n), np.zeros(n), np.zeros(n)
     for i in nb.prange(n):
@@ -105,6 +106,9 @@ def _offsets(centre, normal, P, start, order, lo, dim, cell, wide, thick, rounds
                 for z in range(max(a[2] - 1, 0), min(a[2] + 2, dim[2])):
                     h = (x * dim[1] + y) * dim[2] + z
                     for j in range(start[h], start[h + 1]):
+                        v = view[order[j]]
+                        if v[0] * u[0] + v[1] * u[1] + v[2] * u[2] <= 0:
+                            continue
                         q = P[order[j]] - c
                         d = q[0] * u[0] + q[1] * u[1] + q[2] * u[2]
                         r2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] - d * d
@@ -130,14 +134,16 @@ def _offsets(centre, normal, P, start, order, lo, dim, cell, wide, thick, rounds
     return out, count, spread
 
 
-def voxel_mean(P, size, *more, least=1):
-    """Means of the points, and of what comes with them, in cubes of `size`."""
+def voxel_mean(P, size, *more, least=1, apart=0):
+    """Means of the points, and of what comes with them, in cubes of `size` that hold at `least` so many; in a cube those that
+    differ in `apart` (0..5) on their own."""
     v = np.floor((P - P.min(0)) / size).astype(np.int64)
-    key = (v[:, 0] * 2000003 + v[:, 1]) * 2000003 + v[:, 2]
+    key = ((v[:, 0] * 1000003 + v[:, 1]) * 1000003 + v[:, 2]) * 6 + apart
     o = np.argsort(key)
     s = np.r_[0, np.where(np.diff(key[o]))[0] + 1]
     n = np.diff(np.r_[s, len(o)])
-    ok = n >= least
+    cube = np.unique(key[o[s]] // 6, return_inverse=True)[1].ravel()
+    ok = np.bincount(cube, n)[cube] >= least
     return [np.add.reduceat(a[o], s, axis=0)[ok] / n[ok][:, None] for a in (P, *more)] + [n[ok]]
 
 
@@ -150,20 +156,26 @@ def surfels(P, view, size, wide, rounds=3, k=24):
     h = (h[:, 0] * dim[1] + h[:, 1]) * dim[2] + h[:, 2]
     order = np.argsort(h, kind="stable")
     start = np.searchsorted(h[order], np.arange(dim.prod() + 1))
-    c, v, _ = voxel_mean(P, size, view, least=3)
+    c, v, _ = voxel_mean(P, size, view, least=3, apart=_side(view))
     for r in range(rounds):
         D, I = cKDTree(c).query(c, k=min(k, len(c)), workers=-1)
-        q = c[I] - c[I].mean(1, keepdims=True)
-        w = np.exp(-(D**2) / (2 * 1.4**2))[:, :, None]
+        w = (np.exp(-(D**2) / (2 * 1.4**2)) * ((v[I] * v[:, None]).sum(2) > 0))[:, :, None]
+        q = c[I] - (c[I] * w).sum(1, keepdims=True) / w.sum(1, keepdims=True)
         u = np.linalg.eigh(np.einsum("nki,nkj->nij", q * w, q))[1][:, :, 0]
         u *= np.where((u * v).sum(1) < 0, -1.0, 1.0)[:, None]
-        off, n, s = _offsets(c, u, P, start, order, lo, dim, cell, wide, 0.6 if r else 1.0, 8)
+        off, n, s = _offsets(c, u, P, view, start, order, lo, dim, cell, wide, 0.6 if r else 1.0, 8)
         ok = np.isfinite(off)
         c, v, u, n, s = c[ok] + off[ok, None] * u[ok], v[ok], u[ok], n[ok], s[ok]
         if r < rounds - 1:  # the shell has thinned: one point a cube again
-            i = np.unique(np.floor(c / size).astype(np.int64), axis=0, return_index=True)[1]
+            i = np.unique(np.c_[np.floor(c / size).astype(np.int64), _side(u)], axis=0, return_index=True)[1]
             c, v = c[i], v[i]
     return c, u, n, s
+
+
+def _side(u):
+    """Which of the six ways each looks the most."""
+    k = np.abs(u).argmax(1)
+    return 2 * k + (u[np.arange(len(u)), k] > 0)
 
 
 def agree(line, ground, report, rounds=5):
@@ -189,7 +201,7 @@ def agree(line, ground, report, rounds=5):
         c, n, _, _ = surfels(Q[ok], v[ok], size, wide)
         d, i = cKDTree(c).query(np.nan_to_num(Q), workers=-1)
         r, j = ((Q - c[i]) * n[i]).sum(1), (J * n[i]).sum(1)
-        ok &= (d < 2.5) & (np.abs(r) < 2.5)
+        ok &= (d < 2.5) & (np.abs(r) < 2.5) & ((v * n[i]).sum(1) > 0)  # not the other side of a wall
         paper = PaperMap(Qb[np.isfinite(Qb).all(1)])
         rb, jb = Qb[:, 2] - paper(np.nan_to_num(Qb)), Jb[:, 2]
         okb = np.isfinite(rb) & np.isfinite(jb) & (np.abs(rb) < 4)
