@@ -8,6 +8,8 @@ done in cubes of a millimetre, and they eat a wall as thin.
 import numpy as np
 import open3d as o3d
 from scipy.ndimage import distance_transform_edt
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 import mesh as mesh_
@@ -205,16 +207,25 @@ def of_the_part(P, n, Q, m):
     those that are the very surface it has, and what lies between such, for the part's own scan has holes too."""
     deep = behind(P, n, Q, m)
     d, i = cKDTree(Q).query(P, workers=-1)
-    own = np.isfinite(deep) & (deep > 0) | (d < 0.8) & ((n * m[i]).sum(1) > 0.75)
+    own = np.isfinite(deep) & (deep > -1) | (d < 0.8) & ((n * m[i]).sum(1) > 0.75)
     tree = cKDTree(P)
+    d, i = tree.query(P, min(24, len(P)), distance_upper_bound=2.5, workers=-1)
+    ok = np.isfinite(d)
+    i = np.where(ok, i, 0)
+    ok &= (n[:, None] * n[i]).sum(2) > 0.6
     for _ in range(4):
-        d, i = tree.query(P, 24, distance_upper_bound=2.5, workers=-1)
-        ok = np.isfinite(d)
-        i = np.where(ok, i, 0)
-        ok &= (n[:, None] * n[i]).sum(2) > 0.6
-        share = (own[i] & ok).sum(1) / np.maximum(ok.sum(1), 1)
-        own = share > 0.5
-    return own
+        own = (own[i] & ok).sum(1) / np.maximum(ok.sum(1), 1) > 0.5
+    # an island with nothing but the part about it, where the part's own scan had a hole
+    k, l = np.nonzero(ok)
+    l = i[k, l]
+    out = ~own[k] & ~own[l]
+    lab = connected_components(csr_matrix((np.ones(out.sum()), (k[out], l[out])), shape=(len(P),) * 2), directed=False)[1]
+    size = np.bincount(lab[~own], minlength=lab.max() + 1) * np.median(d[:, 1]) ** 2
+    edge = ~own[k] & own[l]
+    near = np.isfinite(d[:, 1:]).sum(1)  # about a place on a rim there are fewer
+    rim = np.bincount(lab[~own], (near < 0.6 * np.median(near))[~own], lab.max() + 1)
+    held = np.bincount(lab[k[edge]], minlength=lab.max() + 1) > 0
+    return own | ((size < 100 * HOLE) & held & (rim < 1))[lab]
 
 
 def _crumbs(P, reach=3.0):
@@ -250,7 +261,7 @@ def skin(a, b, R, t, report, whole=False, wall=1.0):
     new = mesh_.new_to(B, n, A, m, REACH)
     B, n = B[new], n[new]
     deep, i = behind(B, n, A, m, which=True)
-    near = (deep > -0.5) & (deep < LEAST)  # deeper than nothing: or the far edge of a slot would pass for a back
+    near = (deep > -1) & (deep < LEAST)  # deeper than nothing: or the far edge of a slot would pass for a back
     B[near] -= m[i[near]] * (LEAST - deep[near])[:, None]
     report.update(points_added=int(new.sum()), kept_apart=round(float(near.mean()), 2) if len(near) else 0.0)
     P, N = np.r_[A, B], np.r_[m, n]

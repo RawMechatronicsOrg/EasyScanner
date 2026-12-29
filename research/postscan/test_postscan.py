@@ -495,6 +495,14 @@ class Thin(unittest.TestCase):
         self.assertEqual(f.tolist(), F[[0, 1, 3, 4]].tolist())
         self.assertLessEqual(np.unique(e, axis=0, return_counts=True)[1].max(), 2)
 
+    def test_where_the_part_has_a_hole_the_whole_closes_it(self):
+        x, y = (v.ravel() for v in np.meshgrid(np.arange(0, 40, 0.8), np.arange(0, 40, 0.8)))
+        up = np.tile([0, 0, 1.0], (len(x), 1))
+        inner = (np.hypot(x - 20, y - 20) > 4) & (x < 30)  # the inside was not seen in one place, and the part ends at 30
+        own = thin.of_the_part(np.c_[x, y, 0 * x], up, np.c_[x, y, 0 * x - 1.2][inner], -up[inner])
+        self.assertTrue(own[x < 28].all())
+        self.assertFalse(own[x > 34].any())
+
     def test_a_solid_thing_is_not_thin(self):
         a = self.side("bracket")
         self.assertIsNone(thin.place(a, a, {}))
