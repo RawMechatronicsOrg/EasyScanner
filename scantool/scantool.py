@@ -45,19 +45,21 @@ def builder(a, out):
                             stdin=subprocess.DEVNULL, stdout=open(Path(out) / "build.log", "w", encoding="utf8"), stderr=subprocess.STDOUT)
 
 
-def state():
+def state(out):
+    """What the page says of the room in the folder `out`; nothing while another's is still there."""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{PAGE}/state", timeout=2) as r:
-            return json.loads(r.read())
+            s = json.loads(r.read())
     except (OSError, ValueError):
         return {}
+    return s if s.get("out") == str(Path(out).resolve()) else {}
 
 
 def awake(build, out, since):
     """The cards, once each has answered or failed, or had its time (build.py goes on without those that had it); None before."""
     if build.poll() is not None:
         raise RuntimeError("build.py ended: " + (Path(out) / "build.log").read_text(encoding="utf8", errors="replace")[-600:])
-    cards = state().get("workers")
+    cards = state(out).get("workers")
     return cards if cards and (time.monotonic() - since > 125 or not any(w["state"] == "starting" for w in cards)) else None
 
 
@@ -87,7 +89,7 @@ class ScanTool(room.Room):
         since = time.monotonic()
         while (cards := awake(self.build, self.folder, since)) is None:
             self.check()
-            self.show(chips=[[w["name"], w["card"] or w["state"], bool(w["card"])] for w in state().get("workers") or []])
+            self.show(chips=[[w["name"], w["card"] or w["state"], bool(w["card"])] for w in state(self.folder).get("workers") or []])
             time.sleep(0.5)
         if not any(w["state"] == "ready" for w in cards):
             raise RuntimeError(f"No graphics card answered: {self.folder / 'workers.log'}")

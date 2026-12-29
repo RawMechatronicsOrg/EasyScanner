@@ -167,7 +167,7 @@ class Build:
             time.sleep(max(0.05, 0.7 - (time.monotonic() - t)))
 
     def state(self):
-        s = dict(self.stats, begun=str(self.begun), workers=[w.told() for w in self.farm.workers], points=self.skin.points, pictures=self.skin.pictures.count, version=self.skin.version, over=self.over and not self.farm.left(), waiting=len(self.farm.waiting), dropped=self.farm.dropped,
+        s = dict(self.stats, begun=str(self.begun), out=str(Path(self.a.out).resolve()), workers=[w.told() for w in self.farm.workers], points=self.skin.points, pictures=self.skin.pictures.count, version=self.skin.version, over=self.over and not self.farm.left(), waiting=len(self.farm.waiting), dropped=self.farm.dropped,
                  behind_ms=round(float(np.median(self.behind))) if self.behind else None)
         s["grid"] = {"low": list(self.a.low), "pieces": self.room.blocks, "side": BLOCK * self.a.voxel, "cube": self.a.voxel, "span": self.skin.span, "step": self.a.voxel / FINE}
         if self.path:
@@ -200,7 +200,10 @@ class Build:
         shows = threading.Thread(target=self.show, daemon=True)
         shows.start()
         threading.Thread(target=self.feed, daemon=True).start()
-        self.fuse()
+        try:
+            self.fuse()
+        except Exception as e:  # the card is full, say
+            self.broke(e)
         if not self.stats["used"]:
             self.stopped = True
             raise SystemExit(f"nothing came into the room: {self.stats}")

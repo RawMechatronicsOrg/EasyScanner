@@ -58,7 +58,7 @@ scp -r D:/models/da3 USER@HOST:easyscanner-depth/home
 
 It needs PyTorch, numpy, OpenCV and PyYAML there, or a container that has them, and a login by key (`ssh -o BatchMode=yes
 USER@HOST true` must pass without a question). No port is opened and nothing runs between walks: the pictures go through ssh, and
-the worker ends with it. The `ServerAlive` options tell a machine that went off the network from one that thinks. `--most-gb`
+the worker ends with it (where the network broke off, once that machine notices). The `ServerAlive` options tell a machine that went off the network from one that thinks. `--most-gb`
 keeps a worker from taking more of a card that others use too; while that card is full, its work goes to the rest. `--device
 cuda:1` is the second card.
 
