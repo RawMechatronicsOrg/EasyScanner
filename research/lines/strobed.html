@@ -97,12 +97,22 @@ details summary { cursor: pointer; color: var(--soft); } details pre { margin: 1
 .holds { display: grid; gap: 2px; padding: 12px 14px; border-left: 4px solid var(--amber); background: var(--surface); } .holds b { font-size: 20px; font-weight: 600; } .holds.lost { border-color: var(--missing); }
 .places { display: grid; gap: 10px; } .places button { width: 100%; display: grid; grid-template-columns: 44px 1fr; gap: 2px 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 6px; background: none; text-align: left; } .places button:hover { border-color: var(--line-strong); } .places [aria-pressed="true"] { border-color: var(--amber); background: var(--raised); } .places .n { grid-row: span 2; align-self: center; width: 38px; height: 38px; display: grid; place-content: center; border: 3px solid var(--amber); border-radius: 50%; color: var(--amber); font-weight: 600; } .places b { font-weight: 600; } .places span:last-child { color: var(--soft); }
 .jobs { display: grid; gap: 12px; } .jobs li { display: grid; grid-template-columns: 26px 1fr auto; gap: 12px; align-items: center; color: var(--quiet); } .jobs .done { color: var(--soft); } .jobs .now { color: var(--text); font-weight: 600; }
+
+/* ── the scan tool: a room on the stage, the cards that build it, and what is to be set up for it ── */
+.tool { display: grid; gap: 12px; } .tool .screen { position: relative; height: 50px; overflow: hidden; border: 5px solid #2b2b2b; border-radius: 8px; background: hsl(200 70% 26%); animation: hue 9s linear infinite; } :root[data-room="dark"] .tool .screen { opacity: .6; }
+.tool .screen span { position: absolute; inset: 0 auto 0 0; display: grid; align-content: center; padding-left: 100%; white-space: nowrap; font-weight: 600; font-size: 24px; color: #fff; animation: run 5s linear infinite; } @keyframes hue { to { filter: hue-rotate(360deg); } } @keyframes run { to { transform: translateX(-100%); } }
+.cards { display: grid; gap: 6px; } .cards li { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: 4px 0 4px 14px; border-left: 5px solid var(--hue); line-height: 1.3; } .cards b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .cards .rate { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-size: 22px; font-weight: 600; } .cards small, .cards .soft { font-size: 15px; font-weight: 400; color: var(--soft); } .cards .off { opacity: .55; }
+.looks { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 28px; } .looks label { display: flex; align-items: center; gap: 10px; min-height: 40px; color: var(--soft); white-space: nowrap; } .looks input { accent-color: var(--amber); } .looks [type=checkbox] { width: 20px; height: 20px; } .looks [type=range] { flex: 1; min-width: 60px; }
+#setup { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(340px, 1fr); gap: 56px; padding: 8px var(--gap) var(--gap); min-height: 0; overflow: auto; } #setup h1 { margin-bottom: 12px; font-size: 36px; line-height: 1.15; } #setup .lead { font-size: 20px; } #setup aside { display: flex; flex-direction: column; gap: 18px; align-self: start; position: sticky; top: 0; } #setup .kit { gap: 12px; } #setup .kit span { overflow-wrap: anywhere; } #setup a { color: var(--amber); }
+.steps { counter-reset: n; display: grid; gap: 22px; margin-top: 28px; } .steps > li { counter-increment: n; position: relative; padding-left: 44px; max-width: 48em; } .steps > li::before { content: counter(n); position: absolute; left: 0; top: 0; width: 28px; height: 28px; display: grid; place-content: center; border: 2px solid var(--line-strong); border-radius: 50%; font-weight: 600; font-size: 15px; } .steps b { font-weight: 600; } .steps p { color: var(--soft); }
+.code { position: relative; margin-top: 10px; } .code pre { margin: 0; padding: 14px 16px; overflow: auto; background: var(--surface); border-radius: 6px; color: var(--soft); font: 14px/1.5 "Geist Mono", ui-monospace, monospace; } .code button { position: absolute; right: 8px; top: 8px; min-height: 34px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 5px; background: var(--canvas); font-size: 15px; }
+
 #gone { position: fixed; inset: 0; display: grid; place-content: center; gap: 8px; background: #000c; text-align: center; }
 @media (max-width: 1080px) {
   html, body { height: auto; } body { grid-template-rows: auto auto; } header { flex-wrap: wrap; gap: 12px 20px; padding: 10px var(--gap); }
-  #home, #pair, #work { grid-template-columns: minmax(0, 1fr); } #work { padding: 0 var(--gap); } #stage { height: 60vh; margin: 0 calc(-1 * var(--gap)); } #pair .see { aspect-ratio: 4 / 3; } .scan { grid-template-columns: 120px 1fr; gap: 4px 16px; } .scan :is(img, .blank) { width: 120px; height: 90px; grid-row: span 4; }
+  #home, #pair, #work, #setup { grid-template-columns: minmax(0, 1fr); } #work { padding: 0 var(--gap); } #stage { height: 60vh; margin: 0 calc(-1 * var(--gap)); } #pair .see { aspect-ratio: 4 / 3; } .scan { grid-template-columns: 120px 1fr; gap: 4px 16px; } .scan :is(img, .blank) { width: 120px; height: 90px; grid-row: span 4; }
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } .tool .screen, .tool .screen span { animation: none; } .tool .screen span { padding-left: 12px; } }
 </style>
 </head>
 <body>
@@ -137,7 +147,33 @@ details summary { cursor: pointer; color: var(--soft); } details pre { margin: 1
       <div id="tabs" hidden><button data-tab="model">Model</button><button data-tab="gaps">Gaps</button><button data-tab="points">Points</button></div><div id="pins"></div><div id="legend" hidden><i></i>not reached by the laser</div></div>
     <pre class="log" aria-label="Log"></pre></div>
   <div class="side"><div class="see" data-picture></div><h1 data-t="title"></h1><div id="sides"></div><p class="lead" data-t="text"></p><p class="error" data-t="error"></p><div class="holds" id="holds"></div>
-    <div class="long" data-bar><i></i></div><ol class="jobs" id="jobs"></ol><ol class="places" id="places"></ol><div class="chips" data-h="chips"></div><div class="nums" data-h="nums"></div><p class="quiet" id="foot"></p><div class="acts" data-h="buttons"></div></div>
+    <div class="long" data-bar><i></i></div><ol class="jobs" id="jobs"></ol><ol class="places" id="places"></ol><div class="chips" data-h="chips"></div><div class="nums" data-h="nums"></div><div class="tool" id="tool" hidden><div class="screen" aria-hidden="true"><span>Scan tool</span></div><ul class="cards" id="cards"></ul><div class="looks"><label><input type="checkbox" id="by-card">Colour by card</label><label>Cut the ceiling<input type="range" id="cut" min="0" max="85" value="28"></label></div></div><p class="quiet" id="foot"></p><div class="acts" data-h="buttons"></div></div>
+</main>
+
+<main id="setup" hidden>
+  <div>
+    <h1>The scan tool needs a setup of your own</h1>
+    <p class="lead">A depth model runs on your graphics cards while you walk, and the laser puts its depth right. EasyScanner neither ships nor installs the model. Here is what goes where; scantool/README.md says it at length.</p>
+    <ol class="steps">
+      <li><b>A graphics card</b><p>NVIDIA. In this PC with 8 GB free: about 4 for the model, the rest for the room. One RTX 5060 Ti does some 15 pictures a second; the phone films 30. More cards, in other machines too, share the work, with about 4 GB each.</p></li>
+      <li><b>Python with PyTorch for CUDA</b><p>And numpy, scipy, opencv-python, pyyaml. The guide is told of it by --gpy. On every machine that helps the same, or a container.</p></li>
+      <li><b>Depth Anything 3, the BASE model</b><p>Its code, its weights and four packages go into one folder. These weights are under Apache 2.0, the larger ones are not.</p>
+        <div class="code"><button data-copy>Copy</button><pre>git clone --depth 1 https://github.com/ByteDance-Seed/Depth-Anything-3 D:/models/da3/code
+python -m pip install --no-deps --target D:/models/da3/deps einops addict omegaconf==2.3.0 antlr4-python3-runtime==4.9.3
+curl.exe -L --create-dirs -o D:/models/da3/DA3-BASE/config.json https://huggingface.co/depth-anything/DA3-BASE/resolve/main/config.json
+curl.exe -L -o D:/models/da3/DA3-BASE/model.safetensors https://huggingface.co/depth-anything/DA3-BASE/resolve/main/model.safetensors</pre></div></li>
+      <li><b>A list of your cards</b><p>One entry for each, with the command that starts its worker. A card in another machine is started over ssh, by a login that asks nothing; no port is opened there. The folder and worker.py, net.py, wire.py are to be there. Save it as <span id="farm"></span></p>
+        <div class="code"><button data-copy>Copy</button><pre>{"workers": [
+  {"name": "This PC",
+   "command": ["python", "{here}/worker.py", "D:/models/da3"]},
+  {"name": "Second PC, card 0",
+   "command": ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+               "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "USER@HOST",
+               "cd easyscanner-depth && exec python3 worker.py home --most-gb 5"]}
+]}</pre></div></li>
+    </ol>
+  </div>
+  <aside><h2>Your cards</h2><ul class="kit" id="checked"></ul><div class="acts" id="checks"></div><p class="quiet">The room flashes 30 times a second for minutes: not near anyone who may have photosensitive epilepsy. The laser goes round it at the height of eyes.</p></aside>
 </main>
 <div id="gone" hidden><h1>The program does not answer</h1><p class="soft">It has ended or was not started yet. This page goes on by itself once it is there.</p></div>
 <div hidden><canvas id="picture" width="1440" height="1080"></canvas><div id="alert" role="status"></div></div>
@@ -185,7 +221,7 @@ const MARK = program(`layout(location=0) in vec3 p; uniform mat4 m; uniform vec3
 const mul = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[4 * c + r] += a[4 * k + r] * b[4 * c + k]; return o; };
 const sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0), cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], unit = a => { const l = Math.hypot(...a) || 1; return a.map(v => v / l); }, wrap = a => ((a + 540) % 360 + 360) % 360 - 180;
 const vao = f => { const v = gl.createVertexArray(); gl.bindVertexArray(v); f(); gl.bindVertexArray(null); return v; }, buffer = (data, kind = gl.ARRAY_BUFFER) => { const b = gl.createBuffer(); gl.bindBuffer(kind, b); gl.bufferData(kind, data, gl.STATIC_DRAW); return b; }, attr = (i, n, type, norm, stride = 0, off = 0) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, type, norm, stride, off); };
-const AMBER = [.95, .6, .22], GREEN = [.21, .83, .6], VIEW = { place: [-118, 50, 1150], scan: [-118, 52, 1150], cloud: [-66, 34, 480], gaps: [-84, 46, 760], build: [-66, 32, 480], model: [-58, 30, 420] };
+const AMBER = [.95, .6, .22], GREEN = [.21, .83, .6], VIEW = { place: [-118, 50, 1150], scan: [-118, 52, 1150], cloud: [-66, 34, 480], gaps: [-84, 46, 760], build: [-66, 32, 480], model: [-58, 30, 420], room: [-52, 52, 8000] };
 const cam = { az: -118, el: 50, r: 1100, at: [180, 225, 10] }, goal = structuredClone(cam), G = { cloudBuf: gl.createBuffer(), flatBuf: gl.createBuffer(), n: 0, low: 0, high: 40, mid: null };
 let M, eye, W = 1, HH = 1, held = null, off = 0, B = [8, 10, 45], mid = [180, 225, 12];
 G.cloud = vao(() => { gl.bindBuffer(gl.ARRAY_BUFFER, G.cloudBuf); attr(0, 4, gl.FLOAT, false); }); G.flat = vao(() => { gl.bindBuffer(gl.ARRAY_BUFFER, G.flatBuf); attr(0, 3, gl.FLOAT, false, 28); attr(1, 4, gl.FLOAT, false, 28, 12); });
@@ -211,7 +247,7 @@ async function loadSolid() {
 }
 function matrix() {
   const a = cam.az * Math.PI / 180, e = cam.el * Math.PI / 180; eye = [cam.at[0] + cam.r * Math.cos(e) * Math.cos(a), cam.at[1] + cam.r * Math.cos(e) * Math.sin(a), cam.at[2] + cam.r * Math.sin(e)];
-  const f = unit(sub(cam.at, eye)), s = unit(cross(f, [0, 0, 1])), u = cross(s, f), k = 1 / Math.tan(.36), n = 20, z = 4000, down = ui.view === "scan" || ui.view === "place" ? -.13 : 0;      // the words over the stage take its top
+  const f = unit(sub(cam.at, eye)), s = unit(cross(f, [0, 0, 1])), u = cross(s, f), k = 1 / Math.tan(.36), room = ui.view === "room", n = room ? 60 : 20, z = room ? 40000 : 4000, down = ui.view === "scan" || ui.view === "place" ? -.13 : 0;      // the words over the stage take its top
   M = mul(new Float32Array([k * HH / W, 0, 0, 0, 0, k, 0, 0, 0, -down, (z + n) / (n - z), -1, 0, 0, 2 * z * n / (n - z), 0]), new Float32Array([s[0], u[0], -f[0], 0, s[1], u[1], -f[1], 0, s[2], u[2], -f[2], 0, -dot(s, eye), -dot(u, eye), dot(f, eye), 1]));
 }
 const project = p => { const w = M[3] * p[0] + M[7] * p[1] + M[11] * p[2] + M[15]; return [(1 + (M[0] * p[0] + M[4] * p[1] + M[8] * p[2] + M[12]) / w) * W / 2, (1 - (M[1] * p[0] + M[5] * p[1] + M[9] * p[2] + M[13]) / w) * HH / 2]; };
@@ -230,6 +266,55 @@ function arrow(o, from, to, r, k) {      // round the board, the way it is to be
   const a = from * Math.PI / 180, b = to * Math.PI / 180, d = Math.sign(b - a), end = b - d * .13; if (Math.abs(b - a) < .3) return;
   arc(o, r - 5, r + 5, Math.min(a, end), Math.max(a, end), k, 1); for (const p of [round(r - 22, end, 1), round(r + 22, end, 1), round(r, b, 1)]) o.push(...p, ...k);
 }
+/* ── a room: m in the engine's board frame, in pieces, each point of a piece with two bytes a side for its place, two for where its
+   surface looks, three for its colour, one for the card that worked it out ── */
+const HUES = ["#4c9be8", "#f2a541", "#5fc27e", "#e0657a", "#a98be0", "#58c4c4"], hue = i => HUES[i % HUES.length];
+const ROOM = program(`layout(location=0) in vec3 p; layout(location=1) in vec2 n; layout(location=2) in vec4 k; uniform mat4 m; uniform vec3 o, from, hues[6]; uniform float span, size, top, card, dim, tall; out vec3 c;
+  void main() { vec3 q = vec3(0., tall, 0.) + 1000. * (o + p * span) * vec3(1., -1., -1.); vec2 f = n * 2. - 1.; vec3 d = vec3(f, 1. - abs(f.x) - abs(f.y)); if (d.z < 0.) d.xy = (1. - abs(d.yx)) * vec2(d.x < 0. ? -1. : 1., d.y < 0. ? -1. : 1.);
+  if (q.z > top || dot(d * vec3(1., -1., -1.), from - q) < 0.) { gl_Position = vec4(9., 9., 9., 1.); gl_PointSize = 1.; c = vec3(0.); return; }
+  gl_Position = m * vec4(q, 1.); gl_PointSize = clamp(size / gl_Position.w, 1., 24.); c = dim * mix(k.rgb, hues[int(k.w * 255. + .5) % 6] * (.35 + .8 * dot(k.rgb, vec3(.33))), card); }`, `in vec3 c; out vec4 o; void main() { o = vec4(c, 1.); }`);
+const A = { pieces: new Map(), version: 0, out: null, state: null, low: 0, high: 3000, middle: null };
+const placed = p => [1000 * p[0], B[1] * B[2] - 1000 * p[1], -1000 * p[2]];
+function drawRoom(k) {
+  const g = A.state?.grid, dark = live.dim;
+  if (g) {
+    gl.useProgram(ROOM.p); const u = ROOM.u, cut = +$("cut").value; gl.uniformMatrix4fv(u.m, false, M); gl.uniform1f(u.span, g.span); gl.uniform1f(u.size, 1000 * g.step * HH * k * 2.1); gl.uniform1f(u.top, cut ? A.high - (A.high - A.low) * cut / 100 : 1e6); gl.uniform1f(u.card, $("by-card").checked ? .9 : 0); gl.uniform1f(u.dim, dark ? .8 : 1); gl.uniform1f(u.tall, B[1] * B[2]); gl.uniform3fv(u.from, eye);
+    gl.uniform3fv(u["hues[0]"], HUES.flatMap(h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255)));
+    for (const q of A.pieces.values()) {      // what is behind the eye or beside the stage is not drawn
+      if (!q.n) continue; const w = M[3] * q.mid[0] + M[7] * q.mid[1] + M[11] * q.mid[2] + M[15], r = 1000 * g.side; if (w < -r) continue;
+      const x = M[0] * q.mid[0] + M[4] * q.mid[1] + M[8] * q.mid[2] + M[12], y = M[1] * q.mid[0] + M[5] * q.mid[1] + M[9] * q.mid[2] + M[13]; if (Math.abs(x) > w + 3 * r || Math.abs(y) > w + 3 * r) continue;
+      gl.uniform3fv(u.o, q.at); gl.bindVertexArray(q.vao); gl.drawArrays(gl.POINTS, 0, q.n);
+    }
+  }
+  const p = [], way = (A.state?.path || []).map(q => [q[0] * 1000, B[1] * B[2] + q[1] * 1000, q[2] * 1000]);      // these come z up already
+  for (let i = 1; i < way.length; i++) if (Math.hypot(...sub(way[i], way[i - 1])) < 400) thick(p, way[i - 1], way[i], 14, [...AMBER, ui.done ? .5 : .8]);
+  if (!ui.done && A.state?.camera) {
+    const v = A.state, at = [v.camera[0] * 1000, B[1] * B[2] + v.camera[1] * 1000, v.camera[2] * 1000], f = unit(v.ahead), s = unit(cross(f, [0, 0, 1])), up = cross(s, f), far = (x, y) => at.map((q, i) => q + 750 * (f[i] + s[i] * x + up[i] * y)), c = [[-.35, -.47], [.35, -.47], [.35, .47], [-.35, .47]].map(q => far(...q));
+    c.forEach((q, i) => { const n = c[(i + 1) % 4]; thick(p, at, q, 12, [...AMBER, .9]); thick(p, q, n, 12, [...AMBER, .9]); p.push(...at, ...AMBER, .28, ...q, ...AMBER, .06, ...n, ...AMBER, .06); });
+  }
+  flat(p, true);
+}
+async function loadRoom() {
+  const s = await (await fetch("/room/state")).json();
+  if (A.out !== s.out) { for (const q of A.pieces.values()) { gl.deleteBuffer(q.buffer); gl.deleteVertexArray(q.vao); } A.pieces.clear(); A.version = 0; A.out = s.out; A.state = A.middle = null; }
+  if (!s.grid) return false; A.state = s; if (s.version <= A.version) return false;
+  const b = await (await fetch("/room/cloud?have=" + A.version)).arrayBuffer(); if (b.byteLength < 9) return false; const f = new DataView(b), [, ny, nz] = s.grid.pieces, side = s.grid.side;
+  A.version = Number(f.getBigInt64(0, true));
+  for (let i = 8; i < b.byteLength;) {
+    const id = f.getInt32(i, true), n = f.getInt32(i + 4, true); i += 8; let q = A.pieces.get(id);
+    if (!q) { const at = [Math.floor(id / (ny * nz)), Math.floor(id / nz) % ny, id % nz].map((v, a) => s.grid.low[a] + v * side - s.grid.cube); q = { at, mid: placed(at.map(v => v + side / 2 + s.grid.cube)), buffer: gl.createBuffer() }; q.vao = vao(() => { gl.bindBuffer(gl.ARRAY_BUFFER, q.buffer); attr(0, 3, gl.UNSIGNED_SHORT, true, 12, 0); attr(1, 2, gl.UNSIGNED_BYTE, true, 12, 6); attr(2, 4, gl.UNSIGNED_BYTE, true, 12, 8); }); A.pieces.set(id, q); }
+    q.n = n; gl.bindBuffer(gl.ARRAY_BUFFER, q.buffer); gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(b, i, n * 12), gl.STATIC_DRAW); i += n * 12;
+  }
+  const full = [...A.pieces.values()].filter(q => q.n > 300);      // the few points far out are no part of what is looked at
+  if (full.length > 8) { const part = (a, t) => { const v = full.map(q => q.mid[a]).sort((p, q) => p - q); return v[Math.floor(v.length * t)]; }; A.low = part(2, .01) - 200; A.high = part(2, .99) + 200; const first = !A.middle; A.middle = [0, 1, 2].map(a => (part(a, .03) + part(a, .97)) / 2); if (!held && ui.view === "room") { goal.at = A.middle; if (first) goal.r = VIEW.room[2]; } }
+  return true;
+}
+function tool() {      // who builds it
+  put($("cards"), (A.state?.workers || []).map((w, i) => `<li style="--hue:${hue(i)}" class="${w.state === "ready" || ui.done ? "" : "off"}"><b>${safe(w.name)}</b><span class="soft">${safe(w.card || "")}${w.state === "ready" || w.state === "ended" ? "" : ` ${safe(w.state)}`}</span><span class="rate">${ui.done ? w.pictures.toLocaleString("en-US") : w.a_second.toFixed(1)} <small>pictures${ui.done ? "" : "/s"}</small></span></li>`).join(""));
+}
+async function room() {
+  for (; ;) { try { if (ui.view === "room") while (await loadRoom()); } catch (e) { if (!(e instanceof TypeError)) console.error(e); } await new Promise(r => setTimeout(r, ui.view === "room" ? 400 : 800)); }
+}
 const rim = at => { const a = Math.atan2(at[1] - mid[1], at[0] - mid[0]); return round(Math.hypot(mid[0], mid[1]) * .85, a, 4); };
 function draw(ms) {
   requestAnimationFrame(draw); if ($("work").hidden || !G.corners) return;
@@ -247,6 +332,7 @@ function draw(ms) {
   });
   if (sc && turns && sc.to != null && sc.bearing != null && ui.tone !== "turn") { const d = wrap(45 * sc.to + 22.5 - sc.bearing); if (Math.abs(d) > 25) arrow(o, sc.bearing + d, sc.bearing, R + 66, [...AMBER, .9]); }
   flat(o);
+  if (v === "room") return drawRoom(k);
   if (sc || v === "place") {
     gl.useProgram(MARK.p); gl.uniformMatrix4fv(MARK.u.m, false, M); gl.uniform3fv(MARK.u.at, sc?.at || [0, 0, 1e4]); gl.uniform3fv(MARK.u.look, sc?.look || [0, 0, 1]); gl.uniform1f(MARK.u.lit, sc?.at ? 1 : 0); gl.uniform1f(MARK.u.size, 6 * k);
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.bindVertexArray(G.corners); gl.drawArrays(gl.POINTS, 0, G.nCorners); gl.depthMask(true); gl.disable(gl.BLEND);
@@ -261,11 +347,11 @@ function draw(ms) {
   all(".pin").forEach((b, i) => { b.hidden = spot !== null || !spots[i]; if (!b.hidden) { const [x, y] = project(ui.board ? rim(spots[i].at) : [spots[i].at[0], spots[i].at[1], spots[i].at[2] + 42]); b.style.left = x + "px"; b.style.top = y + "px"; } });
 }
 function aim() {
-  const v = VIEW[ui.view]; if (!v || spot !== null) return; const near = !["place", "scan"].includes(ui.view); off = 0; look(ui.view === "gaps" && ui.board ? ui.stood : v[0], v[1], v[2], near && G.mid ? G.mid : mid);
+  const v = VIEW[ui.view]; if (!v || spot !== null) return; const near = !["place", "scan"].includes(ui.view); off = 0; if (ui.view === "room") return look(v[0], v[1], A.middle ? v[2] : 2600, A.middle || mid); look(ui.view === "gaps" && ui.board ? ui.stood : v[0], v[1], v[2], near && G.mid ? G.mid : mid);
 }
 canvas.onpointerdown = e => { held = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); }; canvas.onpointerup = canvas.onpointercancel = () => held = null;
 canvas.onpointermove = e => { if (!held) return; const d = -(e.clientX - held[0]) * .35; if (ui.view === "scan" && live.mode === "board") off += d; else goal.az += d; goal.el = Math.min(89, Math.max(4, goal.el + (e.clientY - held[1]) * .3)); held = [e.clientX, e.clientY]; if (spot !== null) { spot = null; goal.r = VIEW.gaps[2]; pressed(); } };
-canvas.addEventListener("wheel", e => { goal.r = Math.min(1900, Math.max(160, goal.r * Math.exp(e.deltaY * .001))); e.preventDefault(); }, { passive: false });
+canvas.addEventListener("wheel", e => { const far = ui.view === "room"; goal.r = Math.min(far ? 16000 : 1900, Math.max(far ? 700 : 160, goal.r * Math.exp(e.deltaY * .001))); e.preventDefault(); }, { passive: false });
 const pressed = () => { all("[data-spot]").forEach(b => b.setAttribute("aria-pressed", String(spot === +b.dataset.spot))); all("[data-tab]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tab === tab))); $("legend").hidden = !(ui.view === "gaps" || ui.view === "model" && tab === "gaps"); };
 
 /* ── what goes beside the picture ── */
@@ -290,7 +376,7 @@ const ART = { board: '<g stroke="var(--amber)"><path d="M84 22l54 25-54 25-54-25
 const size = s => !s ? "" : Math.max(...s) > 1500 ? s.map(v => (v / 1000).toFixed(1)).join(" × ") + " m" : s.map(v => Math.round(v)).join(" × ") + " mm";
 const when = t => { const d = new Date(t); return d.toLocaleDateString("en-GB", { day: "numeric", month: "long", ...(d.getFullYear() !== new Date().getFullYear() && { year: "numeric" }) }) + ", " + d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }); };
 function home() {
-  put($("kit"), ui.kit.map(([ok, name, text]) => `<li class="${ok === false ? "bad" : ""}">${ok === null ? WAIT : ok ? YES : NO}<div><b>${safe(name)}</b><span>${safe(text)}</span>${name === "Calibration" && ok ? ' <button class="text-act" data-do="calibrate">Calibrate again</button>' : ""}</div></li>`).join(""));
+  put($("kit"), ui.kit.map(([ok, name, text, act]) => `<li class="${ok === false ? "bad" : ""}">${ok === null ? WAIT : ok ? YES : NO}<div><b>${safe(name)}</b><span>${safe(text)}</span>${act ? ` <button class="text-act" data-do="${act[0]}">${safe(act[1])}</button>` : name === "Calibration" && ok ? ' <button class="text-act" data-do="calibrate">Calibrate again</button>' : ""}</div></li>`).join(""));
   $("modes").hidden = !ui.modes.length; put($("modes"), "<legend>How do you scan?</legend>" + ui.modes.map(([m, name, text, tag]) => `<label><input type="radio" name="mode" value="${m}"><svg viewBox="0 0 200 96" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ART[m] || ""}</svg><b>${safe(name)}${tag ? ` <i>${safe(tag)}</i>` : ""}</b><span class="what">${safe(text)}</span></label>`).join(""));
   all("[name=mode]").forEach(i => { if (document.activeElement !== i) i.checked = i.value === ui.mode; });
   put($("begin"), `<button class="act main" data-do="${ui.begin[0]}" ${ui.ready ? "" : "disabled"}>${safe(ui.begin[1])}</button><p class="soft">${safe(ui.text)}</p>`);
@@ -300,7 +386,7 @@ function home() {
 const buttons = b => { const [first, ...rest] = b, one = ([d, t, more], main) => `<button class="act ${main ? "main" : ""}" data-do="${d}">${safe(t)}</button>${more ? `<p>${safe(more)}</p>` : ""}`, explained = rest.some(r => r[2]); return first ? one(first, true) + (explained ? rest.map(r => one(r)).join("") : rest.length ? `<div class="rest">${rest.map(r => one(r)).join("")}</div>` : "") : ""; };
 const HTML = { checks: c => c.map(x => `<li>${safe(x)}</li>`).join(""), chips: c => c.map(([a, b, ok]) => `<div class="${ok ? "ok" : ""}">${safe(a)}<b>${safe(b)}</b></div>`).join(""), nums: c => c.map(([a, b]) => `<div class="${String(b).length > 13 ? "wide" : ""}"><b>${safe(b)}</b>${safe(a)}</div>`).join(""), buttons };
 function step(root) {
-  const work = root.id === "work", v = ui.view, talks = work && (v === "scan" || v === "place");
+  const work = root.id === "work", v = ui.view, talks = work && (v === "scan" || v === "place" || v === "room" && !ui.done);
   all("[data-t]", root).forEach(e => { const t = talks && e.dataset.t === "title" ? "" : ui[e.dataset.t] || ""; if (e.textContent !== t) e.textContent = t; }); all("[data-h]", root).forEach(e => put(e, HTML[e.dataset.h](ui[e.dataset.h] || [])));
   const bar = root.querySelector("[data-bar]"); bar.hidden = ui.progress === null || v === "scan"; bar.firstElementChild.style.width = 100 * (ui.progress || 0) + "%";
   if (!work) {
@@ -314,20 +400,26 @@ function step(root) {
   const h = v === "scan" && ui.holds; put($("holds"), h ? `<span class="soft">Position from</span><b>${safe(h[0])}</b><span class="soft">${safe(h[1])}</span>` : ""); $("holds").className = "holds" + (h && h[2] ? " lost" : "");
   put($("jobs"), v === "build" ? (ui.jobs || []).map(([t, s, d]) => `<li class="${s}">${s === "done" ? YES : s === "now" ? NOW : WAIT}<span>${safe(t)}</span><span>${safe(d)}</span></li>`).join("") : "");
   const p = v === "gaps" ? ui.places || [] : []; put($("places"), p.map((s, i) => `<li><button data-spot="${i}"><span class="n">${i + 1}</span><b>${safe(s.title)}</b><span>${safe(s.text)}</span></button></li>`).join("")); put($("pins"), p.map((_, i) => `<button class="pin" data-spot="${i}" aria-label="Place ${i + 1}">${i + 1}</button>`).join(""));
+  $("tool").hidden = v !== "room"; if (v === "room") tool();
   $("foot").textContent = v === "gaps" ? ui.foot || "" : ""; $("tabs").hidden = v !== "model"; pressed();
 }
-function words(j) {
-  const page = ui.screen === "home" ? "home" : ["place", "scan", "gaps", "build", "model", "cloud"].includes(ui.view) ? "work" : "pair", root = $(page);
-  document.documentElement.dataset.room = j.dim ? "dark" : "lit"; for (const m of all("main")) m.hidden = m !== root;
-  const slot = root.querySelector("[data-picture]"); if ($("picture").parentElement !== slot) slot.append($("picture"), $("alert")); $("alert").textContent = ui.silent && page === "pair" ? "No picture from the phone" : ui.alert || ""; $("blind").hidden = !!j.seen;
-  put($("path"), ui.screen === "home" ? "" : ui.path.map((s, i) => `<li class="${i < ui.step ? "done" : i === ui.step ? "now" : ""}"${i === ui.step ? ' aria-current="step"' : ""}>${safe(s)}</li>`).join(""));
-  $("mode").textContent = ui.screen === "home" || !j.mode ? "" : { board: "Board-driven", world: "World-anchored" }[j.mode] || ""; $("kill").hidden = !j.lit; $("lit").textContent = j.lit ? "" : "Laser and flash are off";
-  const on = String(!j.muted), b = $("voice"); if (b.getAttribute("aria-pressed") !== on) { if (b.title) { $("told").textContent = `Voice guidance is ${j.muted ? "off" : "on"}`; setTimeout(() => $("told").textContent = "", 2500); } b.setAttribute("aria-pressed", on); } b.title = `Voice guidance is ${j.muted ? "off" : "on"}`;
-  if (page === "home") home(); else step(root);
-  if (stage !== ui.view + page) { stage = ui.view + page; spot = null; tab = "model"; aim(); pressed(); }
-  if (j.log.length) lines = lines.concat(j.log).slice(-60); put(root.querySelector(".log"), lines.slice(-18).map(x => `<span>${safe(x).replace(/ (\*\*|!) .*/, m => `<i>${m}</i>`)}</span>`).join(""));
+function setup() {
+  put($("farm"), `<code>${safe(ui.farm)}</code>`); put($("checked"), ui.cards.map(([ok, name, text]) => `<li class="${ok === false ? "bad" : ""}">${ok === null ? (ui.checking ? NOW : WAIT) : ok ? YES : NO}<div><b>${safe(name)}</b><span>${safe(text)}</span></div></li>`).join(""));
+  put($("checks"), ui.checking ? '<button class="act" data-do="home">Stop, back to the start</button>' : ui.ready ? '<button class="act main" data-do="home">Done, back to the start</button><button class="act" data-do="check">Check again</button>' : '<button class="act main" data-do="check">Check the cards</button><button class="act" data-do="home">Back to the start</button>');
 }
-document.addEventListener("click", e => {
+function words(j) {
+  const page = ui.screen === "home" || ui.screen === "setup" ? ui.screen : ["room", "place", "scan", "gaps", "build", "model", "cloud"].includes(ui.view) ? "work" : "pair", root = $(page);
+  document.documentElement.dataset.room = j.dim ? "dark" : "lit"; for (const m of all("main")) m.hidden = m !== root;
+  const slot = root.querySelector("[data-picture]"); if (slot && $("picture").parentElement !== slot) slot.append($("picture"), $("alert")); $("alert").textContent = ui.silent && page === "pair" ? "No picture from the phone" : ui.alert || ""; $("blind").hidden = !!j.seen;
+  put($("path"), page === "home" || page === "setup" ? "" : ui.path.map((s, i) => `<li class="${i < ui.step ? "done" : i === ui.step ? "now" : ""}"${i === ui.step ? ' aria-current="step"' : ""}>${safe(s)}</li>`).join(""));
+  $("mode").textContent = ui.screen === "home" || !j.mode ? "" : { board: "Board-driven", world: "World-anchored", tool: "Scan tool" }[j.mode] || ""; $("kill").hidden = !j.lit; $("lit").textContent = j.lit ? "" : "Laser and flash are off";
+  const on = String(!j.muted), b = $("voice"); if (b.getAttribute("aria-pressed") !== on) { if (b.title) { $("told").textContent = `Voice guidance is ${j.muted ? "off" : "on"}`; setTimeout(() => $("told").textContent = "", 2500); } b.setAttribute("aria-pressed", on); } b.title = `Voice guidance is ${j.muted ? "off" : "on"}`;
+  if (page === "home") home(); else if (page === "setup") setup(); else step(root);
+  if (stage !== ui.view + page) { stage = ui.view + page; spot = null; tab = "model"; aim(); pressed(); }
+  if (j.log.length) lines = lines.concat(j.log).slice(-60); if (root.querySelector(".log")) put(root.querySelector(".log"), lines.slice(-18).map(x => `<span>${safe(x).replace(/ (\*\*|!) .*/, m => `<i>${m}</i>`)}</span>`).join(""));
+}
+document.addEventListener("click", async e => {
+  const c = e.target.closest("[data-copy]"); if (c) { try { await navigator.clipboard.writeText(c.nextElementSibling.textContent); c.textContent = "Copied"; } catch { c.textContent = "Copy it by hand"; } return setTimeout(() => c.textContent = "Copy", 2000); }
   const b = e.target.closest("[data-do], [data-open], [data-spot], [data-tab]"); if (!b) return;
   if (b.id !== "kill" && (b.dataset.do || b.dataset.open)) { if (e.timeStamp - clicked < 600) return; clicked = e.timeStamp; }      // the second of a double click would land on the next screen
   if (b.dataset.do) return post("/do/" + b.dataset.do + (b.closest(".acts") ? "?k=" + ui.k : "")); if (b.dataset.open) return post("/open/" + b.dataset.open); if (b.dataset.tab) { tab = b.dataset.tab; return pressed(); }
@@ -344,7 +436,7 @@ async function loop() {
     } catch (e) { if (!(e instanceof TypeError)) console.error(e); $("gone").hidden = false; n = 0; l = -1; clouds = solids = -1; lines = []; await new Promise(r => setTimeout(r, 1000)); }
   }
 }
-loop(); requestAnimationFrame(draw);
+loop(); room(); requestAnimationFrame(draw);
 </script>
 </body>
 </html>

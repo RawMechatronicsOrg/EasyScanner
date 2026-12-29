@@ -23,7 +23,7 @@ leaves the new calibrations on the phone in place of its own.
 | `test_size.py` | `size.py` on boxes whose sizes are known |
 | `strobed.py`, `strobed.html`, `shelf.py` | A scan in a dark room by flashes ([strobe/](../../strobe/README.md)), guided on this PC's screen, http://127.0.0.1:8770: [below](#the-guided-scan) |
 | `test_strobed.py` | The guide without a phone, on frames made up there |
-| `room.py` | The same for a walk through a room, the laser's plane calibrated from 0.7 to 1.6 m; what comes of it is in [splat/](../splat/README.md) |
+| `room.py` | A walk through a room, the laser's plane calibrated from 0.7 to 1.6 m. By itself it leaves a film for [splat/](../splat/README.md); the guide's third mode, the [Scan Tool](../../scantool/README.md), stands on it and builds the room meanwhile |
 | `test_room.py` | The far plane on lines whose place is known |
 
 A capture is kept of every run, of one broken off too: `easyscanner-host replay

@@ -3,6 +3,7 @@ pose of the tracker that goes on without the board and with the laser's line. `r
 
 import http.client
 import json
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -57,7 +58,7 @@ class Live:
         read = lambda n: json.loads(Path(calibrations, n).read_text(encoding="utf8"))
         lens = read("live_intrinsics.json")
         self.told = {"lens": lens, "laser_plane": read("laser_plane.json"), "size": [int(lens["width"]), int(lens["height"])]}
-        self.view, self.lens, self.rays = view, Lens(lens, size), Rays(self.told)
+        self.view, self.lens, self.rays, self.over = view, Lens(lens, size), Rays(self.told), threading.Event()  # `over`: somebody ends it
 
     def line(self, px):
         """u, v in the small picture and depth, m, of the line's pixels."""
@@ -72,13 +73,15 @@ class Live:
     def shots(self, _start=0.0, _until=None, step=1):
         """Every `step`th frame as it comes, while the host is there: a phone out of Wi-Fi for a while comes back. The room begins
         where the map alone tells the pose."""
-        ts, n, first, heard = 0, 0, None, None
+        ts, n, first, heard = 0, 0, None, time.monotonic()
         between = int((step - 0.5) / FPS * 1e9) if step > 1 else 0
-        while heard is None or time.monotonic() - heard < GONE:
+        while not self.over.is_set() and time.monotonic() - heard < GONE:
             try:
                 with urllib.request.urlopen(f"{self.view}/frame?after={ts + between if ts else 0}&full=1", timeout=3) as r:
                     status, b = r.status, r.read()
-            except (OSError, http.client.HTTPException):
+            except (OSError, http.client.HTTPException) as e:
+                if isinstance(e, http.client.HTTPException):  # it is there, though it broke off in the middle
+                    heard = time.monotonic()
                 time.sleep(0.2)
                 continue
             heard = time.monotonic()

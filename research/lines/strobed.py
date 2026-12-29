@@ -4,7 +4,7 @@
 
 Then http://127.0.0.1:8770. No adb: the phone in hosted mode on the Wi-Fi. The start screen says what is there and what is not,
 lists the scans made before and asks how the scan is to go: "board-driven", the board is turned with the thing on it, or
-"world-anchored", nothing moves but the phone. Then: the room dark until the flash outshines it; the scan, which after its first
+"world-anchored", nothing moves but the phone; or it hands over to the scan tool (../../scantool), a walk through a room. Then: the room dark until the flash outshines it; the scan, which after its first
 seconds needs the board no more (../boardless); what was missed and where to stand to get it (../postscan), more scans of the same
 thing on top, and the model. The first time, or when asked to, the camera and the laser are calibrated before it on the board.
 The calibrations are kept in --calibrations, the phone's are left alone.
@@ -59,11 +59,21 @@ MODEL = {"poses": "Camera position in every frame", "surface": "Surface from the
          "blender": "Blender scene"}     # its steps, in order
 VERDICT = {"good": "Model ready", "more": "Model ready, with gaps", "bad": "The model is not usable"}
 MODES = {"board": ("Board-driven", "The board turns, with the object on it. You stay where you are."),
-         "world": ("World-anchored", "Only you move. The board, the object and the table stay still.")}
+         "world": ("World-anchored", "Only you move. The board, the object and the table stay still."),
+         "tool": ("Scan tool", "You walk through a whole room and it is built as you go. Runs on your own graphics cards.", "Advanced")}
+SCANTOOL = Path(__file__).resolve().parents[2] / "scantool"
 
 
 class Stop(Exception):
     """The person wants something else: a step by its name."""
+
+
+class Over(Exception):
+    """A mode was picked that another guide leads, or a scan opened that was made in it: that guide goes on, from the start screen."""
+
+    def __init__(self, mode, scan=None):
+        super().__init__(mode)
+        self.mode, self.scan = mode, scan
 
 
 class Trouble(RuntimeError):
@@ -403,13 +413,16 @@ class Guide:
     FLOWS = {"scan": ("dark", "scan", "result"), "calibrate": ("sharp", "light", "camera", "laser", "scan", "result")}
     TITLES = {"sharp": "Focus", "light": "Lights", "camera": "Camera", "laser": "Laser", "dark": "Lights", "scan": "Scan", "result": "Model"}
     MODES = MODES
+    LEADS = {"board", "world"}      # the modes that are this guide's own
+    WISHES = set()                  # what else than its steps a button may ask for
 
-    def __init__(self, a):
-        if hasattr(self, "ORDER"):      # a guide with steps of its own, one way through them all: it is not asked how
+    def __init__(self, a, of=None):
+        """`of`: the guide it takes over from, with the phone's picture, the voice and the list of scans."""
+        if getattr(self, "ORDER", None):      # a guide with steps of its own, one way through them all: it is not asked how
             after = self.ORDER.index("laser") + 1
             self.FLOWS, self.TITLES, self.MODES = {"scan": tuple(self.ORDER[after:]), "calibrate": tuple(self.ORDER)}, dict(zip(self.ORDER, self.STEPS)), {}
-        self.a, self.voice, self.eyes, self.bench = a, Voice(a.voice), Eyes(a.phone), Bench(a)
-        self.shelf = shelf.Shelf(Path(a.out).resolve().parent)
+        self.a = a
+        self.voice, self.eyes, self.bench, self.shelf = (of.voice, of.eyes, of.bench, of.shelf) if of else (Voice(a.voice), Eyes(a.phone), Bench(a), shelf.Shelf(Path(a.out).resolve().parent))
         self.config = json.loads(Path(a.config).read_text(encoding="utf8"))
         self.board = b = self.config["board"]
         self.middle = np.array([b["squares_x"], b["squares_y"]]) * b["square_mm"] / 2
@@ -418,11 +431,12 @@ class Guide:
         self.ui, self.flow, self.now, self.screens = dict(BLANK), "scan", "home", 0
         self.wish, self.reply, self.run, self.iso, self.focus, self.scans, self.without = None, None, None, a.iso, None, 0, False
         self.captures, self.more, self.opened, self.out = [], False, False, None      # the scans the model is made of; whether the next goes on with them; whether it is one from the list; what ../postscan made of them
-        self.mode = next((m for m in (self.kept().get("mode"), *self.MODES) if m in self.MODES), None)
+        self.mode = next((m for m in (getattr(a, "mode", None), self.kept().get("mode"), *self.MODES) if m in self.MODES), None)
         self.old, self.of = False, None          # whether an old scan is looked at, and the mode it was made in
         self.dim = False                         # the room is dark: the screen is to be too
         self.stood = 270.0                       # where the phone was last round the board, deg: at first at its near edge
         self.traced = 0.0
+        self.elsewhere = None                    # a scan that was opened and is another guide's to show
 
     # ── what the screen shows ──
 
@@ -481,7 +495,7 @@ class Guide:
             came, n = m != n, m
             last = time.monotonic() if came else last
             silent = time.monotonic() - last > 2.5
-            if self.run and silent != bool(self.ui.get("silent")) and self.ui["view"] in ("scan", "map", "laser", "range"):
+            if self.run and silent != bool(self.ui.get("silent")) and self.ui["view"] in ("scan", "map", "laser", "range", "room"):
                 self.show(silent=silent)
             if came:
                 if h is not None:
@@ -537,7 +551,7 @@ class Guide:
         ok = [bool(k[0]) for k in kit]
         with self.shelf.lock:
             scans = [{k: v for k, v in r.items() if k != "folder"} for r in self.shelf.rows]
-        return BLANK | {"screen": "home", "kit": kit, "mode": self.mode, "modes": [[m, *v] for m, v in self.MODES.items()], "scans": scans, "opens": "result" in self.FLOWS["scan"], "mode_names": {m: v[0] for m, v in MODES.items()},
+        return BLANK | {"screen": "home", "kit": kit, "mode": self.mode, "modes": [[m, *v] for m, v in self.MODES.items()], "scans": scans, "opens": bool(self.MODES) or "result" in self.FLOWS["scan"], "mode_names": {m: v[0] for m, v in MODES.items()},
                         "begin": ["scan", "Scan"] if ok[2] else ["calibrate", "Calibrate and scan"], "ready": all(ok[:2]), "text": "" if all(ok[:2]) else "You can scan once the phone and the controller answer."}
 
     def home(self):
@@ -550,6 +564,8 @@ class Guide:
         try:
             while True:
                 self.ui = self.start_screen()
+                if self.MODES and self.mode not in self.LEADS:
+                    raise Over(self.mode, self.elsewhere)
                 self.check()
                 time.sleep(0.2)
         finally:
@@ -1087,31 +1103,45 @@ class Guide:
                 else:
                     raise
 
-    def after(self, tool, told, *options):
-        """A program of ../postscan on the scans, `told` each line it says. -> whether it came to its end"""
-        try:
-            p = subprocess.Popen([self.a.gpy, "-u", str(POSTSCAN / tool), *map(str, self.captures), *options], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf8", errors="replace")
-        except OSError as e:             # another PC: the scan is there all the same
-            self.saved(error=f"The gaps and the model cannot be worked out on this PC. --gpy {self.a.gpy}: {e.strerror}")
-            return False
-        lines, said = queue.Queue(), []
+    def program(self, *command):
+        """A program on this PC, begun; -> each line it says, as it says it. It is ended, with all it started, when the person wants
+        something else; CalledProcessError where it ended badly."""
+        return self.lines(subprocess.Popen(list(map(str, command)), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf8", errors="replace"))
+
+    def lines(self, p):
+        lines = queue.Queue()
         threading.Thread(target=lambda: [lines.put(x.rstrip()) for x in p.stdout], daemon=True).start()
         try:
             while p.poll() is None or not lines.empty():
                 self.check()
                 try:
-                    said.append(lines.get(timeout=0.2))
+                    yield lines.get(timeout=0.2)
                 except queue.Empty:
                     continue
-                note(said[-1])
-                told(said[-1])
         finally:
-            if p.poll() is None:         # with what it started
+            if p.poll() is None:
                 subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if p.returncode:
+            raise subprocess.CalledProcessError(p.returncode, p.args)
+
+    def after(self, tool, told, *options):
+        """A program of ../postscan on the scans, `told` each line it says. -> whether it came to its end"""
+        said = []
+        try:
+            lines = self.program(self.a.gpy, "-u", POSTSCAN / tool, *self.captures, *options)
+        except OSError as e:             # another PC: the scan is there all the same
+            self.saved(error=f"The gaps and the model cannot be worked out on this PC. --gpy {self.a.gpy}: {e.strerror}")
+            return False
+        try:
+            for x in lines:
+                said.append(x)
+                note(x)
+                told(x)
+        except subprocess.CalledProcessError:
             self.saved(error=" ".join([x for x in said if x][-1:]) or tool)
             self.voice.say("That did not work. The reason is on the screen.")
-        return not p.returncode
+            return False
+        return True
 
     def missed(self):
         """What the scans have not seen, on the screen, and where to stand to get it."""
@@ -1205,19 +1235,27 @@ class Guide:
     def open(self, name):
         """A scan of the list, to be looked at."""
         c = self.shelf.capture(name)
-        if c and (at := self.shelf.session(c)):
+        if c and shelf.is_room(c):
+            self.elsewhere, self.mode = name, "tool"
+        elif c and (at := self.shelf.session(c)):
             self.captures, self.folder, self.opened, self.of = [c], at, True, (self.shelf.known.get(name) or {}).get("mode")
             self.wish = "open"
+
+    def answer(self, path, asked):
+        """What the page asks for beyond what every guide has: (bytes, their kind), or None."""
 
     # ── all of it ──
 
     def go(self):
-        at = "home"
-        if self.a.start:
-            self.flow, at = "calibrate", self.a.start
-        if self.a.show:
+        if self.MODES and self.mode not in self.LEADS:
+            raise Over(self.mode)
+        at, start, self.a.start = "home", self.a.start, None
+        if start:
+            self.flow, at = "calibrate", start
+        show, self.a.show = self.a.show, None
+        if show:
             self.now, at = "result", None
-            self.show("result", "Scan", str(Path(self.a.show).resolve()), view="cloud", nums=self.cloud(self.a.show), buttons=[["home", "Back to the start"]])
+            self.show("result", "Scan", str(Path(show).resolve()), view="cloud", nums=self.cloud(show), buttons=[["home", "Back to the start"]])
         while True:
             try:
                 if at == "home":
@@ -1244,7 +1282,7 @@ class Guide:
                     self.flow = "calibrate" if w == "calibrate" else "scan"
                     at = self.FLOWS[self.flow][0]
                 elif w == "open":
-                    self.flow, at = "scan", "result"
+                    self.flow, at = "scan", self.FLOWS["scan"][-1]
                 elif w in self.FLOWS["calibrate"]:
                     self.flow, at = "calibrate", w
                 elif w == "next":
@@ -1257,9 +1295,38 @@ class Guide:
                 at = None
 
 
-def serve(guide, port):
+class Stage:
+    """Who leads now, for the page: the guide of the two modes at the table, or the scan tool's."""
+
+    def __init__(self, guide):
+        self.guide = self.first = guide
+        self.tool = guide if "tool" in guide.LEADS else None
+
+    def go(self):
+        while True:
+            try:
+                self.guide.go()
+            except Over as o:
+                self.over(o.mode, o.scan)
+
+    def over(self, mode, scan):
+        g = self.first
+        if mode == "tool":
+            if not self.tool:
+                sys.path.append(str(SCANTOOL))
+                import scantool
+                self.tool, g.a.start = scantool.ScanTool(scantool.settings(g.a), of=g), None
+            g = self.tool
+        g.mode, g.ui, g.elsewhere, g.wish = mode, self.guide.ui, None, None      # a click on its way was for the guide before
+        self.first.kept(mode=mode)          # beside the first one's calibrations: it is asked for it the next time
+        self.guide = g
+        if scan:
+            g.open(scan)
+
+
+def serve(stage, port):
     page = Path(__file__).with_name("strobed.html")
-    wishes = {"next", "again", "home", "quit", "scan", "calibrate", "more", "model", *guide.FLOWS["calibrate"]}
+    wishes = {"next", "again", "home", "quit", "scan", "calibrate", "more", "model"}
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1284,6 +1351,7 @@ def serve(guide, port):
                 return
             path, _, query = self.path.partition("?")
             asked = {k: int(v[0]) for k, v in parse_qs(query).items() if v[0].isdigit()}
+            guide = stage.guide
             e = guide.eyes
             if path == "/":
                 self.answer(page.read_bytes(), "text/html; charset=utf-8")
@@ -1305,6 +1373,8 @@ def serve(guide, port):
                 self.answer((FONTS / f"{m[1]}.ttf").read_bytes(), "font/ttf", keep=True)
             elif (m := re.fullmatch(r"/picture/([\w-]+)\.jpg", path)) and (b := guide.shelf.picture(m[1])):
                 self.answer(b, "image/jpeg", keep=True)
+            elif more := guide.answer(path, asked):
+                self.answer(*more)
             else:
                 self.send_error(404)
 
@@ -1316,7 +1386,7 @@ def serve(guide, port):
             path, _, query = self.path.partition("?")
             asked = parse_qs(query)
             what, _, which = path.strip("/").partition("/")
-            which = unquote(which)
+            which, guide = unquote(which), stage.guide
             if what == "mode":
                 guide.pick(which)
             elif what == "open":
@@ -1329,7 +1399,7 @@ def serve(guide, port):
                 guide.reply = which
             elif what == "do" and which in ("folder", "blender", "report"):
                 guide.act(which)
-            elif what == "do" and which in wishes and ("k" not in asked or asked["k"][0] == str(guide.ui["k"])):
+            elif what == "do" and (which in wishes or which in guide.WISHES or which in guide.FLOWS["calibrate"]) and ("k" not in asked or asked["k"][0] == str(guide.ui["k"])):
                 guide.wish = which
             self.answer(b"{}")
 
@@ -1354,7 +1424,7 @@ def serve(guide, port):
     return s
 
 
-def main(kind=Guide, about=__doc__, more=lambda p: None):
+def parser(about):
     p = argparse.ArgumentParser(description=about, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--phone", required=True)
     p.add_argument("--strobe", required=True)
@@ -1362,13 +1432,15 @@ def main(kind=Guide, about=__doc__, more=lambda p: None):
     p.add_argument("--out", required=True)
     p.add_argument("--calibrations", help="where they are kept (default: calibrations beside --out)")
     p.add_argument("--host", default="$HOME/target/boardless/release/easyscanner-host", help="easyscanner-host in WSL")
-    p.add_argument("--gpy", default="D:/tools/gpu-kit/gpy.cmd", help="Python with what ../postscan needs")
+    p.add_argument("--gpy", default="D:/tools/gpu-kit/gpy.cmd", help="Python with what ../postscan and the scan tool need")
+    p.add_argument("--farm", help="the scan tool's cards, ../../scantool/README.md (default: farm.json beside --out)")
     p.add_argument("--from", dest="start", help="a step to begin with")
+    p.add_argument("--mode", choices=MODES, help="the one picked on the start screen (default: the last)")
     p.add_argument("--voice", action="store_true", help="it speaks from the start; else once it is switched on in the page")
     p.add_argument("--open", action="store_true", help="opens the page in the browser once it is there")
     p.add_argument("--iso", type=int, help="the first tried")
     p.add_argument("--show", help="a cloud to begin with, .ply")
-    p.add_argument("--led-us", type=int, default=1500)
+    p.add_argument("--led-us", type=int, default=1500, help="how long the LEDs light the table; a room has 2000")
     p.add_argument("--laser-us", type=int, default=2500)
     p.add_argument("--readout-ns", type=int, default=29_650_000, help="a Galaxy A23's")
     p.add_argument("--port", type=int, default=8770)
@@ -1376,24 +1448,35 @@ def main(kind=Guide, about=__doc__, more=lambda p: None):
     p.add_argument("--bitrate", type=int, help="of the film, bit/s (default: the phone's for the size)")
     p.add_argument("--no-boardless", dest="boardless", action="store_false", help="the scan needs the board in sight all the time")
     p.add_argument("--board-s", type=float, help="to try it: the board gives poses for so many seconds of the scan and then no more, though it is seen")
-    more(p)
-    a = p.parse_args()
+    return p
+
+
+def lead(kind, a):
+    """A guide of `kind` and its page, until it is ended."""
     a.phone, a.strobe = a.phone.rstrip("/"), a.strobe.rstrip("/")
     sys.stdout.reconfigure(encoding="utf-8")          # into a file too
     a.calibrations = a.calibrations or str(Path(a.out).resolve().parent / "calibrations")
+    a.farm = a.farm or str(Path(a.out).resolve().parent / "farm.json")
     for d in (a.out, a.calibrations):
         Path(d).mkdir(parents=True, exist_ok=True)
-    g = kind(a)
-    serve(g, a.port)
+    stage = Stage(kind(a))
+    serve(stage, a.port)
     if a.open:
         webbrowser.open(f"http://127.0.0.1:{a.port}")
     try:
-        g.go()
+        stage.go()
     except KeyboardInterrupt:
         pass
     finally:
-        g.close()
+        stage.guide.close()
+
+
+def main(kind=Guide, about=__doc__, more=lambda p: None):
+    p = parser(about)
+    more(p)
+    lead(kind, p.parse_args())
 
 
 if __name__ == "__main__":
-    main()
+    import strobed      # the scan tool imports it by this name, and there is to be one log and one of each class
+    strobed.main()
