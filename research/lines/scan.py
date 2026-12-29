@@ -22,7 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parent / "boardless"), str(HERE.parent.parent / "android" / "tools")]
+sys.path[:0] = [str(HERE.parent.parent / "android" / "tools"), str(HERE.parent / "boardless")]      # `phone` is the tools' one
 
 import phone as remote  # noqa: E402
 from record import beep, frames_coming, windows_path  # noqa: E402

@@ -28,7 +28,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parent.parent / "android" / "tools"
-sys.path[:0] = [str(HERE), str(TOOLS)]
+sys.path[:0] = [str(TOOLS), str(HERE)]      # `phone` is the tools' one: there is another here
 
 import phone as remote  # noqa: E402
 import sequence  # noqa: E402
