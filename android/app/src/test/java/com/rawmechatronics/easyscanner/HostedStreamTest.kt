@@ -636,7 +636,8 @@ class HostedStreamTest {
         }
         val url = "http://127.0.0.1:${clock.port}/clock"
         val o = open("""{"clock":"$url"}""")
-        assertEquals(1, asked.get())
+        // the open asked it before it answered; the stream's own exchanges may have begun by now
+        assertTrue(asked.get() >= 1)
         val host = Host(o.getInt("port"))
         host.hello(o.getString("stream_id"))
         host.startReading()
