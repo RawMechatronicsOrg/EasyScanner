@@ -1518,8 +1518,9 @@ and `cargo clippy` for the pure-Rust packages (`scan-algo`, and
 `easyscanner-stream` where it exists). `host` builds OpenCV 4.14.0 from source
 (core, imgproc, calib3d, features2d, flann, objdetect only) and runs the tests
 of `easyscanner-engine` and `easyscanner-host` on the desktop, in parts at the
-same time: the boardless tracker's in three, the other unit tests, and the
-host's `tests/`. A new test falls into its part by itself. Caches: Gradle, the NDK,
+same time: the boardless tracker's in three, the host's other unit tests with
+all of the engine's, and the host's `tests/`. A new test falls into its part by
+itself. Caches: Gradle, the NDK,
 `core/target` (Swatinem/rust-cache) and the OpenCV prefix. Nothing is signed or
 published.
 
