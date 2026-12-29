@@ -336,9 +336,10 @@ gravity could, and nothing is adjusted once it is out of the last twelve kept pi
 
 ### Which features find the way back
 
-On the branch `research/boardless-features` (`relocate.py`, `learned.py`), not
-merged: a new picture against one kept picture, the print hidden, the turn told
-to a degree. Pose found / within 5 mm, %:
+Measured by programs that ran on the tracker as it was on 28 December and are not
+kept here (`relocate.py`, `learned.py`: `git show 4fc48c1`): a new picture
+against one kept picture, the print hidden, the turn told to a degree. Pose
+found / within 5 mm, %:
 
 | | 0-10 deg apart | 10-20 | 20-30 | 30-45 |
 |---|---|---|---|---|
