@@ -155,7 +155,7 @@ def register(a, b, report):
     return R, t
 
 
-def place(a, b, report, whole=False):
+def place(a, b, report, whole=False, best=False):
     """Where b lies on a, and whether as the other side of a thin part. -> R, t, thin"""
     refused = None
     if not whole:
@@ -164,7 +164,7 @@ def place(a, b, report, whole=False):
         except SystemExit as e:
             refused = e
             report.clear()
-    got = thin.place(a, b, report, whole)
+    got = thin.place(a, b, report, whole, best)
     if got is None:
         why = report.pop("not_thin")
         raise SystemExit(f"{refused}. Nor are they the two sides of a thin part: {why}" if refused else f"the part was not found in the scan of the whole: {why}")
@@ -224,11 +224,12 @@ def main():
     p.add_argument("b")
     p.add_argument("--out", required=True)
     p.add_argument("--whole", action="store_true", help="B is a scan of the whole thing that A is a thin part of")
+    p.add_argument("--best", action="store_true", help="take the best way a thin part fits, though another is nearly as good")
     args = p.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     a, b, job = Side(args.a), Side(args.b), Job(args.out, again=True)
     where = {}
-    job.step("fit", [], lambda r: where.update(zip(("R", "t", "thin"), place(a, b, r, args.whole))))
+    job.step("fit", [], lambda r: where.update(zip(("R", "t", "thin"), place(a, b, r, args.whole, args.best))))
     R, t = where["R"], where["t"]
     b.P, job.report["fit"]["eased_mm"] = ease(a, b, R, t)
     M, s = a.mesh, a.s

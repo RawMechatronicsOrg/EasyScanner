@@ -15,7 +15,7 @@ from camera import rotation
 
 DEEPEST = 4.0  # mm: a wall is no thicker
 ASIDE = 1.2  # mm: and what lies behind a place lies no further to the side of it
-SHARE = 0.3  # of the points of one side must have the other behind them, or this is no thin part
+SHARE = 0.2  # of the points of one side must have the other behind them, or this is no thin part: wrong pairs had 0.09 at most, right ones 0.24
 LOWEST = 0.004  # of the points lie under what counts as the lowest place: noise
 LEAST = 0.8  # mm: the two sides are kept so far apart where the noise would let them meet
 REACH = 1.8  # mm: beyond this from any measured point the skin is no part of the thing
@@ -95,6 +95,9 @@ def lay(P, n, Q, m, tree, R, t, rounds=60, far=6.0, near=0.6, even=False, on_pap
                 wall = max(np.median(deep), 0.5) if wall is None else wall
                 f = np.abs(deep - wall)
                 rows.append((X[ok], u, deep, 1 / (1 + (f / max(0.3, 1.5 * np.median(f))) ** 2), 1.0))
+                # what both saw is measured, an even wall is only likely: so few as the former are, they weigh no less
+                more = max(1.0, rows[1][3].sum() / rows[0][3].sum())
+                rows[0] = (*rows[0][:3], rows[0][3] * more, 0.0)
             much = sum(r[3].sum() for r in rows)
             for on, z, x, u in ((on_paper[0], under[:, 2], under, np.array([0, 0, -1.0])), (on_paper[1], (Q - t) @ R[:, 2], Q, R[:, 2])):
                 low = np.quantile(z, LOWEST)
@@ -134,10 +137,11 @@ def _some(P, n, step):
     return P[i], n[i]
 
 
-def place(a, b, report, whole=False):
+def place(a, b, report, whole=False, best=False):
     """Where the scan b lies on the scan a if the thing is thin: (R, t), or None where it is not. Every way it may have been put
     down is tried; the best must have the two sides behind each other on much of the part, nothing of one scan where the other
-    looked through, and the next way must be far worse. `whole`: b is of the whole thing that a is a part of."""
+    looked through, and the next way must be far worse. `whole`: b is of the whole thing that a is a part of;
+    `best`: the best way is taken however near the next."""
     Q, m = _some(a.P, a.n, 0.8)
     P, n = _some(b.P, b.n, 1.0)
     few = np.random.default_rng(0).permutation(len(P))[:2500]
@@ -187,7 +191,7 @@ def place(a, b, report, whole=False):
     why = (f"only {share:.0%} of it has the other side behind it at an even depth" if share < SHARE else
            f"of what both saw from the same side only {fits:.0%} agrees" if fits < 0.6 else
            f"{air:.0%} of it lies where the other scan's camera looked through" if air > 0.08 else
-           "it fits in more than one way" if other > 0.7 * told else None)
+           "it fits in more than one way; --best takes the best of them, look then whether it is the right one" if other > 0.7 * told and not best else None)
     if why:
         report["not_thin"] = why
         return None

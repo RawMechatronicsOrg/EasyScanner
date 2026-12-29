@@ -51,7 +51,7 @@ is refused.
 | stereo | PatchMatch with the laser masked out | in blocks where it was not told of the laser's surface it finds the same one: 0.3 mm off at most on average, six places of ten within 1 mm |
 | joining | every way the second scan may have been put down is tried | what both measured agrees, nothing contradicts, and the next way is clearly worse (or the colours tell them apart) |
 | | the second scan is eased onto the first along the normals, by as much as they are apart round about, so that no step is left where one ends | |
-| | if that fails, as the other side of a **thin part** (`thin.py`): laid so that it runs evenly behind the first, with its lowest place on the paper the first scan saw | three tenths of one side have the other behind them at an even depth, what both saw agrees, neither lies where the other's camera looked through, and the next way is far worse |
+| | if that fails, as the other side of a **thin part** (`thin.py`): laid so that it runs evenly behind the first, with its lowest place on the paper the first scan saw | a fifth of one side has the other behind it at an even depth, what both saw agrees, neither lies where the other's camera looked through, and the next way is far worse (`--best`: taken all the same, for a chassis with its wheels fits both ways round) |
 | | a thin part is given one skin round both sides, without the carving, which eats walls of a millimetre; rims that no scan saw stay open | |
 | colour | the lamp's place found on the white paper, its light and shadows undone | light on kept back frames is told better than by a lamp at the camera |
 | | frames laid on each other by the picture | a third of the frames that had no part in it is then more like the texture |
@@ -88,7 +88,19 @@ Real films: two scans of one pencil case. The complete one comes out "scan more"
 arrow at it, which is the end that really was not filmed. Stereo, where it was not told of the laser's surface, lay
 0.01 mm from it on average, nine places of ten within 1 mm. The other the phone had given up on (0 points confirmed); here
 half of the case comes out, and both ends that are missing are found. **No real object measured with calipers has gone
-through yet**, nor has a real pair of scans for `join.py`.
+through yet.**
+
+Real pairs for `join.py`: a toy car 98 mm long, powdered, scanned whole and taken apart (2026-12-29). One scan says nothing of
+how true another is, only how far they agree.
+
+| | Way | Came out |
+|---|---|---|
+| the car, and the car turned over | as solid things | 0.22 mm apart, 3.5 % guessed |
+| the seats from above and from below | refused as solid, then as a thin part | closed, 1.8 % guessed |
+| the body alone from inside, and the car | `--whole` | 4 % guessed, some rims open |
+| the chassis alone, and the car turned over | `--whole --best`, for it fits both ways round | right way round; the wheels are not whole |
+
+Eight pairs that do not belong together were refused.
 
 The fuller of the two with the board taken away for 12 s of every 20 (its corners not looked at; a tenth of the frames,
 the quick cloud; against the full one made with the board, 2026-12-29):

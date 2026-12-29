@@ -74,6 +74,8 @@ def decisions(f):
     if "wall_mm" in f:
         out.append(f"A thin part: the two scans lie back to back. The second was turned by {f['turned_deg']}° and laid where its side runs as evenly behind the first "
                    f"as can be, {f['wall_mm']:.1f} mm on most of it. Its sides are kept at least 0.8 mm apart, so of a thinner wall the thickness is not true.")
+        if f.get("next_way", 0) > 0.7:
+            out.append("It fits in another way nearly as well, and the better one was taken because it was asked for: look whether it is the right one.")
         if "of_the_whole" in f:
             out.append(f"Of the scan of the whole {f['of_the_whole']:.0%} was taken for this part.")
     elif "turned_deg" in f:
