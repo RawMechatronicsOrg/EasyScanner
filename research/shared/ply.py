@@ -27,9 +27,9 @@ def read(path):
     return np.c_[a["x"], a["y"], a["z"]].astype(np.float32)
 
 
-def write(path, P, grey=190):
-    """Places and one colour, so that what reads the engine's clouds reads these."""
+def write(path, P, colour=190):
+    """Places and colours (n, 3), or one grey, so that what reads the engine's clouds reads these."""
     r = np.empty(len(P), [("p", "<f4", 3), ("c", "u1", 3)])
-    r["p"], r["c"] = P, grey
+    r["p"], r["c"] = P, colour
     Path(path).write_bytes((f"ply\nformat binary_little_endian 1.0\nelement vertex {len(P)}\n" + "".join(f"property float {a}\n" for a in "xyz")
                             + "".join(f"property uchar {a}\n" for a in ("red", "green", "blue")) + "end_header\n").encode() + r.tobytes())

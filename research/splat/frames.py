@@ -93,12 +93,11 @@ class Finder:
         wide = (e[np.clip(v[None] + np.arange(-14, 15)[:, None], 0, h - 1), u[None]] > peak * 0.5).sum(0)
         ok = (peak > 14) & (wide <= 11)
         # a column whose line is not on a run of others is noise
-        off = np.full(w, 99.0)
-        for i in np.flatnonzero(ok):
-            s = slice(max(0, i - 6), i + 7)
-            if ok[s].sum() >= 6:
-                off[i] = np.median(np.abs(vs[s] - vs[i])[ok[s]])
-        ok &= off < 5
+        near = np.lib.stride_tricks.sliding_window_view(np.pad(np.where(ok, vs, np.nan), 6, constant_values=np.nan), 13)
+        apart = np.sort(np.abs(near - vs[:, None]), axis=1)      # those that are none last
+        n = np.isfinite(apart).sum(1)
+        off = 0.5 * (apart[u, np.maximum(n - 1, 0) // 2] + apart[u, n // 2])
+        ok &= (n >= 6) & (off < 5)
         q = self.work.normal(np.c_[u[ok], vs[ok]])
         z = self.work.d / np.maximum(q @ self.work.n[:2] + self.work.n[2], 1e-6)
         return np.c_[u[ok], vs[ok], z, peak[ok]], q

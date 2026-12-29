@@ -1,0 +1,164 @@
+"""A recorded walk through a room as it came: each frame without the lens, where the tracker had the camera then, and the
+laser's line with its ranges. World: the board's, metres, OpenCV's axes (z into the board, so up is -z)."""
+
+import json
+import sys
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+sys.path += [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parents[1] / "splat")]
+from frames import Finder  # noqa: E402
+from shared.film import pictures, records  # noqa: E402
+
+SIZE = 504, 378  # what the net is given
+
+
+@dataclass
+class Shot:
+    """`pose`: world to camera (4, 4), m; `line`: u, v in `picture` and the depth, m, of the laser's line, one for each column."""
+
+    n: int
+    t: float
+    picture: np.ndarray
+    pose: np.ndarray
+    line: np.ndarray
+    sure: bool
+    turns: dict = field(default_factory=dict)
+
+    def given(self, K, k):
+        """As a net is given it, turned by `k` quarters: (picture, K, pose, line, the picture as .jpg)."""
+        if k not in self.turns:
+            v = turned(self.picture, K, self.pose, self.line, k)
+            self.turns[k] = *v, cv2.imencode(".jpg", v[0][..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 93])[1].tobytes()
+        return self.turns[k]
+
+
+class Lens:
+    """The picture without the lens, cut to `size`, and what of the full one that is."""
+
+    def __init__(self, told, size=SIZE):
+        self.w, self.h = size
+        self.K0, self.dist = np.array([[told["fx"], 0, told["cx"]], [0, told["fy"], told["cy"]], [0, 0, 1.0]]), np.array(told["dist"], float)
+        W, H = told["width"], told["height"]
+        s = max(self.w / W, self.h / H)
+        while True:  # nearer until nothing of it lies beside the film: a net takes a black rim for a thing
+            self.K = self.K0.copy()
+            self.K[:2] *= s
+            self.K[0, 2] -= (W * s - self.w) / 2
+            self.K[1, 2] -= (H * s - self.h) / 2
+            x, y = cv2.initUndistortRectifyMap(self.K0, self.dist, None, self.K, size, cv2.CV_32FC1)
+            if min(x.min(), y.min()) >= 0 and x.max() <= W - 1 and y.max() <= H - 1:
+                break
+            s *= 1.005
+        self.maps = cv2.convertMaps(x, y, cv2.CV_16SC2)
+        self.blur = 0.35 / s  # a smaller picture of a sharp one sparkles
+
+    def __call__(self, bgr):
+        im = cv2.remap(cv2.GaussianBlur(bgr, (0, 0), self.blur), *self.maps, cv2.INTER_LINEAR)[..., ::-1]
+        # the flash leaves what is far dark
+        k = 200 / max(float(np.percentile(im[::8, ::8].max(2), 90)), 40)
+        return cv2.LUT(im, np.clip(255 * (np.arange(256) / 255 * k) ** 0.8, 0, 255).astype(np.uint8)) if k > 1 else im.copy()
+
+    def at(self, q):
+        """Points of the plane z = 1 as pixels of the cut picture."""
+        return q * [self.K[0, 0], self.K[1, 1]] + [self.K[0, 2], self.K[1, 2]]
+
+
+TURNS = [np.eye(3), np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1.0]]), np.diag([-1.0, -1, 1]), np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1.0]])]
+
+
+def quarters(pose, down=(0, 0, 1)):
+    """By how many quarters clockwise a picture is to be turned for the world's `down` to be down in it. The phone's camera lies
+    on its side when the phone stands."""
+    x, y, _ = pose[:3, :3] @ down
+    return 0 if abs(y) >= abs(x) and y >= 0 else 2 if abs(y) >= abs(x) else 1 if x > 0 else 3
+
+
+def turned(picture, K, pose, line, k):
+    """The picture turned by `k` quarters clockwise, and with it K, the pose and the line: nets have seen the world upright."""
+    h, w = picture.shape[:2]
+    R, K = TURNS[k], K.copy()
+    if k:
+        f, c = K[[0, 1], [0, 1]], K[:2, 2]
+        c = {1: (h - 1 - c[1], c[0]), 2: (w - 1 - c[0], h - 1 - c[1]), 3: (c[1], w - 1 - c[0])}[k]
+        K = np.array([[f[k % 2], 0, c[0]], [0, f[1 - k % 2], c[1]], [0, 0, 1.0]])
+        u, v = line[:, 0], line[:, 1]
+        line = np.c_[{1: np.c_[h - 1 - v, u], 2: np.c_[w - 1 - u, h - 1 - v], 3: np.c_[v, w - 1 - u]}[k], line[:, 2]]
+    P = np.eye(4)
+    P[:3] = R @ pose[:3]
+    return cv2.rotate(picture, [cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE][k - 1]) if k else picture, K, P, line
+
+
+class _Told:
+    """What `Finder` asks of splat's work folder."""
+
+    def __init__(self, walk):
+        lens, plane = walk["lens"], walk["laser_plane"]
+        self.K, self.dist = np.array([[lens["fx"], 0, lens["cx"]], [0, lens["fy"], lens["cy"]], [0, 0, 1.0]]), np.array(lens["dist"], float)
+        self.w, self.h = walk["size"]
+        self.n, self.d = np.array(plane["n"], float), float(plane["d"])
+
+    def normal(self, uv):
+        return cv2.undistortPoints(np.asarray(uv, float).reshape(-1, 1, 2), self.K, self.dist)[:, 0] if len(uv) else np.zeros((0, 2))
+
+
+class Walk:
+    """`capture`: its film; `way`: the tracker's poses by the frames' times (../boardless/walk.py); `told`: a walk.json with the
+    lens and the laser's plane the way was found with."""
+
+    def __init__(self, capture, way, told, size=SIZE):
+        self.args = capture, way, told, size
+        self.told = json.loads(Path(told).read_text(encoding="utf8"))
+        self.videos = sorted(Path(capture).glob("video_*.mp4"))
+        self.lens, self.find = Lens(self.told["lens"], size), Finder(_Told(self.told))
+        w = np.load(way, allow_pickle=True)
+        self.ts = w["ts"].astype(np.int64)
+        self.at = {int(t): i for i, t in enumerate(self.ts)}
+        self.R, self.T, self.sure = w["believed_R"], w["believed_T"] / 1000, np.isfinite(w["T"][:, 0])
+
+    def pose(self, i):
+        P = np.eye(4)
+        P[:3, :3], P[:3, 3] = self.R[i], self.T[i]
+        return P
+
+    def shot(self, i, bgr):
+        line, q = self.find(bgr)
+        uv = self.lens.at(q) if len(line) else np.zeros((0, 2))
+        ok = (uv > 1).all(1) & (uv < [self.lens.w - 2, self.lens.h - 2]).all(1) if len(line) else np.zeros(0, bool)
+        return Shot(i, (self.ts[i] - self.ts[0]) / 1e9, self.lens(bgr), self.pose(i), np.c_[uv[ok], line[ok, 2] / 1000] if len(line) else np.zeros((0, 3)), bool(self.sure[i]))
+
+    def shots(self, start=0.0, until=None, step=1):
+        """Every `step`-th of them from `start` to `until`, s, in order. Some processes read the film ahead: the lens and the line,
+        which a live run has from the engine, take longer than a frame."""
+        t = (self.ts - self.ts[0]) / 1e9
+        want = [i for i in range(0, len(t), step) if t[i] >= start and (until is None or t[i] <= until)]
+        jobs = [(v, w) for v in self.videos if (w := {self.at[r["ts_ns"]] for r in records(v) if r["ts_ns"] in self.at}.intersection(want))]
+        with ProcessPoolExecutor(5, initializer=_begin, initargs=(self.args,)) as pool:
+            going = deque()
+            while jobs or going:
+                while jobs and len(going) < 6:
+                    going.append(pool.submit(_shots, *jobs.pop(0)))
+                yield from going.popleft().result()
+
+    def frames(self, want=None):
+        """Every frame the tracker had, or those whose number is in `want`, in the film's order: (number, picture as filmed)."""
+        for v in self.videos:
+            here = {r["ts_ns"] for r in records(v)}
+            if want is None or any(self.ts[i] in here for i in want):
+                for _, r, im in pictures(v, lambda _, r: r["ts_ns"] in self.at and (want is None or self.at[r["ts_ns"]] in want)):
+                    yield self.at[r["ts_ns"]], im
+
+
+def _begin(args):
+    global _walk
+    cv2.setNumThreads(1)
+    _walk = Walk(*args)
+
+
+def _shots(video, want):
+    return [_walk.shot(i, im) for i, im in ((_walk.at[r["ts_ns"]], im) for _, r, im in pictures(video, lambda _, r: _walk.at.get(r["ts_ns"]) in want))]
