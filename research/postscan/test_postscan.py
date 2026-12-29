@@ -18,6 +18,7 @@ import join
 import laser
 import mesh
 import passport
+import sofar
 import stages
 import thin
 import without
@@ -357,6 +358,33 @@ class Surface(unittest.TestCase):
         m = mesh.build(s, g, r)
         end = (m.Fn[:, 0] > 0.7) & ~m.under
         self.assertGreater(m.area[end & m.unseen].sum() / m.area[end].sum(), 0.8)
+
+
+class SoFar(unittest.TestCase):
+    """The live points of a box whose one end the scan has not seen, half a millimetre off as live poses are."""
+
+    def points(self, hide):
+        _, _, s, _ = sampled(hide=hide, noise=0.4)
+        n = len(s["raw"])
+        return {"P": s["raw"].astype(np.float32), "eye": s["eye"].astype(np.float32), "seconds": np.random.default_rng(0).uniform(0, 60, n), "board": np.array([360.0, 450])}
+
+    def test_it_sends_to_the_side_that_was_not_seen_and_nowhere_once_it_was(self):
+        with tempfile.TemporaryDirectory() as d:
+            job = stages.Job(d)
+            r = sofar.look(self.points(lambda P, N: N[:, 0] > 0.5), job)
+            z = dict(np.load(job.work / "mesh.npz"))
+            at = np.array(r["stand"][0]["place_mm"]) @ z["R"] + z["o"]
+            self.assertGreater(at[0] - 180, 150)
+            self.assertTrue(22 < r["missed_cm2"] < 45, r)            # the end is 24 cm2; the edges about it are rounded into it
+            red = np.load(job.work / "open.npy")
+            self.assertGreater(np.median(red[:, 0]), 180 + 25)
+            self.assertEqual(sofar.look(self.points(None), job)["stand"], [])
+
+    def test_too_little_is_said(self):
+        z = self.points(None)
+        paper = z["P"][:, 2] < 1
+        with tempfile.TemporaryDirectory() as d, self.assertRaises(SystemExit):
+            sofar.look({k: v[paper] if len(v) == len(paper) else v for k, v in z.items()}, stages.Job(d))
 
 
 class Join(unittest.TestCase):

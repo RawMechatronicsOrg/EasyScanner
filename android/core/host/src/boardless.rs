@@ -98,6 +98,9 @@ const MAP_MM: f64 = 0.6;
 const IDLE: usize = 90;
 /// The speed is taken over this long, s, and not from less than a third of it.
 const SPEED_S: f64 = 0.2;
+/// How fast the camera may go and turn, mm/s and deg/s, where a flash takes the whole picture in one moment: what the settings allow is for
+/// one read row after row. So far the points lay as near the finished surface as those of slow frames (../../../research/boardless/README.md).
+const FLASHED: (f64, f64) = (200.0, 40.0);
 /// A hand turned the board when over this long, s, …
 const MOVED_S: f64 = 0.25;
 /// … it turned by so much, deg, more than the camera did by its gyroscope and than its poses may be off, in so many frames in a row.
@@ -1122,8 +1125,8 @@ impl Follower {
         }
         let why = match self.rates() {
             None => Some(Reject::Settling),
-            Some((mm, _)) if mm > g.max_speed_mm_s => Some(Reject::Moving),
-            Some((_, deg)) if deg > g.max_turn_deg_s => Some(Reject::Turning),
+            Some((mm, _)) if mm > self.limits().0 => Some(Reject::Moving),
+            Some((_, deg)) if deg > self.limits().1 => Some(Reject::Turning),
             _ => None,
         };
         self.good = if why.is_some() { 0 } else { self.good + 1 };
@@ -1132,6 +1135,13 @@ impl Follower {
             None if self.good <= g.recover_frames => Verdict::Reject(Reject::Recovering),
             None => Verdict::Accept,
         }
+    }
+
+    /// How fast it may, mm/s and deg/s.
+    fn limits(&self) -> (f64, f64) {
+        let g = &self.cfg.gate;
+        let most = if self.flash.is_some() { FLASHED } else { (0.0, 0.0) };
+        (g.max_speed_mm_s.max(most.0), g.max_turn_deg_s.max(most.1))
     }
 
     /// How fast the camera goes and turns, mm/s and deg/s.
@@ -1251,6 +1261,7 @@ impl Follower {
         }
         s["ready"] = json!(self.shape.is_some());
         s["needs_board"] = json!(self.needs_board());
+        s["limits"] = json!(self.limits());
         s["learnt_s"] = json!(self.learnt.min(LEARN_S).round());
         s["why"] = json!(self.why);
         s["views"] = json!(if self.shape.is_some() && !self.stale { VIEWS } else { self.new_views.min(VIEWS) });
@@ -2015,6 +2026,38 @@ mod tests {
             let (mid, most) = (percentile(&mut off, 50.0), percentile(&mut off, 100.0));
             assert!(none == 0 && mid < 0.6 && most < 1.5, "{skew} from {at}: {none} without a pose, {mid:.2} mm off, {most:.2} the most");
         }
+    }
+
+    /// The settings' limits are for a picture read row after row: a flash takes it in one moment.
+    #[test]
+    fn a_flashed_frame_may_be_taken_faster_than_one_read_row_after_row() {
+        let mut r = Rig::new("limits", None);
+        let f = r.f();
+        (f.cfg.gate.max_speed_mm_s, f.cfg.gate.max_turn_deg_s) = (80.0, 15.0);
+        let mut last = |flash: bool, mm_s: f64, deg_s: f64| {
+            f.flash = flash.then_some((1, 300_000));
+            f.way.clear();
+            f.good = 0;
+            let said: Vec<_> = (0..30)
+                .map(|i| {
+                    let t = i as f64 / 30.0;
+                    f.judge(&Pose { r: rodrigues([0.0, 0.0, (deg_s * t).to_radians()]), t: [mm_s * t, 0.0, 400.0] }, t, false)
+                })
+                .collect();
+            said[29]
+        };
+        for (flash, mm_s, deg_s, want) in [
+            (false, 60.0, 0.0, Verdict::Accept),
+            (false, 150.0, 0.0, Verdict::Reject(Reject::Moving)),
+            (true, 150.0, 0.0, Verdict::Accept),
+            (true, 250.0, 0.0, Verdict::Reject(Reject::Moving)),
+            (false, 0.0, 30.0, Verdict::Reject(Reject::Turning)),
+            (true, 0.0, 30.0, Verdict::Accept),
+            (true, 0.0, 50.0, Verdict::Reject(Reject::Turning)),
+        ] {
+            assert_eq!(last(flash, mm_s, deg_s), want, "flash {flash}, {mm_s} mm/s, {deg_s} deg/s");
+        }
+        assert_eq!(r.b.status()["limits"], json!([200.0, 40.0]));
     }
 
     /// A strobe that does not say which flash lit a frame: it is followed as lit, and the engine's pose, which takes it for one read

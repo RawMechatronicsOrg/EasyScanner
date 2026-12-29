@@ -71,16 +71,13 @@ def ranges(px, plane, k, d):
 class Room(strobed.Guide):
     STEPS = ["Focus", "Lights", "Camera", "Laser", "Walk", "Film"]
     ORDER = ["sharp", "light", "camera", "laser", "walk", "done"]
+    LED_US, ISO, WHITE = FILMED["led_us"], 1600, 185
 
     def sharp(self):
         super().sharp()
         # the colours are those of the lock; the focus is the room's
         self.focus = self.phone("POST", "/profile", {"focus_diopters": self.a.focus})["profile"]["focus_diopters"]
         note(f"focus set to {1 / self.focus:.2f} m")
-
-    def light(self):
-        self.iso = self.iso or 1600
-        super().light()
 
     def lens_file(self):
         j = json.loads(Path(self.a.calibrations, "live_intrinsics.json").read_text(encoding="utf8"))
