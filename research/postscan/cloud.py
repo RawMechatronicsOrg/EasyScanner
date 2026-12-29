@@ -34,7 +34,8 @@ class Ground:
 
 
 def find_object(P, seconds, height, board_size, report, tallest=400.0):
-    """The biggest thing that stands on the board. Something that was there for a moment (a hand) does not count."""
+    """The biggest thing that stands on the board. Something that was there for a moment (a hand) does not count, nor what reaches in
+    from beside it (a keyboard)."""
     w, h = board_size
     origin = np.array([-20.0, -20.0])
     shape = tuple((np.array([w, h]) + 40).astype(int) // int(CELL) + 1)
@@ -58,11 +59,12 @@ def find_object(P, seconds, height, board_size, report, tallest=400.0):
         if lasting.get(q, 0) >= 3 and share[q] > 0.3:
             top[q // 100000, q % 100000] = v
     im = cv2.morphologyEx((top > 0).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-    n, lab, st, _ = cv2.connectedComponentsWithStats(im, connectivity=8)
+    n, lab, st, middle = cv2.connectedComponentsWithStats(im, connectivity=8)
     if n < 2:
         raise SystemExit("nothing stands on the board: no laser points over the paper that lasted")
     bulk = np.bincount(lab.ravel(), top.ravel(), n)
-    bulk[0] = 0
+    middle = (middle[:, ::-1] + 0.5) * CELL + origin
+    bulk[((middle < 0) | (middle > [w, h])).any(1)] = bulk[0] = 0
     big = int(bulk.argmax())
     if st[big, cv2.CC_STAT_AREA] * CELL**2 < 60:
         raise SystemExit("nothing bigger than a few millimetres stands on the board")

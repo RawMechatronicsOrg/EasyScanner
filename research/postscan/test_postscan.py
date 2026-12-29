@@ -216,6 +216,19 @@ class Without(unittest.TestCase):
         self.assertGreater(r["board_in_doubt"], 70)
 
 
+class Thing(unittest.TestCase):
+    def test_what_reaches_in_from_beside_the_board_is_not_the_object(self):
+        def slab(x, y, z, step=1.0):
+            g = np.stack(np.meshgrid(np.arange(*x, step), np.arange(*y, step)), -1).reshape(-1, 2)
+            return np.c_[g, np.full(len(g), float(z))]
+        paper, seats, keyboard = slab((0, 360), (0, 450), 0), slab((150, 210), (200, 245), 25), slab((-20, -4), (0, 340), 15)
+        P = np.concatenate([paper, seats, keyboard])
+        P, seconds = np.tile(P, (4, 1)), np.repeat(np.arange(4), len(P))
+        g = cloud.find_object(P, seconds, lambda xy: np.zeros(len(xy)), (360, 450), {})
+        self.assertTrue(g.inside(seats).all())
+        self.assertFalse(g.inside(keyboard).any())
+
+
 class Laser(unittest.TestCase):
     def test_depth_on_the_sheet_lying_and_standing(self):
         for n, standing in ((np.array([0.37, -0.91, -0.17]), False), (np.array([-0.93, 0.2, -0.3]), True)):
