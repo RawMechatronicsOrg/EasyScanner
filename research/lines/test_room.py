@@ -98,6 +98,30 @@ def test_enough_keeps_the_plane():
     assert np.degrees(np.arccos(np.clip(n @ N, -1, 1))) < 0.3 and abs(dist - D) < 3, (n, dist)
 
 
+def test_broken_off_the_engines_plane_is_not_kept():
+    """The engine writes a plane of its own beside the calibrations as soon as it has one."""
+    with tempfile.TemporaryDirectory() as d:
+        file = Path(d, "laser_plane.json")
+
+        class Broken(Room):
+            def __init__(self):
+                self.a, self.run = Namespace(calibrations=d), None
+
+            def plane(self):
+                file.write_text("the engine's")
+                raise strobed.Stop("home")
+
+        for before in (None, "yesterday's"):
+            file.write_text(before) if before else file.unlink(missing_ok=True)
+            try:
+                Broken().laser()
+                raise AssertionError("it went on")
+            except strobed.Stop:
+                pass
+            assert (file.read_text() if file.is_file() else None) == before
+
+
 if __name__ == "__main__":
     test_plane()
     test_enough_keeps_the_plane()
+    test_broken_off_the_engines_plane_is_not_kept()

@@ -37,7 +37,9 @@ class Capture:
         self.folders = [f.folder for f in films]
         self.folder = self.folders[0]
         rows = [(n, *x) for n, r in enumerate(got) for x in r]
-        rows = np.array(sorted(rows, key=lambda x: x[3]), np.int64)[::-(-len(rows) // most)]
+        step = -(-len(rows) // most)
+        step += step > 1 and step % 2 == 0  # odd: with the laser in every second frame an even one would take only those, or none
+        rows = np.array(sorted(rows, key=lambda x: x[3]), np.int64)[::step]
         self.film, self.chunk, self.index, self.ts, self.laser = *rows[:, :4].T, rows[:, 4] > 0
         self.told = [p for f in self.folders if (p := without.find(f, told))]
         # what the results stand on: another part of the film, or other frames of it, is another scan

@@ -126,7 +126,8 @@ def fill(cap, told, frame, R, t, solid, mid, report):
         return none
     step = _steps(R[by[both]], t[by[both]], Rm[m[both]], tm[m[both]], mid)
     # stretches as long as the longest gap are kept back, or, where the board is not seen for so long, a third of the time it is
-    edge = np.r_[0, np.where(np.diff(want) > 1)[0] + 1, len(want)]
+    # (from one sight of the board to the next: a frame the tracker is not sure in ends no gap)
+    edge = np.r_[0, np.where(np.diff(np.searchsorted(both, want)) > 0)[0] + 1, len(want)]
     gap = max(ts[want[b - 1]] - ts[want[a]] for a, b in zip(edge[:-1], edge[1:])) / 1e9
     seen = np.r_[0, np.cumsum(np.minimum(np.diff(ts[both]) / 1e9, 0.5))]
     long = float(min(max(gap, APART), seen[-1] / 3))

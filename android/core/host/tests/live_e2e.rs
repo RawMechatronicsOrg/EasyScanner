@@ -406,6 +406,8 @@ struct Plan {
     leads: bool,
     /// The connection drops after this frame; the phone comes back.
     drop_after: Option<usize>,
+    /// Frames that never come, as in a hole of the Wi-Fi; the film goes on at the key frame after them.
+    lost: std::ops::Range<usize>,
     /// Frames to send: all when `None`.
     frames: Option<usize>,
     /// Key frames go without their parameter sets (the `CODEC_CONFIG` has them).
@@ -503,7 +505,7 @@ fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<Buf
             command(&conn, &mut seq, cmd::SCAN_START, None);
         }
         // after a connection began, the video starts at a key frame
-        started |= shot.key;
+        started = (started || shot.key) && !plan.lost.contains(&i);
         if started {
             let mut au = shot.au.clone();
             if plan.bare_keys && shot.key {
@@ -1055,6 +1057,28 @@ fn hosted_the_host_connects_again_and_ends_the_stream() {
     assert_eq!(records, got.sent);
     // the lost connection ended its chunk
     assert!(cap.film.len() >= 2);
+}
+
+#[test]
+fn hosted_the_laser_is_woken_again_after_a_hole_in_the_film() {
+    if !ready() {
+        return;
+    }
+    let (board, asked) = board();
+    // 2.7 s without a frame: the board has gone dark by itself, and the laser's driver has gone to sleep
+    let fake = FakeHosted::start(Plan { frames: Some(300), lost: 110..190, ..Plan::default() });
+    let out = root("strobe-hole");
+    let strobe = format!("http://{}", board.addr());
+    let text = finish(host(&[
+        "live", &fake.url, "--out", out.to_str().unwrap(), "--lock", "--script", "none", "--seconds", "10", "--no-stdin",
+        "--strobe", &strobe, "--flash", "a=2000", "--flash", "d=1500/2", "--no-measure", "--readout-ns", "29000000",
+    ]));
+    assert!(text.contains("outcome done"), "{text}");
+    let asked = asked.lock().unwrap();
+    let on: Vec<&(i64, String)> = asked.iter().filter(|a| a.1.starts_with("/strobe?")).collect();
+    let woken: Vec<usize> = (0..on.len()).filter(|&i| on[i].1.ends_with("&d=steady")).collect();
+    assert_eq!(woken.len(), 2, "at the beginning and after the hole: {asked:?}");
+    assert!(on[woken[1]].0 - on[woken[1] - 1].0 > 1_900_000, "{asked:?}");
 }
 
 /// A strobe's board on the synthetic camera's own clock, 5 s ahead of it,

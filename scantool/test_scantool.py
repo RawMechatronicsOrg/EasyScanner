@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from farm import Farm, Job  # noqa: E402
 from fuse import Room  # noqa: E402
 from lines import Lines, put_right  # noqa: E402
-from walk import TURNS, quarters, turned  # noqa: E402
+from walk import TURNS, Rays, quarters, turned  # noqa: E402
 
 
 @pytest.mark.parametrize("k", range(4))
@@ -44,6 +44,13 @@ def test_a_turned_picture_shows_the_same_world(k):
 
 
 # ── the laser as the ruler ──
+
+
+def test_the_laser_s_plane_is_the_same_whichever_way_its_normal_looks():
+    lens = {"fx": 1070.0, "fy": 1072.0, "cx": 744.0, "cy": 543.0, "dist": [0.1, -0.2, 0, 0, 0]}
+    n = np.array([0.36, 0.91, 0.17]) / np.linalg.norm([0.36, 0.91, 0.17])
+    a, b = (Rays({"lens": lens, "size": (1440, 1080), "laser_plane": {"n": (s * n).tolist(), "d": s * 82.7}}) for s in (1, -1))
+    assert np.allclose(a.n, b.n) and a.d == b.d == 82.7
 
 
 def test_a_depth_that_is_stretched_shifted_and_tilted_is_put_right():

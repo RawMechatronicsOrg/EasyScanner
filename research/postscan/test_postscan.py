@@ -91,8 +91,8 @@ class Films(unittest.TestCase):
 class Without(unittest.TestCase):
     """The tracker's poses on a map that lies off the board and drifts, in the frames the board gives none of."""
 
-    def told(self, noise=0.05, slip=0.0, sway=0.0, moved=None, repeats=(), n=900):
-        """`repeats`: frames in which the tracker only repeats the board's pose; `sway`: mm its map goes to and fro by."""
+    def told(self, noise=0.05, slip=0.0, sway=0.0, moved=None, repeats=(), unsure=(), n=900):
+        """`repeats`: frames in which the tracker only repeats the board's pose; `unsure`: those it has no pose for; `sway`: mm its map goes to and fro by."""
         mid = np.array([180.0, 225, 0])
         rng = np.random.default_rng(3)
         R, t = around(n)
@@ -109,7 +109,7 @@ class Without(unittest.TestCase):
         tt = tm - Rt @ [0.0, 450, 0]
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "boardless.jsonl"
-            lines = [json.dumps({"ts_ns": int(v), "t_s": (int(v) - int(ts[0])) / 1e9, "pose": "board" if b else "map", "sure_mm": None if b else 0.1, "px": 0.5, "r": r.tolist(), "t": x.tolist()}) for v, r, x, b in zip(ts, Rt, tt, repeats)]
+            lines = [json.dumps({"ts_ns": int(v), "t_s": (int(v) - int(ts[0])) / 1e9, "pose": "board" if b else "map", "sure_mm": None if b else 0.1, "px": 0.5, "r": r.tolist(), "t": x.tolist()}) for i, (v, r, x, b) in enumerate(zip(ts, Rt, tt, repeats)) if i not in unsure]
             if moved:
                 lines.insert(moved[1], json.dumps({"t_s": moved[1] / 30, "event": "the board was turned by hand", "since_ns": int(ts[moved[0]])}))
             f.write_text("\n".join(lines))
@@ -130,6 +130,14 @@ class Without(unittest.TestCase):
         off = np.linalg.norm(camera.centres(Rn, tn) - camera.centres(R[f], t[f]), axis=1)
         self.assertLess(np.percentile(off, 95), 0.35)
         self.assertLess(r["without_board_kept_back_mm"][0], 0.3)
+
+    def test_a_long_gap_is_judged_as_long_though_the_tracker_was_unsure_in_between(self):
+        gone = np.zeros(1800, bool)
+        gone[600:1200] = True
+        for unsure in ((), range(610, 1200, 40)):
+            (f, *_), _, _, r = self.fill(gone, n=1800, sway=12.0, unsure=unsure)
+            self.assertAlmostEqual(r["without_board_longest_s"], 20, delta=0.5)
+            self.assertEqual((len(f), r["without_board_kept_back_mm"][0] > 1), (0, True))       # its map goes to and fro by 12 mm
 
     def test_a_part_of_the_way_begun_anew_counts_once_it_is_laid(self):
         n = 90

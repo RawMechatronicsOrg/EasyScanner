@@ -108,6 +108,8 @@ class Rays:
         self.K, self.dist = np.array([[lens["fx"], 0, lens["cx"]], [0, lens["fy"], lens["cy"]], [0, 0, 1.0]]), np.array(lens["dist"], float)
         self.w, self.h = walk["size"]
         self.n, self.d = np.array(plane["n"], float), float(plane["d"])
+        if self.d < 0:  # the engine has it so: its normal looks to the camera
+            self.n, self.d = -self.n, -self.d
 
     def normal(self, uv):
         return cv2.undistortPoints(np.asarray(uv, float).reshape(-1, 1, 2), self.K, self.dist)[:, 0] if len(uv) else np.zeros((0, 2))

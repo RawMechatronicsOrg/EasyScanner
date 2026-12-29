@@ -25,7 +25,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use easyscanner_engine::FrameMeta;
 use easyscanner_stream::clock::{self, Exchange, Fit};
@@ -74,6 +74,8 @@ const SAME_SHUTTER_NS: i64 = 100_000;
 /// The laser is held on this long before its pulses begin: the driver in a cheap module takes 21 ms to
 /// start, sleeps again after 41 to 64 ms without its supply, and lights within 1 ms while awake.
 const WAKE: Duration = Duration::from_millis(60);
+/// So long after the board last took a train the laser is still awake: then the train is over, and it goes dark.
+const AWAKE: Duration = Duration::from_millis(HOLD_MS as u64 - 100);
 /// A frame whose pulse the board was told anew within this of may have lost it.
 const DOUBT_NS: i64 = 1_000_000;
 
@@ -478,8 +480,9 @@ impl Core {
                 // a pulse due just now may have been moved to before now, and is lost
                 if let Some(s) = self.shutter {
                     let longest = self.pulses.iter().map(|p| p.width_us as i64 * 500).max().unwrap_or(0);
-                    let n = line.number(now_ns - s.middle_ns());
-                    if (now_ns - line.time_ns(n) - s.middle_ns()).abs() < longest + DOUBT_NS {
+                    let at = s.middle_ns() + self.trim_ns;
+                    let n = line.number(now_ns - at);
+                    if (now_ns - line.time_ns(n) - at).abs() < longest + DOUBT_NS {
                         self.doubts.push_back(n);
                         if self.doubts.len() > 8 {
                             self.doubts.pop_front();
@@ -727,14 +730,15 @@ impl Strobe {
         let thread = std::thread::Builder::new()
             .name("strobe".into())
             .spawn(move || {
-                let mut awake = false;
+                let mut lit: Option<Instant> = None;
                 while !s.load(Ordering::SeqCst) {
                     let next = held(&c).next();
                     if let Some(t) = next {
                         // the frames go on meanwhile
                         let laser = t.pulses.iter().any(|(p, _)| p.output == LASER);
+                        let (asked, awake) = (Instant::now(), lit.is_some_and(|t| t.elapsed() < AWAKE));
                         let r = if laser && !awake { board.wake(&t).and_then(|()| board.run(&t)) } else { board.run(&t) };
-                        awake = laser && r.is_ok();
+                        lit = (laser && r.is_ok()).then_some(asked);
                         let failed = r.is_err();
                         match r {
                             Ok(r) => held(&c).posted(&t, &r),
@@ -855,18 +859,29 @@ mod tests {
             Reply { boot: self.boot, now_us, until_us: now_us + HOLD_MS as i64 * 1000 }
         }
 
-        /// The pulses of `output` near camera time `cam_ns`: their middles, on the camera clock, with their lengths.
+        /// The pulses of `output` near camera time `cam_ns`: their middles, on the camera clock, with their lengths. A train is run
+        /// from when it was given to when the next is, and none of its pulses that would have begun before that: so one due
+        /// just then is lost when the new train has it a little earlier than the old.
         fn pulses(&self, output: char, cam_ns: i64) -> Vec<(f64, f64)> {
             let at = self.board_us(cam_ns as f64);
-            let Some((since, t)) = self.trains.iter().rev().find(|(since, _)| *since <= at) else { return Vec::new() };
-            let Some((p, delay)) = t.pulses.iter().find(|(p, _)| p.output == output) else { return Vec::new() };
-            let n = (at - t.t0_us) * 1000 / t.period_ns as i64;
-            (n - 4..n + 5)
-                .filter(|&n| p.fires(n))
-                .map(|n| t.t0_us + n * t.period_ns as i64 / 1000 + *delay as i64)
-                .filter(|start| *start >= *since)
-                .map(|start| (self.camera_ns(start as f64 + p.width_us as f64 / 2.0) + self.led_late_ns as f64, p.width_us as f64 * 1000.0))
-                .collect()
+            let first = self.trains.iter().rposition(|(_, t)| t.boot != Some(self.boot)).map_or(0, |i| i + 1);
+            let trains = &self.trains[first..];
+            let near = trains.partition_point(|(since, _)| *since <= at);
+            let mut all = Vec::new();
+            for i in near.saturating_sub(2)..(near + 2).min(trains.len()) {
+                let (since, t) = &trains[i];
+                let until = trains.get(i + 1).map_or(i64::MAX, |t| t.0);
+                let Some((p, delay)) = t.pulses.iter().find(|(p, _)| p.output == output) else { continue };
+                let n = (at - t.t0_us) * 1000 / t.period_ns as i64;
+                all.extend(
+                    (n - 4..n + 5)
+                        .filter(|&n| p.fires(n))
+                        .map(|n| t.t0_us + n * t.period_ns as i64 / 1000 + *delay as i64)
+                        .filter(|start| (*since..until).contains(start))
+                        .map(|start| (self.camera_ns(start as f64 + p.width_us as f64 / 2.0) + self.led_late_ns as f64, p.width_us as f64 * 1000.0)),
+                );
+            }
+            all
         }
 
         /// The rows of the frame at `ts`: each lit by the room for its exposure and by the flashes that fall in it.
@@ -890,11 +905,16 @@ mod tests {
     /// frames after it was taken, every seventh lost, ten exchanges a second
     /// that come together once a second. Returns what the engine was told of each.
     fn play(w: &mut World, c: &mut Core, from: i64, frames: i64) -> Vec<(i64, FrameMeta)> {
+        play_late(w, c, from, frames, |_| 120_000_000)
+    }
+
+    /// As `play`, each frame `late` ns after it was taken.
+    fn play_late(w: &mut World, c: &mut Core, from: i64, frames: i64, late: impl Fn(i64) -> i64) -> Vec<(i64, FrameMeta)> {
         let mut told = Vec::new();
         let mut status = Vec::new();
         for n in from..from + frames {
             let ts = w.frame_ns(n);
-            let now = ts + 120_000_000;
+            let now = ts + late(n);
             if n % 3 == 0 {
                 status.push(w.exchange(now - 40_000_000));
             }
@@ -963,6 +983,23 @@ mod tests {
         // but for the few whose pulse a renewal may have cost
         assert!(n + 60 > told.len() && worst < 0.7, "{n} of {}, {worst} ms", told.len());
         assert_eq!(c.describe()["state"], "running");
+    }
+
+    /// A renewal may cost the pulse that is due just then: the frame is told of none, also where the measured moment lies
+    /// milliseconds from what the clocks say (up to 2.8 ms on the A23).
+    #[test]
+    fn a_pulse_lost_to_a_renewal_is_not_told_however_large_the_trim() {
+        for seed in 1..=60u64 {
+            for lopsided_ns in [-5_500_000, 5_500_000] {
+                let mut w = World { random: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), lopsided_ns, ..World::new() };
+                let mut c = Core::new(&pulses(&["a=1500", "d=2500"]), true);
+                let told = play_late(&mut w, &mut c, 0, 2400, |n| 105_000_000 + n * 7_919_317 % 33_321_484);
+                assert!(c.trim_ns.abs() > 1_500_000, "{} ns", c.trim_ns);
+                // it asserts that each flash and each laser it was told of is there
+                let (n, _) = check(&w, &told);
+                assert!(n > 1200, "seed {seed}: {n} frames");
+            }
+        }
     }
 
     /// Forty phones, each with its own scatter of the exchanges: how far the

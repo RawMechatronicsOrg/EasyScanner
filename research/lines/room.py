@@ -87,6 +87,16 @@ class Room(strobed.Guide):
         return np.array([[j["fx"], 0, j["cx"]], [0, j["fy"], j["cy"]], [0, 0, 1.0]]), np.array(j["dist"]), (j["width"], j["height"])
 
     def laser(self):
+        file = Path(self.a.calibrations, "laser_plane.json")
+        old = file.read_bytes() if file.is_file() else None
+        try:
+            self.plane()
+        except BaseException:           # the engine keeps a plane of its own as soon as it has one: near the board, and not good enough for a room
+            self.close()
+            file.write_bytes(old) if old is not None else file.unlink(missing_ok=True)
+            raise
+
+    def plane(self):
         self.show("laser", "Clear the board", "Nothing on it: the laser’s line is to lie on the board itself, seen from 70 cm to 1.6 m. Do not look into the beam.",
                   say="Now the laser. Take everything off the board and point the line at it. The laser is about to come on.")
         time.sleep(2)
@@ -104,7 +114,7 @@ class Room(strobed.Guide):
                 if h is None:
                     continue
                 corners = self.layer(1)
-                line = np.concatenate([self.layer(kind) for kind in (9, 10, 11)])
+                line = np.concatenate([self.layer(kind) for kind in (9, 10, 11, 17, 18)])       # whatever the engine thinks of a point
                 alert = ""
                 if len(corners) < 15 or not np.isfinite(h[H["euler"]]):
                     alert = "No board in view" if len(corners) < 4 else "Show more of the board"
@@ -148,6 +158,7 @@ class Room(strobed.Guide):
         except strobed.Stop as stop:
             if str(stop) != "next" or len(lines) < ENOUGH:
                 raise
+        self.run.ask("PLANE_STOP")           # or its own would take the place of this one
         self.keep_plane(lines, k, dist)
 
     def keep_plane(self, lines, k, dist):

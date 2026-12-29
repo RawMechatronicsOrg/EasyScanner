@@ -23,11 +23,13 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 import webbrowser
 from collections import deque
 from datetime import datetime
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote
@@ -272,7 +274,7 @@ class Eyes(threading.Thread):
                 else:
                     ts = 0
                     self.preview()
-            except (OSError, ValueError, struct.error):
+            except (OSError, ValueError, struct.error, HTTPException):      # the last: it broke off in the middle
                 if not self.live:
                     self.dark()
                 time.sleep(0.4)
@@ -387,7 +389,7 @@ class Bench(threading.Thread):
         t = time.monotonic()
         try:
             j = json.loads(http("GET", url, limit=3)[1])
-        except (OSError, ValueError):
+        except (OSError, ValueError, HTTPException):
             note(f"! {name}: no answer, asking again", echo=False)
             return {}
         return j | {"ms": round(1000 * (time.monotonic() - t))}
@@ -556,7 +558,7 @@ class Guide:
 
     def home(self):
         self.close()
-        self.dim, self.more, self.old, self.captures = False, False, False, []
+        self.dim, self.more, self.old = False, False, False      # `captures` stay: a scan opened from the other guide's list is in them already
         self.focus = None            # the next scan takes the lens's own
         self.eyes.show_cloud(b"")
         threading.Thread(target=self.shelf.look, daemon=True).start()
@@ -679,6 +681,12 @@ class Guide:
         self.show(step, "Turn off the lights", "The lamp and anything else that shines on the board. This screen dims by itself.", say=say)
 
     def still_bright(self, ratio):
+        log = self.run.text() if self.run else ""
+        if "outshines" not in log and ("half of the rows" in log or "no row is seen" in log):       # it is seen well, but not all over the picture
+            self.show(title="The flash does not reach all of the picture", text="Do the LEDs light the whole board? Hold the phone straight over its middle; it is tried again.", ratio=ratio, alert="")
+            self.voice.say("The flash does not reach all of the picture. Hold the phone straight over the board.")
+            self.pause(5)
+            return
         self.show(title="Still too bright", text="The room is brighter than the flash. Turn off the lamp and any screen beside the board; it is tried again.", ratio=ratio, alert="")
         self.voice.say("It is still too bright. Turn off the lamp.")
         self.pause(5)
@@ -1293,7 +1301,11 @@ class Guide:
                     at = None
                 else:
                     at = "home"
-            except (RuntimeError, OSError, ValueError, KeyError, cv2.error) as e:
+            except Over:
+                raise
+            except Exception as e:      # whatever it was, the lights go off and the person can go on
+                if not isinstance(e, Trouble):
+                    note(traceback.format_exc(), echo=False)
                 self.close()
                 self.trouble(e)
                 at = None

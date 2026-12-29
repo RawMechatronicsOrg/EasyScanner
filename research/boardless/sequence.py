@@ -71,8 +71,9 @@ def load(path):
     cap = json.loads((d / "capture.json").read_text(encoding="utf8"))
     times = [[r["ts_ns"] for r in records(v) if r.get("ts_ns")] for v in told.videos]
     w, h = cap["camera"]["video_size"]
-    # a calibration's own film has none beside it: the phone's earlier one, from its greeting
-    k = told.calibration("live_intrinsics.json") or cap["source"]["hello"]["calibration"]["live_intrinsics.json"]
+    # a calibration's own film has none beside it: the phone's earlier one, from its greeting, or what the phone takes its lens for
+    hello = cap["source"]["hello"]
+    k = told.calibration("live_intrinsics.json") or (hello.get("calibration") or {}).get("live_intrinsics.json") or hello["engine_camera"]["guess"]
     base = times[0][0]
 
     def of(kind, unit):

@@ -209,6 +209,16 @@ fn spread_json(s: Option<Spread>) -> Value {
     s.map_or(Value::Null, |s| json!({"median": round2(s.median), "p95": round2(s.p95)}))
 }
 
+/// The stream's last second for a program of this PC: what the phone is told, and the line of `stream.jsonl` over it, whose
+/// latencies say more.
+fn second(status: &Value, line: &Value) -> Value {
+    let mut all = status.clone();
+    if let (Some(a), Some(l)) = (all.as_object_mut(), line.as_object()) {
+        a.extend(l.clone());
+    }
+    all
+}
+
 fn round2(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
 }
@@ -1591,8 +1601,8 @@ impl Ingest {
             st.w_processed = 0;
             (line, status)
         };
+        let mut seen = second(&status, &line);
         self.log("second", line);
-        let mut seen = status.clone();
         let said = self.sh.strobe.get().map(|s| {
             let mut c = s.core();
             seen["strobe"] = c.describe();
@@ -2803,6 +2813,20 @@ fn accept(s: TcpStream, peer: SocketAddr, n: u64, served: &Served, clock: &RefCl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_second_has_the_counters_and_the_whole_latencies() {
+        // research/lines/strobed.py reads these names: `frames`, `bytes`, and a `median` of each latency
+        let ms = spread_json(spread(&[4.0, 5.0, 6.0]));
+        let status = json!({"frames_received": 9, "engine_ms": 5.0, "latency_ms": {"arrival": ms, "result": ms}});
+        let line = json!({"frames": 3, "bytes": 1000, "latency_ms": ms, "decode_ms": ms, "engine_ms": ms, "result_ms": ms});
+        let s = second(&status, &line);
+        assert_eq!((&s["frames_received"], &s["frames"], &s["bytes"]), (&json!(9), &json!(3), &json!(1000)));
+        for k in ["latency_ms", "decode_ms", "engine_ms", "result_ms"] {
+            assert_eq!(s[k]["median"], 5.0, "{k}");
+        }
+        assert_eq!(status["engine_ms"], 5.0, "the phone is told what it was");
+    }
 
     #[test]
     fn spreads_and_commands() {

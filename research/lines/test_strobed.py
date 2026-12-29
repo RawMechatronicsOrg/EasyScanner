@@ -55,7 +55,8 @@ class Head:
         return {"PHOTOS_START": "photos on", "SCAN_START": "scanning"}.get(line.split()[0], "done")
 
     def status(self):
-        return {"boardless": dict(self.boardless), "numbers": {}, "engine_dir": str(self.folder / "c.engine"), "capture_dir": str(self.folder / "c")}
+        ms = {"median": 5.0, "p95": 7.0}         # as `second` in android/core/host/src/live.rs has it
+        return {"boardless": dict(self.boardless), "numbers": {}, "last_second": {"frames_received": 900, "frames": 30, "bytes": 2_500_000, "latency_ms": ms, "decode_ms": ms, "engine_ms": ms, "result_ms": None}, "engine_dir": str(self.folder / "c.engine"), "capture_dir": str(self.folder / "c")}
 
     def end(self):
         self.ended = True
@@ -136,6 +137,42 @@ class Start(Made):
         self.assertEqual((g.ui["title"], g.ui["buttons"][0][0]), ("That did not work", "again"))
 
 
+class Slips(Made):
+    """What nobody thought of does not end the program."""
+
+    class Enough(BaseException):
+        pass
+
+    def test_a_step_that_fails_in_any_way_can_be_tried_again(self):
+        g, seen = self.guide(), []
+
+        def pause(s):
+            seen.append(g.ui)
+            raise self.Enough
+
+        def step():
+            g.run = Head(self.at)
+            seen.append(g.run)
+            return {}.frames
+
+        g.a.start, g.sharp, g.pause = "sharp", step, pause
+        with self.assertRaises(self.Enough):
+            g.go()
+        self.assertTrue(seen[0].ended)                  # the lights are off
+        self.assertEqual((seen[1]["view"], seen[1]["buttons"][0][0]), ("trouble", "again"))
+
+    def test_a_picture_cut_off_in_the_middle_is_not_the_last(self):
+        eyes, left = st.Eyes.__new__(st.Eyes), [st.HTTPException("cut off"), OSError(), self.Enough()]
+        eyes.live = True
+
+        def stream(ts):
+            raise left.pop(0)
+
+        eyes.stream = stream
+        with mock.patch.object(st.time, "sleep"), self.assertRaises(self.Enough):
+            eyes.run()
+
+
 class Scan(Made):
     """A scan of frames that are given one after the other; a frame lasts a thirtieth of a second of a clock that is made up too."""
 
@@ -163,6 +200,13 @@ class Scan(Made):
         self.assertEqual(g.shown[-1]["scan"]["sides"], [1] * 8)
         self.assertEqual(g.run.asked, ["PHOTOS_START", "SCAN_START", "SCAN_STOP", "PHOTOS_STOP"])
         self.assertEqual((g.captures, g.folder), ([self.at / "c"], self.at / "c.engine/sessions/scan1"))
+
+    def test_what_the_stream_does_is_on_the_screen(self):
+        nums = dict(self.scan("world", [result()] * 5).shown[-1]["nums"])
+        self.assertEqual((nums["engine, ms"], nums["delay, ms"], nums["film, Mbit/s"]), ("5", "-", "20.0"))
+        live = st.Live.__new__(st.Live)
+        live.p, live.second, live.ask = Namespace(poll=lambda: None), {}, lambda line: Head(self.at).status()
+        self.assertEqual(live.status()["last_second"]["frames"], 30)
 
     def test_the_way_the_board_is_to_be_turned(self):
         # the sides at 270 deg and on to the left of it are done; the next one lies clockwise from above, and comes by a turn the other way

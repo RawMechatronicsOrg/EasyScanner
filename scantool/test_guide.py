@@ -52,7 +52,10 @@ def run(guide, until, wishes):
     """`Stage.go` in this thread; each wish once its condition holds, and out once `until` does."""
     stage, left_ = st.Stage(guide), list(wishes)
 
-    class Enough(Exception):
+    class Enough(BaseException):  # the guide takes every Exception for a step that failed, and goes on
+        pass
+
+    class Late(BaseException):
         pass
 
     end = time.monotonic() + 20
@@ -63,7 +66,8 @@ def run(guide, until, wishes):
             left_.pop(0)[1](g)
         elif not left_ and until(g):
             raise Enough
-        assert time.monotonic() < end, g.ui
+        if time.monotonic() > end:
+            raise Late(g.ui)
         real(self)
 
     st.Guide.check, real = check, st.Guide.check
@@ -135,6 +139,25 @@ def test_a_room_of_the_list_is_shown_from_what_it_left(guide, tmp_path):
     assert (row["mode"], row["name"], row["points"], row["size"]) == ("tool", "Room", 3, [3000, 4000, 2500])
     assert json.loads(got["state"])["version"] == 7 and got["cloud"] == body and got["none"] == np.array([7], "<i8").tobytes()
     assert got["ui"]["title"] == "The room is ready" and ["walk", "1:15"] in got["ui"]["nums"] and [b[0] for b in got["ui"]["buttons"]] == ["folder", "scan", "home"]
+
+
+def test_a_scan_of_the_table_is_opened_from_the_scan_tool_s_list(guide, tmp_path):
+    from shared import ply
+    c, s = tmp_path / "out" / "one", tmp_path / "out" / "one.engine/sessions/scan1"
+    c.mkdir(parents=True)
+    s.mkdir(parents=True)
+    (c / "capture.json").write_text(json.dumps({"started_utc": "2026-12-27T22:12:07Z"}))
+    ply.write(s / "scan.ply", np.random.default_rng(0).uniform(0, [100, 50, 20], (500, 3)))
+    guide.mode, seen = "tool", []
+
+    def listed(g):
+        g.shelf.look()
+        return home(g) and g.shelf.rows and g is stage_tool(g)
+
+    run(guide, lambda g: bool(seen), [
+        (listed, lambda g: g.open("one")),
+        (lambda g: g.ui["view"] in ("cloud", "trouble"), lambda g: seen.append((g.ui["view"], g.ui["title"], g.captures, stage_tool(g))))])
+    assert seen == [("cloud", "Scan", [c], None)]
 
 
 def stage_tool(g):

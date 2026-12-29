@@ -26,7 +26,7 @@ def main():
     M = make_mesh(job, s, ground)
     gaps.make(job, M, poses, cap, ground.height)
     name = Path(a.capture[-1]).name
-    kind, why = passport.write(job, M, name)  # now already: what follows needs Blender and a free graphics card
+    kind, why = passport.write(job, passport.newest(job), name)  # now already: what follows needs Blender and a free graphics card
     if a.level != "cloud":
         M = make_model(cap, job, poses, stripes, s, ground, M, full=a.level == "full")
         kind, why = passport.write(job, M, name)

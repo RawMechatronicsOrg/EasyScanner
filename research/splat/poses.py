@@ -37,9 +37,9 @@ class Colmap:
         print(f"{time.time() - self.t0:5.0f} s  {what}", flush=True)
 
     def features(self, *args):
-        lens = ",".join(f"{x:.6f}" for x in (self.work.K[0, 0], self.work.K[1, 1], self.work.K[0, 2], self.work.K[1, 2], *self.work.dist[:4]))
+        lens = ",".join(f"{x:.6f}" for x in (self.work.K[0, 0], self.work.K[1, 1], self.work.K[0, 2], self.work.K[1, 2], *[*self.work.dist, *[0.0] * 5][:5], 0, 0, 0))
         self("feature_extractor", "--database_path", "colmap/db.db", "--image_path", "images", "--ImageReader.mask_path", "masks", "--FeatureExtraction.use_gpu", 1,
-             "--SiftExtraction.max_num_features", 8000, *(args or ("--ImageReader.single_camera", 1, "--ImageReader.camera_model", "OPENCV", "--ImageReader.camera_params", lens, "--SiftExtraction.peak_threshold", 0.004)))
+             "--SiftExtraction.max_num_features", 8000, *(args or ("--ImageReader.single_camera", 1, "--ImageReader.camera_model", "FULL_OPENCV", "--ImageReader.camera_params", lens, "--SiftExtraction.peak_threshold", 0.004)))
 
     def match(self, pairs):
         (self.work / "colmap" / "pairs.txt").write_text("\n".join(f"{a}.jpg {b}.jpg" for a, b in pairs), newline="\n")

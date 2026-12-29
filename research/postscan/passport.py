@@ -157,15 +157,20 @@ agree with each other, not with the object: only calipers check that. Processing
 </html>"""
 
 
-def main():
+def newest(job):
+    """The mesh the texture is of, once there is one; before that the only one."""
     import mesh
+    return mesh.Mesh.load(job.work / ("final.npz" if "colour" in job.report else "mesh.npz"))
+
+
+def main():
     from stages import Job
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("folder")
     a = p.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     job = Job(a.folder)
-    kind, why = write(job, mesh.Mesh.load(job.work / ("final.npz" if "colour" in job.report else "mesh.npz")), Path(a.folder).name)
+    kind, why = write(job, newest(job), Path(a.folder).name)
     print(WORDS[kind], *why, job.out / "passport.html", sep="\n")
 
 

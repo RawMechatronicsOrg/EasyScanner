@@ -155,9 +155,12 @@ class Skin:
         r, dev = self.room, self.room.device
         nx, ny, nz = self.dim
         b = torch.stack([ids // (ny * nz), ids // nz % ny, ids % nz], 1)
-        ax = [(b[:, a, None] * BLOCK + self.around).clamp(0, r.dim[a] - 1) for a in range(3)]
+        ax = [b[:, a, None] * BLOCK + self.around for a in range(3)]
+        there = [(x >= 0) & (x < n) for x, n in zip(ax, r.dim)]  # the last pieces reach out of the grid
+        ax = [x.clamp(0, n - 1) for x, n in zip(ax, r.dim)]
         g = ax[0][:, :, None, None], ax[1][:, None, :, None], ax[2][:, None, None, :]
-        far, some = r.far[g], (r.weight[g] > least).float()
+        far = r.far[g]
+        some = ((r.weight[g] > least) & there[0][:, :, None, None] & there[1][:, None, :, None] & there[2][:, None, None, :]).float()
         who = r.who[g]
         has = (who != NOBODY).float()
         F, S = self._between(far), self._between(some) > 0.999

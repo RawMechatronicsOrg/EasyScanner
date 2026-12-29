@@ -105,7 +105,7 @@ connection sends one line and gets one line of JSON, `{"ok": …}` or
 
 | Line | Answer |
 |---|---|
-| `status` | `capture_id`, `capture_dir`, `engine_dir`, `connected`, `over`; `last_second` (the counters and latencies of the stream's `HOST_STATUS`); `messages`, the engine's status lines; `numbers`, the newest result's by name; `adjust`, how the fit of the frames goes; `boardless`, with `--boardless`: where the last pose came from (`board`, `map` or `lost`), of how many points, how large the map is, whether the board must still be shown (`needs_board`), and `why` where nothing can be followed |
+| `status` | `capture_id`, `capture_dir`, `engine_dir`, `connected`, `over`; `last_second` (the counters of the stream's `HOST_STATUS` and the line `second` of `stream.jsonl`, whose latencies are `{"median", "p95"}`); `messages`, the engine's status lines; `numbers`, the newest result's by name; `adjust`, how the fit of the frames goes; `boardless`, with `--boardless`: where the last pose came from (`board`, `map` or `lost`), of how many points, how large the map is, whether the board must still be shown (`needs_board`), and `why` where nothing can be followed |
 | `end` | Ends the stream; the capture is finished |
 | An engine command, `SCAN_START`, `EXPORT_PLY <file>`, … | The engine's own answer, once it has run |
 
@@ -122,7 +122,7 @@ is another name gets `403`, so a web page cannot read the camera.
 | Request | Answer |
 |---|---|
 | `GET /frame?after=<ts_ns>` | The newest frame later than that, at half its size; with `&full=1` as it is. A line of JSON (`ts_ns`, `w`, `h`, `full_range`: 0 to 255 or 16 to 235, `header`, `floats`), then so many `floats` (little-endian `f32`: the result's header and its layers, `core/engine/src/frame_out.rs`, in the full frame's pixels), then the picture in YUV 4:2:0, plane after plane |
-| `GET /cloud?have=<n>` | The cloud's preview, when it is not number `n`: a line of JSON (`cloud`, `dots`), then x, y, z in mm and the level of each dot, `f32` |
+| `GET /cloud?have=<n>` | `live` only: the cloud's preview, when it is not number `n`: a line of JSON (`cloud`, `dots`), then x, y, z in mm and the level of each dot, `f32` |
 
 `204` when there is nothing newer. Nothing is kept until somebody has asked
 once. The guides on the PC and the [Scan Tool](../scantool/README.md) live on it.
