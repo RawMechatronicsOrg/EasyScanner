@@ -16,8 +16,14 @@
 //! `boardless.json`, which `research/boardless/phone.py` makes from the film
 //! the camera is calibrated on. `boardless.jsonl` in the engine's folder has a
 //! line for every frame it was asked about.
+//!
+//! After a loss the tracker goes on in a part of the way with a map of its
+//! own. Where that part is on the board is known once the two maps are laid on
+//! each other: until then its poses are nobody's, and the result says there is
+//! none. Its frames are kept aside by the fit ([`Parts`]), and go into the
+//! scan when the part is laid, or never.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::panic::{self, AssertUnwindSafe};
@@ -32,18 +38,17 @@ use easyscanner_track::gyro::Gyro;
 use easyscanner_track::image::{Grey, Mask};
 use easyscanner_track::inertia::{Accelerometer, Inertia};
 use easyscanner_track::mat::{median, percentile};
-use easyscanner_track::tracker::{Frame, How, Options as TrackOptions, Tracker};
+use easyscanner_track::tracker::{Frame, How, Joined, Lit, Options as TrackOptions, Tracker};
 use scan_algo::config::{self, BoardSpec, Config};
 use scan_algo::gate::{self, PointCounts, PointFate, Reject, Verdict};
 use scan_algo::geom::{Intrinsics, M3, Pose, V3, add, euler_xyz_deg, mat_mul, mat_t_vec, mat_vec, norm, rodrigues, scale, sub, transpose};
-use scan_algo::laser::{LaserColor, LaserDetector, LaserParams};
+use scan_algo::laser::{LaserColor, LaserDetector, LaserParams, Roi};
 use scan_algo::overlay;
 use scan_algo::stripe;
-use scan_algo::volume::Volume;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::refine::{layer_points, pose_of};
+use crate::refine::{layer_points, pose_of, volume};
 
 pub const PHONE_JSON: &str = "boardless.json";
 pub const PHONE_SCHEMA: &str = "easyscanner.boardless.v1";
@@ -100,6 +105,8 @@ const MOVED_DEG: f64 = 1.0;
 const MOVED_FRAMES: usize = 3;
 /// How far the gyroscope may stray, deg in a second, while there is no pose.
 const GYRO_DEG_S: f64 = 0.1;
+/// After so many frames without a pose the way goes on in a part of its own, where the laser can give it its size.
+const ANEW: usize = 10;
 
 /// `boardless.json`.
 #[derive(Clone, Debug, Deserialize)]
@@ -160,6 +167,28 @@ pub struct Options {
     pub board_s: Option<f64>,
     /// Wait for the print's shape where a live run looks for it on the side: a replay is then the same every time.
     pub wait: bool,
+}
+
+/// A frame of a part of the way that is not laid on the board's map: its laser points may join the scan once it is.
+#[derive(Clone, Debug)]
+pub struct Held {
+    pub part: usize,
+    /// In the part's own frame.
+    pub pose: Pose,
+    pub sigma_mm: f64,
+    /// The points that would be kept were it known where they are: where each is seen, and where it is in the frame's camera, mm.
+    pub points: Vec<([f32; 2], V3)>,
+}
+
+/// What the fit is to do about such parts, in this order.
+#[derive(Clone, Debug, Default)]
+pub struct Parts {
+    /// The frames kept of these go into the scan, …
+    pub joined: Vec<Joined>,
+    /// … those of all others are given up: they can be laid nowhere any more, …
+    pub given_up: bool,
+    /// … and this frame is kept.
+    pub held: Option<Held>,
 }
 
 /// The scan without the board, beside an engine. It is an extra: if it fails, what the engine says stands, and what was scanned
@@ -253,6 +282,11 @@ impl Boardless {
         self.follower.as_mut()?.doubt.take()
     }
 
+    /// What the fit is to do about the parts of the way not laid on the map, as of the last frame. Told once.
+    pub fn parts(&mut self) -> Parts {
+        self.follower.as_mut().map_or_else(|| Parts { given_up: true, ..Parts::default() }, |f| std::mem::take(&mut f.for_fit))
+    }
+
     /// How it goes, for a program that watches.
     pub fn status(&self) -> Value {
         self.follower.as_ref().map_or_else(|| json!({"pose": Value::Null, "ready": false, "needs_board": true, "why": "it failed"}), Follower::status)
@@ -263,6 +297,21 @@ impl Boardless {
         let said = self.guarded(Follower::close).flatten();
         self.notes.into_iter().chain(said).collect()
     }
+}
+
+/// A part of the way that is not laid on the board's map: the scan's frames in it, and the times of the first and the last, s.
+#[derive(Clone, Copy, Debug)]
+struct Unlaid {
+    frames: usize,
+    from: f64,
+    to: f64,
+}
+
+/// A point of the laser's line, as it is found in the picture: where it is in its own row's camera, mm, and how much light it has.
+struct LinePoint {
+    px: [f32; 2],
+    x: V3,
+    mass: f32,
 }
 
 struct Follower {
@@ -330,21 +379,31 @@ struct Follower {
     /// camera's.
     turns: VecDeque<(f64, M3, f64)>,
     moved: usize,
-    /// The poses told of the last moments, and how many of them in a row passed the gate.
+    /// The poses told of the last moments, all of one part of the way, and how many of them in a row passed the gate.
     way: VecDeque<(f64, Pose)>,
+    way_part: usize,
     good: u32,
+    /// Whether the way goes on in a part that is not laid on the map; those there are since the map began; and of those given up
+    /// since the scan did: how many, their frames and seconds.
+    unlaid: bool,
+    parts: BTreeMap<usize, Unlaid>,
+    given_up: (usize, usize, f64),
+    for_fit: Parts,
     /// Which of the last 30 frames passed it.
     passed: VecDeque<bool>,
     log: Option<BufWriter<File>>,
-    /// Frames by the board, by the map and without a pose since the map began; how far those by the map were from the board's
-    /// pose where that is known; what the tracker took, ms.
-    counts: [usize; 3],
+    /// Frames by the board, by the map, in a part not laid on it then and without a pose since the map began ([`How`]'s order); how
+    /// far those by the map were from the board's pose where that is known; what the tracker took, ms.
+    counts: [usize; 4],
     off: Vec<f64>,
     ms: Vec<f64>,
     last: Value,
     /// Why nothing is followed, where something is wrong.
     why: Option<String>,
     notes: Vec<String>,
+    /// What the tracker says is changed by this before it is used.
+    #[cfg(test)]
+    forge: Option<Box<dyn FnMut(f64, easyscanner_track::tracker::Out) -> easyscanner_track::tracker::Out + Send>>,
 }
 
 impl Follower {
@@ -399,15 +458,22 @@ impl Follower {
             turns: VecDeque::new(),
             moved: 0,
             way: VecDeque::new(),
+            way_part: 0,
             good: 0,
+            unlaid: false,
+            parts: BTreeMap::new(),
+            given_up: (0, 0, 0.0),
+            for_fit: Parts::default(),
             passed: VecDeque::new(),
             log: Some(BufWriter::new(log)),
-            counts: [0; 3],
+            counts: [0; 4],
             off: Vec::new(),
             ms: Vec::new(),
             last: Value::Null,
             why: None,
             notes: Vec::new(),
+            #[cfg(test)]
+            forge: None,
         };
         if config.as_object().is_some_and(|c| !c.is_empty()) {
             f.configure(config);
@@ -530,7 +596,7 @@ impl Follower {
         if scanning && std::mem::take(&mut self.fresh) {
             // what was put on the board since is not in the old map
             self.restart();
-            (self.counts, self.off, self.ms) = ([0; 3], Vec::new(), Vec::new());
+            (self.counts, self.off, self.ms, self.given_up) = ([0; 4], Vec::new(), Vec::new(), (0, 0, 0.0));
         }
         self.scanning = scanning;
         let base = *self.base.get_or_insert(ts_ns);
@@ -564,7 +630,7 @@ impl Follower {
             _ => return None,
         };
         let blind = self.board_s.is_some_and(|s| t - began > s);
-        let ask = self.stale || self.learnt < LEARN_S || self.lost || self.anchor > 0 || self.map.1 < ENOUGH;
+        let ask = self.stale || self.learnt < LEARN_S || self.lost || self.unlaid || self.anchor > 0 || self.map.1 < ENOUGH;
         // it gives none while it seems moved: by the first the map would be laid on its new place, and nothing be noticed
         let astray = ask && !blind && seen.is_some_and(|(q, mm, deg, _)| self.astray(&q, mm, deg, t));
         self.apart = if astray { self.apart + 1 } else { 0 };
@@ -576,10 +642,19 @@ impl Follower {
             }
             self.anchor = self.anchor.saturating_sub(1);
         }
+        let lit = self.cfg.laser.enabled && given.laser != Some(false);
+        let stripe = lit.then(|| stripe_mask(f, self.cfg.laser.laser_color()));
+        let line = if lit && !unsure { self.line(f) } else { Vec::new() };
+        let laser = line.iter().map(|p| Lit { px: p.px.map(f64::from), x: p.x }).collect();
         let tracker = self.tracker.as_mut()?;
-        let stripe = (self.cfg.laser.enabled && given.laser != Some(false)).then(|| stripe_mask(f, self.cfg.laser.laser_color()));
+        tracker.opt.anew = if self.plane.is_some() { ANEW } else { 0 };
         let grey = Grey { w: f.width, h: f.height, px: f.y.chunks(f.y_stride).take(f.height).flat_map(|r| &r[..f.width]).copied().collect() };
-        let o = self.pool.install(|| tracker.step(Frame { t, readout, grey, stripe }, board, None));
+        let o = self.pool.install(|| tracker.step(Frame { t, readout, grey, stripe, laser }, board, None));
+        #[cfg(test)]
+        let o = match &mut self.forge {
+            Some(f) => f(t, o),
+            None => o,
+        };
         let motion = match (&o.pose, &board) {
             (Some(_), Some((_, m))) => *m,
             (Some(p), None) if readout != 0.0 => tracker.moving(p, t, readout),
@@ -588,7 +663,9 @@ impl Follower {
         let (points, known, _) = tracker.size();
         self.map = (points, known);
         self.lost = o.how == How::Lost;
-        self.told = o.pose.map(|p| (t, p, o.how == How::Board)).or(self.told);
+        self.unlaid = o.how == How::Apart || tracker.apart();
+        self.told = o.pose.filter(|_| o.how != How::Apart).map(|p| (t, p, o.how == How::Board)).or(self.told);
+        self.join(&o.joined, o.part, t);
         self.served |= !self.needs_board();
         self.counts[o.how as usize] += 1;
         self.ms.push(o.ms);
@@ -621,7 +698,21 @@ impl Follower {
         }
         let rms = if o.how == How::Board { by_board.map_or(f64::NAN, |b| b.px) } else { o.rms };
         let mut own = Some(0);
+        // the engine may have a pose where none is told here. It is not taken where the board is to give none, nor where the engine
+        // was not told of the flash and took the picture for one read row after row
+        let engines = !(blind || unsure);
         let verdict = match &o.pose {
+            Some(p) if o.how == How::Apart => {
+                let v = self.judge(p, t, unsure);
+                self.pass(false);
+                if engines && out[h::DETECTED] == 1.0 {
+                    own = None;
+                } else {
+                    without(out, self.accepted());
+                    self.hold(o.part, p, &motion, o.sure_mm, v, &line, t, f.height);
+                }
+                v
+            }
             Some(p) => {
                 let v = self.gate(p, t, unsure);
                 own = Some(self.place(f, given, p, &motion, o.how, rms, o.sure_mm, v, cloud, out));
@@ -631,12 +722,10 @@ impl Follower {
                 self.good = 0;
                 self.way.clear();
                 self.pass(false);
-                // the engine may have one. It is not taken where the board is to give none, nor where the engine was not told of
-                // the flash and took the picture for one read row after row
-                if blind || unsure {
-                    without(out, self.accepted());
-                } else {
+                if engines {
                     own = None;
+                } else {
+                    without(out, self.accepted());
                 }
                 Verdict::Reject(Reject::NoPose)
             }
@@ -652,6 +741,9 @@ impl Follower {
             l.extend(m.clone());
             if let Some(p) = o.pose {
                 l.extend([("r".into(), json!(p.r)), ("t".into(), json!(p.t))]);
+            }
+            if o.how == How::Apart {
+                l.insert("part".into(), json!(o.part));
             }
         }
         self.say(&line);
@@ -673,9 +765,11 @@ impl Follower {
     /// and how it turned is.
     fn astray(&self, q: &Pose, mm: f64, deg: f64, t: f64) -> bool {
         let (Some((t0, last, by_board)), Some(k)) = (self.told, &self.tracker) else { return false };
-        let Some(g) = k.gyro.as_ref().filter(|g| (self.lost || !by_board) && g.covers(t0, t)) else { return false };
+        // nor is it in a part of the way that is not laid on the map
+        let adrift = self.lost || self.unlaid;
+        let Some(g) = k.gyro.as_ref().filter(|g| (adrift || !by_board) && g.covers(t0, t)) else { return false };
         let r = mat_mul(&g.turn(t0, t), &last.r);
-        if self.lost {
+        if adrift {
             return norm(log(&mat_mul(&q.r, &transpose(&r)))).to_degrees() > deg + GYRO_DEG_S * (t - t0);
         }
         let speed = mat_t_vec(&last.r, k.moving(&last, t, 0.0).v);
@@ -711,14 +805,80 @@ impl Follower {
         }
     }
 
+    /// The line of the laser in the whole picture: where the volume it is looked for in is seen is not known before the pose is.
+    fn line(&mut self, f: &YuvFrame) -> Vec<LinePoint> {
+        let (Some((n, d)), p) = (self.plane, self.laser_params()) else { return Vec::new() };
+        let (mut px, mut line) = (Vec::new(), Vec::new());
+        if self.laser.detect(f, &Roi::full(f.width, f.height), &p, &mut px) {
+            let mass = self.laser.masses();
+            stripe::to_laser_plane(&px, &self.phone.lens(), n, d, |i, x| line.push(LinePoint { px: px[i], x, mass: mass.get(i).copied().unwrap_or(0.0) }));
+        }
+        line
+    }
+
+    fn laser_params(&self) -> LaserParams {
+        LaserParams { color: self.cfg.laser.laser_color(), thresh: self.cfg.laser.thresh, min_sat: self.cfg.laser.min_sat, ..LaserParams::default() }
+    }
+
+    /// Parts of the way were laid on the map, and the pose of this frame, at `t`, is in the part `now`.
+    fn join(&mut self, joined: &[Joined], now: usize, t: f64) {
+        for j in joined {
+            self.say(&json!({"t_s": t, "event": "joined", "part": j.part, "r": j.by.r, "t": j.by.t}));
+            self.parts.remove(&j.part);
+        }
+        // how fast the camera goes is told from poses of one frame
+        if let Some(j) = joined.iter().find(|j| j.part == self.way_part) {
+            self.way.iter_mut().for_each(|w| w.1 = j.pose(&w.1));
+        } else if now != self.way_part {
+            self.way.clear();
+            self.good = 0;
+        }
+        self.way_part = now;
+        self.for_fit.joined.extend(joined);
+    }
+
+    /// A frame of a part that is not laid on the map, at `pose` in it, for the fit to keep.
+    #[allow(clippy::too_many_arguments)]
+    fn hold(&mut self, part: usize, pose: &Pose, motion: &Motion, sure_mm: f64, verdict: Verdict, line: &[LinePoint], t: f64, height: usize) {
+        let e = self.parts.entry(part).or_insert(Unlaid { frames: 0, from: t, to: t });
+        if !self.scanning {
+            return;
+        }
+        if e.frames == 0 {
+            e.from = t;
+        }
+        (e.frames, e.to) = (e.frames + 1, t);
+        let Some((n, _)) = self.plane else { return };
+        let kept = line.iter().filter(|p| gate::point_fate(&self.cfg.gate, verdict, p.x, n, p.mass) == PointFate::Kept);
+        let points: Vec<_> = kept.map(|p| (p.px, motion.of_row(p.x, p.px[1] as f64, height))).collect();
+        if !points.is_empty() {
+            self.for_fit.held = Some(Held { part, pose: *pose, sigma_mm: MAP_MM.hypot(if sure_mm.is_finite() { sure_mm } else { MAP_MM }), points });
+        }
+    }
+
+    /// The map a part could have been laid on is no more.
+    fn give_up(&mut self) {
+        (self.for_fit.given_up, self.for_fit.held, self.unlaid) = (true, None, false);
+        if self.parts.is_empty() {
+            return;
+        }
+        self.say(&json!({"t_s": self.last_t, "event": "the parts not joined are given up", "parts": self.parts.keys().collect::<Vec<_>>()}));
+        for p in std::mem::take(&mut self.parts).into_values().filter(|p| p.frames > 0) {
+            let g = &mut self.given_up;
+            *g = (g.0 + 1, g.1 + p.frames, g.2 + p.to - p.from);
+        }
+    }
+
     /// The map anew, from the board's next pose on.
     fn restart(&mut self) {
+        self.give_up();
         if let Some(t) = &mut self.tracker {
             t.forget();
         }
         (self.began, self.learnt, self.lost, self.anchor, self.good, self.map) = (None, 0.0, false, 0, 0, (0, 0));
         self.served = false;
         self.way.clear();
+        self.way_part = 0;
         self.drift.clear();
         self.aside.clear();
         (self.told, self.apart) = (None, 0);
@@ -890,7 +1050,7 @@ impl Follower {
     fn place(&mut self, f: &YuvFrame, given: &FrameMeta, pose: &Pose, motion: &Motion, how: How, rms: f64, sure_mm: f64, verdict: Verdict, cloud: &[Vec<[f32; 3]>], out: &mut Vec<f32>) -> usize {
         let b = self.cfg.board;
         let k = self.phone.lens();
-        let vol = self.volume();
+        let vol = volume(&self.cfg);
         let mut o = Rewrite::of(out);
         let by_map = how == How::Map;
         let (c, e) = (pose.camera_position(), euler_xyz_deg(&transpose(&pose.r)));
@@ -944,7 +1104,7 @@ impl Follower {
         // the stripe, where the working volume is by this pose; as the engine does it
         let mut px = Vec::new();
         let lit = self.cfg.laser.enabled && given.laser != Some(false);
-        let p = LaserParams { color: self.cfg.laser.laser_color(), thresh: self.cfg.laser.thresh, min_sat: self.cfg.laser.min_sat, ..LaserParams::default() };
+        let p = self.laser_params();
         let found = lit && vol.roi(pose, &k, f.width, f.height).is_some_and(|roi| self.laser.detect(f, &roi, &p, &mut px));
         if !found {
             px.clear();
@@ -955,7 +1115,7 @@ impl Follower {
             let mass = self.laser.masses();
             let mut inside: Vec<Option<PointFate>> = vec![None; px.len()];
             stripe::to_laser_plane(&px, &k, n, d, |i, x| {
-                if vol.contains(pose, pose.to_board(at_frame(motion, x, px[i][1] as f64, f.height))) {
+                if vol.contains(pose, pose.to_board(motion.of_row(x, px[i][1] as f64, f.height))) {
                     let fate = gate::point_fate(&self.cfg.gate, verdict, x, n, mass.get(i).copied().unwrap_or(0.0));
                     inside[i] = Some(fate);
                     counts.add(fate);
@@ -987,12 +1147,6 @@ impl Follower {
         if self.scanning { counts.kept } else { 0 }
     }
 
-    fn volume(&self) -> Volume {
-        let (b, v) = (self.cfg.board, self.cfg.volume);
-        let height = if v.height_mm > 0.0 { v.height_mm } else { b.width_mm().max(b.height_mm()) };
-        Volume { board_w: b.width_mm(), board_h: b.height_mm(), margin: v.margin_mm, height }
-    }
-
     fn status(&self) -> Value {
         let mut s = self.last.clone();
         if s.is_null() {
@@ -1005,22 +1159,34 @@ impl Follower {
         s["views"] = json!(if self.shape.is_some() && !self.stale { VIEWS } else { self.new_views.min(VIEWS) });
         s["views_needed"] = json!(VIEWS);
         (s["moved"], s["left_out_s"]) = (json!(self.moves), json!((self.left_out_s * 10.0).round() / 10.0));
-        s["frames"] = json!({"board": self.counts[0], "map": self.counts[1], "lost": self.counts[2]});
+        let [board, map, apart, lost] = self.counts;
+        s["frames"] = json!({"board": board, "map": map, "apart": apart, "lost": lost});
+        // the way goes on, and where the part it is in is on the board is not known: how many frames of the scan wait for that, and
+        // how many did in vain
+        s["unlaid"] = json!({"now": self.unlaid, "frames": self.parts.values().map(|p| p.frames).sum::<usize>(), "left_out": self.given_up.1});
         (s["map_points"], s["map_known"]) = (json!(self.map.0), json!(self.map.1));
         s
     }
 
     fn close(&mut self) -> Option<String> {
+        self.give_up();
         if self.log.take().is_some_and(|mut l| l.flush().is_err()) {
             self.note(format!("{LOG_JSONL} could not be finished"));
         }
-        let [board, map, lost] = self.counts;
-        if board + map + lost == 0 {
+        let [board, map, apart, lost] = self.counts;
+        if board + map + apart + lost == 0 {
             return None;
         }
         let q = |v: &mut Vec<f64>, p: f64| percentile(v, p);
         let (ms, ms_most) = (q(&mut self.ms, 50.0), q(&mut self.ms, 100.0));
         let mut s = format!("boardless: {board} frames by the board, {map} without it, {lost} without a pose; {ms:.1} ms a frame, {ms_most:.0} the longest");
+        if apart > 0 {
+            s += &format!("; {apart} more in a part of the way begun anew after a loss");
+            let (parts, frames, sec) = self.given_up;
+            if parts > 0 {
+                s += &format!(", of which {parts} could not be laid on the map: their {frames} frames, {sec:.1} s of the scan, are left out");
+            }
+        }
         if !self.off.is_empty() {
             s += &format!("; without it {:.2} mm from the board's pose at the median, {:.2} in 95 of 100, {:.1} the worst", q(&mut self.off, 50.0), q(&mut self.off, 95.0), q(&mut self.off, 100.0));
         }
@@ -1039,15 +1205,6 @@ fn without(out: &mut Vec<f32>, accepted: f64) {
     o.set(h::GATE_ACCEPT_PCT, accepted);
     o.set(h::IN_VOLUME, 0.0);
     *out = o.out;
-}
-
-/// A point of row `y`'s camera in the frame's.
-fn at_frame(m: &Motion, x: V3, y: f64, height: usize) -> V3 {
-    if m.readout == 0.0 {
-        return x;
-    }
-    let tau = m.tau(y, height);
-    mat_vec(&rodrigues(scale(m.w, tau)), add(x, scale(m.v, tau)))
 }
 
 /// A result being written anew: the header, and the layers that a pose does not change.
@@ -1348,6 +1505,7 @@ mod tests {
             self.engine.clear_events();
             self.b.frame(&f, ts, &self.meta, self.engine.cloud_preview().1, None, &mut out);
             self.fit.print(self.b.shape());
+            self.fit.parts(self.b.parts());
             self.fit.frame(&f, ts, &self.meta, &out);
             if let Some(since) = self.b.doubt() {
                 self.said.extend(self.fit.doubt(since));
@@ -1453,6 +1611,126 @@ mod tests {
         r.say(cmd::PHOTOS_START, &json!({"dir": dir, "session_id": "t", "started_utc": "", "photos": false, "fresh": true}).to_string());
         r.say(cmd::PHOTOS_STOP, "");
         assert!(!dir.join(ADJUSTED_PLY).exists());
+    }
+
+    /// Lost, the tracker goes on in a part of its own, and lays it on the map later, or never. It is made to say so here: its poses
+    /// are told in another frame for a while.
+    #[test]
+    fn a_part_begun_anew_is_in_the_scan_once_it_is_laid_and_not_before() {
+        let rig = |name: &str| {
+            let mut r = Rig::new(name, None);
+            r.until(12.0, |f| f.shape.is_some());
+            r.block = true;
+            r.start("s");
+            for i in 0..90 {
+                r.sees = i < 60;
+                let out = r.next();
+                assert!(r.off(&out).is_some(), "{}", r.b.status());
+            }
+            r
+        };
+        // had it never been lost
+        let mut whole = rig("whole");
+        for _ in 0..75 {
+            whole.next();
+        }
+        let whole = whole.fit.poses();
+        for laid in [true, false] {
+            let mut r = rig(&format!("part{laid}"));
+            let (before, told) = (r.fit.times(), r.f().told.unwrap().0);
+            let by = Pose { r: rodrigues([0.02, -0.01, 0.05]), t: [25.0, -10.0, 6.0] };
+            let mut n = 0;
+            r.f().forge = Some(Box::new(move |_, mut o| {
+                n += 1;
+                let p = o.pose.expect("it is followed");
+                if n <= 45 || !laid {
+                    (o.how, o.part, o.pose) = (How::Apart, 1, Some(Pose { r: mat_mul(&p.r, &by.r), t: add(p.t, mat_vec(&p.r, by.t)) }));
+                } else if n == 46 {
+                    o.joined = vec![Joined { part: 1, by }];
+                }
+                o
+            }));
+            let from = r.t;
+            for _ in 0..45 {
+                let kept = r.kept;
+                let out = r.next();
+                assert!(out[h::DETECTED] == 0.0 && out[h::GATE_REASON] != 0.0 && out[h::IN_VOLUME] == 0.0 && r.kept == kept);
+            }
+            let s = r.b.status();
+            assert_eq!((&s["pose"], &s["unlaid"]), (&json!("apart"), &json!({"now": true, "frames": 45, "left_out": 0})));
+            assert_eq!((r.f().told.unwrap().0, r.fit.times()), (told, before.clone()));
+            for _ in 0..30 {
+                let out = r.next();
+                assert_eq!(out[h::GATE_REASON] == 0.0, laid, "the camera never stopped being followed");
+            }
+            let shots = r.fit.poses();
+            assert!(shots.windows(2).all(|w| w[0].0 < w[1].0));
+            // but for the first few of the part, whose speed is not known yet
+            let at = |k: f64| T0 + ((from + k * DT) * 1e9) as i64;
+            let of_it: Vec<_> = shots.iter().filter(|s| (at(-0.5)..at(44.5)).contains(&s.0)).collect();
+            let rest = |s: &[(i64, Pose, Vec<V3>)]| s.iter().filter(|s| !(at(-0.5)..at(9.5)).contains(&s.0) && (laid || s.0 < at(0.0))).map(|s| (s.0, s.2.len())).collect::<Vec<_>>();
+            assert_eq!(rest(&shots).iter().map(|s| s.0).collect::<Vec<_>>(), rest(&whole).iter().map(|s| s.0).collect::<Vec<_>>());
+            assert!(rest(&shots).iter().zip(rest(&whole)).all(|(a, b)| a.1.abs_diff(b.1) < 4), "{:?} {:?}", rest(&shots), rest(&whole));
+            let said = r.say(cmd::PHOTOS_STOP, "");
+            let log = r.dir.join(LOG_JSONL);
+            let end = std::mem::replace(&mut r.b, Boardless { follower: None, raw: 0, engine_raw: 0, notes: Vec::new() }).close().join("\n");
+            let log = fs::read_to_string(log).unwrap();
+            assert!(log.lines().filter(|l| l.contains("\"pose\":\"apart\"") && l.contains("\"part\":1") && l.contains("\"r\":[[")).count() >= 45);
+            assert_eq!(log.lines().filter(|l| l.contains("\"event\":\"joined\"") && l.contains("\"part\":1")).count(), laid as usize);
+            if laid {
+                assert!(of_it.len() > 25, "{}", of_it.len());
+                let (mut held, mut on_block) = (0, 0);
+                for (ts, pose, points) in of_it {
+                    let off = board::off(pose, &r.truth((ts - T0) as f64 * 1e-9), 288.0, 288.0);
+                    assert!(off < 0.8 && !points.is_empty(), "{off:.2}");
+                    let inside = |v: f64, a: [f64; 2]| v > a[0] - 1.5 && v < a[1] + 1.5;
+                    held += points.len();
+                    on_block += points.iter().filter(|q| inside(q[0], BLOCK.x) && inside(q[1], BLOCK.y) && -q[2] < BLOCK.height_mm + 1.5).count();
+                }
+                assert!(on_block as f64 > 0.97 * held as f64, "{on_block} of {held}");
+                assert!(!said.contains("left out") && end.contains("45 more in a part") && !end.contains("could not be laid"), "{said} {end}");
+            } else {
+                assert!(of_it.is_empty() && shots.len() == before.len());
+                assert!(said.contains("frames are left out") && end.contains("of which 1 could not be laid on the map: their 75 frames, 2.5 s"), "{said} {end}");
+                assert!(log.contains("given up"));
+            }
+        }
+    }
+
+    /// Whatever makes the tracker forget its map ends the parts too, whose numbers it may give again.
+    #[test]
+    fn a_part_ends_with_the_map_it_could_have_been_laid_on() {
+        let mut r = Rig::new("ends", None);
+        r.until(12.0, |f| f.began.is_some());
+        let f = r.f();
+        (f.scanning, f.unlaid) = (true, true);
+        f.for_fit = Parts::default();
+        f.hold(1, &way(0.0), &STILL, 0.1, Verdict::Accept, &[], 3.0, 100);
+        f.hold(1, &way(0.0), &STILL, 0.1, Verdict::Accept, &[], 4.0, 100);
+        f.moved_board(5.0, None);
+        assert!(f.parts.is_empty() && !f.unlaid && f.given_up == (1, 2, 1.0) && f.tracker.as_ref().unwrap().believed().is_none());
+        let told = r.b.parts();
+        assert!(told.given_up && told.held.is_none() && !r.b.parts().given_up);
+        r.b.follower = None;
+        assert!(r.b.parts().given_up, "what it kept is nobody's when it fails");
+    }
+
+    /// The tracker is given the laser's line before there is a pose: where it lies in the camera's frame is where it falls.
+    #[test]
+    fn the_line_is_found_in_the_whole_picture_before_the_pose() {
+        let mut r = Rig::new("line", None);
+        for i in 0..12 {
+            let p = way(0.7 * i as f64);
+            let yuv = r.blocked.render(&truth_k(), &p, Some(truth_plane()));
+            let line = r.f().line(&yuv.frame());
+            assert!(line.len() > 100, "{}", line.len());
+            let near = |v: f64, a: [f64; 2]| v > a[0] - 1.5 && v < a[1] + 1.5;
+            let falls = line.iter().map(|q| p.to_board(q.x)).filter(|q| q[2].abs() < 1.0 || near(q[0], BLOCK.x) && near(q[1], BLOCK.y) && -q[2] < BLOCK.height_mm + 1.5).count();
+            assert!(falls as f64 > 0.97 * line.len() as f64, "{falls} of {}", line.len());
+        }
+        r.f().plane = None;
+        let yuv = r.plain.render(&truth_k(), &way(0.0), Some(truth_plane()));
+        assert!(r.f().line(&yuv.frame()).is_empty());
     }
 
     #[test]

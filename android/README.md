@@ -1397,6 +1397,11 @@ lens; the laser's plane is calibrated anew after.
   how far it is to be trusted: [`../research/boardless`](../research/boardless/README.md)).
   The board is asked only where the way was lost, or where it is seen whole and near
   and says half a second long that the map is over 1 mm off.
+- Where the way is lost for a third of a second and the laser's plane is known, it goes on in a part of its own:
+  a new map from where the sensors put the camera, its size by the laser's line. The board's map is
+  looked for all the while. Once both know the same place the part is laid on it, and only then do its laser
+  points go into the fitted clouds; those of a part never laid are left out, and it is said how many
+  frames that were. The board, seen, lays it too.
 - A board moved by hand is noticed while it is seen, or once it is seen again and lies
   over 4 mm from its place, further where its pose is less sure. Its shape and what stands
   about it are then found anew, and that needs the board in sight again, the camera moving
@@ -1414,7 +1419,8 @@ lens; the laser's plane is calibrated anew after.
   engine's own `scan.ply`; the fitted ones are written though the engine has
   nothing confirmed of its own. The engine's log, and a replay of it, are the engine's.
 - `boardless.jsonl` in the engine's folder has each frame's pose, and of a board moved by
-  hand since when that is in doubt (`since_ns`); [`../research/postscan`](../research/postscan/README.md)
+  hand since when that is in doubt (`since_ns`). A pose in a part not laid yet is `"pose": "apart"` with the
+  part's number, in that part's own frame; the event `joined` tells how it is moved. [`../research/postscan`](../research/postscan/README.md)
   builds the model from it. `status` on the
   control port says how it goes (`boardless`), whether the board is still needed
   (`needs_board`), how often it was moved and how many seconds of the scan that put in

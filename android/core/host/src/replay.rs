@@ -634,6 +634,7 @@ impl Replay<'_> {
             b.frame(&f.frame(), ts_ns, meta, dots, self.refine.as_ref().and_then(Refiner::confirmed), &mut out);
             if let Some(r) = &mut self.refine {
                 r.print(b.shape());
+                r.parts(b.parts());
             }
         }
         if let Some(r) = &mut self.refine {

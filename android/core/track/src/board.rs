@@ -150,7 +150,7 @@ pub fn shape(cam: &Camera, drawn: &[V3], views: &[View]) -> Option<Shape> {
         if used.len() < 12 {
             return None;
         }
-        let mut points: Vec<Point> = used.iter().map(|&n| Point { x: x[n], seen: std::mem::take(&mut of[n]), h: [[0.0; 3]; 3], error: Vec::new() }).collect();
+        let mut points: Vec<Point> = used.iter().map(|&n| Point { x: x[n], seen: std::mem::take(&mut of[n]), deep: Vec::new(), h: [[0.0; 3]; 3], error: Vec::new() }).collect();
         let mut poses: Vec<Pose> = views.iter().map(|v| v.pose).collect();
         // hardly held where it was drawn: that keeps the size and the place, which the pictures do not tell
         adjust::adjust(cam.f(), &mut poses, &free, &mut points, 0.1 / (sigma * sigma), &[], iters);

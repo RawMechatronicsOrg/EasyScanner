@@ -271,6 +271,18 @@ impl Inertia {
         (s.v, s.bias, s.g) = (add(s.v, of(SPEED)), add(s.bias, of(BIAS)), add(s.g, of(DOWN)));
     }
 
+    /// All it believes, in another frame: `x_new = by.to_cam(x)`.
+    pub fn moved(&mut self, by: &Pose) {
+        let Some(s) = &mut self.state else { return };
+        s.r = ortho(&mat_mul(&s.r, &transpose(&by.r)));
+        (s.p, s.v, s.g) = (by.to_cam(s.p), mat_vec(&by.r, s.v), mat_vec(&by.r, s.g));
+        let mut m = mat::eye::<15>();
+        for k in [PLACE, SPEED, DOWN] {
+            mat::put(&mut m, k, k, &by.r);
+        }
+        s.cov = mat::around(&m, &s.cov);
+    }
+
     /// How strong gravity is believed to be, for a check.
     pub fn gravity(&self) -> Option<f64> {
         self.state.as_ref().map(|s| dot(s.g, s.g).sqrt())

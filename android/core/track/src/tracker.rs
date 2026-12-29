@@ -19,13 +19,14 @@ use rayon::prelude::*;
 use scan_algo::geom::{IDENTITY, M3, Pose, V3, add, dot, mat_mul, mat_t_vec, mat_vec, norm, rodrigues, scale, sub, transpose};
 use serde::{Deserialize, Serialize};
 
-use crate::adjust::{self, Sighting, Turn};
+use crate::adjust::{self, Deep, Sighting, Turn};
 use crate::board::HAND_MM_S;
 use crate::geom::{Camera, M2, Motion, STILL, V2, distance, fused, log, ortho, project, skew, slopes, solve_pose, square};
 use crate::gyro::Gyro;
 use crate::image::{Crop, Grey, Mask, Pyramid, corners};
 use crate::inertia::Inertia;
 use crate::mat::{self, M, median, percentile};
+use crate::meet::{self, Sketch, meet};
 use crate::patches::{self, Piece, align, information, slide};
 use crate::rng::Rng;
 
@@ -46,6 +47,50 @@ const LEVEL: usize = 2;
 const VOTES: usize = 80;
 const REACH: usize = 10;
 const REACH_MOST: usize = 48;
+/// A part begun anew: the laser's line tells the depth of the points so near it, px, to this share of it; a known point whose
+/// depth is another by more than `OTHER` is not what the laser lights.
+const LINE_PX: f64 = 10.0;
+const LINE_SHARE: f64 = 0.005;
+const OTHER: f64 = 0.03;
+/// It is grown, and tells poses, with so many points known and so many depths; not followed for so many frames before that it
+/// is begun again.
+const GROWN: usize = 80;
+const DEPTHS: usize = 30;
+const YOUNG_LOST: usize = 8;
+/// It is laid on another when two places found apart agree so well, mm and deg.
+const AGREE_MM: f64 = 4.0;
+const AGREE_DEG: f64 = 1.0;
+/// … and were not found from one place, whose error they would share, mm and deg; by a pose that at least so many points agree with.
+const ELSEWHERE: (f64, f64) = (6.0, 1.0);
+const LAID_BY: usize = 40;
+/// After so many more kept pictures all of it is adjusted to what it was laid on, at most so many pictures of it.
+const SETTLED: usize = 12;
+/// So many kept pictures of a part not laid yet move when it is adjusted: its size comes in slowly.
+const LOOSE: usize = 40;
+/// A place told by what the points look like is that good, deg and mm: from there the pieces are looked for in the picture. Where
+/// that cannot be for so long, s, a second such place that agrees will do.
+const HINT: (f64, f64) = (0.7, 4.0);
+const HINT_S: f64 = 3.0;
+/// The parts before are searched in each so many frames: while a new one grows, and after.
+const ASK: [usize; 2] = [2, 6];
+/// Without a pose for longer than this, s, and by the sensors farther than this from the last one, mm, the camera is nowhere: a new
+/// part begins from about where the picture taken the most as this one was.
+const NOWHERE: (f64, f64) = (1.0, 150.0);
+/// Followed for so many frames by a pose that is not told a part is as good as lost: what is seen is not what it knows.
+const MUTE: usize = 10;
+/// Lost for so few frames the sensors tell where a part's camera is well enough to lay the part by it.
+const FRESH: usize = 3;
+/// … once the map it went on in has held for so many frames since.
+const HELD: usize = 15;
+/// Not grown with so many kept pictures it never will: no laser, or nothing but far things. It is begun again.
+const YOUNG_KEPT: usize = 60;
+/// Only the points the last so many kept pictures saw are compared with another part's: the rest was, when it was seen.
+const RECENT: usize = 24;
+const RELAID: usize = 80;
+/// Its points are compared with another part's each so many kept pictures.
+const COMPARED: usize = 6;
+/// Parts set aside at most, beside the board's.
+const PARTS: usize = 6;
 
 /// A pose's covariance, as [`solve_pose`] counts it.
 fn doubt(turn_deg: f64, shift_mm: f64) -> M<6, 6> {
@@ -108,6 +153,9 @@ pub struct Options {
     /// For so many frames without a pose the map is carried on by where the sensors put the camera: past a quick turn to a wall
     /// never seen there is nothing else to go by. The map is bent there by as much as they are wrong.
     pub bridge: usize,
+    /// After so many frames without a pose a new part of the way is begun with a map of its own, its size by the laser, and laid on
+    /// the map once both see the same; 0: never.
+    pub anew: usize,
 }
 
 impl Default for Options {
@@ -142,6 +190,7 @@ impl Default for Options {
             keep_mm: 12.0,
             far: 1.0,
             bridge: 0,
+            anew: 0,
         }
     }
 }
@@ -152,8 +201,25 @@ impl Default for Options {
 pub enum How {
     Board,
     Map,
+    /// By a map begun anew after a loss, not laid on the one before yet: the pose is in that part's own frame.
+    Apart,
     #[default]
     Lost,
+}
+
+/// A part of the way laid on the map: `x_map = by.to_cam(x_part)`.
+#[derive(Clone, Copy, Debug)]
+pub struct Joined {
+    pub part: usize,
+    pub by: Pose,
+}
+
+impl Joined {
+    /// A pose told in the part's own frame, in the map's.
+    pub fn pose(&self, p: &Pose) -> Pose {
+        let r = mat_mul(&p.r, &transpose(&self.by.r));
+        Pose { r, t: sub(p.t, mat_vec(&r, self.by.t)) }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -175,6 +241,13 @@ pub struct Out {
     pub wide: usize,
     /// The picture was kept.
     pub kept: bool,
+    /// The share that agrees of those looked for, of the points of one part: of the best.
+    pub share: f64,
+    /// The number of the part of the way the pose is in: a new one begins after a loss.
+    pub part: usize,
+    /// The parts laid on the board's map with this picture: what was told in them so far is to be moved by it. A part that
+    /// joined another one not laid yet is told when both are.
+    pub joined: Vec<Joined>,
 }
 
 /// A picture to find the pose of.
@@ -186,6 +259,15 @@ pub struct Frame {
     pub grey: Grey,
     /// Where the laser's stripe is: it moves with the camera, not with the scene.
     pub stripe: Option<Mask>,
+    /// The points of its line; none where it is not lit or was not looked for.
+    pub laser: Vec<Lit>,
+}
+
+/// A point of the laser's line: where it is seen, and where it is in the camera's frame, mm, as its row saw it.
+#[derive(Clone, Copy, Debug)]
+pub struct Lit {
+    pub px: V2,
+    pub x: V3,
 }
 
 /// A look of a point: in which kept picture and what of it, where, from which side and how far.
@@ -200,8 +282,9 @@ struct Look {
 
 /// A point in the board's frame, with the information its sightings gave (1/mm2) and the pictures it is found by.
 struct Point {
-    /// Its own number, for good.
+    /// Its own number, for good, and that of the part it was first seen in.
     id: usize,
+    part: usize,
     x: V3,
     h: M3,
     b: V3,
@@ -251,8 +334,34 @@ struct Keyframe {
     board: bool,
     /// What it saw: the points' numbers, along which rays, and how well each is known.
     saw: Vec<(usize, V2, M2)>,
+    /// How deep the laser showed some of its points, mm, and how well that is known.
+    deep: Vec<(usize, f64, f64)>,
     /// The middle of the known points it saw.
     middle: Option<V3>,
+}
+
+/// A map with the pictures it was made by. Its frame is the board's when `laid`, else its own, by the sensors near the board's.
+#[derive(Default)]
+struct Part {
+    number: usize,
+    laid: bool,
+    points: Vec<Point>,
+    keyframes: Vec<Keyframe>,
+    /// How many places a long search in it has been to, and how often it was searched while the way went on in another.
+    asked: usize,
+    recalls: usize,
+    /// The parts that joined it before it was laid itself.
+    under: Vec<Joined>,
+    /// What its points look like, once asked for.
+    looks: Option<Sketch>,
+}
+
+/// Where a part was found to lie in another: about what place of it, and from where that was seen.
+struct Meeting {
+    of: usize,
+    by: Pose,
+    at: V3,
+    from: Pose,
 }
 
 /// A point looked for in a picture.
@@ -292,8 +401,6 @@ pub struct Tracker {
     carried: bool,
     /// Frames since the last pose, a doubtful one too.
     lost: usize,
-    /// How many places a long search has been to.
-    asked: usize,
     points: Vec<Point>,
     born: usize,
     keyframes: Vec<Keyframe>,
@@ -305,6 +412,33 @@ pub struct Tracker {
     last_turn: Option<V3>,
     /// Where the lens's model holds and a piece has its margin.
     valid: Mask,
+    /// The part the map above is, but for its points and pictures; those before it; how many were begun.
+    now: Part,
+    aside: Vec<Part>,
+    begun: usize,
+    /// Begun anew and not grown yet: all its points serve, each as well as it is known, and no pose is told.
+    young: bool,
+    /// Kept pictures of the last part laid that are to be adjusted to what it was laid on: the first of them.
+    relay: Option<usize>,
+    met: Vec<Meeting>,
+    /// The part this one seems to lie in, where, and since when.
+    hint: Option<(usize, Pose, f64)>,
+    /// The part the way has just left for the map in hand, where the sensors say it lies, and for how many frames that map has held.
+    left: Option<(usize, Pose, usize)>,
+    tries: usize,
+    /// How often the parts before were searched.
+    asked: usize,
+    /// For how many frames the way was followed and not told.
+    mute: usize,
+    /// Kept pictures it had when its points were last compared with those of another part.
+    compared: usize,
+    /// How much deeper the laser shows known points of the board's map, shares; and the scene than the board's face, about.
+    deeper: std::collections::VecDeque<f64>,
+    scene: f64,
+    /// When the laser's line was last told.
+    lit: f64,
+    /// When a pose was last found on a grown map, and where.
+    sighted: Option<(f64, V3)>,
 }
 
 impl Tracker {
@@ -337,7 +471,6 @@ impl Tracker {
             gyro,
             carried: false,
             lost: 0,
-            asked: 0,
             points: Vec::new(),
             born: 0,
             keyframes: Vec::new(),
@@ -346,6 +479,22 @@ impl Tracker {
             speed: [0.0; 3],
             last_turn: None,
             valid,
+            now: Part { laid: true, ..Part::default() },
+            aside: Vec::new(),
+            begun: 0,
+            young: false,
+            relay: None,
+            met: Vec::new(),
+            hint: None,
+            left: None,
+            tries: 0,
+            asked: 0,
+            mute: 0,
+            compared: 0,
+            deeper: Default::default(),
+            scene: 1.0,
+            lit: f64::NEG_INFINITY,
+            sighted: None,
         }
     }
 
@@ -358,6 +507,11 @@ impl Tracker {
         self.pose
     }
 
+    /// Whether the way goes on in a part that is not laid on the board's map: the board's pose, where it is seen, would lay it.
+    pub fn apart(&self) -> bool {
+        !self.now.laid
+    }
+
     /// How many points it has, those known well enough for a pose, and how many pictures it keeps.
     pub fn size(&self) -> (usize, usize, usize) {
         (self.points.len(), self.points.iter().filter(|p| p.known(&self.opt)).count(), self.keyframes.len())
@@ -367,7 +521,11 @@ impl Tracker {
     pub fn forget(&mut self) {
         (self.points, self.keyframes) = (Vec::new(), Vec::new());
         (self.pose, self.last_turn, self.speed) = (None, None, [0.0; 3]);
-        (self.lost, self.asked, self.carried) = (0, 0, false);
+        (self.lost, self.now.asked, self.carried) = (0, 0, false);
+        self.begun += 1;
+        self.now = Part { number: self.begun, laid: true, ..Part::default() };
+        (self.aside, self.met, self.relay, self.hint, self.left, self.young) = (Vec::new(), Vec::new(), None, None, None, false);
+        (self.compared, self.scene, self.mute) = (0, 1.0, 0);
         if let Some(i) = &mut self.inertia {
             i.forget();
         }
@@ -456,6 +614,9 @@ impl Tracker {
             }
         }
         (self.pose, self.t, self.lost) = (Some(*pose), t, 0);
+        if !self.young {
+            self.sighted = Some((t, pose.camera_position()));
+        }
     }
 
     // ── finding the map's points in a picture ──
@@ -616,7 +777,6 @@ impl Tracker {
     fn track(&mut self, s: &Scene, known: &[usize], out: &mut Out) -> Option<Settled> {
         let (expected, cov) = self.expect(s.t);
         let mut start = expected;
-        let motion = self.motion(&start, s);
         // the sensors know for a while where it is; the last speed does not
         let adrift = self.lost > if self.carried { self.opt.adrift } else { 0 };
         let mut got = if adrift { None } else { self.settle(s, known, &start, &cov, out, false) };
@@ -639,21 +799,7 @@ impl Tracker {
             if far && self.lost > 6 && !self.lost.is_multiple_of(4) {
                 start = self.elsewhere(&start);
             }
-            let anywhere = far || adrift || self.lost > 3;
-            let mut peaks = self.shifts(s, &start, &motion, reach, known, if far { 3 } else { 1 });
-            if far {
-                // each again from close by: the pieces are then warped as they are seen, and no place counts for its neighbours
-                peaks = peaks.iter().flat_map(|p| self.shifts(s, p, &motion, REACH, known, 1)).collect();
-            }
-            for near in &peaks {
-                got = self.settle(s, known, near, &rough, out, anywhere);
-                if anywhere && let Some(g) = got.take() {
-                    got = self.alone(s, known, g, &rough, out);
-                }
-                if got.is_some() {
-                    break;
-                }
-            }
+            got = self.seek(s, known, &start, &rough, reach, far || adrift || self.lost > 3, out);
         }
         if let (Some(g), Some(i), true, false) = (&got, &self.inertia, self.carried, adrift)
             && i.surprise(&g.pose, &g.cov) > ASTRAY
@@ -662,9 +808,25 @@ impl Tracker {
         }
         match &got {
             None => (self.pose, self.t) = (Some(expected), s.t),
-            Some(_) => self.asked = 0,
+            Some(_) => self.now.asked = 0,
         }
         got
+    }
+
+    /// The pose within `reach` of `start`, by a coarse search first.
+    #[allow(clippy::too_many_arguments)]
+    fn seek(&self, s: &Scene, known: &[usize], start: &Pose, rough: &M<6, 6>, reach: usize, anywhere: bool, out: &mut Out) -> Option<Settled> {
+        let motion = self.motion(start, s);
+        let far = reach > REACH;
+        let mut peaks = self.shifts(s, start, &motion, reach, known, if far { 3 } else { 1 });
+        if far {
+            // each again from close by: the pieces are then warped as they are seen, and no place counts for its neighbours
+            peaks = peaks.iter().flat_map(|p| self.shifts(s, p, &motion, REACH, known, 1)).collect();
+        }
+        peaks.iter().find_map(|near| {
+            let got = self.settle(s, known, near, rough, out, anywhere)?;
+            if anywhere { self.alone(s, known, got, rough, out) } else { Some(got) }
+        })
     }
 
     /// The best of the places about the one found (`got`, `out`), or `None` where two are about as good: a print looks nearly
@@ -706,8 +868,8 @@ impl Tracker {
     /// Long lost: another place to search about at each call, with the gyroscope's turn.
     fn elsewhere(&mut self, start: &Pose) -> Pose {
         let places = self.places(&start.r);
-        self.asked += 1;
-        if places.is_empty() { *start } else { Pose { r: start.r, t: places[(self.asked - 1) % places.len()] } }
+        self.now.asked += 1;
+        if places.is_empty() { *start } else { Pose { r: start.r, t: places[(self.now.asked - 1) % places.len()] } }
     }
 
     /// Shifts for a camera turned by `r`, each putting what a kept picture showed in the same spot of the picture again, as far
@@ -744,6 +906,20 @@ impl Tracker {
         if (out.points as f64) < need || anywhere && fit.sure_mm.is_nan() | (fit.sure_mm > o.back_mm) {
             return None;
         }
+        // where a part was laid on another some of the one may be out of sight for good: that is no doubt about the other
+        let mut of: Vec<(usize, f64, f64)> = Vec::new();
+        let mut good = fit.good.iter();
+        for f in &found {
+            let part = self.points[f.i].part;
+            let agrees = f.ok && *good.next().expect("one for each found") ;
+            let k = of.iter().position(|o| o.0 == part).unwrap_or_else(|| {
+                of.push((part, 0.0, 0.0));
+                of.len() - 1
+            });
+            of[k].1 += agrees as usize as f64;
+            of[k].2 += 1.0;
+        }
+        out.share = of.iter().filter(|o| of.len() == 1 || o.1 >= LAID_BY as f64).map(|o| o.1 / o.2).fold(0.0, f64::max);
         let motion = self.motion(&fit.pose, s);
         out.expected_px = median(&mut ok.iter().map(|f| distance(f.px, f.at)).collect::<Vec<_>>());
         let e2 = ok.iter().zip(&fit.good).filter(|(_, g)| **g).map(|(f, _)| distance(project(&self.cam, &fit.pose, self.points[f.i].x, &motion), f.px).powi(2)).sum::<f64>();
@@ -863,10 +1039,11 @@ impl Tracker {
     }
 
     /// The last kept pictures and the points they saw, found again from all the sightings these points have. The board's
-    /// pictures stay: they hold the map's place and size. The last picture's pose is given back.
-    fn adjust(&mut self) -> Pose {
+    /// pictures stay: they hold the map's place and size. So does a part's first. `window`: how many move. The last picture's pose
+    /// is given back.
+    fn adjust(&mut self, window: usize, iters: usize) -> Pose {
         let last = self.keyframes.len() - 1;
-        let mut free: Vec<usize> = (0..=last).rev().filter(|&k| !self.keyframes[k].board).take(self.opt.window).collect();
+        let mut free: Vec<usize> = (0..=last).rev().filter(|&k| !self.keyframes[k].board).take(window).collect();
         free.reverse();
         // the points they saw that are still in the map, by their numbers
         let mut slot = vec![usize::MAX; self.born];
@@ -897,19 +1074,28 @@ impl Tracker {
                 }
             }
         }
+        let mut deep: Vec<Vec<Deep>> = vec![Vec::new(); at.len()];
+        for (k, q) in self.keyframes.iter().enumerate() {
+            for &(id, z, w) in &q.deep {
+                if let Some(v) = deep.get_mut(slot[id]) {
+                    v.push(Deep { k, z, w });
+                }
+            }
+        }
         let few = self.opt.sightings as f64;
         let mut points: Vec<adjust::Point> = at
             .par_iter()
             .with_min_len(64)
             .zip(moving)
             .zip(still)
-            .map(|((&i, moving), still)| {
+            .zip(deep)
+            .map(|(((&i, moving), still), deep)| {
                 let p = &self.points[i];
                 let step = (still.len() as f64 / few).max(1.0);
                 let mut seen: Vec<Sighting> = still.into_iter().enumerate().filter(|(n, _)| ((n + 1) as f64 / step).floor() > (*n as f64 / step).floor()).map(|(_, s)| s).collect();
                 seen.extend(moving);
                 seen.iter_mut().for_each(|s| s.w = mat::scaled(&s.w, 1.0 / p.rough));
-                adjust::Point { x: p.x, seen, h: [[0.0; 3]; 3], error: Vec::new() }
+                adjust::Point { x: p.x, seen, deep, h: [[0.0; 3]; 3], error: Vec::new() }
             })
             .collect();
         let mut poses: Vec<Pose> = self.keyframes.iter().map(|k| k.pose).collect();
@@ -924,7 +1110,7 @@ impl Tracker {
             })
             .collect();
         // hardly held where they are: a point seen from one side only has no depth of its own
-        adjust::adjust(self.cam.f(), &mut poses, &free, &mut points, (120.0 * self.opt.far).powi(-2), &turns, 3);
+        adjust::adjust(self.cam.f(), &mut poses, &free, &mut points, (120.0 * self.opt.far).powi(-2), &turns, iters);
         for k in free {
             self.keyframes[k].pose = poses[k];
         }
@@ -958,8 +1144,17 @@ impl Tracker {
         let saw = seen.iter().map(|f| (self.points[f.i].id, self.ray(motion, pose.to_cam(self.points[f.i].x), f.px), f.w)).collect();
         let sure: Vec<V3> = seen.iter().map(|f| &self.points[f.i]).filter(|p| p.known(&self.opt)).map(|p| p.x).collect();
         let middle = (sure.len() >= self.opt.min_points).then(|| scale(sure.iter().fold([0.0; 3], |s, x| add(s, *x)), 1.0 / sure.len() as f64));
-        self.keyframes.push(Keyframe { pose: *pose, t: s.t, board, saw, middle });
-        let pose = self.adjust();
+        // what a new part's first picture is taken from is its place
+        let held = board || k == 0 && !self.now.laid;
+        self.keyframes.push(Keyframe { pose: *pose, t: s.t, board: held, saw, deep: Vec::new(), middle });
+        let pose = match self.relay {
+            _ if self.young => self.adjust(LOOSE, 3),
+            Some(first) if k >= first + SETTLED => {
+                self.relay = None;
+                self.adjust(RELAID, 5)
+            }
+            _ => self.adjust(if self.now.laid { self.opt.window } else { LOOSE }, 3),
+        };
         let c = pose.camera_position();
         for f in seen {
             let p = &mut self.points[f.i];
@@ -998,20 +1193,30 @@ impl Tracker {
             // nothing is known of the depth but that the scene is about the board's face and what stands on it
             let z = self.cam.ray(px);
             let ray = mat_t_vec(&pose.r, [z[0], z[1], 1.0]);
-            let down = about.unwrap_or(if ray[2] > 0.15 { (-25.0 - c[2]) / ray[2] } else { 450.0 * self.opt.far });
-            let depth = down.clamp(120.0, 1200.0 * self.opt.far);
+            let depth = about.unwrap_or_else(|| self.scene * self.face(c, ray)).clamp(120.0, 1200.0 * self.opt.far);
             let (x, d) = (add(c, scale(ray, depth)), scale(ray, 1.0 / norm(ray)));
             let (across, along) = ((f / (0.25 * depth)).powi(2), (120.0 * self.opt.far).powi(-2));
             let h: M3 = std::array::from_fn(|i| std::array::from_fn(|j| across * (if i == j { 1.0 } else { 0.0 } - d[i] * d[j]) + along * d[i] * d[j]));
             let id = self.born;
             self.born += 1;
             let look = Look { kf: k, of: Arc::new(Crop::of(s.pyr, px)), uv: px, dir: d, far: norm(sub(x, c)) };
-            self.points.push(Point { id, x, h, b: mat_vec(&h, x), seen: 1, pics: 1, missed: 0, rough: 4.0, last_view: d, looks: vec![look] });
+            self.points.push(Point { id, part: self.now.number, x, h, b: mat_vec(&h, x), seen: 1, pics: 1, missed: 0, rough: 4.0, last_view: d, looks: vec![look] });
             // the picture a piece is taken from has it at its place, as well as a corner is found
             let ray = self.ray(motion, pose.to_cam(x), px);
             self.keyframes[k].saw.push((id, ray, mat::diag([16.0; 2])));
         }
         pose
+    }
+
+    /// Whether what was found is a pose to tell and to map from. A young part's points are all in doubt yet, and so is its pose.
+    fn told(&self, o: &Out) -> bool {
+        // also where nothing tells how sure it is
+        !(!self.young && o.sure_mm > self.opt.lost_mm || o.points < self.opt.tell && o.share < self.opt.tell_seen)
+    }
+
+    /// How deep the board's face is along `ray`, as long as its depth is, from `c`.
+    fn face(&self, c: V3, ray: V3) -> f64 {
+        if ray[2] > 0.15 { (-25.0 - c[2]) / ray[2] } else { 450.0 * self.opt.far }
     }
 
     fn tidy(&mut self) {
@@ -1035,11 +1240,422 @@ impl Tracker {
         self.tidy();
     }
 
+    // ── the parts of the way ──
+
+    /// What the laser's line tells of the points it passes near: how deep they are, in the last kept picture's frame. In the
+    /// board's map only how far off the laser itself is.
+    fn light(&mut self, laser: &[Lit], pose: &Pose, motion: &Motion) {
+        const CELL: f64 = 8.0;
+        if laser.is_empty() || self.keyframes.is_empty() || self.opt.anew == 0 {
+            return;
+        }
+        let (across, down) = (self.cam.w / CELL as usize + 1, self.cam.h / CELL as usize + 1);
+        let cell = |px: V2| (px[0] >= 0.0 && px[1] >= 0.0).then(|| ((px[0] / CELL) as usize, (px[1] / CELL) as usize)).filter(|c| c.0 < across && c.1 < down);
+        let mut line: Vec<Vec<usize>> = vec![Vec::new(); across * down];
+        for (i, l) in laser.iter().enumerate() {
+            if let Some((x, y)) = cell(l.px) {
+                line[y * across + x].push(i);
+            }
+        }
+        let off = 1.0 + if self.deeper.len() >= 100 { median(&mut self.deeper.iter().copied().collect::<Vec<_>>()) } else { 0.0 };
+        let k = self.keyframes.len() - 1;
+        let kept = self.keyframes[k].pose;
+        for i in 0..self.points.len() {
+            let p = &self.points[i];
+            let y = pose.to_cam(p.x);
+            if y[2] < 30.0 {
+                continue;
+            }
+            let px = project(&self.cam, pose, p.x, motion);
+            let Some((cx, cy)) = cell(px) else { continue };
+            let near = (cy.saturating_sub(1)..(cy + 2).min(down))
+                .flat_map(|y| (cx.saturating_sub(1)..(cx + 2).min(across)).map(move |x| y * across + x))
+                .flat_map(|c| &line[c])
+                .map(|&l| (distance(laser[l].px, px), l))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let Some((_, l)) = near.filter(|n| n.0 < LINE_PX) else { continue };
+            let share = motion.of_row(laser[l].x, laser[l].px[1], self.cam.h)[2] / y[2];
+            let known = p.known(&self.opt);
+            if known && (share / off - 1.0).abs() > OTHER {
+                continue;
+            }
+            if self.now.laid {
+                if known && p.sigma() < 1.0 {
+                    self.deeper.push_back(share - 1.0);
+                    if self.deeper.len() > 600 {
+                        self.deeper.pop_front();
+                    }
+                }
+                continue;
+            }
+            if self.keyframes[k].deep.iter().any(|d| d.0 == p.id) {
+                continue;
+            }
+            let z = y[2] * share / off;
+            let at = pose.to_board(scale(y, share / off));
+            let w = (LINE_SHARE * z).powi(-2);
+            let id = p.id;
+            self.keyframes[k].deep.push((id, kept.to_cam(at)[2], w));
+            // until the next adjustment
+            let g = mat_t_vec(&kept.r, [0.0, 0.0, 1.0]);
+            let p = &mut self.points[i];
+            let told = w * dot(g, at);
+            for a in 0..3 {
+                for b in 0..3 {
+                    p.h[a][b] += w * g[a] * g[b];
+                }
+                p.b[a] += told * g[a];
+            }
+            if let Some(x) = mat::solve_vec(&p.h, &p.b) {
+                p.x = x;
+            }
+        }
+    }
+
+    /// How deep the scene is against the board's face, for a new part's first points.
+    fn sound(&mut self, laser: &[Lit], pose: &Pose, motion: &Motion) {
+        let c = pose.camera_position();
+        let mut k: Vec<f64> = laser
+            .iter()
+            .step_by(8)
+            .map(|l| motion.of_row(l.x, l.px[1], self.cam.h))
+            .map(|x| x[2] / self.face(c, mat_t_vec(&pose.r, scale(x, 1.0 / x[2]))).clamp(120.0, 1200.0 * self.opt.far))
+            .collect();
+        if k.len() >= 10 {
+            self.scene = median(&mut k).clamp(0.3, 3.0);
+        }
+    }
+
+    /// The map in hand and the `i`-th set aside change places.
+    fn swap(&mut self, i: usize) {
+        std::mem::swap(&mut self.now.points, &mut self.points);
+        std::mem::swap(&mut self.now.keyframes, &mut self.keyframes);
+        std::mem::swap(&mut self.now, &mut self.aside[i]);
+        std::mem::swap(&mut self.now.points, &mut self.points);
+        std::mem::swap(&mut self.now.keyframes, &mut self.keyframes);
+    }
+
+    /// The way goes on from where the sensors put the camera, with an empty map.
+    fn begin(&mut self) {
+        let Some(mut pose) = self.pose else { return };
+        let rate = self.rate(self.t);
+        self.begun += 1;
+        if self.sighted.is_none_or(|(t, c)| self.t - t > NOWHERE.0 && norm(sub(c, pose.camera_position())) > NOWHERE.1 * self.opt.far) {
+            let old = self.aside.iter().rposition(|_| self.young);
+            old.into_iter().for_each(|i| self.swap(i));
+            if let Some(t) = self.places(&pose.r).first() {
+                pose.t = *t;
+            }
+            old.into_iter().for_each(|i| self.swap(i));
+            (self.pose, self.speed) = (Some(pose), [0.0; 3]);
+        }
+        let mut old = std::mem::replace(&mut self.now, Part { number: self.begun, ..Part::default() });
+        (old.points, old.keyframes) = (std::mem::take(&mut self.points), std::mem::take(&mut self.keyframes));
+        old.looks = None;
+        if !self.young {
+            self.aside.push(old);
+            if self.aside.iter().filter(|p| !p.laid).count() > PARTS
+                && let Some(i) = (0..self.aside.len()).filter(|i| !self.aside[*i].laid).min_by_key(|i| self.aside[*i].number)
+            {
+                self.aside.remove(i);
+            }
+        }
+        (self.young, self.lost, self.relay, self.scene) = (true, 0, None, 1.0);
+        self.met.clear();
+        (self.hint, self.left) = (None, None);
+        (self.compared, self.mute) = (0, 0);
+        self.speed = hands(self.speed);
+        if let Some(i) = &mut self.inertia {
+            // its frame is told by where the camera is believed to be: that is no guess in it
+            i.again(&pose, self.t, &doubt(0.01, 0.01), Some((self.speed, rate)));
+        }
+    }
+
+    /// A new part, with this picture for its first.
+    fn anew(&mut self, s: &Scene, laser: &[Lit], out: &mut Out) {
+        self.begin();
+        let Some(pose) = self.pose else { return };
+        let motion = self.motion(&pose, s);
+        self.sound(laser, &pose, &motion);
+        self.keyframe(s, &pose, &motion, &[], false, out);
+        self.light(laser, &pose, &motion);
+    }
+
+    /// Where the camera at `pose` is by the `i`-th part set aside, if that one knows what is seen.
+    /// `far`: also far from there, or about one of the places it was at.
+    fn recall(&mut self, s: &Scene, i: usize, pose: &Pose, far: bool) -> Option<(Settled, Out)> {
+        self.swap(i);
+        let known: Vec<usize> = (0..self.points.len()).filter(|i| self.points[*i].known(&self.opt)).collect();
+        let mut rough = doubt(self.opt.back_deg, COARSE_MM * self.opt.far);
+        let mut out = Out::default();
+        let mut got = None;
+        for &reach in if far { &[REACH, REACH_MOST][..] } else { &[REACH] } {
+            // the turn is the gyroscope's
+            let mut start = *pose;
+            if reach > REACH {
+                self.now.recalls += 1;
+                if self.now.recalls.is_multiple_of(2) {
+                    start = self.elsewhere(pose);
+                }
+            }
+            got = self.seek(s, &known, &start, &rough, reach, true, &mut out);
+            if got.is_some() {
+                break;
+            }
+            rough = doubt(2.0 * self.opt.back_deg, COARSE_MM * self.opt.far);
+        }
+        self.swap(i);
+        got.map(|g| (g, out))
+    }
+
+    /// The camera at `pose`, about, by the pieces of the `i`-th part set aside.
+    fn check(&mut self, s: &Scene, i: usize, pose: &Pose) -> Option<Settled> {
+        self.swap(i);
+        let known: Vec<usize> = (0..self.points.len()).filter(|i| self.points[*i].known(&self.opt)).collect();
+        let got = self.settle(s, &known, pose, &doubt(HINT.0, HINT.1 * self.opt.far), &mut Out::default(), true);
+        self.swap(i);
+        got
+    }
+
+    /// Where the map in hand lies in the `i`-th set aside, by what the points of both look like.
+    fn compare(&mut self, i: usize) -> Option<Pose> {
+        if self.aside[i].looks.is_none() {
+            let p = &self.aside[i];
+            self.aside[i].looks = Some(self.sketch(p.points.iter(), &p.keyframes));
+        }
+        let mut seen = vec![false; self.born];
+        self.keyframes.iter().rev().take(RECENT).flat_map(|k| &k.saw).for_each(|s| seen[s.0] = true);
+        meet(&self.sketch(self.points.iter().filter(|p| seen[p.id]), &self.keyframes), self.aside[i].looks.as_ref()?).map(|m| m.by)
+    }
+
+    fn sketch<'a>(&self, points: impl Iterator<Item = &'a Point>, keyframes: &[Keyframe]) -> Sketch {
+        let mut o = Sketch::default();
+        for p in points.filter(|p| p.known(&self.opt)) {
+            p.looks.iter().for_each(|l| o.add(&self.cam, &meet::Look { point: p.id, x: p.x, of: &l.of, uv: l.uv, pose: &keyframes[l.kf].pose }));
+        }
+        o
+    }
+
+    /// A part and the part `of` were found to lie at `by` to each other, by what is about `at`: the middle of all findings that
+    /// agree with it, once they are `need`, and not all of one view, whose error they would share.
+    fn agreed(&mut self, of: usize, by: Pose, at: V3, from: &Pose, need: usize) -> Option<Pose> {
+        self.met.push(Meeting { of, by, at, from: *from });
+        let aside = |m: &Meeting| {
+            norm(sub(m.from.camera_position(), from.camera_position())) > ELSEWHERE.0 * self.opt.far || norm(log(&mat_mul(&m.from.r, &transpose(&from.r)))).to_degrees() > ELSEWHERE.1
+        };
+        let same = |m: &&Meeting| {
+            let turned = norm(log(&mat_mul(&by.r, &transpose(&m.by.r)))).to_degrees();
+            m.of == of && turned < AGREE_DEG && [at, m.at].iter().all(|x| norm(sub(by.to_cam(*x), m.by.to_cam(*x))) < AGREE_MM * self.opt.far)
+        };
+        let all: Vec<&Meeting> = self.met.iter().filter(same).collect();
+        let n = all.len() as f64;
+        let mean = |of: &dyn Fn(&Meeting) -> V3| scale(all.iter().fold([0.0; 3], |s, m| add(s, of(m))), 1.0 / n);
+        let r = mat_mul(&by.r, &rodrigues(mean(&|m| log(&mat_mul(&transpose(&by.r), &m.by.r)))));
+        let whole = (all.len() >= need && all.iter().any(|m| aside(m))).then(|| Pose { r, t: sub(mean(&|m| m.by.to_cam(at)), mat_vec(&r, at)) });
+        if self.met.len() > 40 {
+            self.met.remove(0);
+        }
+        whole
+    }
+
+    /// The middle of what was seen last.
+    fn about(&self) -> V3 {
+        self.keyframes.iter().rev().find_map(|k| k.middle).unwrap_or([0.0; 3])
+    }
+
+    /// The map in hand is laid on the `i`-th set aside, `x_there = by.to_cam(x_here)`, and is one with it; so are the camera's
+    /// pose and way when they are the ones in hand.
+    fn join(&mut self, i: usize, by: Pose, way: bool, out: &mut Out) {
+        let there = self.aside.remove(i);
+        let turned = |v: V3| mat_vec(&by.r, v);
+        let j = Joined { part: self.now.number, by };
+        for p in &mut self.points {
+            p.x = by.to_cam(p.x);
+            p.h = mat_mul(&mat_mul(&by.r, &p.h), &transpose(&by.r));
+            p.b = mat_vec(&p.h, p.x);
+            p.last_view = turned(p.last_view);
+            for l in &mut p.looks {
+                l.kf += there.keyframes.len();
+                l.dir = turned(l.dir);
+            }
+        }
+        for k in &mut self.keyframes {
+            (k.pose, k.board) = (j.pose(&k.pose), false);
+            k.middle = k.middle.map(|m| by.to_cam(m));
+        }
+        self.relay = Some(there.keyframes.len() + self.keyframes.len());
+        let own = std::mem::take(&mut self.now.under);
+        self.now = Part { number: there.number, laid: there.laid, asked: 0, under: there.under, ..Part::default() };
+        self.now.under.push(j);
+        self.now.under.extend(own.iter().map(|u| Joined { part: u.part, by: Pose { r: mat_mul(&by.r, &u.by.r), t: by.to_cam(u.by.t) } }));
+        let (mut points, mut keyframes) = (there.points, there.keyframes);
+        points.append(&mut self.points);
+        keyframes.append(&mut self.keyframes);
+        (self.points, self.keyframes) = (points, keyframes);
+        if way {
+            self.pose = self.pose.map(|p| j.pose(&p));
+            self.speed = turned(self.speed);
+            if let Some(i) = &mut self.inertia {
+                i.moved(&by);
+            }
+        }
+        self.met.clear();
+        (self.hint, self.left) = (None, None);
+        if self.now.laid {
+            self.scene = 1.0;
+            out.joined.append(&mut self.now.under);
+        }
+    }
+
+    /// The way goes on in the `i`-th part set aside, in which the one in hand lies at `by`; that one is kept if it is grown.
+    fn back(&mut self, i: usize, by: &Pose) {
+        self.swap(i);
+        if self.young {
+            self.aside.remove(i);
+        } else {
+            self.aside[i].looks = None;
+        }
+        self.now.looks = None;
+        let j = Joined { part: 0, by: *by };
+        (self.pose, self.speed) = (self.pose.map(|p| j.pose(&p)), mat_vec(&by.r, self.speed));
+        if let Some(i) = &mut self.inertia {
+            i.moved(by);
+        }
+        (self.young, self.lost, self.relay, self.hint, self.left) = (false, self.opt.adrift + 1, None, None, None);
+        (self.compared, self.scene, self.mute) = (0, 1.0, 0);
+        self.met.clear();
+    }
+
+    /// A part not laid yet looks for its place in those before it. `got`: the camera's pose by the part itself, `sound`: whether it
+    /// may be laid by that; `board`: by the board. The pose to go on from, and what was found with it.
+    fn lay(&mut self, s: &Scene, got: Option<Settled>, sound: bool, board: Option<Pose>, out: &mut Out) -> Option<Settled> {
+        self.hint = self.hint.filter(|h| s.t - h.2 < 3.0 * HINT_S * self.opt.far);
+        let grown = !self.young;
+        let well = grown && got.is_some() && self.mute < MUTE;
+        let at = self.about();
+        let mut place: Option<(usize, Pose)> = None;
+        let mut there: Option<Settled> = None;
+        if let (true, Some(b), Some(g), Some(i)) = (sound, &board, &got, self.aside.iter().position(|p| p.laid)) {
+            place = self.agreed(self.aside[i].number, within(&g.pose, b), at, &g.pose, 5).map(|by| (i, by));
+        }
+        if place.is_none()
+            && let (true, Some((of, by, _)), Some(g)) = (sound, self.hint, &got)
+            && let Some(i) = self.aside.iter().position(|p| p.number == of)
+        {
+            let here = g.pose;
+            there = self.check(s, i, &Joined { part: 0, by }.pose(&here));
+            place = there.as_ref().and_then(|t| self.agreed(of, within(&here, &t.pose), at, &here, 3)).map(|by| (i, by));
+        }
+        self.tries += 1;
+        if place.is_none() && there.is_none() && !self.aside.is_empty() && self.tries.is_multiple_of(ASK[well as usize]) {
+            // the board's every second time
+            let n = self.tries / ASK[well as usize];
+            let far = !well || n % 6 < 2;
+            self.asked += 1;
+            let i = self.aside.iter().position(|p| p.laid).filter(|_| n.is_multiple_of(2)).unwrap_or(self.asked / 2 % self.aside.len());
+            let here = got.as_ref().map(|g| g.pose).or(self.pose)?;
+            // far is dear: seldom while the way goes on well
+            if let Some((g, told)) = self.recall(s, i, &here, far) {
+                let by = within(&here, &g.pose);
+                if !well {
+                    // by a pose that would do to lay it, though few of its points are left; or by the sensors since the last one
+                    let since = if got.is_none() { self.lost } else if sound { 0 } else { self.mute };
+                    let left = (grown && self.carried).then_some((self.now.number, by, since));
+                    self.back(i, &by);
+                    if let Some((of, by, lost)) = left {
+                        // the part it leaves may be in the picture yet; and the sensors tell where it lies, if this is the place
+                        // a part not laid yet looks from itself to the others, the board's map the other way
+                        let seen_from = if self.now.laid { by } else { within(&g.pose, &here) };
+                        self.hint = (lost < self.opt.adrift).then_some((of, seen_from, s.t));
+                        self.left = (lost < FRESH).then_some((of, by, 0));
+                    }
+                    self.moved(&g.pose, s.t, &g.cov);
+                    (out.points, out.looked, out.found, out.sure_mm, out.rms, out.expected_px) = (told.points, told.looked, told.found, told.sure_mm, told.rms, told.expected_px);
+                    out.share = told.share;
+                    return Some(g);
+                }
+                // from now on it is asked in every picture whether that is so
+                self.hint = Some((self.aside[i].number, by, s.t));
+            }
+        }
+        if place.is_none() && grown && sound && got.is_some() && self.keyframes.len() >= self.compared + COMPARED && !self.aside.is_empty() {
+            self.compared = self.keyframes.len();
+            let i = self.compared / COMPARED % self.aside.len();
+            if let Some(by) = self.compare(i) {
+                place = self.supposed(self.aside[i].number, by, at, &got.as_ref()?.pose, s.t).map(|by| (i, by));
+            }
+        }
+        let Some((i, by)) = place else { return got };
+        let mut got = got?;
+        let before = self.aside[i].points.len();
+        got.pose = Joined { part: 0, by }.pose(&got.pose);
+        got.found.iter_mut().for_each(|f| f.i += before);
+        got.found.extend(there.into_iter().flat_map(|g| g.found));
+        self.join(i, by, true, out);
+        Some(got)
+    }
+
+    /// By what the points look like a part and the part `of` lie at `by`: a hint to look in the picture. Where that led to nothing
+    /// for long, a second such finding is taken for true.
+    fn supposed(&mut self, of: usize, by: Pose, at: V3, from: &Pose, t: f64) -> Option<Pose> {
+        let since = self.hint.filter(|h| h.0 == of).map_or(t, |h| h.2);
+        self.hint = Some((of, by, since));
+        if t - since > HINT_S * self.opt.far { self.agreed(of, by, at, from, 2) } else { None }
+    }
+
+    /// The way goes on in the board's map: a part set aside before is laid on it once it is seen what they share. `here`: the
+    /// camera's pose.
+    fn gather(&mut self, s: &Scene, here: &Pose, out: &mut Out) {
+        self.hint = self.hint.filter(|h| s.t - h.2 < 3.0 * HINT_S * self.opt.far);
+        let about = self.about();
+        // the same place in a part that lies at `by`
+        let of_part = |by: &Pose| mat_t_vec(&by.r, sub(about, by.t));
+        if let Some((of, by, held)) = self.left {
+            self.left = Some((of, by, held + 1));
+            if held + 1 >= HELD {
+                self.left = None;
+                if let Some(i) = self.aside.iter().position(|p| p.number == of) {
+                    return self.take(i, by, out);
+                }
+            }
+        }
+        if let Some((of, by, _)) = self.hint
+            && let Some(i) = self.aside.iter().position(|p| p.number == of)
+        {
+            // the pose in the part's own frame
+            let own = Pose { r: mat_mul(&here.r, &by.r), t: here.to_cam(by.t) };
+            if let Some(g) = self.check(s, i, &own)
+                && let Some(by) = self.agreed(of, within(&g.pose, here), of_part(&by), here, 3)
+            {
+                return self.take(i, by, out);
+            }
+        }
+        if self.keyframes.len() < self.compared + COMPARED {
+            return;
+        }
+        self.compared = self.keyframes.len();
+        let i = self.compared / COMPARED % self.aside.len();
+        // the map in hand in the part, so that of the two the one that grows is drawn anew: the other way round
+        if let Some(met) = self.compare(i) {
+            let by = Pose { r: transpose(&met.r), t: scale(mat_t_vec(&met.r, met.t), -1.0) };
+            if let Some(by) = self.supposed(self.aside[i].number, by, of_part(&by), here, s.t) {
+                self.take(i, by, out);
+            }
+        }
+    }
+
+    /// The `i`-th part set aside is laid on the map in hand at `by`.
+    fn take(&mut self, i: usize, by: Pose, out: &mut Out) {
+        self.swap(i);
+        self.join(i, by, false, out);
+    }
+
     /// `board`: the pose and the motion where the board's pose is given to it; `blocked`: what it must not see.
     pub fn step(&mut self, f: Frame, board: Option<(Pose, Motion)>, blocked: Option<&Mask>) -> Out {
         let t0 = Instant::now();
         let mut out = Out { rms: f64::NAN, sure_mm: f64::NAN, expected_px: f64::NAN, ..Out::default() };
         self.pose_of(f, board, blocked, &mut out);
+        out.part = self.now.number;
         out.ms = t0.elapsed().as_secs_f64() * 1000.0;
         out
     }
@@ -1061,6 +1677,22 @@ impl Tracker {
         }
         let pyr = Pyramid::of(f.grey);
         let s = Scene { pyr: &pyr, clear: &clear, readout: f.readout, t: f.t };
+        let mut laser = f.laser;
+        laser.retain(|l| l.px.iter().chain(&l.x).all(|v| v.is_finite()) && l.x[2] > 30.0);
+        if !laser.is_empty() {
+            self.lit = f.t;
+        }
+        // in a part of its own the board's pose is none of its map: it tells where the part lies. Where that one does not know the
+        // camera, the board's map goes on
+        let (mut board, mut by_board) = if self.now.laid { (board, None) } else { (None, board) };
+        if let Some((b, _)) = &by_board
+            && (self.young || self.lost > 0)
+            && let (Some(i), Some(p)) = (self.aside.iter().position(|p| p.laid), &self.pose)
+        {
+            let turn = self.gyro.as_ref().filter(|g| g.covers(self.t, f.t)).map_or(IDENTITY, |g| g.turn(self.t, f.t));
+            self.back(i, &within(&Pose { r: ortho(&mat_mul(&turn, &p.r)), t: mat_vec(&turn, p.t) }, b));
+            (board, by_board) = (by_board, None);
+        }
         let (pose, motion, found) = if let Some((pose, motion)) = board {
             if self.pose.is_none() {
                 (self.pose, self.t) = (Some(pose), f.t);
@@ -1073,22 +1705,41 @@ impl Tracker {
             (out.pose, out.how, out.points) = (Some(pose), How::Board, found.iter().filter(|f| f.ok).count());
             (pose, motion, found)
         } else {
-            let (known, new): (Vec<usize>, Vec<usize>) = (0..self.points.len()).partition(|&i| self.points[i].known(&self.opt));
-            let Some(mut got) = self.track(&s, &known, out) else {
+            let known: Vec<usize> = (0..self.points.len()).filter(|&i| self.young || self.points[i].known(&self.opt)).collect();
+            let mut got = self.track(&s, &known, out);
+            if let Some(g) = &got {
+                self.moved(&g.pose, f.t, &g.cov);
+            }
+            if !self.now.laid {
+                // few of those looked for may be there where the old and the new overlap: that is no harm, a pose in doubt is
+                let sound = got.is_some() && out.sure_mm <= self.opt.lost_mm && out.points >= LAID_BY;
+                got = self.lay(&s, got, sound, by_board.map(|b| b.0), out);
+            }
+            let new: Vec<usize> = (0..self.points.len()).filter(|&i| !self.young && !self.points[i].known(&self.opt)).collect();
+            let Some(mut got) = got else {
                 // the sensors carry it on, or the hand slows down
                 self.speed = scale(self.speed, 0.8);
                 self.lost += 1;
+                // the map it went back to did not hold
+                self.left = None;
                 if self.carried && self.lost <= self.opt.bridge {
                     self.bridge(&s, &new, out);
                 }
+                let over = if self.young { YOUNG_LOST } else { self.opt.anew };
+                if self.opt.anew > 0 && self.lost >= over && f.t - self.lit < 0.5 && self.gyro.as_ref().is_some_and(|g| g.rate(f.t).is_some()) {
+                    self.anew(&s, &laser, out);
+                }
                 return;
             };
-            self.moved(&got.pose, f.t, &got.cov);
-            if out.sure_mm > self.opt.lost_mm || (out.points as f64) < (self.opt.tell as f64).min(self.opt.tell_seen * out.looked as f64) {
+            self.mute = if self.told(out) { 0 } else { self.mute + 1 };
+            if self.mute > 0 {
+                self.left = None;
                 // not a pose to give or to map from, but a better guess of where to look next than none
                 return;
             }
-            (out.pose, out.how) = (Some(got.pose), How::Map);
+            if !self.young {
+                (out.pose, out.how) = (Some(got.pose), if self.now.laid { How::Map } else { How::Apart });
+            }
             if (out.points as f64) < self.opt.learn * out.found as f64 {
                 return;
             }
@@ -1104,12 +1755,26 @@ impl Tracker {
         // between two adjustments only the points still little seen are placed by the poses found
         let new: Vec<Found> = seen.iter().filter(|f| self.points[f.i].pics < 6).copied().collect();
         self.sight(&pose, &motion, &new);
+        if !self.now.laid {
+            self.sound(&laser, &pose, &motion);
+        }
         let pose = self.keyframe(&s, &pose, &motion, &seen, board.is_some(), out);
-        (out.pose, self.pose) = (Some(pose), Some(pose));
+        self.pose = Some(pose);
+        if !self.young {
+            out.pose = self.pose;
+        }
         if let Some(i) = self.inertia.as_mut().filter(|i| i.t() == Some(f.t)) {
             i.put(&pose);
         }
         self.tidy();
+        self.light(&laser, &pose, &motion);
+        if self.now.laid && board.is_none() && !self.aside.is_empty() {
+            self.gather(&s, &pose, out);
+        }
+        self.young &= self.size().1 < GROWN || self.keyframes.iter().map(|k| k.deep.len()).sum::<usize>() < DEPTHS;
+        if self.young && self.keyframes.len() > YOUNG_KEPT {
+            self.anew(&s, &laser, out);
+        }
     }
 }
 
@@ -1118,6 +1783,11 @@ struct Fit {
     good: Vec<bool>,
     sure_mm: f64,
     by_picture: M<6, 6>,
+}
+
+/// Where the frame the camera is at `here` in lies in that it is at `there` in: `x_there = within.to_cam(x_here)`.
+fn within(here: &Pose, there: &Pose) -> Pose {
+    Pose { r: mat_mul(&transpose(&there.r), &here.r), t: mat_t_vec(&there.r, sub(here.t, there.t)) }
 }
 
 fn clamped(px: V2, cam: &Camera) -> V2 {
@@ -1178,7 +1848,7 @@ mod tests {
                 *o = scene.view().at((c[0] + k * d[0] + 600.0) as f32, (c[1] + k * d[1] + 600.0) as f32).round() as u8;
             }
         });
-        Frame { t, readout, grey: Grey { w: W, h: H, px }, stripe: None }
+        Frame { t, readout, grey: Grey { w: W, h: H, px }, stripe: None, laser: Vec::new() }
     }
 
     /// A hand's path.
@@ -1415,6 +2085,125 @@ mod tests {
         assert!(aside(&scene, 90.0).is_some_and(|d| d < 1.0));
     }
 
+    /// The laser's line across the picture, on the plane the scene is.
+    fn line(t: f64) -> Vec<Lit> {
+        let p = hand(t);
+        let c = p.camera_position();
+        (0..W / 2)
+            .map(|i| {
+                let px = [2.0 * i as f64, 420.0];
+                let d = [(px[0] - 480.0) / F, (px[1] - 360.0) / F, 1.0];
+                Lit { px, x: scale(d, -c[2] / mat_t_vec(&p.r, d)[2]) }
+            })
+            .collect()
+    }
+
+    /// A scene, and what is left of it with one half blank or the other.
+    fn halves() -> [Grey; 3] {
+        let all = blots();
+        let only = |keep: &dyn Fn(usize) -> bool| Grey { px: all.px.iter().enumerate().map(|(k, v)| if keep(k % 1600) { *v } else { 90 }).collect(), w: all.w, h: all.h };
+        let (left, right) = (only(&|x| x < 740), only(&|x| x >= 740));
+        [all, left, right]
+    }
+
+    /// The way comes back to the board's map before the part it left was laid: that is laid later, by what both know, and its poses
+    /// are told then.
+    #[test]
+    fn a_part_left_behind_is_laid_once_the_map_knows_what_it_saw() {
+        let [all, left, right] = halves();
+        let mut k = tracker(Broken::Not, Broken::Not, 16.0);
+        k.opt.anew = 10;
+        let (mut told, mut joined): (Vec<(f64, usize, Pose)>, Vec<Joined>) = Default::default();
+        for i in 0..420 {
+            let t = 1.0 + i as f64 / 30.0;
+            let mut f = filmed(if t < 4.5 || t > 8.0 && t < 9.5 { &left } else if t < 8.0 { &right } else { &all }, &hand, t, 0.0);
+            if i % 2 == 0 {
+                f.laser = line(t);
+            }
+            if t < 9.5 {
+                // what the sensors told of its place as it was left is long forgotten
+                (k.hint, k.left) = (None, None);
+            } else {
+                // the half it knows would be enough for it, and nothing new be taken in
+                k.opt.points = 700;
+            }
+            let o = k.step(f, (t < 4.0).then_some((hand(t), STILL)), None);
+            if let (How::Apart, Some(p)) = (o.how, o.pose) {
+                told.push((t, o.part, p));
+            }
+            assert!(o.joined.is_empty() || t > 9.5, "{t}");
+            joined.extend(o.joined);
+            if !joined.is_empty() {
+                break;
+            }
+        }
+        assert!(joined.len() == 1 && !k.apart(), "{joined:?}");
+        let off: Vec<f64> = told.iter().filter(|p| p.1 == joined[0].part).map(|p| crate::board::off(&joined[0].pose(&p.2), &hand(p.0), 360.0, 450.0)).collect();
+        assert!(off.len() > 30 && off.iter().all(|o| *o < 3.0), "{off:.2?}");
+    }
+
+    /// The laser goes out as a part begins: it has no size and tells no pose, and does not grow for ever.
+    #[test]
+    fn a_part_without_the_laser_is_begun_again() {
+        let [_, left, right] = halves();
+        let mut k = tracker(Broken::Not, Broken::Not, 17.0);
+        k.opt.anew = 10;
+        let mut begun = Vec::new();
+        for i in 0..450 {
+            let t = 1.0 + i as f64 / 30.0;
+            let mut f = filmed(if t < 4.5 { &left } else { &right }, &hand, t, 0.0);
+            if t < 4.9 {
+                f.laser = line(t);
+            }
+            let o = k.step(f, (t < 4.0).then_some((hand(t), STILL)), None);
+            assert!(t < 5.0 || o.pose.is_none() && k.keyframes.len() <= YOUNG_KEPT, "{t}: {:?}, {} kept", o.how, k.keyframes.len());
+            begun.push(o.part);
+        }
+        begun.dedup();
+        assert!(begun.len() > 2, "{begun:?}");
+    }
+
+    /// The part of the scene the map knows goes out of sight for good, or comes back, or the board is seen: each in turn.
+    #[test]
+    fn a_new_part_is_begun_where_nothing_is_known_and_laid_where_both_are_seen() {
+        let [all, left, right] = halves();
+        for (back, board) in [(false, false), (true, false), (false, true)] {
+            let mut k = tracker(Broken::Not, Broken::Not, 11.0);
+            k.opt.anew = 10;
+            let (mut told, mut joined, mut own): (Vec<(f64, usize, Pose)>, Vec<Joined>, usize) = Default::default();
+            let mut late = Vec::new();
+            for i in 0..270 {
+                let t = 1.0 + i as f64 / 30.0;
+                let scene = if t < 4.5 { &left } else if t > 7.5 && back { &all } else { &right };
+                let mut f = filmed(scene, &hand, t, 0.0);
+                if i % 2 == 0 {
+                    f.laser = line(t);
+                }
+                let seen = t < 4.0 || board && t > 7.5 && k.apart();
+                let o = k.step(f, seen.then_some((hand(t), STILL)), None);
+                match (o.how, o.pose) {
+                    (How::Apart, Some(p)) => {
+                        own += 1;
+                        told.push((t, o.part, p));
+                    }
+                    (How::Map, Some(p)) if t > 7.5 => late.push(crate::board::off(&p, &hand(t), 360.0, 450.0)),
+                    _ => {}
+                }
+                joined.extend(o.joined);
+            }
+            assert!(own > 40, "{own} told in a part of its own; {back} {board}");
+            if !back && !board {
+                assert!(joined.is_empty() && k.apart());
+                continue;
+            }
+            assert!(joined.len() == 1 && !k.apart(), "{joined:?}");
+            let off: Vec<f64> = told.iter().filter(|p| p.1 == joined[0].part).map(|p| crate::board::off(&joined[0].pose(&p.2), &hand(p.0), 360.0, 450.0)).collect();
+            let worst = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
+            assert!(off.len() > 40 && worst(&off) < 3.0, "{:.2} of {}", worst(&off), off.len());
+            assert!(late.len() > 30 && worst(&late) < 1.5, "{:.2} of {}", worst(&late), late.len());
+        }
+    }
+
     #[test]
     fn it_forgets_and_begins_anew() {
         let mut k = tracker(Broken::Not, Broken::Not, 3.0);
@@ -1430,6 +2219,6 @@ mod tests {
         assert!(k.step(f, None, None).pose.is_none());
         assert!(k.step(filmed(&scene, &hand, 1.9, 0.0), Some((hand(1.9), STILL)), None).pose.is_some());
         // a picture of another size is no picture of this camera
-        assert!(k.step(Frame { t: 2.0, readout: 0.0, grey: Grey { w: 64, h: 64, px: vec![0; 4096] }, stripe: None }, None, None).pose.is_none());
+        assert!(k.step(Frame { t: 2.0, readout: 0.0, grey: Grey { w: 64, h: 64, px: vec![0; 4096] }, stripe: None, laser: Vec::new() }, None, None).pose.is_none());
     }
 }

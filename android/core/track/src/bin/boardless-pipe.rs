@@ -7,8 +7,8 @@
 //! ```text
 //! {"cam": {fx, fy, cx, cy, dist, width, height}, "opt": {…}, "gyro": {axes, late, bias, n} | null, "acc": {axes, lever, late, n} | null}
 //!     gyro: n x 4 f64 (s; rad/s), acc: n x 4 f64 (s; mm/s2)
-//! {"t", "readout", "board": {r, t, w, v} | null, "blocked": bool, "stripe": bool}
-//!     the grey picture, and each mask announced: width x height bytes
+//! {"t", "readout", "board": {r, t, w, v} | null, "blocked": bool, "stripe": bool, "laser": n}
+//!     the grey picture, and each mask announced: width x height bytes; the laser's points: n x 5 f64 (px; mm in the camera's frame)
 //! ```
 //!
 //! Each picture is answered by a line of JSON.
@@ -19,7 +19,7 @@ use easyscanner_track::geom::{Camera, Motion};
 use easyscanner_track::gyro::Gyro;
 use easyscanner_track::image::{Grey, Mask};
 use easyscanner_track::inertia::{Accelerometer, Inertia};
-use easyscanner_track::tracker::{Frame, Options, Tracker};
+use easyscanner_track::tracker::{Frame, Lit, Options, Tracker};
 use scan_algo::geom::{Intrinsics, M3, Pose, V3};
 use serde::Deserialize;
 use serde_json::json;
@@ -67,6 +67,8 @@ struct Shown {
     board: Option<Board>,
     blocked: bool,
     stripe: bool,
+    #[serde(default)]
+    laser: usize,
 }
 
 #[derive(Deserialize)]
@@ -119,13 +121,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let grey = Grey { w, h: hgt, px: bytes(&mut from, w * hgt)? };
         let mut mask = |there: bool| -> std::io::Result<Option<Mask>> { there.then(|| bytes(&mut from, w * hgt)).transpose().map(|b| b.map(|b| Mask::of(w, hgt, &b))) };
         let (blocked, stripe) = (mask(s.blocked)?, mask(s.stripe)?);
+        let laser = bytes(&mut from, 40 * s.laser)?;
+        let laser: Vec<f64> = laser.as_chunks().0.iter().map(|c| f64::from_le_bytes(*c)).collect();
+        let laser = laser.as_chunks::<5>().0.iter().map(|l| Lit { px: [l[0], l[1]], x: [l[2], l[3], l[4]] }).collect();
         let board = s.board.map(|b| (Pose { r: b.r, t: b.t }, Motion { w: b.w, v: b.v, readout: s.readout }));
-        let o = tracker.step(Frame { t: s.t, readout: s.readout, grey, stripe }, board, blocked.as_ref());
+        let o = tracker.step(Frame { t: s.t, readout: s.readout, grey, stripe, laser }, board, blocked.as_ref());
         let pose = |p: Option<Pose>| p.map(|p| json!({"r": p.r, "t": p.t}));
         let (points, known, kept) = tracker.size();
         let said = json!({
             "pose": pose(o.pose), "believed": pose(tracker.believed()), "how": o.how, "points": o.points, "rms": o.rms, "ms": o.ms, "sure_mm": o.sure_mm,
             "expected_px": o.expected_px, "looked": o.looked, "found": o.found, "wide": o.wide, "kept": o.kept, "size": [points, known, kept],
+            "part": o.part, "joined": o.joined.iter().map(|j| json!({"part": j.part, "by": pose(Some(j.by))})).collect::<Vec<_>>(),
         });
         serde_json::to_writer(&mut to, &said)?;
         to.write_all(b"\n")?;

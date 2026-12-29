@@ -5,7 +5,9 @@
 //! pose, the board's corners and the laser points it kept. [`Refiner`] is
 //! given that, the frame (for the colours) and the IMU samples the engine
 //! got, and keeps a [`Shot`] of every frame that went into the engine's
-//! cloud. From those it makes a cloud of its own:
+//! cloud. The frames of a part of the way whose place on the board is not known
+//! yet ([`crate::boardless::Parts`]) are kept apart until it is. From the shots
+//! it makes a cloud of its own:
 //!
 //! - [`When::Live`]: while the scan runs, over and over on threads of its
 //!   own, each fit going on from the last; the preview follows it;
@@ -25,7 +27,7 @@
 //!                          it never saw lie from it
 //! ```
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -34,14 +36,17 @@ use std::thread::JoinHandle;
 
 use easyscanner_engine::{FrameMeta, PhotosStartArg, YuvFrame, cmd, ev, h, layer, photo_state};
 use easyscanner_track::board::Shape;
+use easyscanner_track::tracker::Joined;
 use scan_algo::cloud::PointCloud;
 use scan_algo::config::{self, Config};
 use scan_algo::geom::{FaceOutFrame, Intrinsics, Pose, V3, add, mat_mul, mat_vec, ray_plane, rodrigues, scale, sub, transpose};
 use scan_algo::imu::{BoardObs, Inertial};
+use scan_algo::volume::Volume;
 use scan_algo::voxel::LEVELS;
 use serde_json::{Value, json};
 
 use crate::adjust::{self, Corner, Fit, Options, Shot, StripePoint};
+use crate::boardless::{Held, Parts};
 
 pub const ADJUSTED_PLY: &str = "scan_adjusted.ply";
 pub const ADJUSTED_LASER_PLY: &str = "scan_adjusted_laser.ply";
@@ -91,6 +96,11 @@ const CARVE_MARGIN_MM: f64 = 2.5;
 /// over the board, 1 % at 20 and 22. This far off (mm) no whole millimetre is
 /// on a cut.
 const OFF_THE_CUTS: V3 = [0.0, 0.0, 0.5];
+/// How far off, mm (1 sigma), a part of the way may lie as it is laid on the map: on the films it was 0.5 to 1.4 at the median.
+const LAID_MM: f64 = 1.0;
+/// So many frames whose place is not known yet are kept, five minutes of a laser lit in every second one and some 100 MB; past
+/// that the oldest go.
+const HELD_MOST: usize = 4500;
 /// A pixel is a corner of the board when the pose puts one this near (of a square).
 const CORNER_REACH: f64 = 0.25;
 
@@ -109,6 +119,14 @@ struct Waiting {
     shot: Shot,
     t: i64,
     before: Option<i64>,
+    aside: Option<Aside>,
+}
+
+/// Of a shot of a part of the way that is not laid on the board's map: the part, and where its points are in the frame's camera,
+/// mm. Which of them are in the working volume is not known yet.
+struct Aside {
+    part: usize,
+    at: Vec<V3>,
 }
 
 /// A session's files being written on a thread of their own.
@@ -132,7 +150,12 @@ pub struct Refiner {
     size: (usize, usize),
     shots: Vec<Arc<Shot>>,
     waiting: VecDeque<Waiting>,
+    /// The time of the last shot, and the part of the way it is of, where that is not laid.
     last_t: Option<i64>,
+    last_part: Option<usize>,
+    /// The shots of such parts, by their number; and what to do about this frame.
+    held: BTreeMap<usize, VecDeque<(Shot, Aside)>>,
+    hold: Option<Held>,
     /// Raw points the engine's cloud held after the last frame.
     cloud_raw: usize,
     /// Half the machine: the decoder and the engine have a frame to keep up with.
@@ -183,6 +206,9 @@ impl Refiner {
             shots: Vec::new(),
             waiting: VecDeque::new(),
             last_t: None,
+            last_part: None,
+            held: BTreeMap::new(),
+            hold: None,
             cloud_raw: 0,
             pool: Arc::new(pool),
             job: None,
@@ -254,6 +280,7 @@ impl Refiner {
 
     /// A frame the engine processed: `out` is its whole result.
     pub fn frame(&mut self, f: &YuvFrame, ts_ns: i64, given: &FrameMeta, out: &[f32]) {
+        let held = self.hold.take();
         let Some(head) = out.get(..h::LEN) else { return };
         if self.size != (f.width, f.height) {
             (self.size, self.meta) = ((f.width, f.height), FrameMeta::default());
@@ -307,11 +334,25 @@ impl Refiner {
             self.clear();
         }
         self.cloud_raw = raw;
+        let sigma_mm = Some(num(h::POSE_SIGMA_MM)).filter(|s| s.is_finite());
+        let (kept, pose, sigma_mm, mut aside) = match held {
+            Some(h) if kept.is_empty() => {
+                let (px, at) = h.points.into_iter().unzip();
+                (px, Some(h.pose), Some(h.sigma_mm), Some(Aside { part: h.part, at }))
+            }
+            _ => (kept, pose, sigma_mm, None),
+        };
         let k = if kept.is_empty() { None } else { self.camera(head, f.width, f.height) };
         if !kept.is_empty() && self.plane.is_none() {
             self.note("no laser plane in the engine's folder: the scan is not fitted".into());
         }
         if let (Some(k), Some(pose), Some(plane)) = (k, pose, self.plane) {
+            let from_board = from_board && aside.is_none();
+            if let Some(a) = &mut aside {
+                // the points below are those whose ray meets the plane
+                let mut px = kept.iter();
+                a.at.retain(|_| px.next().is_some_and(|p| ray_plane(k.ray(p[0] as f64, p[1] as f64), plane.0, plane.1).is_some()));
+            }
             let row = |y: f64| (self.meta.row_start_s(y, f.height) - self.meta.row_start_s(y_ref, f.height)) as f32;
             let shot = Shot {
                 ts_ns,
@@ -319,7 +360,7 @@ impl Refiner {
                 pose,
                 f: 0.5 * (k.fx + k.fy),
                 corners: if from_board { matched(&k, &pose, &corners, &self.cfg, self.print.as_deref(), row) } else { Vec::new() },
-                sigma_mm: Some(num(h::POSE_SIGMA_MM)).filter(|s| s.is_finite()),
+                sigma_mm,
                 omega: None,
                 turn: None,
                 plane,
@@ -336,7 +377,10 @@ impl Refiner {
                 self.note("the engine's results hold no board corners (draw.corners is off?): the frames cannot be fitted to the board".into());
             }
             self.own |= self.print.is_some();
-            self.waiting.push_back(Waiting { shot, t, before: self.last_t.replace(t) });
+            // between two parts no turn is told: what is of the one may never be a neighbour of the other
+            let part = aside.as_ref().map(|a| a.part);
+            let same = std::mem::replace(&mut self.last_part, part) == part;
+            self.waiting.push_back(Waiting { shot, t, before: self.last_t.replace(t).filter(|_| same), aside });
         }
         self.settle(Some(t));
         self.follow();
@@ -374,14 +418,103 @@ impl Refiner {
                 return;
             }
             let w = self.waiting.pop_front().expect("just seen");
-            self.shots.push(Arc::new(w.shot));
+            match w.aside {
+                None => self.shots.push(Arc::new(w.shot)),
+                Some(a) => self.held.entry(a.part).or_default().push_back((w.shot, a)),
+            }
         }
+        while self.held.values().map(VecDeque::len).sum::<usize>() > HELD_MOST {
+            let mut oldest = self.held.first_entry().expect("there are some");
+            oldest.get_mut().pop_front();
+            if oldest.get().is_empty() {
+                oldest.remove();
+            }
+            self.note("the way has gone on for minutes without a place on the board: the first frames of that are left out".into());
+        }
+    }
+
+    /// What to do about the parts of the way not laid on the map, before the frame they came with is given.
+    pub fn parts(&mut self, p: Parts) {
+        p.joined.iter().for_each(|j| self.join(j));
+        if p.given_up {
+            self.give_up();
+        }
+        self.hold = p.held;
+    }
+
+    /// The part is laid: its shots join the others where they belong in time, with those of their points that are in the working
+    /// volume.
+    fn join(&mut self, j: &Joined) {
+        let vol = volume(&self.cfg);
+        // a shot that has none is no shot, and the next one's turn was told from it
+        let mut skipped = false;
+        let mut lay = |shot: &mut Shot, a: &Aside| {
+            shot.pose = j.pose(&shot.pose);
+            shot.sigma_mm = shot.sigma_mm.map(|s| s.hypot(LAID_MM));
+            let (pose, mut at) = (shot.pose, a.at.iter());
+            shot.points.retain(|_| at.next().is_some_and(|x| vol.contains(&pose, pose.to_board(*x))));
+            let after = std::mem::replace(&mut skipped, shot.points.is_empty());
+            if after {
+                shot.turn = None;
+            }
+            (!skipped, after)
+        };
+        let mut shots = Vec::new();
+        for (mut s, a) in self.held.remove(&j.part).unwrap_or_default() {
+            if lay(&mut s, &a).0 {
+                shots.push(Arc::new(s));
+            }
+        }
+        for mut w in std::mem::take(&mut self.waiting) {
+            if let Some(a) = w.aside.take_if(|a| a.part == j.part) {
+                let (some, after) = lay(&mut w.shot, &a);
+                if !some {
+                    continue;
+                }
+                w.before = w.before.filter(|_| !after);
+            }
+            self.waiting.push_back(w);
+        }
+        if self.last_part == Some(j.part) {
+            // the next one is its neighbour, unless the last one is gone
+            self.last_part = None;
+            self.last_t = self.last_t.filter(|_| !skipped);
+        }
+        // the way may have been in the part more than once, and elsewhere in between
+        while let Some(first) = shots.first_mut() {
+            let at = self.shots.iter().rposition(|s| s.ts_ns < first.ts_ns).map_or(0, |i| i + 1);
+            let mut n = shots.len();
+            if let Some(next) = self.shots.get_mut(at) {
+                n = shots.partition_point(|s| s.ts_ns < next.ts_ns).max(1);
+                Arc::make_mut(next).turn = None;
+                // a fit's poses are told by their order
+                (self.job, self.fitted, self.fitted_shots) = (None, None, 0);
+            }
+            self.shots.splice(at..at, shots.drain(..n));
+            if let Some(later) = shots.first_mut() {
+                Arc::make_mut(later).turn = None;
+            }
+        }
+    }
+
+    /// The parts not laid on the map never will be.
+    fn give_up(&mut self) {
+        self.held.clear();
+        self.waiting.retain(|w| w.aside.is_none());
+        self.hold = None;
+    }
+
+    /// How many shots there are, those that wait for the gyroscope among them; and how many of parts not laid on the map.
+    fn frames(&self) -> (usize, usize) {
+        let aside = self.waiting.iter().filter(|w| w.aside.is_some()).count();
+        (self.shots.len() + self.waiting.len() - aside, self.held.values().map(VecDeque::len).sum::<usize>() + aside)
     }
 
     fn clear(&mut self) {
         self.shots.clear();
         self.waiting.clear();
         self.own = false;
+        self.give_up();
         self.last_t = None;
         // a fit under way is of the old scan: left to finish, its answer dropped
         self.job = None;
@@ -393,6 +526,7 @@ impl Refiner {
     /// The board was moved some time after the frame at `since`, and nobody knows when: the frames after it are left out. What
     /// that means for the scan, for the user.
     pub fn doubt(&mut self, since: i64) -> Option<String> {
+        self.give_up();
         let before = self.shots.len() + self.waiting.len();
         // by their order: a camera's clock may have begun anew since the first of them
         if let Some(i) = self.waiting.iter().rposition(|w| w.shot.ts_ns <= since) {
@@ -472,9 +606,10 @@ impl Refiner {
 
     /// How the last fit on the way went, for a program that watches.
     pub fn status(&self) -> Value {
+        let (frames, held) = self.frames();
         match &self.fitted {
-            None => json!({"frames": self.shots.len() + self.waiting.len()}),
-            Some(f) => json!({"frames": self.shots.len() + self.waiting.len(), "confirmed": f.confirmed, "fit": f.fit.report}),
+            None => json!({"frames": frames, "held": held}),
+            Some(f) => json!({"frames": frames, "held": held, "confirmed": f.confirmed, "fit": f.fit.report}),
         }
     }
 
@@ -528,6 +663,18 @@ impl Refiner {
     /// anything else happens. What was done.
     pub fn close(&mut self) -> Option<String> {
         let dir = self.session.take()?;
+        let held = self.frames().1;
+        self.give_up();
+        let said = self.write_session(dir);
+        if held == 0 {
+            return said;
+        }
+        let left = format!("{held} frames are left out: the part of the way they are of was not laid on the board's map");
+        Some(said.map_or_else(|| format!("adjust: {left}"), |s| format!("{s}; {left}")))
+    }
+
+    /// The session's files, and waits for them.
+    fn write_session(&mut self, dir: PathBuf) -> Option<String> {
         self.save(dir.clone());
         let said = self.finish();
         if !self.own || self.shots.len() < 2 || self.saved.as_ref().is_some_and(|s| s.0 == dir && s.1 == self.shots.len()) {
@@ -540,7 +687,14 @@ impl Refiner {
 
     #[cfg(test)]
     pub(crate) fn times(&self) -> Vec<i64> {
-        self.shots.iter().map(|s| s.ts_ns).chain(self.waiting.iter().map(|w| w.shot.ts_ns)).collect()
+        self.poses().iter().map(|s| s.0).collect()
+    }
+
+    /// Of the shots in the scan: their times and poses, and where their points are on the board.
+    #[cfg(test)]
+    pub(crate) fn poses(&self) -> Vec<(i64, Pose, Vec<V3>)> {
+        let of = |s: &Shot| (s.ts_ns, s.pose, s.points.iter().map(|p| s.pose.to_board(p.x.map(f64::from))).collect());
+        self.shots.iter().map(|s| of(s)).chain(self.waiting.iter().filter(|w| w.aside.is_none()).map(|w| of(&w.shot))).collect()
     }
 
     /// It holds no frame.
@@ -701,6 +855,13 @@ impl Cloud {
         fs::rename(&tmp, path)?;
         Ok(n)
     }
+}
+
+/// The working volume over the board.
+pub(crate) fn volume(cfg: &Config) -> Volume {
+    let (b, v) = (cfg.board, cfg.volume);
+    let height = if v.height_mm > 0.0 { v.height_mm } else { b.width_mm().max(b.height_mm()) };
+    Volume { board_w: b.width_mm(), board_h: b.height_mm(), margin: v.margin_mm, height }
 }
 
 /// The points of a result's layer of `kind` (`[kind, stride, count, data…]`).
@@ -884,6 +1045,108 @@ mod tests {
         let anew = |s: &Arc<Shot>| Arc::new(Shot { ts_ns: s.ts_ns - shots[100].ts_ns, ..(**s).clone() });
         r.shots = shots[..100].iter().cloned().chain(shots[100..200].iter().map(anew)).collect();
         assert!(r.doubt(shots[149].ts_ns - shots[100].ts_ns).unwrap().contains("the 50 frames") && r.shots.len() == 150);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Two parts of the way wait for their place: the one laid is in the scan as if it had been known all along, the other never.
+    #[test]
+    fn the_frames_of_a_part_join_where_they_belong_and_of_one_given_up_none_do() {
+        let (mut r, dir) = refiner("parts");
+        let by = Pose { r: rodrigues([0.01, -0.02, 0.03]), t: [12.0, -7.0, 4.0] };
+        let vol = volume(&r.cfg);
+        let inside = |s: &Shot| s.points.iter().filter(|p| vol.contains(&s.pose, s.pose.to_board(p.x.map(f64::from)))).count();
+        let shots: Vec<_> = adjust::tests::simulate(0, adjust::tests::FOUR).shots.into_iter().filter(|s| inside(s) > 0).collect();
+        let keep = |r: &mut Refiner, part: usize, of: &[Arc<Shot>]| {
+            for s in of {
+                let mut s = (**s).clone();
+                let at = s.points.iter().map(|p| p.x.map(f64::from)).collect();
+                s.pose = Pose { r: mat_mul(&s.pose.r, &by.r), t: add(s.pose.t, mat_vec(&s.pose.r, by.t)) };
+                r.held.entry(part).or_default().push_back((s, Aside { part, at }));
+            }
+        };
+        // the part was left for a while in between
+        r.shots = shots[..100].iter().chain(&shots[140..150]).chain(&shots[200..300]).cloned().collect();
+        keep(&mut r, 2, &shots[100..140]);
+        keep(&mut r, 2, &shots[150..200]);
+        keep(&mut r, 3, &shots[300..340]);
+        assert_eq!((r.frames(), r.times().len()), ((210, 130), 210));
+        (r.serial, r.fitted_shots) = (1, 210);
+        r.parts(Parts { joined: vec![Joined { part: 2, by }], ..Parts::default() });
+        assert_eq!(r.times(), shots[..300].iter().map(|s| s.ts_ns).collect::<Vec<_>>());
+        for (a, b) in r.shots[100..200].iter().zip(&shots[100..200]) {
+            assert!(rotation_distance(&a.pose.r, &b.pose.r) < 1e-6 && norm(sub(a.pose.t, b.pose.t)) < 1e-9 && a.points.len() == inside(b));
+            assert_eq!(a.turn.is_some(), b.turn.is_some() && ![shots[140].ts_ns, shots[150].ts_ns].contains(&b.ts_ns));
+        }
+        // what a fit on the way has by the shots' order is no more, nor the turn from one that is no neighbour now
+        assert!(r.shots[200].turn.is_none() && shots[200].turn.is_some() && r.fitted_shots == 0);
+        assert_eq!(r.status()["held"], json!(40));
+        // the end comes before the other is laid
+        let a = dir.join("a");
+        open(&mut r, &a);
+        fs::write(a.join(SCAN_PLY), b"the engine's").unwrap();
+        let said = r.close().unwrap();
+        assert!(said.contains("adjusted 300 frames") && said.contains("40 frames are left out"), "{said}");
+        assert_eq!((holds(&a).unwrap().0, r.frames()), (300, (300, 0)));
+        // the board moved, or everything begun anew
+        for how in 0..3 {
+            keep(&mut r, 4, &shots[300..340]);
+            match how {
+                0 => drop(r.doubt(shots[299].ts_ns)),
+                1 => r.parts(Parts { given_up: true, ..Parts::default() }),
+                _ => r.clear(),
+            }
+            r.parts(Parts { joined: vec![Joined { part: 4, by }], ..Parts::default() });
+            assert_eq!(r.frames(), (if how < 2 { 300 } else { 0 }, 0), "{how}");
+        }
+        // there is an end to it: the oldest go first
+        let one = Shot { points: Vec::new(), ..(*shots[0]).clone() };
+        for i in 0..HELD_MOST as i64 + 10 {
+            r.held.entry(5 + (i > 6) as usize).or_default().push_back((Shot { ts_ns: i, ..one.clone() }, Aside { part: 5, at: Vec::new() }));
+        }
+        r.settle(None);
+        assert!(r.frames().1 == HELD_MOST && !r.held.contains_key(&5) && r.held[&6][0].0.ts_ns == 10 && r.notes.iter().any(|n| n.contains("for minutes")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A frame the engine has no pose of, given with its pose in a part: a shot is made of it, with its colours, and is no shot of
+    /// the scan before the part is laid, by when the gyroscope may not have told of it.
+    #[test]
+    fn a_frame_of_a_part_is_kept_aside_as_a_whole_shot() {
+        let (mut r, dir) = refiner("aside");
+        let (n, d) = ([0.0, 0.9284766908852594, -0.3713906763541037], -111.4);
+        config::save_plane(&dir, "test", &config::SavedPlane { n, d, k: None }, 0.1, 100).unwrap();
+        r.reload();
+        let (w, hgt) = (640usize, 480usize);
+        let (y, c) = ((0..w * hgt).map(|i| (i % w / 3) as u8).collect::<Vec<_>>(), vec![128u8; w * hgt / 4]);
+        let f = YuvFrame { width: w, height: hgt, y: &y, y_stride: w, u: &c, v: &c, uv_stride: w / 2, uv_pixel_stride: 1 };
+        let k = Intrinsics { fx: 500.0, fy: 500.0, cx: 319.5, cy: 239.5, dist: [0.0; 5], width: 640.0, height: 480.0 };
+        let pose = Pose { r: rodrigues([std::f64::consts::PI, 0.0, 0.0]), t: [-144.0, 144.0, 350.0] };
+        let mut out = vec![0.0f32; h::LEN];
+        for (i, v) in [(h::SCAN_ON, 1.0), (h::GATE_REASON, 1.0), (h::FX, 500.0), (h::FY, 500.0), (h::CX, 319.5), (h::CY, 239.5), (h::PHOTO_STATE, photo_state::NO_PHOTOS as f32)] {
+            out[i] = v;
+        }
+        let vol = volume(&r.cfg);
+        let mut inside = 0;
+        for i in 0..6i64 {
+            // the first two see nothing of the working volume
+            let px: Vec<[f32; 2]> = (0..30).map(|p| [if i < 2 { 2.0 } else { 100.0 + 15.0 * p as f32 }, 250.0]).collect();
+            let points: Vec<([f32; 2], V3)> = px.iter().map(|p| (*p, ray_plane(k.ray(p[0] as f64, p[1] as f64), n, d).unwrap())).collect();
+            inside = points.iter().filter(|p| vol.contains(&pose, pose.to_board(p.1))).count();
+            assert_eq!(inside > 0, i > 1);
+            r.parts(Parts { held: Some(Held { part: 1, pose, sigma_mm: 0.7, points }), ..Parts::default() });
+            r.frame(&f, i * 33_000_000, &FrameMeta::default(), &out);
+        }
+        r.frame(&f, 6 * 33_000_000, &FrameMeta::default(), &out);
+        assert_eq!((r.frames(), r.is_empty(), r.times()), ((0, 6), false, vec![]));
+        r.parts(Parts { joined: vec![Joined { part: 1, by: Pose { r: scan_algo::geom::IDENTITY, t: [0.0; 3] } }], ..Parts::default() });
+        r.settle(None);
+        assert_eq!((r.frames(), r.times()), ((4, 0), (2..6).map(|i| i * 33_000_000).collect()));
+        let s = &r.shots[3];
+        assert!(s.corners.is_empty() && s.sigma_mm == Some(0.7f64.hypot(LAID_MM)) && s.points.len() == inside);
+        assert!(s.points.iter().all(|p| {
+            let u = k.project(p.x.map(f64::from)).unwrap();
+            p.rgb == f.rgb_at(u[0].round() as usize, 250)
+        }));
         let _ = fs::remove_dir_all(&dir);
     }
 

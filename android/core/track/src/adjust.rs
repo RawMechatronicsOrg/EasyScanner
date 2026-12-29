@@ -6,7 +6,7 @@
 //! eliminated and what is left to solve is six numbers a picture.
 
 use rayon::prelude::*;
-use scan_algo::geom::{M3, Pose, V3, mat_mul, mat_t_vec, mat_vec, norm, rodrigues, sub, transpose};
+use scan_algo::geom::{M3, Pose, V3, cross, mat_mul, mat_t_vec, mat_vec, norm, rodrigues, sub, transpose};
 
 use crate::geom::{M2, V2, log, ortho, slopes, square};
 use crate::mat::{self, M};
@@ -19,10 +19,19 @@ pub struct Sighting {
     pub w: M2,
 }
 
+/// A point `z` mm deep in the picture `k`, by the laser, known to `w` (1/mm2).
+#[derive(Clone, Copy, Debug)]
+pub struct Deep {
+    pub k: usize,
+    pub z: f64,
+    pub w: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Point {
     pub x: V3,
     pub seen: Vec<Sighting>,
+    pub deep: Vec<Deep>,
     /// What is known of its place in the end, 1/mm2, and each sighting's error in its own sigmas.
     pub h: M3,
     pub error: Vec<f64>,
@@ -68,6 +77,16 @@ pub fn adjust(f: f64, poses: &mut [Pose], free: &[usize], points: &mut [Point], 
                 let mut g = mat::vec_mul(&h, &sub(p.x, *x0));
                 let mut of = Vec::new();
                 p.error.clear();
+                let mut tell = |k: usize, (jc, j): (M<2, 6>, M<2, 3>), w: &M2, r: V2| {
+                    let jx = mat::mul(&j, &poses[k].r);
+                    crate::geom::pull(&mut h, &mut g, &jx, w, r);
+                    let k = slot[k];
+                    if k != usize::MAX && it < iters {
+                        let (mut a, mut b) = ([[0.0; 6]; 6], [0.0; 6]);
+                        crate::geom::pull(&mut a, &mut b, &jc, w, r);
+                        of.push(Share { k, c: mat::mul(&mat::mul(&mat::tr(&jc), w), &jx), h: a, g: b });
+                    }
+                };
                 for s in &p.seen {
                     let y = poses[s.k].to_cam(p.x);
                     let iz = 1.0 / y[2].max(1.0);
@@ -75,15 +94,14 @@ pub fn adjust(f: f64, poses: &mut [Pose], free: &[usize], points: &mut [Point], 
                     let e2 = square(r, &s.w);
                     p.error.push(e2.sqrt());
                     let w = mat::scaled(&s.w, 1.0 / (1.0 + e2 / (ROBUST * ROBUST)));
-                    let (jc, j) = slopes(f, y);
-                    let jx = mat::mul(&j, &poses[s.k].r);
-                    crate::geom::pull(&mut h, &mut g, &jx, &w, r);
-                    let k = slot[s.k];
-                    if k != usize::MAX && it < iters {
-                        let (mut a, mut b) = ([[0.0; 6]; 6], [0.0; 6]);
-                        crate::geom::pull(&mut a, &mut b, &jc, &w, r);
-                        of.push(Share { k, c: mat::mul(&mat::mul(&mat::tr(&jc), &w), &jx), h: a, g: b });
-                    }
+                    tell(s.k, slopes(f, y), &w, r);
+                }
+                for d in &p.deep {
+                    let y = poses[d.k].to_cam(p.x);
+                    let r = y[2] - d.z;
+                    let w = d.w / (1.0 + r * r * d.w / (ROBUST * ROBUST));
+                    let c = cross(y, [0.0, 0.0, 1.0]);
+                    tell(d.k, ([[c[0], c[1], c[2], 0.0, 0.0, 1.0], [0.0; 6]], [[0.0, 0.0, 1.0], [0.0; 3]]), &[[w, 0.0], [0.0, 0.0]], [r, 0.0]);
                 }
                 p.h = h;
                 Pulled { h_inv: mat::inv(&h), g, of }
@@ -196,6 +214,7 @@ mod tests {
                         let y = t.to_cam(*p);
                         Sighting { k, z: [y[0] / y[2], y[1] / y[2]], w: [[4.0, 0.0], [0.0, 4.0]] }
                     }).collect(),
+                    deep: Vec::new(),
                     h: [[0.0; 3]; 3],
                     error: Vec::new(),
                 })
@@ -205,5 +224,34 @@ mod tests {
             assert!(points.iter().zip(&x).all(|(p, x)| norm(sub(p.x, *x)) < 1e-3 && p.error.iter().all(|e| *e < 1e-3)));
             assert!(poses.iter().zip(&truth).all(|(a, b)| norm(sub(a.t, b.t)) < 1e-3 && norm(log(&mat_mul(&a.r, &transpose(&b.r)))) < 1e-5));
         }
+    }
+
+    /// With one picture held nothing tells the size but the depths of a few points.
+    #[test]
+    fn a_few_depths_tell_the_size() {
+        let mut r = Rng(2);
+        let x: Vec<V3> = (0..150).map(|_| [r.within(-150.0, 150.0), r.within(-150.0, 150.0), r.within(-60.0, 20.0)]).collect();
+        let truth: Vec<Pose> = (0..10).map(|i| looking(rodrigues([0.3, 0.02 * i as f64, 0.03 * i as f64]), [-60.0 + 12.0 * i as f64, 20.0, -350.0])).collect();
+        let c = truth[0].camera_position();
+        // everything a tenth larger about the first picture's place: each picture sees the same
+        let larger = |p: V3| std::array::from_fn(|i| c[i] + 1.1 * (p[i] - c[i]));
+        let mut poses: Vec<Pose> = truth.iter().map(|t| looking(t.r, larger(t.camera_position()))).collect();
+        let mut points: Vec<Point> = x
+            .iter()
+            .enumerate()
+            .map(|(i, p)| Point {
+                x: larger(*p),
+                seen: truth.iter().enumerate().map(|(k, t)| {
+                    let y = t.to_cam(*p);
+                    Sighting { k, z: [y[0] / y[2], y[1] / y[2]], w: [[4.0, 0.0], [0.0, 4.0]] }
+                }).collect(),
+                deep: (i % 5 == 0).then(|| Deep { k: i % 10, z: truth[i % 10].to_cam(*p)[2], w: 0.5 }).into_iter().collect(),
+                h: [[0.0; 3]; 3],
+                error: Vec::new(),
+            })
+            .collect();
+        adjust(729.0, &mut poses, &(1..10).collect::<Vec<_>>(), &mut points, 1e-9, &[], 25);
+        assert!(points.iter().zip(&x).all(|(p, x)| norm(sub(p.x, *x)) < 0.05), "{:?}", norm(sub(points[0].x, x[0])));
+        assert!(poses.iter().zip(&truth).all(|(a, b)| norm(sub(a.t, b.t)) < 0.05));
     }
 }

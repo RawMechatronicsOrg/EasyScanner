@@ -117,6 +117,15 @@ impl Motion {
         let t = self.tau(y, h);
         sub(mat_vec(&rodrigues(scale(self.w, -t)), x), scale(self.v, t))
     }
+
+    /// A point as row `y` saw it, of the frame's pose.
+    pub fn of_row(&self, x: V3, y: f64, h: usize) -> V3 {
+        if self.readout == 0.0 {
+            return x;
+        }
+        let t = self.tau(y, h);
+        mat_vec(&rodrigues(scale(self.w, t)), add(x, scale(self.v, t)))
+    }
 }
 
 /// Where `x`, a point of the board's frame, is seen, by the row it falls on.

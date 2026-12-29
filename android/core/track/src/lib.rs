@@ -18,6 +18,7 @@
 //! - [`patches`], [`image`]: finding pieces of kept pictures in a new one;
 //! - [`gyro`], [`inertia`]: what the phone's sensors tell between pictures;
 //! - [`adjust`]: the kept pictures and the points adjusted together;
+//! - [`meet`]: two maps of one scene laid on each other;
 //! - [`geom`], [`mat`]: the camera, poses, small matrices.
 
 pub mod adjust;
@@ -27,6 +28,7 @@ pub mod gyro;
 pub mod image;
 pub mod inertia;
 pub mod mat;
+pub mod meet;
 pub mod patches;
 pub mod rng;
 pub mod tracker;
