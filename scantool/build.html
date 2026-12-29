@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EasyScanner: Scan Tool</title>
+<style>
+  :root { color-scheme: dark; --bg: #08090b; --panel: #111317e6; --line: #262931; --text: #d3d6dd; --dim: #868c99; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 16px/1.4 system-ui, "Segoe UI", sans-serif; overflow: hidden; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+  aside { position: absolute; top: 14px; left: 14px; width: 330px; display: flex; flex-direction: column; gap: 10px; max-height: calc(100% - 28px); overflow: auto; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  h1 { margin: 0 0 6px; font-size: 20px; }
+  .numbers { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; font-variant-numeric: tabular-nums; }
+  .numbers span:nth-child(odd) { color: var(--dim); }
+  .bar { height: 6px; border-radius: 3px; background: #1d2027; margin: 8px 0 10px; overflow: hidden; }
+  .bar div { height: 100%; background: #35c37a; }
+  .card { border-left: 4px solid; }
+  .card b { display: block; }
+  .card .now { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .card small { color: var(--dim); }
+  .off { opacity: .55; }
+  label { display: flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
+  input { width: 18px; height: 18px; accent-color: #35c37a; } input[type=range] { width: 100%; height: 28px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<aside>
+  <section>
+    <h1 id="title">Connecting</h1>
+    <div class="bar"><div id="bar" style="width:0"></div></div>
+    <div class="numbers" id="numbers"></div>
+  </section>
+  <div id="cards" style="display:contents"></div>
+  <section>
+    <label><input type="checkbox" id="who">Colour by card: who worked out what</label>
+    <label><input type="checkbox" id="follow" checked>Turn by itself</label>
+    <label><input type="checkbox" id="through" checked>See through the walls from outside</label>
+    <label for="cut">Cut the ceiling</label><input type="range" id="cut" min="0" max="100" value="0">
+  </section>
+</aside>
+<script>
+const $ = id => document.getElementById(id), HUES = ['#4c9be8', '#f2a541', '#5fc27e', '#e0657a', '#a98be0', '#58c4c4'];
+const safe = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const gl = $('c').getContext('webgl', { antialias: true });
+const VIEW = `uniform vec3 m; uniform float r, t, l, a, top; varying vec3 c;
+  vec3 eye(vec3 p) { vec3 q = p - m; q = vec3(cos(t) * q.x - sin(t) * q.y, sin(t) * q.x + cos(t) * q.y, q.z); return vec3(q.x, q.y * sin(l) + q.z * cos(l), q.y * cos(l) - q.z * sin(l) + r); }
+  void put(vec3 e) { gl_Position = vec4(e.x * 1.6 / a, e.y * 1.6, e.z * 1.002 - .1, e.z); }`;
+function program(vertex, names, uniforms) {
+  const g = gl.createProgram();
+  [[gl.VERTEX_SHADER, VIEW + vertex], [gl.FRAGMENT_SHADER, 'precision mediump float; varying vec3 c; void main() { gl_FragColor = vec4(c, 1.); }']].forEach(([k, s]) => { const o = gl.createShader(k); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(o)); gl.attachShader(g, o); });
+  names.forEach((n, i) => gl.bindAttribLocation(g, i, n)); gl.linkProgram(g);
+  return [g, Object.fromEntries(['m', 'r', 't', 'l', 'a', 'top', ...uniforms].map(u => [u, gl.getUniformLocation(g, u)]))];
+}
+/* the room: a piece's points have their place within it in two bytes each, which way the surface looks in two, the colour in three */
+const [room, R] = program(`attribute vec3 p; attribute vec2 n; attribute vec4 k; uniform vec3 o, h[6]; uniform float span, s, w, cull;
+  void main() { vec3 q = (o + p * span) * vec3(1., -1., -1.); vec2 f = n * 2. - 1.; vec3 d = vec3(f, 1. - abs(f.x) - abs(f.y)); if (d.z < 0.) d.xy = (1. - abs(d.yx)) * vec2(d.x < 0. ? -1. : 1., d.y < 0. ? -1. : 1.);
+  vec3 e = eye(q), b = eye(q + normalize(d) * vec3(1., -1., -1.)) - e;
+  if (q.z > top || (cull > .5 && dot(b, e) > 0.)) { gl_Position = vec4(9., 9., 9., 1.); gl_PointSize = 1.; c = vec3(0.); return; }
+  put(e); gl_PointSize = clamp(s / max(e.z, .1), 1., 24.);
+  int i = int(k.w * 255. + .5); vec3 u = i == 0 ? h[0] : i == 1 ? h[1] : i == 2 ? h[2] : i == 3 ? h[3] : i == 4 ? h[4] : h[5];
+  c = mix(k.rgb, u * (.35 + .8 * dot(k.rgb, vec3(.33))), w); }`, ['p', 'n', 'k'], ['o', 'h', 'span', 's', 'w', 'cull']);
+const [line, L] = program('attribute vec3 p; attribute vec4 k; void main() { put(eye(p)); c = k.rgb; }', ['p', 'k'], []);
+gl.useProgram(room); gl.uniform3fv(R.h, HUES.flatMap(h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255)));
+const pieces = new Map(), path = gl.createBuffer();
+let begun = null, grid = null, version = 0, low = 0, high = 3, steps = 0, mid = [0, 0, .6], reach = 4.2, turn = .6, lift = .55, held = null, placed = false;
+async function load() {
+  const b = await (await fetch('/cloud?have=' + version)).arrayBuffer(), f = new DataView(b);
+  version = Number(f.getBigInt64(0, true));
+  for (let i = 8; i < b.byteLength;) {
+    const id = f.getInt32(i, true), n = f.getInt32(i + 4, true); i += 8;
+    let q = pieces.get(id); if (!q) { const [, y, z] = grid.pieces; q = { buffer: gl.createBuffer(), at: [Math.floor(id / (y * z)), Math.floor(id / z) % y, id % z].map((k, a) => grid.low[a] + k * grid.side - grid.cube) }; pieces.set(id, q); }
+    q.n = n; gl.bindBuffer(gl.ARRAY_BUFFER, q.buffer); gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(b, i, n * 12), gl.STATIC_DRAW); i += n * 12;
+  }
+  const full = [...pieces.values()].filter(q => q.n > 300);
+  if (full.length > 8 && !held) {
+    const mean = [0, 1, 2].map(a => { const v = full.map(q => (q.at[a] + grid.side / 2) * (a ? -1 : 1)).sort((p, q) => p - q); if (a === 2) { low = v[v.length * .01 | 0] - .2; high = v[v.length * .99 | 0] + .2; } return (v[v.length * .03 | 0] + v[v.length * .97 | 0]) / 2; });
+    mid = placed ? mid.map((x, k) => x + (mean[k] - x) * .3) : mean; placed = true;
+  }
+  return b.byteLength > 8;
+}
+function way(s) {
+  if (!s.path) return; const p = [...s.path, s.camera], b = new ArrayBuffer(16 * (p.length + 2)), f = new DataView(b), end = s.camera.map((x, i) => x + .35 * s.ahead[i]);
+  [...p, s.camera, end].forEach((q, i) => { q.forEach((x, k) => f.setFloat32(16 * i + 4 * k, x, true)); [255, 209, 102, 255].forEach((x, k) => f.setUint8(16 * i + 12 + k, i >= p.length ? [90, 230, 140, 255][k] : x)); });
+  steps = p.length; gl.bindBuffer(gl.ARRAY_BUFFER, path); gl.bufferData(gl.ARRAY_BUFFER, b, gl.DYNAMIC_DRAW);
+}
+function draw() {
+  requestAnimationFrame(draw);
+  const c = $('c'), k = devicePixelRatio || 1, w = Math.round(innerWidth * k), h = Math.round(innerHeight * k);
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  if ($('follow').checked && !held) turn += .0025;
+  gl.viewport(0, 0, w, h); gl.clearColor(.031, .035, .043, 1); gl.enable(gl.DEPTH_TEST); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const top = +$('cut').value ? high - (high - low) * $('cut').value / 100 : 99;
+  for (const [g, U] of [[room, R], [line, L]]) { gl.useProgram(g); gl.uniform3fv(U.m, mid); gl.uniform1f(U.r, reach); gl.uniform1f(U.t, turn); gl.uniform1f(U.l, lift); gl.uniform1f(U.a, w / h); gl.uniform1f(U.top, top); }
+  gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(1);
+  if (grid) {
+    gl.useProgram(room); gl.enableVertexAttribArray(2); gl.uniform1f(R.span, grid.span); gl.uniform1f(R.s, h * .8 * grid.step * 1.5); gl.uniform1f(R.w, $('who').checked ? .85 : 0); gl.uniform1f(R.cull, $('through').checked ? 1 : 0);
+    const ct = Math.cos(turn), st = Math.sin(turn), sl = Math.sin(lift), cl = Math.cos(lift), far = grid.side;
+    for (const q of pieces.values()) {
+      if (!q.n) continue;
+      /* what is not in the window is not drawn */
+      const x = q.at[0] + far / 2 - mid[0], y = -(q.at[1] + far / 2) - mid[1], z = -(q.at[2] + far / 2) - mid[2], v = st * x + ct * y, d = v * cl - z * sl + reach;
+      if (d < -far || Math.abs(ct * x - st * y) * 1.6 * h / w > d + 2 * far || Math.abs(v * sl + z * cl) * 1.6 > d + 2 * far) continue;
+      gl.uniform3fv(R.o, q.at); gl.bindBuffer(gl.ARRAY_BUFFER, q.buffer);
+      gl.vertexAttribPointer(0, 3, gl.UNSIGNED_SHORT, true, 12, 0); gl.vertexAttribPointer(1, 2, gl.UNSIGNED_BYTE, true, 12, 6); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 12, 8);
+      gl.drawArrays(gl.POINTS, 0, q.n);
+    }
+    gl.disableVertexAttribArray(2);
+  }
+  if (steps) { gl.useProgram(line); gl.bindBuffer(gl.ARRAY_BUFFER, path); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 16, 0); gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, 16, 12); gl.drawArrays(gl.LINE_STRIP, 0, steps); gl.drawArrays(gl.LINES, steps, 2); }
+}
+$('c').onpointerdown = e => { held = [e.clientX, e.clientY]; e.target.setPointerCapture(e.pointerId); };
+$('c').onpointermove = e => { if (!held) return; turn += (e.clientX - held[0]) * .006; lift = Math.min(1.57, Math.max(-.3, lift + (e.clientY - held[1]) * .006)); held = [e.clientX, e.clientY]; };
+$('c').onpointerup = () => held = null;
+$('c').onwheel = e => { reach = Math.min(20, Math.max(.4, reach * Math.exp(e.deltaY * .001))); e.preventDefault(); };
+const STATE = { starting: 'starting', ready: '', gone: 'gone, the others took its work', ended: 'done', 'no room on the card': 'no room on the card, waiting' };
+async function loop() {
+  for (;;) {
+    try {
+      const s = await (await fetch('/state')).json();
+      if (begun && begun !== s.begun) return location.reload();  // another room
+      begun = s.begun;
+      $('title').textContent = s.over ? 'The room is ready' : s.used ? 'Walk slowly along the walls' : 'Waiting for the phone at the board'; $('bar').style.width = s.length ? 100 * s.t / s.length + '%' : s.over ? '100%' : '0';
+      const n = [['walked', s.length ? `${s.t.toFixed(0)} of ${s.length.toFixed(0)} s` : `${s.t.toFixed(0)} s`], ['frames seen', s.frames], ['in the room', s.used], ['points', s.points > 1e6 ? (s.points / 1e6).toFixed(1) + ' M' : (s.points / 1000).toFixed(0) + ' k'], ['full pictures for colour', s.pictures], ['from a frame to the room', s.behind_ms === null ? '…' : (s.behind_ms / 1000).toFixed(1) + ' s'], ['all cards together', s.workers.reduce((a, w) => a + w.a_second, 0).toFixed(0) + ' pictures/s']];
+      if (s.dropped) n.push(['too late', s.dropped]);
+      $('numbers').innerHTML = n.map(([a, b]) => `<span>${a}</span><span>${b}</span>`).join('');
+      $('cards').innerHTML = s.workers.map((w, i) => `<section class="card ${w.state === 'ready' ? '' : 'off'}" style="border-left-color:${HUES[i % 6]}"><b>${safe(w.name)}</b><small>${safe(w.card || '')} ${STATE[w.state] ?? safe(w.state)}</small><div class="now">${w.a_second.toFixed(1)} <small>pictures/s</small></div><small>${w.pictures} in all${w.ms ? `, ${w.ms} ms a job` : ''}</small></section>`).join('');
+      grid = s.grid; way(s); while (s.version > version && await load());
+    } catch (e) { $('title').textContent = 'The program does not answer'; }
+    await new Promise(r => setTimeout(r, 400));
+  }
+}
+loop(); draw();
+</script>
+</body>
+</html>

@@ -1,0 +1,165 @@
+# Scan Tool
+
+Point the phone at a room and it gets built: you walk along the walls, and a coloured cloud of the room, true to size, grows
+on the PC's screen a second or so behind your hand. The name is a nod to the Tool Gun of Garry's Mod; there is no other connection
+to it.
+
+It is the third way to scan with EasyScanner, and **the one for those who like to set things up themselves**:
+
+| | What for | What it takes |
+|---|---|---|
+| The app alone | A thing on the board | A phone, a laser, a printed board |
+| The PC's guided scan ([research/lines](../research/lines/README.md)) | A thing on the board, finer and in the dark | The same, a PC, the flash controller ([strobe/](../strobe/README.md)) |
+| **Scan Tool** | A room, to a centimetre or two | All of that, a graphics card or several, and a depth model you install |
+
+The program ships neither the model nor anything that runs on your graphics cards. This page is the instruction.
+
+> **The room flashes 30 times a second for minutes. Do not use it near anyone who may have photosensitive epilepsy**, and warn
+> whoever is there. The laser goes round the room at the height of eyes: know its class, do not look into it, mind mirrors.
+
+## What you need
+
+- What the PC's guided scan needs, working: the phone with the app, the line laser, the flash controller, a printed ChArUco board,
+  and `easyscanner-host` built in WSL ([android/README.md](../android/README.md#the-host-on-a-pc)). Scan a small thing with
+  `research/lines/strobed.py` first. If that does not work, this will not.
+- An NVIDIA card in this PC with 8 GB free: about 4 for the model, the rest for the room. More cards, here or in other machines on
+  the network, make it denser and need some 4 GB each. RTX 2060 SUPER and RTX 5060 Ti have been tried.
+- Python 3.10 or newer with PyTorch for your CUDA, and `numpy`, `scipy`, `opencv-python`, `pyyaml`. Every command below is for
+  this Python.
+- A processor that is not busy with something else. The tracker needs its 30 frames a second: on a PC at full load it got six
+  to fifteen, and lost its way.
+
+## Set it up
+
+**1. The model.** [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3), BASE; its code and these weights are
+Apache 2.0 (the larger ones are not: read their licence before you take one). Into any folder, here `D:\models\da3`:
+
+```
+git clone --depth 1 https://github.com/ByteDance-Seed/Depth-Anything-3 D:/models/da3/code
+python -m pip install --no-deps --target D:/models/da3/deps einops addict omegaconf==2.3.0 antlr4-python3-runtime==4.9.3
+curl.exe -L --create-dirs -o D:/models/da3/DA3-BASE/config.json https://huggingface.co/depth-anything/DA3-BASE/resolve/main/config.json
+curl.exe -L -o D:/models/da3/DA3-BASE/model.safetensors https://huggingface.co/depth-anything/DA3-BASE/resolve/main/model.safetensors
+```
+
+540 MB. (`curl.exe` is `curl` anywhere but in PowerShell.) Nothing else of its requirements is needed, and your PyTorch stays as
+it is.
+
+**2. The cards.** Copy [`farm.example.json`](farm.example.json) to a `farm.json` of your own and leave in it what you have. Each
+entry is one card: a name, and the command that starts its worker. `python` is the Python that runs the Scan Tool, `{here}` this
+folder.
+
+For a card in another machine, put `worker.py`, `net.py`, `wire.py` and the model's folder there, the latter as `home`:
+
+```
+ssh USER@HOST mkdir -p easyscanner-depth
+scp scantool/worker.py scantool/net.py scantool/wire.py USER@HOST:easyscanner-depth/
+scp -r D:/models/da3 USER@HOST:easyscanner-depth/home
+```
+
+It needs PyTorch, numpy, OpenCV and PyYAML there, or a container that has them, and a login by key (`ssh -o BatchMode=yes
+USER@HOST true` must pass without a question). No port is opened and nothing runs between walks: the pictures go through ssh, and
+the worker ends with it. The `ServerAlive` options tell a machine that went off the network from one that thinks. `--most-gb`
+keeps a worker from taking more of a card that others use too; while that card is full, its work goes to the rest. `--device
+cuda:1` is the second card.
+
+**3. See that they work.** With the same Python:
+
+```
+python scantool/scantool.py check --farm farm.json
+```
+
+It wakes every card, gives each the work of a walk and says how fast it is, or why it does not work:
+
+```
+This PC: RTX 5060 Ti, 208 ms for three pictures, 14 a second
+Second PC, card 0: RTX 2060 SUPER, 299 ms for three pictures, 10 a second
+together 24 pictures a second; ask for no more than two thirds of it, --rate 16
+```
+
+One card is enough to begin with: fewer pictures a second make the room thinner where you walk fast.
+
+## Walk
+
+```
+python scantool/scantool.py --phone http://PHONE:8080 --strobe http://BOARD --config engine.json --farm farm.json --rate 16 --host /home/YOU/EasyScanner/android/core/target/release/easyscanner-host --out D:/scans/rooms
+```
+
+`--host` is where `cargo` left the host in WSL, the rest is as for `strobed.py`. Keep `--out` outside this repository: it is a film
+of your home.
+
+http://127.0.0.1:8770 leads: the focus, the flash, the camera and the laser's plane are set on the board, once; `--from walk` goes
+straight to the walk with what was kept. Then
+
+1. it wakes the cards, and the room's page opens, http://127.0.0.1:8772;
+2. you move the phone over the board for some fifteen seconds: the board gives the room its size, and the tracker learns what stands
+   around. After that nobody asks the board any more, and it may be put away;
+3. you walk, slowly and sideways, half a metre to two and a half from the walls, and come back to places from another side. When it
+   says that it is lost, go back to where you have been;
+4. a hand over the camera for two seconds ends it.
+
+In the folder it names are `room.ply`, points 5 mm apart in their own colours, in metres, z up from the board, and `room.json`,
+how it went. The film is kept as every capture is, so the same walk can be built again, with other settings or without the phone:
+
+```
+python scantool/scantool.py try CAPTURE --calibrations DIR --farm farm.json --host … --out D:/scans/rooms
+```
+
+`DIR` holds the `live_intrinsics.json`, `laser_plane.json` and `boardless.json` of that walk.
+
+Dark and shiny things, glass and mirrors come out badly or not at all. Turn monitors off: they outshine the flash.
+
+## How it works
+
+| | | Where |
+|---|---|---|
+| `easyscanner-host --boardless … --room` | The film, the engine, the tracker that finds the camera's place without the board, the laser's line | this PC |
+| `live.py` | Takes each frame, its pose and its line from the host; `walk.py` does the same for a recorded walk whose way was found before | this PC |
+| `farm.py`, `wire.py` | Three new frames and three kept before them make a job; each goes to the card that will be through with it first. What a machine that goes away had in hand goes to the others | this PC |
+| `worker.py`, `net.py` | Depth of these frames by the net, told where each was taken from | every card |
+| `lines.py` | The laser puts the depth right: the lines of the last six seconds, brought into the new picture, say all over it how far off it is | this PC |
+| `fuse.py` | All of it averaged in a grid of cubes of 15 mm; the surface is where it passes between two | this PC's card |
+| `skin.py` | Points 5 mm apart on that surface, each coloured from the full picture that shows it best | this PC's card |
+| `build.py`, `build.html` | Runs all of it; the room as it grows, the way, and what each card does | |
+| `scantool.py` | The guided walk, `check` and `try` | |
+
+The laser makes it. Of 110 frames of a walk, off the laser's own points that had no say, all over the picture:
+
+| The net's depth | Median of the frames | 90 % of the frames |
+|---|---|---|
+| its size by the line in the same frame | 4.0 % of the distance | 36.6 % |
+| its size by the lines of two seconds | 3.1 % | 6.4 % |
+| size, shift, tilt and a slight bend by the lines of six seconds | 1.5 % | 3.9 % |
+
+## What it came to
+
+The walk of 2026-12-27 (4 minutes, 28 m, a workshop of 4 x 3 m), its film played at the camera's pace through the host and the
+guided walk on 2026-12-29; one RTX 5060 Ti in this PC and three RTX 2060 SUPER in two others, `--rate 30`:
+
+| | |
+|---|---|
+| Frames a second that the host followed and the room saw | 28 of 30 |
+| Frames with a pose, from where the map alone told it | 99.4 % |
+| Pictures in the room, too poor, too late | 5835, 228, 0 |
+| From a frame's coming to its being in the room | 0.35 s at the median |
+| Points | 2.8 million, 5 mm apart |
+| The laser's points of every tenth picture, which was not used, from the surface | 13 mm at the median, 51 at 90 %; 2 % had none within 0.3 m |
+| The map's pose from the board's, when the board came into sight again after two minutes | 7 to 10 cm |
+
+The trained splat of the same walk is 10 and 19 mm off the laser, after about an hour. The last line is the tracker's drift, and
+the reason why a wall seen twice can stand there twice.
+
+
+What a card does, BASE, 504 x 378: RTX 5060 Ti 30 ms a picture with the card to itself, RTX 2060 SUPER 47 ms, about 4 GB.
+
+Tried and left out: stereo between the frames with the tracker's poses, to sharpen the net's depth. It made it worse, 29 mm
+off instead of 15: the poses of frames a second apart are not good to a pixel.
+
+## Not there yet
+
+- **A walk with a live phone.** All that comes after the phone has run from end to end, the guided walk with it, on a film played at
+  its own pace. Nobody has walked by it yet.
+- The way back: a place known again after minutes should pull the drift out, and the room be put together anew by it. Until then a
+  wall seen twice, minutes apart, can stand there double.
+- The splat, begun from this room and trained while the walk goes on.
+
+`python -m pytest scantool`; the room's own test needs torch with CUDA.

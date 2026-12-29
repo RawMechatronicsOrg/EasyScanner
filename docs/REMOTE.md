@@ -113,6 +113,20 @@ Any program of this PC may connect: the port has no password. It answers one
 line a connection, and refuses a line that is an HTTP request's, so a web page
 in a browser runs nothing.
 
+### What it sees: `--view`
+
+`--view <port>` of `easyscanner-host live` and `replay` gives programs of this
+PC what the engine sees, on 127.0.0.1, to be read only. A request whose `Host`
+is another name gets `403`, so a web page cannot read the camera.
+
+| Request | Answer |
+|---|---|
+| `GET /frame?after=<ts_ns>` | The newest frame later than that, at half its size; with `&full=1` as it is. A line of JSON (`ts_ns`, `w`, `h`, `full_range`: 0 to 255 or 16 to 235, `header`, `floats`), then so many `floats` (little-endian `f32`: the result's header and its layers, `core/engine/src/frame_out.rs`, in the full frame's pixels), then the picture in YUV 4:2:0, plane after plane |
+| `GET /cloud?have=<n>` | The cloud's preview, when it is not number `n`: a line of JSON (`cloud`, `dots`), then x, y, z in mm and the level of each dot, `f32` |
+
+`204` when there is nothing newer. Nothing is kept until somebody has asked
+once. The guides on the PC and the [Scan Tool](../scantool/README.md) live on it.
+
 ## Over adb, not over the network
 
 The hosted mode's HTTP has no password, which is why it runs only while someone

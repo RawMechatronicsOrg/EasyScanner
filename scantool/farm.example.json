@@ -1,0 +1,20 @@
+{
+  "workers": [
+    {
+      "name": "This PC",
+      "command": ["python", "{here}/worker.py", "D:/models/da3"]
+    },
+    {
+      "name": "Second PC, card 0",
+      "command": ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+                  "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "USER@HOST",
+                  "cd easyscanner-depth && exec python3 worker.py home --device cuda:0 --most-gb 5"]
+    },
+    {
+      "name": "Third PC, card 1, in a container",
+      "command": ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+                  "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "USER@HOST",
+                  "docker run -i --rm --network none --gpus device=1 -v $HOME/easyscanner-depth:/w:ro -w /w --entrypoint python IMAGE worker.py home --most-gb 5"]
+    }
+  ]
+}

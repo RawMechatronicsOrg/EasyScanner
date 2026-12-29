@@ -41,7 +41,7 @@ use easyscanner_track::mat::{median, percentile};
 use easyscanner_track::tracker::{Frame, How, Joined, Lit, Options as TrackOptions, Tracker};
 use scan_algo::config::{self, BoardSpec, Config};
 use scan_algo::gate::{self, PointCounts, PointFate, Reject, Verdict};
-use scan_algo::geom::{Intrinsics, M3, Pose, V3, add, euler_xyz_deg, mat_mul, mat_t_vec, mat_vec, norm, rodrigues, scale, sub, transpose};
+use scan_algo::geom::{Intrinsics, M3, Pose, V3, add, euler_xyz_deg, mat_mul, mat_t_vec, mat_vec, norm, scale, sub, transpose};
 use scan_algo::laser::{LaserColor, LaserDetector, LaserParams, Roi};
 use scan_algo::overlay;
 use scan_algo::stripe;
@@ -107,6 +107,8 @@ const MOVED_FRAMES: usize = 3;
 const GYRO_DEG_S: f64 = 0.1;
 /// After so many frames without a pose the way goes on in a part of its own, where the laser can give it its size.
 const ANEW: usize = 10;
+/// In a room the board gives poses for so long once the map is begun, s.
+const ROOM_BOARD_S: f64 = 12.0;
 
 /// `boardless.json`.
 #[derive(Clone, Debug, Deserialize)]
@@ -165,6 +167,10 @@ pub struct Options {
     /// To try it out: the board gives poses for so many seconds of a scan and then no more, though the engine sees it. How far
     /// the poses without it are from those it would give is then told.
     pub board_s: Option<f64>,
+    /// A walk through a room that begins at the board: once the map is begun by it the board is not asked any more, for from
+    /// across a room it tells less than the map; the laser's line is looked for in the whole picture and told as it was found
+    /// ([`layer::LASER_RAW`]), wherever it falls.
+    pub room: bool,
     /// Wait for the print's shape where a live run looks for it on the side: a replay is then the same every time.
     pub wait: bool,
 }
@@ -317,6 +323,7 @@ struct LinePoint {
 struct Follower {
     phone: Phone,
     board_s: Option<f64>,
+    room: bool,
     wait: bool,
     dir: PathBuf,
     cfg: Config,
@@ -353,6 +360,8 @@ struct Follower {
     fresh: bool,
     /// When the board gave the first pose of the map, s; and whether the last frame had no pose.
     began: Option<f64>,
+    /// In a room: the board is not asked any more, nor looked at.
+    alone: bool,
     lost: bool,
     /// The map's points, and how many of them serve for a pose.
     map: (usize, usize),
@@ -414,7 +423,8 @@ impl Follower {
         let log = File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut f = Follower {
             phone,
-            board_s: o.board_s,
+            board_s: o.board_s.or(o.room.then_some(ROOM_BOARD_S)),
+            room: o.room,
             wait: o.wait,
             dir: dir.to_path_buf(),
             cfg: Config::default(),
@@ -441,6 +451,7 @@ impl Follower {
             scanning: false,
             fresh: true,
             began: None,
+            alone: false,
             lost: false,
             map: (0, 0),
             served: false,
@@ -533,7 +544,7 @@ impl Follower {
             let acc = self.phone.accelerometer.map(|a| Inertia::new(Accelerometer::new(a.axes, a.lever_mm, a.late_s)));
             // a camera of the right size comes with the first frame
             let cam = Camera::new(&self.phone.lens(), self.phone.camera.width as usize, self.phone.camera.height as usize);
-            self.tracker = Some(self.pool.install(|| Tracker::new(cam, Some(Gyro::new(g.axes, g.late_s, g.bias)), acc, TrackOptions::default())));
+            self.tracker = Some(self.pool.install(|| Tracker::new(cam, Some(Gyro::new(g.axes, g.late_s, g.bias)), acc, if self.room { TrackOptions::room() } else { TrackOptions::default() })));
         }
         let Some(first) = ts.first() else { return };
         let base = *self.base.get_or_insert(first - self.ahead);
@@ -613,10 +624,12 @@ impl Follower {
         }
         self.last_t = Some(t);
         let readout = meta.skew().unwrap_or(0) as f64 * 1e-9;
-        let by_board = self.by_board(out, t, readout);
+        // a room's map that stands by itself: whatever becomes of the board, somebody may well put it away, is no matter
+        self.alone |= self.room && self.blind(t);
+        let by_board = if self.alone { None } else { self.by_board(out, t, readout) };
         // where the board is seen, how far off, mm and deg, tells that it was moved, and in how many frames in a row once it is asked
         let seen = by_board.map(|q| (q.pose, ELSEWHERE_MM.max(ELSEWHERE_MM_DEG * q.turn_deg), MOVED_DEG + 3.0 * q.turn_deg, MOVED_FRAMES)).or_else(|| {
-            let whole = !unsure && out[h::DETECTED] == 1.0 && out[h::POSE_FROM_MARKERS] != 1.0 && layer_points(out, layer::CORNERS).len() >= VIEW_CORNERS;
+            let whole = !self.alone && !unsure && out[h::DETECTED] == 1.0 && out[h::POSE_FROM_MARKERS] != 1.0 && layer_points(out, layer::CORNERS).len() >= VIEW_CORNERS;
             whole.then(|| (pose_of(out), ELSEWHERE_FLAT.0, ELSEWHERE_FLAT.1, DRIFT_FRAMES))
         });
         if self.shape.is_none() || out[h::PLANE_ACTIVE] == 1.0 {
@@ -624,12 +637,11 @@ impl Follower {
         }
         let (loose, firm) = if readout == 0.0 { (LOOSE_DEG, FIRM_DEG) } else { (LOOSE_ROLLING_DEG, FIRM_ROLLING_DEG) };
         let sure = by_board.filter(|b| b.turn_deg < loose);
-        let began = match (self.began, &sure) {
-            (Some(b), _) => b,
-            (None, Some(_)) => *self.began.insert(t),
-            _ => return None,
-        };
-        let blind = self.board_s.is_some_and(|s| t - began > s);
+        if self.began.is_none() {
+            sure.as_ref()?;
+            self.began = Some(t);
+        }
+        let blind = self.alone || self.blind(t);
         let ask = self.stale || self.learnt < LEARN_S || self.lost || self.unlaid || self.anchor > 0 || self.map.1 < ENOUGH;
         // it gives none while it seems moved: by the first the map would be laid on its new place, and nothing be noticed
         let astray = ask && !blind && seen.is_some_and(|(q, mm, deg, _)| self.astray(&q, mm, deg, t));
@@ -644,10 +656,11 @@ impl Follower {
         }
         let lit = self.cfg.laser.enabled && given.laser != Some(false);
         let stripe = lit.then(|| stripe_mask(f, self.cfg.laser.laser_color()));
-        let line = if lit && !unsure { self.line(f) } else { Vec::new() };
+        let line = if lit && !unsure && !self.room { self.line(f) } else { Vec::new() };
         let laser = line.iter().map(|p| Lit { px: p.px.map(f64::from), x: p.x }).collect();
         let tracker = self.tracker.as_mut()?;
-        tracker.opt.anew = if self.plane.is_some() { ANEW } else { 0 };
+        // in a room its own way of going on, `bridge`, does that
+        tracker.opt.anew = if self.plane.is_some() && !self.room { ANEW } else { 0 };
         let grey = Grey { w: f.width, h: f.height, px: f.y.chunks(f.y_stride).take(f.height).flat_map(|r| &r[..f.width]).copied().collect() };
         let o = self.pool.install(|| tracker.step(Frame { t, readout, grey, stripe, laser }, board, None));
         #[cfg(test)]
@@ -753,10 +766,16 @@ impl Follower {
         own
     }
 
+    /// Whether the seconds are over in which the board gives poses. In a room, which is not shown it again, they are not before
+    /// the map can do without it.
+    fn blind(&self, t: f64) -> bool {
+        self.board_s.zip(self.began).is_some_and(|(s, began)| t - began > s) && (!self.room || self.learnt >= LEARN_S && self.map.1 >= ENOUGH)
+    }
+
     /// Whether the board must be shown for the scan to go on without it later.
     fn needs_board(&self) -> bool {
         // to try it out it may be taken away sooner, and gives nothing more then
-        let over = self.board_s.zip(self.began).zip(self.last_t).is_some_and(|((s, began), t)| t - began > s);
+        let over = self.last_t.is_some_and(|t| self.blind(t));
         self.fresh || self.stale || !self.served && (self.shape.is_none() || self.began.is_none() || self.learnt < LEARN_S && !over || self.map.1 < ENOUGH)
     }
 
@@ -875,7 +894,7 @@ impl Follower {
         if let Some(t) = &mut self.tracker {
             t.forget();
         }
-        (self.began, self.learnt, self.lost, self.anchor, self.good, self.map) = (None, 0.0, false, 0, 0, (0, 0));
+        (self.began, self.alone, self.learnt, self.lost, self.anchor, self.good, self.map) = (None, false, 0.0, false, 0, 0, (0, 0));
         self.served = false;
         self.way.clear();
         self.way_part = 0;
@@ -1105,13 +1124,14 @@ impl Follower {
         let mut px = Vec::new();
         let lit = self.cfg.laser.enabled && given.laser != Some(false);
         let p = self.laser_params();
-        let found = lit && vol.roi(pose, &k, f.width, f.height).is_some_and(|roi| self.laser.detect(f, &roi, &p, &mut px));
+        let roi = if self.room { Some(Roi::full(f.width, f.height)) } else { vol.roi(pose, &k, f.width, f.height) };
+        let found = lit && roi.is_some_and(|roi| self.laser.detect(f, &roi, &p, &mut px));
         if !found {
             px.clear();
         }
         let mut layers: [Vec<[f32; 2]>; 4] = Default::default();
         let mut counts = PointCounts::default();
-        if let Some((n, d)) = self.plane {
+        if let Some((n, d)) = self.plane.filter(|_| !self.room) {
             let mass = self.laser.masses();
             let mut inside: Vec<Option<PointFate>> = vec![None; px.len()];
             stripe::to_laser_plane(&px, &k, n, d, |i, x| {
@@ -1137,7 +1157,7 @@ impl Follower {
             o.set(h::LASER_POINTS, px.len() as f64);
             o.points(layer::LASER_RAW, &mut px);
         }
-        if self.plane.is_some() {
+        if self.plane.is_some() && !self.room {
             o.set(h::LASER_POINTS, px.len() as f64);
         }
         o.set(h::LASER_STATE, if found { 2.0 } else if lit { 1.0 } else { 0.0 });
@@ -1303,7 +1323,7 @@ mod tests {
     use easyscanner_engine::Engine;
     use easyscanner_engine::synth::{self, Block, Renderer, truth_k, truth_plane};
     use scan_algo::config::{IntrinsicsFile, SavedPlane};
-    use scan_algo::geom::mat_t_vec;
+    use scan_algo::geom::{mat_t_vec, rodrigues};
     use std::cell::Cell;
     use std::fs;
 
@@ -1388,7 +1408,7 @@ mod tests {
             Refiner::needs(&mut cfg);
             Rig {
                 engine: Engine::with_config(dir.clone(), &cfg.to_string()).unwrap(),
-                b: Boardless::new(&Options { phone: dir.join(PHONE_JSON), board_s, wait: true }, &dir, &cfg).unwrap(),
+                b: Boardless::new(&Options { phone: dir.join(PHONE_JSON), board_s, room: false, wait: true }, &dir, &cfg).unwrap(),
                 fit: Refiner::new(When::End, &dir, &cfg).unwrap().unwrap(),
                 plain: Renderer::new(),
                 blocked: Renderer::with_block(BLOCK),
@@ -2015,6 +2035,42 @@ mod tests {
         assert!(!bad.iter().any(|t| kept.contains(t)), "{skew} {deg}: of {} frames at a wrong place some are kept", bad.len());
         let before = kept.iter().filter(|t| ((**t - T0) as f64 * 1e-9) < from + 11.0).count();
         assert!(before > 250 && kept.len() > before, "{before} of {}", kept.len());
+    }
+
+    #[test]
+    fn a_walk_through_a_room_begins_at_the_board_and_asks_it_no_more() {
+        let mut r = in_a_room("walk", 0, 0);
+        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, wait: true }, &r.dir, &r.cfg).unwrap();
+        r.until(12.0, |f| f.began.is_some());
+        let (from, mut by_board, mut line) = (r.t, 0, 0);
+        while r.t < from + ROOM_BOARD_S + 3.0 {
+            let out = r.next();
+            assert_eq!(out[h::DETECTED], 1.0, "at {}: {}", r.t, r.b.status());
+            if r.t < from + ROOM_BOARD_S - 0.1 {
+                by_board += (out[h::POSE_FROM_MARKERS] == 0.0) as usize;
+            } else if r.t > from + ROOM_BOARD_S + 0.1 {
+                // the board is in sight all the time
+                assert_eq!(out[h::POSE_FROM_MARKERS], 1.0, "at {}", r.t);
+                let off = r.off(&out).unwrap();
+                assert!(off < 3.0, "{off:.2} mm off at {}", r.t);
+                // no scan goes on, and no volume cuts the line
+                assert!(layer_points(&out, layer::LASER_IN).is_empty() && layer_points(&out, layer::LASER_OUT).is_empty());
+                let n = layer_points(&out, layer::LASER_RAW).len();
+                assert_eq!(out[h::LASER_POINTS] as usize, n);
+                line += n;
+            }
+        }
+        assert!(by_board > 100 && line > 1000, "{by_board} {line}");
+        // somebody turns the board, all in sight: the room stands where it stood
+        let (at, was) = (r.t, r.t + 0.5);
+        r.turned = Box::new(move |t| if t > was { 0.5 } else { 0.0 });
+        while r.t < at + 4.0 {
+            let out = r.next();
+            assert_eq!(out[h::POSE_FROM_MARKERS], 1.0, "at {}: {}", r.t, r.b.status());
+            let off = board::off(&pose_of(&out), &way(r.t - DT), 288.0, 288.0);
+            assert!(off < 5.0, "{off:.2} mm off at {}", r.t);
+        }
+        assert!(r.b.status()["moved"] == json!(0) && !r.b.notes.iter().any(|n| n.contains("moved by hand")), "{:?}", r.b.notes);
     }
 
     #[test]

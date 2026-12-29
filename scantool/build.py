@@ -1,10 +1,12 @@
 """A room built up while it is walked through: depth of every picture on several cards at once, put together as it comes.
 
-    python online.py CAPTURE --way WAY.npz --walk WALK.json --farm FARM.json [--rate 15] [--out FOLDER]
+    python build.py --live http://127.0.0.1:8192 --calibrations FOLDER --farm FARM.json --out FOLDER
+    python build.py CAPTURE --way WAY.npz --walk WALK.json --farm FARM.json --out FOLDER
 
-then http://127.0.0.1:8772. Now it is given a recorded walk, at the pace it was filmed at; what it takes is only what a live one
-has at that moment: the picture, the tracker's pose, the laser's line. WAY is what ../boardless/walk.py leaves, WALK the walk.json
-with the lens of that way. FARM names the cards: {"workers": [{"name": "...", "command": ["python", "worker.py", "HOME"]}, ...]}.
+then http://127.0.0.1:8772. The first takes what `easyscanner-host live --boardless ... --room --view 8192` sees and is what
+`scantool.py` runs. The second is given a recorded walk, at the pace it was filmed at, with a way found before: WAY is what
+research/boardless/walk.py leaves, WALK the walk.json with the lens of that way. FARM names the cards:
+{"workers": [{"name": "...", "command": ["python", "worker.py", "HOME"]}, ...]}, see README.md.
 """
 
 import argparse
@@ -13,17 +15,23 @@ import queue
 import sys
 import threading
 import time
+import traceback
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import cv2
 import numpy as np
-import torch
+from scipy.spatial import cKDTree
 
-from farm import Farm, Job
+from farm import Farm, Job, cards
 from fuse import Room
 from lines import Lines, put_right
-from walk import Walk, quarters
+from live import Live
+from skin import BLOCK, FINE, Pictures, Skin
+from walk import Lens, Walk, quarters
+
+from shared import ply
 
 HERE = Path(__file__).resolve().parent
 KEEP_M, KEEP_DEG = 0.12, 7.0  # a picture is kept for later ones to be compared with when the camera has moved or turned so far
@@ -39,17 +47,23 @@ def half(K):
     return K
 
 
-class Online:
+class Build:
     def __init__(self, a):
         self.a = a
-        self.walk = Walk(a.capture, a.way, a.walk)
+        self.walk = Live(a.live, a.calibrations) if a.live else Walk(a.capture, a.way, a.walk)
         self.log = open(Path(a.out) / "workers.log", "w")
-        self.farm = Farm([(w["name"], [sys.executable if c == "python" else c.replace("{here}", str(HERE)) for c in w["command"]]) for w in json.loads(Path(a.farm).read_text())["workers"]], self.log)
+        self.farm = Farm(cards(a.farm), self.log)
         self.room = Room(a.low, a.high, a.voxel)
+        told = self.walk.told["lens"]
+        self.full = Lens(told, (told["width"], told["height"]))
+        w, h = self.walk.lens.w, self.walk.lens.h
+        self.skin = Skin(self.room, Pictures((self.full.w, self.full.h), (h // 2, w // 2), a.pictures, self.room.device))
+        self.last = None  # the picture last kept for its colours
         self.kept, self.lines, self.held = deque(maxlen=60), Lines(), []
-        self.stats = {"frames": 0, "used": 0, "poor": 0, "behind_ms": 0, "t": 0.0, "length": float(self.walk.ts[-1] - self.walk.ts[0]) / 1e9}
-        self.behind, self.path, self.cloud, self.version, self.over = deque(maxlen=60), [], b"", 0, False
+        self.stats = {"frames": 0, "used": 0, "poor": 0, "behind_ms": 0, "t": 0.0, "length": self.walk.length}
+        self.behind, self.path, self.over = deque(maxlen=60), [], False
         self.started = None
+        self.begun = time.time_ns()  # the page tells by it one room from the next
 
     # ── from the film to the cards ──
 
@@ -59,15 +73,30 @@ class Online:
 
         def film():
             first = None
-            for shot in self.walk.shots(self.a.start, self.a.until, max(1, round(30 / self.a.rate))):
-                first = first or (time.monotonic(), shot.t)
-                wait = first[0] + (shot.t - first[1]) / self.a.pace - time.monotonic()
-                if wait > 0:
-                    time.sleep(wait)
-                ready.put((time.monotonic(), shot))
+            try:
+                for shot in self.walk.shots(self.a.start, self.a.until, max(1, round(30 / self.a.rate))):
+                    first = first or (time.monotonic(), shot.t)
+                    wait = first[0] + (shot.t - first[1]) / self.a.pace - time.monotonic()
+                    if wait > 0 and not self.a.live:
+                        time.sleep(wait)
+                    ready.put((time.monotonic(), shot))
+            except Exception as e:
+                self.broke(e)
             ready.put(None)
 
         threading.Thread(target=film, daemon=True).start()
+        try:
+            self.jobs(ready, batch)
+        except Exception as e:
+            self.broke(e)
+        self.over = True
+
+    def broke(self, e):
+        """What came till now is still a room."""
+        self.stats["broken"] = repr(e)
+        traceback.print_exc()
+
+    def jobs(self, ready, batch):
         while (got := ready.get()) is not None:
             came, shot = got
             self.started = self.started or came
@@ -78,6 +107,7 @@ class Online:
             c = -shot.pose[:3, :3].T @ shot.pose[:3, 3]
             self.path.append((c.tolist(), shot.pose[2, :3].tolist()))
             if self.stats["frames"] % HELD == 0:
+                shot.filmed = shot.picture = None  # only its line is asked for
                 self.held.append(shot)
                 continue
             self.lines.put(shot.t, shot.line, self.walk.lens.K, shot.pose)
@@ -85,7 +115,6 @@ class Online:
             if len(batch) == self.a.new:
                 self.send(batch)
                 batch = []
-        self.over = True
 
     def send(self, batch):
         k = quarters(batch[-1][1].pose)
@@ -112,28 +141,35 @@ class Online:
                     return
                 continue
             depth, (views, ruler, batch) = depth.astype(np.float32) / 4000, job.about
-            for d, s, (picture, K, pose, *_), (uv, z), (came, _, _) in zip(depth, sure, views, ruler, batch):
+            for d, s, (picture, K, pose, line, _), (uv, z), (came, shot, at) in zip(depth, sure, views, ruler, batch):
                 got = put_right(d, uv, z)
                 if got is None or got[1] > 0.08:
                     self.stats["poor"] += 1
                     continue
-                on = lambda x: torch.from_numpy(x.copy()).to(self.room.device)
-                self.room.add(on(got[0]), on(s).float(), on(picture[1::2, 1::2]), half(K), pose, worker.number, trust=min(1.0, (0.02 / max(got[1], 0.005)) ** 2))
+                # the laser's line is no colour of the room
+                stain = np.zeros(d.shape, np.uint8)
+                if len(line) > 1:
+                    cv2.polylines(stain, [(line[:, :2] / 2).round().astype(np.int32)], False, 1, 4)
+                self.room.add(got[0], s, picture[1::2, 1::2], half(K), pose, worker.number, trust=min(1.0, (0.02 / max(got[1], 0.005)) ** 2), stain=stain)
+                if got[1] < 0.03 and (self.last is None or np.linalg.norm(self.last[1] - at) > 0.10 or self.last[0].pose[2, :3] @ shot.pose[2, :3] < np.cos(np.radians(8))):
+                    self.last = shot, at
+                    back = quarters(batch[-1][1].pose)  # the depth is of the turned picture
+                    self.skin.pictures.put(self.full(cv2.imdecode(np.frombuffer(shot.filmed, np.uint8), 1) if isinstance(shot.filmed, bytes) else shot.filmed), self.full.K,
+                                           np.rot90(np.where(stain > 0, 0, got[0]), back).copy(), half(self.walk.lens.K), shot.pose)
                 self.stats["used"] += 1
                 self.behind.append(1000 * (time.monotonic() - came))
 
     def show(self):
-        """The cloud for the page, once a second."""
+        """What has changed drawn anew for the page."""
         while not self.stopped:
-            time.sleep(1.0)
-            P, C, N = self.room.surface(most=400_000)
-            r = np.empty(len(P), [("p", "<f4", 3), ("c", "u1", 3), ("n", "u1")])
-            r["p"], r["c"], r["n"] = P * [1, -1, -1], C, N
-            self.cloud, self.version = r.tobytes(), self.version + 1
+            t = time.monotonic()
+            self.skin.update()
+            time.sleep(max(0.05, 0.7 - (time.monotonic() - t)))
 
     def state(self):
-        s = dict(self.stats, workers=[w.told() for w in self.farm.workers], points=len(self.cloud) // 16, version=self.version, over=self.over and not self.farm.left(), waiting=len(self.farm.waiting), dropped=self.farm.dropped,
+        s = dict(self.stats, begun=str(self.begun), workers=[w.told() for w in self.farm.workers], points=self.skin.points, pictures=self.skin.pictures.count, version=self.skin.version, over=self.over and not self.farm.left(), waiting=len(self.farm.waiting), dropped=self.farm.dropped,
                  behind_ms=round(float(np.median(self.behind))) if self.behind else None)
+        s["grid"] = {"low": list(self.a.low), "pieces": self.room.blocks, "side": BLOCK * self.a.voxel, "cube": self.a.voxel, "span": self.skin.span, "step": self.a.voxel / FINE}
         if self.path:
             c, z = self.path[-1]
             s["camera"], s["ahead"] = [c[0], -c[1], -c[2]], [z[0], -z[1], -z[2]]
@@ -142,12 +178,15 @@ class Online:
 
     def judge(self):
         """How far the laser's points of the pictures held back are from the room's surface."""
-        from scipy.spatial import cKDTree
         P, _, _ = self.room.surface()
         X = [Lines.world(s.line, self.walk.lens.K, s.pose) for s in self.held if len(s.line)]
+        if not len(P) or not X:
+            return {}
         X = np.concatenate(X)[::5]
         d = cKDTree(P).query(X, distance_upper_bound=0.3, workers=-1)[0]
         near = np.isfinite(d)
+        if not near.any():
+            return {"laser_points": len(X), "no_surface_within_0.3_m": 1.0}
         return {"laser_points": len(X), "median_mm": round(1000 * float(np.median(d[near])), 1), "p90_mm": round(1000 * float(np.percentile(d[near], 90)), 1), "no_surface_within_0.3_m": round(float(1 - near.mean()), 3)}
 
     def run(self):
@@ -162,32 +201,40 @@ class Online:
         shows.start()
         threading.Thread(target=self.feed, daemon=True).start()
         self.fuse()
+        if not self.stats["used"]:
+            self.stopped = True
+            raise SystemExit(f"nothing came into the room: {self.stats}")
         took = time.monotonic() - self.started
-        time.sleep(1.2)
+        self.stopped = True
+        shows.join()
+        # all once more: some pieces were drawn before the picture that shows them best was there
+        self.room.changed += 1
+        while self.skin.update(all_of_it=True):
+            pass
         s = self.state()
         s.pop("path", None)
-        s["took_s"], s["judged"] = round(took, 1), self.judge()
-        (Path(self.a.out) / "online.json").write_text(json.dumps(s, indent=1))
-        from shared import ply
-        P, C, _ = self.room.surface()
+        P, C = self.skin.cloud()
         ply.write(Path(self.a.out) / "room.ply", P * [1, -1, -1], C)
+        s["took_s"], s["judged"] = round(took, 1), self.judge()
+        (Path(self.a.out) / "room.json").write_text(json.dumps(s, indent=1))  # the last: whoever waits for it finds all of it
         print(json.dumps(s, indent=1), flush=True)
 
 
-def serve(online, port):
+def serve(build, port):
     class Page(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def do_GET(self):
             if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
                 return self.send_error(403)
-            path = self.path.partition("?")[0]
+            path, _, query = self.path.partition("?")
             if path == "/":
-                body, kind = (HERE / "online.html").read_bytes(), "text/html; charset=utf-8"
+                body, kind = (HERE / "build.html").read_bytes(), "text/html; charset=utf-8"
             elif path == "/state":
-                body, kind = json.dumps(online.state()).encode(), "application/json"
+                body, kind = json.dumps(build.state()).encode(), "application/json"
             elif path == "/cloud":
-                body, kind = online.cloud, "application/octet-stream"
+                version, body = build.skin.since(int(query.partition("=")[2] or 0))
+                body, kind = np.array([version], "<i8").tobytes() + body, "application/octet-stream"
             else:
                 return self.send_error(404)
             self.send_response(200)
@@ -200,17 +247,21 @@ def serve(online, port):
         def log_message(self, *_):
             pass
 
-    s = ThreadingHTTPServer(("127.0.0.1", port), Page)
-    s.daemon_threads = True
+    class Server(ThreadingHTTPServer):
+        daemon_threads, allow_reuse_address = True, False  # Windows would let a second one share the port, and ask the first
+
+    s = Server(("127.0.0.1", port), Page)
     threading.Thread(target=s.serve_forever, daemon=True).start()
     print(f"http://127.0.0.1:{port}", flush=True)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("capture")
-    p.add_argument("--way", required=True)
-    p.add_argument("--walk", required=True)
+    p.add_argument("capture", nargs="?")
+    p.add_argument("--way")
+    p.add_argument("--walk")
+    p.add_argument("--live", metavar="URL", help="what a running host sees")
+    p.add_argument("--calibrations", help="with --live: the folder of the calibrations it runs with")
     p.add_argument("--farm", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--rate", type=float, default=15, help="pictures a second of the 30 filmed")
@@ -218,15 +269,18 @@ def main():
     p.add_argument("--pace", type=float, default=1.0, help="2: twice as fast as it was filmed")
     p.add_argument("--start", type=float, default=0.0, metavar="S")
     p.add_argument("--until", type=float, metavar="S")
-    p.add_argument("--voxel", type=float, default=0.02, metavar="M")
+    p.add_argument("--voxel", type=float, default=0.015, metavar="M", help="the side of a cube; the points are a third of it apart")
     p.add_argument("--low", type=float, nargs=3, default=(-4, -4, -2.4), metavar=("X", "Y", "Z"), help="the room's corner in the board's frame, m, z down")
     p.add_argument("--high", type=float, nargs=3, default=(4, 4, 1.2), metavar=("X", "Y", "Z"))
+    p.add_argument("--pictures", type=int, default=420, help="full pictures kept on the card for the colours, 5 MB each")
     p.add_argument("--port", type=int, default=8772)
     p.add_argument("--stay", action="store_true", help="the page stays when the walk is over")
     a = p.parse_args()
+    if not (a.calibrations if a.live else a.capture and a.way and a.walk):
+        p.error("either --live with --calibrations, or CAPTURE with --way and --walk")
     sys.stdout.reconfigure(encoding="utf-8")
     Path(a.out).mkdir(parents=True, exist_ok=True)
-    o = Online(a)
+    o = Build(a)
     try:
         serve(o, a.port)
         o.run()

@@ -173,7 +173,9 @@ class Room(strobed.Guide):
         if not self.run or "d=" not in " ".join(map(str, self.run.p.args)):
             self.show(4, "Готовлю вспышки", "Не двигайте телефон, перед ним должно быть что-то в метре-полутора.", say="Не двигайте телефон. Готовлю вспышки.")
             self.start("room", f"a={self.a.led_us}", f"d={self.a.laser_us}")
-        self.run.ask("PLANE_STOP")
+        self.wake()
+        self.run.ask("PLANE_STOP")          # from here on the tracker may begin its map
+        self.ready()
         self.show(4, "Идите по комнате", "Начну через 8 секунд. Закончить: закройте камеру ладонью на две секунды.", view="range", buttons=[["next", "Начать сейчас"]], range={"far": 4000, "points": []},
                   say="Сейчас начнём. Идите медленно, боком, как будто красите стены. Каждое место снимите с разных сторон. Чтобы закончить, закройте камеру ладонью.")
         try:
@@ -200,7 +202,7 @@ class Room(strobed.Guide):
                 old = ts, g
                 slow = 0.7 * slow + 0.3 * move
                 p = ranges(self.layer(9), plane, k, dist)
-                alert = "Медленнее" if slow > 45 else "Темно: подойдите ближе" if 5 < level < 22 else ""
+                alert = self.amiss(h) or ("Медленнее" if slow > 45 else "Темно: подойдите ближе" if 5 < level < 22 else "")
                 now = time.monotonic()
                 dark = (dark or now) if level < 5 and now - t0 > 4 else None
                 if dark and now - dark > 1.6:
@@ -225,6 +227,16 @@ class Room(strobed.Guide):
         (self.capture / "walk.json").write_text(json.dumps({"from_ts_ns": first, "to_ts_ns": last, "seconds": (last - first) / 1e9 if first else 0, "iso": self.iso, "led_us": self.a.led_us,
                                                            "lens": json.loads(Path(self.a.calibrations, "live_intrinsics.json").read_text(encoding="utf8")), "laser_plane": j, "size": size}, indent=2))
         print(f"walk: {self.capture} {(last - first) / 1e9:.0f} s", flush=True)
+
+    def wake(self):
+        """What takes its time before the walk, the stream running."""
+
+    def ready(self):
+        """The last before the walk begins."""
+
+    def amiss(self, h):
+        """What is wrong with the frame of the result `h`, for the person who walks."""
+        return ""
 
     def done(self):
         self.show(5, "Запись готова", "Вспышки и лазер погашены. Дальше считаю позы камеры и сплат, это уже без вас.", view="none", chips=[["папка", self.capture.name, True]],
