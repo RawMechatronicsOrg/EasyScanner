@@ -8,7 +8,7 @@ Plain JSON, metres, in the frame of room.ply: z up, from the board (the builder'
         "name": "box", "second": "container", "certainty": 0.72,      null: not known how sure
         "group": "often",               fixed | hardly | often: how likely it moves by its class
         "moves": {"week": 0.28, "seen": false},     chance to stand elsewhere after a week; seen: it was found elsewhere during the walk
-        "parent": 3, "by": "stands on", null, or: stands on | hangs on | part of
+        "parent": 3, "by": "stands on", null, or: stands on | hangs on | part of | in (a bin, a box, a shelf)
         "views": 14, "visits": 2, "seen_s": [66.0, 95.8],
         "count": 4210,                  its points in things.bin
         "bounds": {"centre": [x, y, z], "size": [a, b, c], "turn": [qx, qy, qz, qw]},     about its measured points, z kept upright
