@@ -35,6 +35,8 @@ WAY_S, PAUSES = 15.0, 3.0  # the way is solved again so often while places are k
 # longer the longer the walk is
 END_S = 30.0  # after the walk the loop has so long; then the room is as it is: all that was seen is in it, and what is left would make it a little better at most
 TOGETHER_S = 120.0  # and so long to put it together from nothing
+FOUR_MINUTES = 2500  # pictures that a walk of so long leaves: a longer one has as much longer for both
+OUTSIDE = 0.1  # of a picture's surface: more of it outside the room is worth a word
 
 
 def aside(stream):
@@ -61,11 +63,18 @@ class AtTheEnd(build.Build):
         super().__init__(a)
 
     def settle(self):
+        try:
+            self.finish()
+        finally:
+            self.tidy()
+
+    def finish(self):
         super().settle()
-        self.tidy()
 
     def tidy(self):
+        """The last that is done to the room: nothing can be taken out of it after that."""
         if isinstance(self.room, Sums):
+            self.tried(lambda: patiently(self.room.ease))
             self.stats["specks"] = self.tried(self.room.tidy)
 
     def together(self, mend, inside, got):
@@ -82,11 +91,14 @@ class AtTheEnd(build.Build):
             self.stats["unsettled"] = f"it came out worse: {now}"
         self.put_back()
         if not new:
-            print("! the room was not put together as sums: it is as build.py does it", flush=True)
+            print("! the room was not put together as sums: it is tried as build.py does it", flush=True)  # which wants all of the room on the card: a wide one stays as it was seen
             self.stats["fell_back"] = True
             self.empty = lambda device=None: build.Build.empty(self, device)
             torch.cuda.empty_cache()
             super().together(mend, inside, got)
+
+    def so_long(self, s):
+        return s * max(1.0, len(self.past.frames) / FOUR_MINUTES)
 
     def place(self):
         """A room to put together what the walk has shown."""
@@ -113,7 +125,7 @@ class AtTheEnd(build.Build):
         while patiently(one):
             depths.update({f.n: f.lying(d, f.stain()) for f, d in ((loop.frames[i], d) for i, d in loop.new) if d is not None and f.n in of})
             self.stats["finishing"] = round(max(self.stats.get("finishing", 0.0), 1 - loop.waiting() / len(frames)), 2)
-            if time.monotonic() - began > TOGETHER_S:
+            if time.monotonic() - began > self.so_long(TOGETHER_S):
                 raise TimeoutError("it takes too long")
         return loop, depths
 
@@ -131,6 +143,7 @@ class Steady(AtTheEnd):
         # what the live path has put in, by the frame's number, and how many of the pictures it is done with. grid: held while it puts one in and says so, and while the room
         # is emptied or another way or other legs hold from now on; never while something else is waited for. spoiled: it broke off, and what is in the room nobody knows
         self.arrived, self.done_with, self.grid, self.spoiled = {}, 0, threading.Lock(), False
+        self.told = set()  # what was said once already
         self.old = None  # the room as it was, while another is put together in its place
         self.may, self.was, self.steps, self.beside = 0.0, time.monotonic(), [], None  # how many pictures may be asked for, and since when; of each step how long it took, ms, and for how many; the loop's thread
 
@@ -184,6 +197,17 @@ class Steady(AtTheEnd):
 
     def late(self):
         return self.farm.answers.qsize() > 2 or len(self.behind) > 5 and np.median(list(self.behind)[-15:]) > BEHIND_MS
+
+    def state(self):
+        s = super().state()
+        if isinstance(self.room, Sums):
+            outside, full = (sum(bool(k) for k in x) for x in zip(*[(p.outside > OUTSIDE, p.lacks) for p in list(self.loop.puts) if p] or [(0, 0)]))
+            s["room"] = {"mb": round(self.room.bytes() / 1e6), "outside": outside, "full": full}
+            for k, n, word in (("outside", outside, "lies outside the room and is left out: --low and --high say how large it is"), ("full", full, "is left out, for the card is full: the room that is there stays")):
+                if n and k not in self.told:
+                    self.told.add(k)
+                    print(f"! at {s['t']:.0f} s: some of what is seen {word}", flush=True)
+        return s
 
     # ── the way ──
 
@@ -406,7 +430,7 @@ class Steady(AtTheEnd):
             if not patiently(one):
                 return
 
-    def settle(self):
+    def finish(self):
         """The walk is over: the loop goes on till it rests, by all that is known then. Where other legs of the way belong into the room than did till now, or anything goes wrong,
         it is put together from nothing."""
         if self.steps:
@@ -421,11 +445,10 @@ class Steady(AtTheEnd):
             if self.unknown():  # should nothing come of the other either, this one is to be whole
                 self.tried(lambda: patiently(self.lay_again))
             self.together(mend, inside, got)
-        self.tidy()
 
     def at_last(self, mend, got):
         """-> whether the room is finished, and not plainly worse than it was: that is for the laser's held-back points to say."""
-        end, before = time.monotonic() + END_S, self.mend
+        end, before = time.monotonic() + self.so_long(END_S), self.mend
         if self.unknown():
             patiently(self.lay_again)
         was = self.judge(self.room, before, self.inside)
@@ -441,7 +464,7 @@ class Steady(AtTheEnd):
             self.stats["unsettled"] = f"it came out worse: {now}"
             self.mend = before
             self.loop.aim(before)
-            self.rest(time.monotonic() + END_S)
+            self.rest(time.monotonic() + self.so_long(END_S))
             return not build.poorer(self.judge(self.room, before, self.inside), was)
         if got:
             self.tried(lambda: self.stand(got))  # where it fails the room stands as it stood, and is whole
@@ -462,7 +485,9 @@ class Steady(AtTheEnd):
         the sensors of all of the walk have it. While you walk each new way was laid where the room stood."""
         began = time.monotonic()
         M = np.linalg.inv(got[2][0]) @ self.mend.poses(got[0][:1], got[1][:1])[0]  # x where it should be = M @ x where it is
-        X = np.array([[x, y, z, 1] for x, y, z in itertools.product(*zip(self.a.low, self.a.high))])
+        if (box := self.room.bounds()) is None:
+            return
+        X = np.array([[x, y, z, 1] for x, y, z in itertools.product(*zip(*box))])
         if np.linalg.norm((X @ M.T - X)[:, :3], axis=1).max() < self.a.voxel:
             return
         by = np.linalg.inv(M)

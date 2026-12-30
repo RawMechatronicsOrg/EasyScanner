@@ -1,4 +1,4 @@
-"""The room as sums, so that a picture or a line of the laser that was put in can be taken out again, to the last bit.
+"""The room as sums, so that a picture or a line of the laser that was put in can be taken out again, to the last bit; and only where there is something.
 
 As in fuse.py each small cube knows how far the nearest surface is, by all that saw it. But fuse.Room keeps a mean, with a weight that
 ends at 60, and what went in cannot come out. Here a cube keeps sums in whole numbers: they have no rounding, so it does not matter in
@@ -7,14 +7,21 @@ which order things come and go, and with the same things in it the room is alway
 What a pixel says counts by how far off it may be, and the laser's own points are in the grid beside the pictures, louder (worth.py).
 How often a cube was looked at is kept apart from that: it tells whether there is a surface at all, the other where it is.
 
-The card is shared with a net, and each time something is asked back of it the net's work is waited for. So here nothing is asked: which pieces of the room a picture
-can see is worked out on the processor, and what of them it does not see is told nothing, instead of being looked for.
+Nine tenths of a room are air. So there are cubes only in the pieces of 8 x 8 x 8 where some picture or line has its surface, a tenth of the whole: such a piece is
+begun by the first of them and given back after the last. But what looks through a piece has to be told as well, or sheets that are not there stay, and most of that comes before the
+piece is begun or after. Therefore it is told to coarser cells that are everywhere the light went, and a cube is what both say. Which of the two a picture tells of a piece hangs on that
+picture alone and on nothing that was there before: so here too the order does not matter, and nothing has to be told again when a piece is begun.
+
+The card is shared with a net, and each time something is asked back of it the net's work is waited for. So here nothing is asked: which pieces a picture tells,
+and where on the card these are, is worked out on the processor.
 
 What is given up: a thing that was carried away stays until the pictures that saw it are taken out. The colour is one for eight cubes
-(30 mm); what is finer comes from the full pictures (skin.py) anyway. So a cube takes 15 bytes, as in fuse.py. (Which card found a
+(30 mm); what is finer comes from the full pictures (skin.py) anyway. So a cube takes 14 bytes. (Which card found a
 thing is told by who was last there: that alone is not taken back.)"""
 
 import itertools
+import threading
+import time
 
 import numpy as np
 import torch
@@ -29,11 +36,18 @@ COUNT = 256  # a count of 1 in whole numbers
 BAND = 100  # and a distance of one band
 LOW = 28  # bits of the lower sum: room for 90 000 pictures of the surest pixels
 STEPS = 16  # of a pixel's worth to the double, in its byte; 160 is a count of 1
-SIDE = 8  # cubes along the pieces that a picture is asked for
+SIDE = 8  # cubes along a piece
+CELL, REGION = 2, 4  # cubes along a cell of the light; pieces along what it is kept by, half a metre. With cells of 4 cubes edges are lost already
+CUBES, TINTS, CELLS = SIDE**3, (SIDE // 2) ** 3, (SIDE // CELL) ** 3  # of a piece
+PIECES, REGIONS = 1 << 14, 1 << 10  # by so many the room grows: 120 MB, what a walk of four minutes needs; and that of the light, 34 MB
+SPARE_GB = 0.5  # of the card that others need while the room grows: the solve, the net's answers, what is drawn
+AGAIN_S = 5.0  # after a full card it is tried again
 BEFORE = 8.0  # bands before each point of the laser that are told to be empty, 0.3 m: its light came through there
-AT_ONCE = 6000  # of those: 3 million cubes, some ms of the card, then others may have it
+AT_ONCE = 6000  # pieces: 3 million cubes, some ms of the card, then others may have it
 METRE = 4000  # of a kept depth
+ABOUT, AGREE = 2, 0.010  # cubes to every side that a cube of the finished room is eased by, where they say the same of the surface to so many m
 FEW = 50  # points of the surface: what hangs together in fewer is a speck
+AIR = (BAND << LOW) + 1  # what one count of light says of a cube: a band and more before the surface
 
 
 def worth_of(off):
@@ -43,11 +57,124 @@ def worth_of(off):
 
 class Put:
     """How a picture lies in the room: with it the picture can be taken out."""
-    __slots__ = ("depth", "worth", "pose", "trust", "pieces")
+    __slots__ = ("depth", "worth", "pose", "trust", "near", "clear", "lacks", "outside")
 
     def __init__(self, depth, worth, pose, trust):
         self.depth, self.worth, self.pose, self.trust = depth, worth, pose, trust  # (h, w) <u2, 0: not to be asked; (h, w) bytes; world to camera; how much it is looked by
-        self.pieces = None  # of the room that it has something to say of: Sums.pieces_of
+        self.near = self.clear = None  # the pieces its surface is in, and those it looks through: Sums.pieces_of
+        self.lacks, self.outside = False, 0.0  # the card was full: not all of the first were told; the share of it that lies outside the room
+
+
+class Pool:
+    """Numbers on the card for those of many places that have something to tell, a row for each. A place gets its row with the first that tells it something and gives it back after
+    the last: by then all that went in has come out, so it holds zeros. New rows come `step` at a time beside those that are there, for another thread may be writing."""
+
+    def __init__(self, places, step, device, **kinds):
+        self.step, self.device, self.kinds = step, device, kinds  # kinds: name=(numbers in a row, what kind of)
+        self.row, self.uses, self.free, self.parts, self.full = np.full(places, -1, np.int32), np.zeros(places, np.int32), np.zeros(0, np.int32), [], -np.inf
+        self.on_card = torch.full((places,), -1, dtype=torch.int32, device=device)  # `row`, for who reads
+
+    def take(self, lists, spare=0.0):
+        """Each of `lists` (places, each once) tells its places something. -> of each those that have a row: all, unless the card is full."""
+        every = np.concatenate(lists)
+        new = np.unique(every[self.row[every] < 0])
+        if len(new):
+            while len(self.free) < len(new) and self._grow(spare):
+                pass
+            some = new[:len(self.free)]
+            self.row[some], self.free = self.free[:len(some)], self.free[len(some):]
+            self.on_card[_up(some.astype(np.int64), self.device)] = _up(self.row[some], self.device)
+            if len(some) < len(new):
+                lists = [k[self.row[k] >= 0] for k in lists]
+                every = np.concatenate(lists)
+        np.add.at(self.uses, every, 1)
+        return lists
+
+    def roomy(self):
+        """Whether it is worth it to ask for rows."""
+        return len(self.free) > 0 or time.monotonic() - self.full > AGAIN_S
+
+    def leave(self, lists):
+        """They are taken out again, and the card has been told so."""
+        every = np.concatenate(lists)
+        np.subtract.at(self.uses, every, 1)
+        gone = np.unique(every[self.uses[every] == 0])
+        if len(gone):
+            self.free = np.r_[self.row[gone], self.free]
+            self.row[gone] = -1
+            self.on_card[_up(gone.astype(np.int64), self.device)] = -1
+
+    def _grow(self, spare):
+        if not self.roomy():
+            return False
+        try:
+            if self.device.type == "cuda" and torch.cuda.mem_get_info(self.device)[0] + torch.cuda.memory_reserved(self.device) - torch.cuda.memory_allocated(self.device) < (spare if self.parts else 0) * 2**30 + self.step_bytes():  # the first it gets anyway
+                raise torch.OutOfMemoryError("others need the rest")
+            with torch.inference_mode(False):  # whoever comes may write into them
+                self.parts.append({k: torch.zeros((self.step + 1, *n), dtype=kind, device=self.device) for k, (n, kind) in self.kinds.items()})  # the last is for what is not to be told
+        except torch.OutOfMemoryError:
+            self.full = time.monotonic()
+            return False
+        self.free = np.r_[self.free, np.arange(self.step, dtype=np.int32) + self.step * (len(self.parts) - 1)]
+        return True
+
+    def step_bytes(self):
+        """That it grows by."""
+        return self.step * sum(int(np.prod(n)) * torch.empty(0, dtype=kind).element_size() for n, kind in self.kinds.values())
+
+    def pairs(self, lists, place=lambda k: k):
+        """Who tells what to which row, for the card: (a part of the rows, which of `lists`, what it has there, the row), AT_ONCE at most each time."""
+        which, k = np.repeat(np.arange(len(lists)), [len(x) for x in lists]), np.concatenate(lists)
+        row = self.row[place(k)]
+        part = row // self.step
+        if len(self.parts) > 1:
+            o = np.argsort(part, kind="stable")
+            which, k, row, part = which[o], k[o], row[o], part[o]
+        ends, up = np.searchsorted(part, np.arange(len(self.parts) + 1)), _up(np.stack([which, k, row % self.step]).astype(np.int64), self.device)
+        for part, a, b in zip(self.parts, ends, ends[1:]):
+            for i in range(a, b, AT_ONCE):
+                yield part, *up[:, i:min(i + AT_ONCE, b)]
+
+    def read(self, place, i, *names):
+        """The numbers `i` of the rows of `place`, 0 where it has none."""
+        row, out = self.on_card[place].long(), []
+        for name in names:
+            n, kind = self.kinds[name]
+            got = torch.zeros((*row.shape, *n[1:]), dtype=kind, device=self.device)
+            for p, part in enumerate(list(self.parts)):
+                here = row // self.step == p if len(self.parts) > 1 else row >= 0
+                got = torch.where(here.view(*here.shape, *[1] * (len(n) - 1)), part[name][torch.where(here, row - p * self.step, self.step), i], got)
+            out.append(got)
+        return out
+
+    def clear(self):
+        self.row.fill(-1), self.uses.fill(0), self.on_card.fill_(-1)
+        self.free = np.arange(self.step * len(self.parts), dtype=np.int32)
+        for part in self.parts:
+            for a in part.values():
+                a.zero_()
+
+    def kept(self):
+        return self.row.copy(), self.uses.copy(), self.free.copy(), [{k: a.to("cpu", copy=True) for k, a in part.items()} for part in self.parts]
+
+    def back(self, kept):
+        self.clear()
+        n = self.step * len(kept[3])
+        self.row, self.uses, self.free = kept[0].copy(), kept[1].copy(), np.r_[kept[2], self.free[n:]]
+        self.on_card.copy_(torch.from_numpy(self.row))
+        for part, was in zip(self.parts, kept[3]):
+            for k, a in was.items():
+                part[k].copy_(a)
+
+    def unlike(self, other, names):
+        """In how many numbers it is not the same as another."""
+        out = 0
+        for k in np.array_split(p := np.flatnonzero((self.row >= 0) | (other.row >= 0)), len(p) // 2000 + 1):
+            for name in names:
+                i = torch.arange(self.kinds[name][0][0], device=self.device)
+                a, b = (x.read(torch.from_numpy(k).to(self.device)[:, None], i, name)[0] for x in (self, other))
+                out += int((a != b).view(*a.shape[:2], -1).any(-1).sum())
+        return out
 
 
 class _Of:
@@ -57,54 +184,139 @@ class _Of:
         self.what, self.shape, self.device = what, torch.Size(room.dim), room.device
 
     def __getitem__(self, k):
-        return self.what(k)
+        """By three tensors of whole numbers, or by slices."""
+        if not isinstance(k, tuple) or not torch.is_tensor(k[0]):
+            k = (k if isinstance(k, tuple) else (k,)) + (slice(None),) * 3
+            k = torch.meshgrid(*(torch.arange(n, device=self.device)[s] for n, s in zip(self.shape, k)), indexing="ij")
+        return self.what(*k)
 
-    def half(self):
-        """All of it in half precision, as a tensor's: what label.py keeps of a room. A slab at a time, for the card may be full."""
-        return torch.cat([self[x:x + BLOCK].half() for x in range(0, self.shape[0], BLOCK)])
+
+class Grid:
+    """Cubes in pieces of 8 x 8 x 8, of which only some are there. Who has them says which (`there`), and how far the surface is from each and its weight (`read`)."""
+
+    def _grid(self, low, size, dim, device):
+        self.corner, self.size, self.device, self.band, self.dim = [float(a) for a in low], size, torch.device(device), 2.5 * size, dim
+        self.low, self.n_pieces = torch.tensor(self.corner, dtype=torch.float32, device=device), [-(-n // SIDE) for n in dim]
+        self.far, self.weight = _Of(self, lambda *k: self.read(*k)[0]), _Of(self, lambda *k: self.read(*k)[1])
+
+    def _inside(self, x, y, z, m=1):
+        """Whether boxes of m cubes a side are in the room."""
+        return (x >= 0) & (y >= 0) & (z >= 0) & (x < self.dim[0] // m) & (y < self.dim[1] // m) & (z < self.dim[2] // m)
+
+    def piece(self, x, y, z):
+        return (x * self.n_pieces[1] + y) * self.n_pieces[2] + z
+
+    def places(self, k):
+        """Of pieces by number where they are, (n, 3)."""
+        _, ny, nz = self.n_pieces
+        return np.stack([k // (ny * nz), k // nz % ny, k % nz], -1)
+
+    @torch.inference_mode()
+    def at(self, X):
+        """As fuse.Room.at: of the places X (n, 3), m, how far the surface is, and the weight of that, 0 where nobody looked."""
+        i = torch.floor((torch.as_tensor(X, dtype=torch.float32, device=self.device) - self.low) / self.size).long()
+        return tuple(a.cpu().numpy() for a in self.read(*i.T))
+
+    def _between(self, least, at_once=3000):
+        """Where the surface passes from one cube to the next, along one axis after the other and some pieces at a time: (axis, the one (n, 3), the other, how far the
+        surface is from each)."""
+        ids = self.there()
+        k, there = self.places(ids), np.zeros(np.array(self.n_pieces) + 1, bool)
+        there[tuple(k.T)] = True
+        for axis in range(3):
+            before = k.copy()
+            before[:, axis] -= 1  # -1 is the last, where nothing is
+            alone = torch.from_numpy(~there[tuple(before.T)]).to(self.device)  # nobody else tells how it goes on from the piece before
+            for part, first in zip(torch.from_numpy(k * SIDE).to(self.device).split(at_once), alone.split(at_once)):
+                a = torch.arange(SIDE, device=self.device)
+                g = [part[:, i, None] + (torch.arange(-1, SIDE + 1, device=self.device) if i == axis else a) for i in range(3)]
+                far, weight = self.read(g[0][:, :, None, None], g[1][:, None, :, None], g[2][:, None, None, :])
+                a, b, wa, wb = (x.narrow(axis + 1, s, SIDE + 1) for x in (far, weight) for s in (0, 1))
+                ok = (a * b < 0) & (a.abs() + b.abs() < 1.5) & (torch.minimum(wa, wb) > least)
+                ok.narrow(axis + 1, 0, 1).logical_and_(first[:, None, None, None])
+                i = torch.nonzero(ok)
+                k_ = tuple(i.T)
+                one = part[i[:, 0]] + i[:, 1:]
+                one[:, axis] -= 1
+                two = one.clone()
+                two[:, axis] += 1
+                yield axis, one, two, a[k_], b[k_]
+
+    @torch.inference_mode()
+    def surface(self, least=2.0, most=None):
+        """As fuse.Room.surface, a part of the room at a time, so that it takes little memory beside."""
+        P, C = [torch.zeros((0, 3), device=self.device)], [torch.zeros((0, 3), device=self.device)]
+        for axis, i, _, a, b in self._between(least):
+            at = self.low + (i + 0.5) * self.size
+            at[:, axis] += a / (a - b) * self.size
+            P.append(at), C.append(self.colour[tuple(i.T)])
+        P, C = torch.cat(P), torch.cat(C)
+        if most and len(P) > most:
+            k = torch.randperm(len(P), device=self.device)[:most]
+            P, C = P[k], C[k]
+        return P.cpu().numpy(), C.clamp(0, 255).byte().cpu().numpy(), np.zeros(len(P), np.uint8)
 
 
-class Sums:
-    """`low`, `high`: the corners of the room, m; `size`: a cube's side."""
+class Sums(Grid):
+    """`low`, `high`: the corners of the room, m; `size`: a cube's side. However large that is, it takes 4 bytes for each piece of 12 cm in it, and 7 KB for each that has a surface."""
 
     def __init__(self, low, high, size=0.015, device="cuda:0"):
-        self.corner, self.size, self.device, self.band = [float(a) for a in low], size, torch.device(device), 2.5 * size
-        self.low = torch.tensor(self.corner, dtype=torch.float32, device=device)
         self.blocks = [-(-int(np.ceil((b - a) / size - 1e-6)) // BLOCK) for a, b in zip(low, high)]
-        self.dim = [n * BLOCK for n in self.blocks]
-        # how sure, and that times how far, in one number: the card adds to both in one go
-        self.both = torch.zeros(self.dim, dtype=torch.int64, device=device)
-        self.looked = torch.zeros(self.dim, dtype=torch.int32, device=device)
-        self.half = [n // 2 for n in self.dim]
-        self.tint = torch.zeros((*self.half, 4), dtype=torch.int32, device=device)  # three colours, and how many
-        self.card = torch.full((int(np.prod(self.half)) + 1,), NOBODY, dtype=torch.uint8, device=device)  # who told of it last; the last is for what is not to be told
-        self.changed = torch.zeros(self.blocks, device=device)
+        self._grid(low, size, [n * BLOCK for n in self.blocks], device)
+        dev = self.device
+        # both: how sure, and that times how far, in one number: the card adds to both in one go; tint: three colours, and how many; card: who told of it last
+        self.fine = Pool(int(np.prod(self.n_pieces)), PIECES, dev, both=((CUBES,), torch.int64), looked=((CUBES,), torch.int32), tint=((TINTS, 4), torch.int32), card=((TINTS,), torch.uint8))
+        self.n_regions = [-(-n // REGION) for n in self.n_pieces]
+        self.light = Pool(int(np.prod(self.n_regions)), REGIONS, dev, sure=((REGION**3 * CELLS,), torch.int32), looked=((REGION**3 * CELLS,), torch.int32))
+        self.lock = threading.Lock()  # held while places get their rows or give them back: nothing of the card is waited for then
+        self.changed = torch.zeros(self.blocks, device=dev)
         self.before = BEFORE  # not to be changed while a line is in the room
-        self.says = torch.tensor([COUNT * 2.0 ** ((k - 160) / STEPS) for k in range(256)], device=device).round().clamp(1, 1 << 14).int()
-        a = torch.arange(SIDE, device=device)
-        of = torch.stack(torch.meshgrid(a, a, a, indexing="ij"), -1).view(-1, 3)
-        self.step, self.off, self.n_pieces = self._at(*of.T), of.float() * size, [n // SIDE for n in self.dim]
-        self.round = SIDE * size * 3**0.5 / 2 + 1e-3  # from a piece's middle to its corner, and a little
-        # the same on the processor: pieces of eight pieces, their places and middles
-        self.big = np.stack(np.meshgrid(*(np.arange(n) for n in self.blocks), indexing="ij"), -1).reshape(-1, 3) * (BLOCK // SIDE)
-        self.big_at = (np.array(self.corner) + (self.big + 1) * SIDE * size).astype(np.float32)
-        self.eight = np.stack(np.meshgrid(*[np.arange(2)] * 3, indexing="ij"), -1).reshape(-1, 3)
-        two = lambda k: tuple(i // 2 for i in k)  # noqa: E731
-        self.far, self.weight = _Of(self, lambda k: self._far(self.both[k])), _Of(self, lambda k: self.looked[k].float() / COUNT)
-        self.colour = _Of(self, lambda k: (c := self.tint[two(k)].float())[..., :3] / c[..., 3:].clamp_min(1))
-        self.who = _Of(self, lambda k: torch.where(self.tint[two(k)][..., 3] > 0, self.card[:-1].view(self.half)[two(k)], NOBODY))
+        self.says = torch.tensor([COUNT * 2.0 ** ((k - 160) / STEPS) for k in range(256)], device=dev).round().clamp(1, 1 << 14).int()
+        self.off, self.cell_off = (torch.from_numpy(_steps(n) * (SIDE // n) + (SIDE // n - 1) / 2).to(dev).float() * size for n in (SIDE, SIDE // CELL))  # from a piece's first cube
+        self.cube, self.cell = torch.arange(CUBES, device=dev), torch.arange(CELLS, device=dev)
+        self.rays = {}  # of pictures' pixels, on the processor
+        tint = lambda *k: self._tints(*(i // 2 for i in k))  # noqa: E731
+        self.colour = _Of(self, lambda *k: (c := tint(*k)[0].float())[..., :3] / c[..., 3:].clamp_min(1))
+        self.who = _Of(self, lambda *k: torch.where((c := tint(*k))[0][..., 3] > 0, c[1], NOBODY))
 
-    def _at(self, x, y, z):
-        return (x * self.dim[1] + y) * self.dim[2] + z
+    # ── what is asked of it ──
+
+    def there(self):
+        return np.flatnonzero(self.fine.row >= 0)
+
+    def seen(self):
+        """The pieces of which anything can be known at all."""
+        r, a = np.flatnonzero(self.light.row >= 0), np.array(self.n_regions)
+        k = (np.stack([r // (a[1] * a[2]), r // a[2] % a[1], r % a[2]], -1)[:, None] * REGION + _steps(REGION)).reshape(-1, 3)
+        return np.union1d(self.there(), self.piece(*k[(k < self.n_pieces).all(1)].T))
+
+    def sums(self, x, y, z):
+        """Of cubes by their places in the grid: how sure and how far, in one number; how often they were looked at. 0 for those outside."""
+        ok = self._inside(x, y, z)
+        x, y, z = (torch.where(ok, i, 0) for i in (x, y, z))
+        both, looked = self.fine.read(self.piece(x // SIDE, y // SIDE, z // SIDE), (x % SIDE * SIDE + y % SIDE) * SIDE + z % SIDE, "both", "looked")
+        sure, seen = self.light.read(*self._lit(x // CELL, y // CELL, z // CELL), "sure", "looked")
+        return torch.where(ok, both + sure.long() * AIR, 0), torch.where(ok, looked + seen, 0)
+
+    def _lit(self, x, y, z):
+        """A cell's region, and its number in that: piece by piece."""
+        n, wide = SIDE // CELL, REGION * SIDE // CELL
+        (rx, ry, rz), (x, y, z) = (i // wide for i in (x, y, z)), (i % wide for i in (x, y, z))
+        return (rx * self.n_regions[1] + ry) * self.n_regions[2] + rz, (((x // n * REGION + y // n) * REGION + z // n) * n + x % n) * n * n + y % n * n + z % n
+
+    def _tints(self, x, y, z):
+        n = SIDE // 2
+        return self.fine.read(self.piece(x // n, y // n, z // n), (x % n * n + y % n) * n + z % n, "tint", "card")
+
+    def read(self, x, y, z):
+        """How far the surface is from cubes, in bands, 1 where nothing is known; how often they were looked at."""
+        both, looked = self.sums(x, y, z)
+        return self._far(both), looked.float() / COUNT
 
     @staticmethod
     def _far(both):
-        """In bands; 1 where nothing is known."""
         sure = both & (1 << LOW) - 1
         return torch.where(sure > 0, (both >> LOW).float() / (sure.clamp_min(1).float() * BAND), 1.0)
-
-    def _tell(self, i, count, d):
-        self.both.view(-1).index_add_(0, i, (count * (d * BAND).round().int()).long() * (1 << LOW) + count)
 
     # ── pictures ──
 
@@ -125,34 +337,36 @@ class Sums:
         return np.where(good, np.round(d * METRE), 0).astype(np.uint16), worth.round().clip(1, 255).astype(np.uint8)
 
     def pieces_of(self, depth, K, pose):
-        """Which pieces a picture has something to say of, by number. First eight together are asked, then each of them. Some too many do no harm."""
-        (h, w), P, S = depth.shape, (K @ pose[:3]).astype(np.float32), SIDE * self.size
-        fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
-        slant = [np.hypot(k, e) for k, c, m in ((fx, cx, w), (fy, cy, h)) for e in (c + 1, m - c + 1)]
+        """Which pieces, by number and in turn, a picture has its surface in, or a band about it; which others it looks through; and the share of the first that lies outside the room."""
+        near, there = self._along_rays(depth, K, pose, 2, lambda z: z[:, None] + np.linspace(-self.band - self.size, self.band, 4, dtype=np.float32))
+        clear, _ = self._along_rays(depth, K, pose, 6, lambda z: np.where((s := np.arange(NEAR / 2, FAR, SIDE * self.size / 1.5, np.float32)) < z[:, None] - self.band, s, np.nan))
+        return near, np.setdiff1d(clear, near, True), 1 - there
 
-        def inside(X, r):
-            """Balls about X: where they are in the picture, and which are in its cone at all."""
-            x, y, z = (X @ P[:, :3].T + P[:, 3]).T
-            ok = (z > NEAR / 2 - r) & (z < FAR + self.band + r)
-            for s, side in zip(slant, (x + z, (w + 1) * z - x, y + z, (h + 1) * z - y)):
-                ok &= side > -r * s
-            return ok, (x, y, z)
-        b = (self.big[inside(self.big_at, 2 * self.round)[0]][:, None] + self.eight).reshape(-1, 3)
-        ok, q = inside((np.array(self.corner) + (b + 0.5) * S).astype(np.float32), self.round)
-        b, (x, y, z) = b[ok], (a[ok] for a in q)
-        # not behind the farthest thing there: the picture in tiles of 16, 32, ... px, each with those about it
-        a = np.maximum(z, 0.12)
-        level = np.ceil(np.log2(max(fx, fy) * self.round / a / 16)).clip(0, 4).astype(int)
-        u, v, most = (x / a).clip(0, w - 1).astype(int), (y / a).clip(0, h - 1).astype(int), np.zeros(len(b), np.float32)
-        t = np.pad(depth, ((0, -h % 256), (0, -w % 256)))
-        for i, side in enumerate((16, 2, 2, 2, 2)):
-            t = t.reshape(t.shape[0] // side, side, t.shape[1] // side, side).max((1, 3))
-            wide = np.pad(t, 1)
-            wide = np.max([wide[1 + i_:wide.shape[0] - 1 + i_, 1 + j_:wide.shape[1] - 1 + j_] for i_ in (-1, 0, 1) for j_ in (-1, 0, 1)], 0)
-            k = level == i
-            most[k] = wide[v[k] // (16 << i), u[k] // (16 << i)] / METRE
-        b = b[(z - self.round < most + self.band) & (most > 0)]
-        return ((b[:, 0] * self.n_pieces[1] + b[:, 1]) * self.n_pieces[2] + b[:, 2]).astype(np.int32)
+    def _along_rays(self, depth, K, pose, every, how):
+        """The pieces that something is in along the rays of every so many pixels: `how` tells for each of their depths how far along it, m, NaN where not. -> numbers; what
+        share of all lies in the room"""
+        key = every, *depth.shape, K.tobytes()
+        if key not in self.rays:
+            v, u = np.mgrid[every // 2:depth.shape[0]:every, every // 2:depth.shape[1]:every]
+            self.rays = {**self.rays, key: np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones(u.shape)]).reshape(3, -1).astype(np.float32)}
+        z = depth[every // 2::every, every // 2::every].reshape(-1)
+        some, S, up = np.flatnonzero(z), np.float32(SIDE * self.size), 64  # a whole number is cut off towards 0: so all is above that
+        z = how(z[some].astype(np.float32) / METRE)
+        ok = np.flatnonzero(z == z)
+        z, some = z.reshape(-1)[ok], some[ok // z.shape[1]]
+        ray, at = pose[:3, :3].astype(np.float32).T @ self.rays[key] / S, (-pose[:3, 3] @ pose[:3, :3] - self.corner) / S + up
+        q = [(ray[a][some] * z + np.float32(at[a])).astype(np.int32) - up for a in range(3)]
+        n = len(z)
+        if not n or any(a.min() < 0 or a.max() >= m for a, m in zip(q, self.n_pieces)):
+            ok = np.logical_and.reduce([(a >= 0) & (a < m) for a, m in zip(q, self.n_pieces)])
+            q = [a[ok] for a in q]
+        if not len(q[0]):
+            return np.zeros(0, np.int32), float(n == 0)
+        low, high = ([int(f(a)) for a in q] for f in (np.min, np.max))
+        wide = [b - a + 1 for a, b in zip(low, high)]
+        mark = np.zeros(wide, bool)
+        mark.reshape(-1)[((q[0] - low[0]) * wide[1] + q[1] - low[1]) * wide[2] + q[2] - low[2]] = True
+        return self.piece(*(i + a for i, a in zip(np.nonzero(mark), low))).astype(np.int32), len(q[0]) / n
 
     @torch.inference_mode()
     def move(self, frames, puts, signs):
@@ -164,126 +378,255 @@ class Sums:
         dev, n, (h, w) = self.device, len(frames), puts[0].depth.shape
         row = w + 2
         for f, p in zip(frames, puts):
-            if p.pieces is None:
-                p.pieces = self.pieces_of(p.depth, f.K, p.pose)
+            if p.near is None:
+                p.near, p.clear, p.outside = self.pieces_of(p.depth, f.K, p.pose)
+        new = [p for p, s in zip(puts, signs) if s > 0]
+        with self.lock:
+            if new:
+                self._light(self._region(np.concatenate([p.clear for p in new])))
+                for p, k in zip(new, self.fine.take([p.near for p in new], SPARE_GB)):
+                    p.near, p.lacks = k, len(k) < len(p.near)
+            near, clear = list(self.fine.pairs([p.near for p in puts])), list(self.light.pairs([p.clear for p in puts], self._region))
+            keys = _up(np.concatenate([p.near.astype(np.int64) + i * len(self.fine.row) for i, p in enumerate(puts)]), dev), _up(self.fine.row[np.concatenate([p.near for p in puts])], dev)
         D, V, tint = (_up(np.stack(x), dev) for x in ([p.depth for p in puts], [p.worth for p in puts], [tint_of(f) for f in frames]))
         Q = _card([p.pose for p in puts], dev)
         P = _card([f.K @ p.pose[:3] for f, p in zip(frames, puts)], dev)  # with the lens in it a cube costs two divisions
         K = _card([[f.K[0, 0], f.K[1, 1], f.K[0, 2], f.K[1, 2]] for f in frames], dev)
         trust, sign, who = _card([p.trust * COUNT for p in puts], dev), _up(np.array(signs, np.int32), dev)[:, None, None], _up(np.array([f.who for f in frames], np.uint8), dev)
-        which, piece = _up(np.repeat(np.arange(n), [len(p.pieces) for p in puts]), dev), _up(np.concatenate([p.pieces for p in puts]).astype(np.int64), dev)
         D = D.float() / METRE
         small = D[:, : h // 2 * 2 : 2, : w // 2 * 2 : 2]
         looked = (trust[:, None, None] / D.clamp_min(0.4) ** 2).round().clamp_min(1).int() * sign
         # a frame of nothing about each picture: what falls beside it needs no question
         D, V, looked = (torch.nn.functional.pad(x, (1, 1, 1, 1), value=v).view(-1) for x, v in ((torch.where(D > 0, D, -9.0), -9.0), (self.says[V.long()] * sign, 0), (looked, 0)))
-        off = [a.T for a in _turn(self.off[:, None], P[None])]
-        for f, b in zip(which.split(AT_ONCE), piece.split(AT_ONCE)):
+
+        def seen(off, f, b):
+            """Of the pieces b by the pictures f, `off` in each: the pixel each is behind, and how far that is behind it, m"""
             b = torch.stack([b // (self.n_pieces[1] * self.n_pieces[2]), b // self.n_pieces[2] % self.n_pieces[1], b % self.n_pieces[2]], 1)
             x, y, z = (o[f] + (a + P[f, i, 3])[:, None] for i, (o, a) in enumerate(zip(off, _turn(self.low + (b * SIDE + 0.5) * self.size, P[f]))))
             behind = z <= NEAR / 2
             u, v = x.div_(z).round_().clamp_(-1, w).add_(1), y.div_(z).round_().clamp_(-1, h).add_(1)
             p = v.mul_(row).add_(u).nan_to_num_(0).int().add_((f * ((h + 2) * row)).int()[:, None])
-            d = D[p].sub_(z).masked_fill_(behind, -9)
-            there = (d > -self.band).int()
-            i = (self._at(*(b * SIDE).T)[:, None] + self.step).view(-1)
-            self._tell(i, V[p].mul_(there).view(-1), d.div_(self.band).clamp_(-1, 1).view(-1))
-            self.looked.view(-1).index_add_(0, i, looked[p].mul_(there).view(-1))
-        self._tint(small, tint, K, Q, sign, who)
+            return p, D[p].sub_(z).masked_fill_(behind, -9)
+        off = [a.T for a in _turn(self.off[:, None], P[None])]
+        for part, f, b, i in near:
+            p, d = seen(off, f, b)
+            there, i = (d > -self.band).int(), (i[:, None] * CUBES + self.cube).view(-1)
+            part["both"].view(-1).index_add_(0, i, _both(V[p].mul_(there), d.div_(self.band).clamp_(-1, 1)).view(-1))
+            part["looked"].view(-1).index_add_(0, i, looked[p].mul_(there).view(-1))
+        off = [a.T for a in _turn(self.cell_off[:, None], P[None])]
+        for part, f, b, i in clear:
+            p, d = seen(off, f, b)
+            there, i = (d > self.band).int(), ((i * REGION**3 + self._in_region(b))[:, None] * CELLS + self.cell).view(-1)
+            part["sure"].view(-1).index_add_(0, i, V[p].mul_(there).view(-1))
+            part["looked"].view(-1).index_add_(0, i, looked[p].mul_(there).view(-1))
+        self._tint(small, tint, K, Q, sign, who, keys)
+        if len(new) < n:
+            with self.lock:
+                self.fine.leave([p.near for p, s in zip(puts, signs) if s < 0])
 
-    def _tint(self, D, tint, K, Q, sign, who):
+    def _region(self, k):
+        """The region that pieces are in, by number."""
+        x, y, z = (self.places(k) // REGION).T
+        return (x * self.n_regions[1] + y) * self.n_regions[2] + z
+
+    def _in_region(self, b):
+        _, ny, nz = self.n_pieces
+        return (b // (ny * nz) % REGION * REGION + b // nz % ny % REGION) * REGION + b % nz % REGION
+
+    def _light(self, regions):
+        """The cells of these regions are there from now on. They are few: they stay, and nobody counts who tells them."""
+        k = np.unique(regions)
+        if len(k := k[self.light.row[k] < 0]) and len(self.light.take([k])[0]) < len(k):
+            raise torch.OutOfMemoryError("no room for the light")  # nothing is told yet
+
+    def _found(self, keys, which, x, y, z):
+        """Among the pairs of who tells and the piece it tells, `keys` (the pairs in turn, the piece's row): the row of the piece in which each of these places (in pieces) is, and whether it is told."""
+        at, row = keys
+        if not len(at):
+            return torch.zeros_like(x), torch.zeros_like(x, dtype=torch.bool)
+        k = which * len(self.fine.row) + self.piece(x, y, z)
+        i = torch.searchsorted(at, k).clamp_(max=len(at) - 1)
+        return row[i], at[i] == k
+
+    def _tint(self, D, tint, K, Q, sign, who, keys):
         """The colours of pictures at half their size, where their surface is and a little before and behind it. The last, for it says what is to be drawn anew."""
         n, h, w = D.shape
         v, u = torch.meshgrid(torch.arange(h, device=D.device) * 2 + 0.5, torch.arange(w, device=D.device) * 2 + 0.5, indexing="ij")
         ray = (u - K[:, 2, None, None]) / K[:, 0, None, None], (v - K[:, 3, None, None]) / K[:, 1, None, None]
-        size, half = 2 * self.size, torch.tensor(self.half, device=D.device)
-        good, back, t = (D > 0) & (tint.sum(-1) > 0), Q[:, None, None, :3, :3].transpose(-1, -2), torch.cat([tint.int(), torch.ones_like(tint[..., :1], dtype=torch.int32)], -1)
-        for s in (-0.5, 0.0, 0.5):
-            z = D + s * size
-            X = torch.stack([ray[0] * z - Q[:, 0, 3, None, None], ray[1] * z - Q[:, 1, 3, None, None], z - Q[:, 2, 3, None, None]], -1)
-            q = torch.floor((torch.stack(_turn(X, back), -1) - self.low) / size).long()
-            ok = good & ((q >= 0) & (q < half)).all(-1)
-            i = torch.where(ok, (q[..., 0] * self.half[1] + q[..., 1]) * self.half[2] + q[..., 2], 0)
-            self.tint.view(-1, 4).index_add_(0, i.view(-1), (t * (sign * ok)[..., None]).view(-1, 4))
-            self.card[torch.where(ok & (sign > 0), i, len(self.card) - 1).view(-1)] = who[:, None, None].expand(n, h, w).reshape(-1)
-        q = torch.where(ok[..., None], q, 0) // (BLOCK // 2)
-        self.changed.view(-1).index_add_(0, ((q[..., 0] * self.blocks[1] + q[..., 1]) * self.blocks[2] + q[..., 2]).view(-1), ok.float().view(-1))
+        size, wide = 2 * self.size, SIDE // 2
+        z = D + torch.tensor([-0.5, 0.0, 0.5]).mul(size).view(3, 1, 1, 1).to(D.device, non_blocking=True)
+        X = torch.stack([ray[0] * z - Q[:, 0, 3, None, None], ray[1] * z - Q[:, 1, 3, None, None], z - Q[:, 2, 3, None, None]], -1)
+        q = torch.floor((torch.stack(_turn(X, Q[:, None, None, :3, :3].transpose(-1, -2)), -1) - self.low) / size).long().unbind(-1)
+        ok = (D > 0) & (tint.sum(-1) > 0) & self._inside(*q, 2)
+        q = [torch.where(ok, a, 0) for a in q]
+        row, told = self._found(keys, torch.arange(n, device=D.device)[:, None, None], *(a // wide for a in q))
+        ok, i = ok & told, (q[0] % wide * wide + q[1] % wide) * wide + q[2] % wide
+        t, who = torch.cat([tint.int(), torch.ones_like(tint[..., :1], dtype=torch.int32)], -1), who[:, None, None].expand(3, n, h, w).reshape(-1)
+        for p, part in enumerate(list(self.fine.parts)):
+            here = ok & (row // self.fine.step == p)
+            r = torch.where(here, row - p * self.fine.step, self.fine.step) * TINTS + i
+            part["tint"].view(-1, 4).index_add_(0, r.view(-1), (t * (sign * here)[..., None]).view(-1, 4))
+            part["card"].view(-1)[torch.where(here & (sign > 0), r, self.fine.step * TINTS).view(-1)] = who
+        self._change(*(a[2] // (BLOCK // 2) for a in q), ok[2])
+
+    def _change(self, x, y, z, ok):
+        """These pieces of BLOCK cubes are to be drawn anew."""
+        self.changed.view(-1).index_add_(0, ((x * self.blocks[1] + y) * self.blocks[2] + z).view(-1), ok.float().view(-1))
 
     # ── the laser ──
 
+    def _along(self, points, poses):
+        """Which pieces lines (their points before the camera, m, on the processor) have a point in, or a band about it: of each line their numbers in turn; and the regions their light
+        comes through."""
+        many, P = np.array([len(X) for X in points]), np.asarray(poses, np.float32)
+        of, X = np.repeat(np.arange(len(many), dtype=np.int64), many), np.concatenate(points).astype(np.float32)
+        fourth = (np.arange(len(X)) - np.r_[0, np.cumsum(many)[:-1]][of]) % 4 == 0
+        k = X[:, 2] < FAR
+        of, X, fourth = of[k], X[k], fourth[k]
+        ray, at, S = np.einsum("ni,nij->nj", X, P[of, :3, :3]), (-np.einsum("ni,nij->nj", P[:, :3, 3], P[:, :3, :3]) - np.float32(self.corner))[of], SIDE * self.size
+        z, key = X[:, 2:], []
+        for s in np.linspace(-self.band, self.band + self.size, 4, dtype=np.float32):
+            q = np.floor((ray[fourth] * (1 - s / z[fourth]) + at[fourth]) / S).astype(np.int64)
+            k = (of[fourth] * len(self.fine.row) + self.piece(*q.T))[((q >= 0) & (q < self.n_pieces)).all(1)]
+            key.append(k[np.diff(k, prepend=-1) != 0])
+        who, k = np.divmod(np.unique(np.concatenate(key)), len(self.fine.row))
+        near = np.split(k.astype(np.int32), np.searchsorted(who, np.arange(1, len(many))))
+        # the light of a point is shorter than a region is wide: it lies in those of its two ends and what is between them; and most points lie as the one before
+        wide, tip = np.float32(1 / (REGION * S)), ray * np.maximum(1 - np.float32((self.before + 1) * self.band) / z, 0)
+        a, b = ((np.floor(((f(ray, tip) + at) + e) * wide)).astype(np.int32) for f, e in ((np.minimum, np.float32(-1e-3)), (np.maximum, np.float32(1e-3))))
+        k = np.r_[True, ((a[1:] != a[:-1]) | (b[1:] != b[:-1])).any(1)][:len(a)]
+        q, lit = (a[k], b[k]), np.zeros(self.n_regions, bool)
+        for i in _steps(2):
+            x = np.stack([q[c][:, axis] for axis, c in enumerate(i)], 1)
+            lit[tuple(x[((x >= 0) & (x < self.n_regions)).all(1)].T)] = True
+        return near, np.flatnonzero(lit)
+
     @torch.inference_mode()
-    def lines(self, Y, of, poses, signs, loud, focal=410.0, apart=2):
+    def lines(self, Y, of, poses, signs, loud, points=None, near=None, focal=410.0, apart=2):
         """Lines of the laser into the room (1) or out of it (-1): their points Y (m, 3) before the camera, m, on the card, of the line `of` (m,); each line's pose,
         world to camera, and how `loud` it is beside a pixel. They are told along their rays, a band behind the point and `before` it. They say where the surface
-        is, not that there is one.
-        `focal`, `apart`: px, of the picture they were found in and from one point to the next: so many fall into one cube."""
-        dev = self.device
-        P, z, n = _card(poses, dev)[of], Y[:, 2], torch.tensor(self.dim, device=dev)
-        count = (COUNT * _card(loud, dev)[of] * (ONE / laser(z)) ** 2 * (z * apart / (focal * self.size)).clamp(max=1) / 2).round().clamp_min(1).int() * _up(np.array(signs, np.int32), dev)[of]
-        s = torch.arange(-5, int(round(5 * self.before)) + 1, device=dev) * (self.size / 2)  # half a cube at a time
-        for i in range(0, len(s), 12):
-            z_ = z[:, None] - s[i:i + 12]
-            q = torch.stack(_turn(Y[:, None] * (z_ / z[:, None])[..., None] - P[:, None, :3, 3], P[:, None, :3, :3].transpose(-1, -2)), -1)
-            q = torch.floor((q - self.low) / self.size).long()
-            d = (z[:, None] - (_turn(self.low + (q + 0.5) * self.size, P[:, None])[2] + P[:, None, 2, 3])) / self.band
-            ok = ((q >= 0) & (q < n)).all(-1) & (d > -1) & (z_ > 0.15)
-            self._tell(torch.where(ok, self._at(*q.unbind(-1)), 0).view(-1), (count[:, None] * ok).view(-1), d.clamp(-1, 1).view(-1))
-        q = torch.floor((torch.stack(_turn(Y - P[:, :3, 3], P[:, :3, :3].transpose(-1, -2)), -1) - self.low) / self.size).long()
-        ok = ((q >= 0) & (q < n)).all(-1)
-        q = torch.where(ok[:, None], q, 0) // BLOCK  # what is to be drawn anew
-        self.changed.view(-1).index_add_(0, (q[:, 0] * self.blocks[1] + q[:, 1]) * self.blocks[2] + q[:, 2], ok.float())
+        is, not that there is one: so what is further off than a picture is asked for tells nothing.
+        `points`: of each the same points, on the processor. `near`: a list with the pieces that each of those that go out was told to when it went in; those of the others are put into it.
+        `focal`, `apart`: px, of the picture they were found in and from one point to the next: so many fall into one cube.
+        -> of each line whether it lacks something: the card was full"""
+        dev, signs, near = self.device, np.array(signs, np.int32), [None] * len(signs) if near is None else near
+        points = points or np.split(Y.cpu().numpy(), np.flatnonzero(np.diff(of.cpu().numpy())) + 1)
+        if len(todo := [i for i, k in enumerate(near) if k is None]):
+            some, regions = self._along([points[i] for i in todo], np.asarray(poses)[todo])
+            for i, k in zip(todo, some):
+                near[i] = k
+        with self.lock:
+            if len(todo):
+                self._light(regions)
+            new, lacks = np.flatnonzero(signs > 0), np.zeros(len(signs), bool)
+            if len(new):
+                for i, k in zip(new, self.fine.take([near[i] for i in new], SPARE_GB)):
+                    near[i], lacks[i] = k, len(k) < len(near[i])
+            every, which = np.concatenate(near), np.repeat(np.arange(len(near), dtype=np.int64), [len(k) for k in near])
+            keys = _up(which * len(self.fine.row) + every.astype(np.int64), dev), _up(self.fine.row[every], dev)
+        P, z, sign = _card(poses, dev)[of], Y[:, 2], _up(signs, dev)[of]
+        count = (COUNT * _card(loud, dev)[of] * (ONE / laser(z)) ** 2 * (z * apart / (focal * self.size)).clamp(max=1) / 2).round().clamp_min(1).int() * sign
 
-    # ── what is asked of it ──
+        # each point's ray and eye in the room, from its corner; how deep its places are before the camera
+        ray, eye = (torch.stack(_turn(a, P[:, :3, :3].transpose(-1, -2)), -1)[:, None] for a in (Y / z[:, None], -P[:, :3, 3]))
+        eye, (ax, ay, az) = eye - self.low, P[:, 2, :3, None].unbind(1)
+        low = (P[:, 2, 0] * self.low[0] + P[:, 2, 1] * self.low[1] + P[:, 2, 2] * self.low[2] + P[:, 2, 3] - z)[:, None]
+
+        def along(s, m):
+            """The points moved by s towards the camera: in which box of m cubes a side each is then, how far the middle of that is before the point, in bands, and whether it is to be
+            told: in the room, and not further from that middle than half a cube, for a box hears what a cube in its middle would."""
+            z_, size = z[:, None] - s, m * self.size
+            q = (ray * z_[..., None]).add_(eye).div_(size)
+            i = q.floor()
+            ok = (z_ > 0.15) & (z[:, None] < FAR)
+            if m > 1:
+                ok &= ((q - i).sub_(0.5).abs_() <= 0.5 / m).all(-1)
+            x, y, k = i.unbind(-1)
+            d = ((x + 0.5) * ax).add_((y + 0.5) * ay).add_((k + 0.5) * az).mul_(size).add_(low).div_(-self.band)
+            x, y, k = i.long().unbind(-1)
+            ok &= self._inside(x, y, k, m)
+            return *(torch.where(ok, a, 0) for a in (x, y, k)), d, ok
+        clear = self.band + 3**0.5 / 2 * CELL * self.size  # a cell whose middle is so far before the point is all a band before it
+        until, half = int(np.ceil(2 * clear / self.size)), self.size / 2  # half a cube at a time
+        for s in torch.arange(-5, until + 1, device=dev).mul(half).split(8):
+            x, y, k, d, ok = along(s, 1)
+            row, told = self._found(keys, of[:, None], x // SIDE, y // SIDE, k // SIDE)
+            cube, told = (x % SIDE * SIDE + y % SIDE) * SIDE + k % SIDE, ok & told & (d > -1)
+            for p, part in enumerate(list(self.fine.parts)):
+                here = told & (row // self.fine.step == p)
+                part["both"].view(-1).index_add_(0, (torch.where(here, row - p * self.fine.step, self.fine.step) * CUBES + cube).view(-1), _both(count[:, None] * here, d.clamp(-1, 1)).view(-1))
+        for s in torch.arange(until - 3, int(round(5 * self.before)) + 1, 2, device=dev).mul(half).split(8):  # a whole one here, that counts twice
+            x, y, k, d, ok = along(s, CELL)
+            region, cell = self._lit(x, y, k)
+            row, told = self.light.on_card[region].long(), ok & (d > clear / self.band)
+            for p, part in enumerate(list(self.light.parts)):
+                here = told & (row // self.light.step == p)
+                part["sure"].view(-1).index_add_(0, (torch.where(here, row - p * self.light.step, self.light.step) * REGION**3 * CELLS + cell).view(-1), (2 * count[:, None] * here).view(-1))
+        if (signs < 0).any():
+            with self.lock:
+                self.fine.leave([k for k, x in zip(near, signs) if x < 0])
+        q = torch.floor((torch.stack(_turn(Y - P[:, :3, 3], P[:, :3, :3].transpose(-1, -2)), -1) - self.low) / self.size).long().unbind(-1)
+        ok = self._inside(*q)
+        self._change(*(torch.where(ok, a, 0) // BLOCK for a in q), ok)
+        return lacks
+
+    # ── all of it ──
 
     def kept(self):
         """All of it, in the computer's memory: with it `back` makes the room what it was, and needs nothing of the card."""
-        return [a.to("cpu", copy=True) for a in (self.both, self.looked, self.tint, self.card, self.changed)]
+        with self.lock:
+            return self.fine.kept(), self.light.kept(), self.changed.to("cpu", copy=True)
 
     def back(self, kept):
-        for a, b in zip((self.both, self.looked, self.tint, self.card, self.changed), kept):
-            a.copy_(b)
+        with self.lock:
+            self.fine.back(kept[0]), self.light.back(kept[1]), self.changed.copy_(kept[2])
 
     def clear(self):
-        self.card.fill_(NOBODY)
-        for a in (self.both, self.looked, self.tint, self.changed):
-            a.zero_()
+        with self.lock:
+            self.fine.clear(), self.light.clear(), self.changed.zero_()
+
+    def bytes(self):
+        """Of the card, that it has now."""
+        return sum(a.nbytes for pool in (self.fine, self.light) for a in (pool.on_card, *(a for part in pool.parts for a in part.values()))) + self.changed.nbytes
+
+    def bounds(self):
+        """The corners of what is in it, m, or None."""
+        if not len(k := self.places(self.there())):
+            return None
+        return self.corner + k.min(0) * SIDE * self.size, self.corner + (k.max(0) + 1) * SIDE * self.size
 
     @torch.inference_mode()
-    def at(self, X):
-        """As fuse.Room.at: of the places X (n, 3), m, how far the surface is, and the weight of that, 0 where nobody looked."""
-        i = torch.floor((torch.as_tensor(X, dtype=torch.float32, device=self.device) - self.low) / self.size).long()
-        dim = torch.tensor(self.dim, device=self.device)
-        ok, i = ((i >= 0) & (i < dim)).all(1), tuple(i.clamp(min=0).minimum(dim - 1).T)
-        return self.far[i].cpu().numpy(), torch.where(ok, self.weight[i], 0.0).cpu().numpy()
-
-    @torch.inference_mode()
-    def surface(self, least=2.0, most=None):
-        """As fuse.Room.surface, a part of the room at a time, so that it takes little memory beside."""
-        P, C = [torch.zeros((0, 3), device=self.device)], [torch.zeros((0, 3), device=self.device)]
-        for axis, i, _, a, b in self._between(least):
-            at = self.low + (i + 0.5) * self.size
-            at[:, axis] += a / (a - b) * self.size
-            P.append(at), C.append(self.colour[tuple(i.T)])
-        P, C = torch.cat(P), torch.cat(C)
-        if most and len(P) > most:
-            k = torch.randperm(len(P), device=self.device)[:most]
-            P, C = P[k], C[k]
-        return P.cpu().numpy(), C.clamp(0, 255).byte().cpu().numpy(), np.zeros(len(P), np.uint8)
-
-    def _between(self, least):
-        """Where the surface passes from one cube to the next, along one axis after the other and a part of the room at a time: (axis, the one (n, 3), the other, how far the
-        surface is from each)."""
-        for axis in range(3):
-            for x in range(0, self.dim[0], 96):
-                y = min(x + 96 + (axis == 0), self.dim[0])
-                f, w, m = self.both[x:y] >> LOW, self.looked[x:y], (y - x if axis == 0 else self.dim[axis]) - 1
-                i = torch.nonzero((torch.minimum(w.narrow(axis, 0, m), w.narrow(axis, 1, m)) > least * COUNT) & ((f.narrow(axis, 0, m) < 0) != (f.narrow(axis, 1, m) < 0)))
-                i[:, 0] += x
-                j = i.clone()
-                j[:, axis] += 1
-                a, b = self.far[tuple(i.T)], self.far[tuple(j.T)]
-                ok = (a * b < 0) & (a.abs() + b.abs() < 1.5)
-                yield axis, i[ok], j[ok], a[ok], b[ok]
+    def ease(self, at_once=40000):
+        """The laser's points, louder than the pictures about them, stand out of the finished room as ridges of 1 to 3 mm. So each cube near the surface is told, once, what those about
+        it say of the plane through it, each by how sure it is, and only those that agree with it: another sheet, an edge or a thin thing has no say. -> how many cubes"""
+        about = torch.from_numpy(_steps(2 * ABOUT + 1) - ABOUT).to(self.device)
+        o, middle = about.float(), len(about) // 2
+        near = torch.exp(-(o**2).sum(1) / (2 * (0.6 * ABOUT + 0.2) ** 2))
+        inner, slope, agree = torch.from_numpy(_steps(SIDE)).to(self.device), self.size / self.band, AGREE / self.band
+        cubes = [torch.zeros((0, 3), dtype=torch.long, device=self.device)]
+        for k in torch.from_numpy(self.places(self.there()) * SIDE).to(self.device).split(2000):
+            q = (k[:, None] + inner).view(-1, 3)
+            both = self.sums(*q.unbind(-1))[0]
+            cubes.append(q[((both & (1 << LOW) - 1) > 0) & (self._far(both).abs() < 0.95)])
+        cubes, said = torch.cat(cubes), []
+        for q in cubes.split(at_once):
+            both = self.sums(*(q[:, None] + about).unbind(-1))[0]
+            sure, far = (both & (1 << LOW) - 1).float(), self._far(both)
+            ok = (sure > 0) & (far.abs() < 0.98)
+            # which way the surface looks: the plane of all of them, where the loud ones count less
+            w = sure.sqrt() * near * ok
+            n = w.sum(1, keepdim=True).clamp_min(1e-6)
+            d = o - ((w[..., None] * o).sum(1) / n)[:, None]
+            A = torch.einsum("nk,nki,nkj->nij", w, d, d) / n[..., None] + 0.05 * torch.eye(3, device=self.device)
+            s = torch.linalg.solve(A, torch.einsum("nk,nki,nk->ni", w, d, far - (w * far).sum(1, keepdim=True) / n) / n)
+            here = far - s / s.norm(dim=1, keepdim=True).clamp_min(1e-6) @ o.T * slope  # how far the surface is from the middle one, by each
+            w = sure * near * (ok & ((here - far[:, middle, None]).abs() < agree))
+            new = ((w * here).sum(1) / w.sum(1).clamp_min(1e-6)).clamp(-1, 1)
+            of = both[:, middle] & (1 << LOW) - 1
+            said.append((of.double() * new.double() * BAND).round().long() * (1 << LOW) + of)
+        if said:  # all at once: none hears what another was told
+            self.write(cubes, both=torch.cat(said))
+        return len(cubes)
 
     @torch.inference_mode()
     def tidy(self, few=FEW, least=2.0):
@@ -301,13 +644,36 @@ class Sums:
         one, two = np.concatenate(one), np.concatenate(two)
         _, heap = connected_components(coo_matrix((np.ones(len(one), np.int8), (one, two)), (len(at), len(at))), directed=False)
         speck = (np.bincount(heap, points) < few)[heap][of.reshape(-1)]
-        for K in (I[speck], J[speck]):
-            self.looked[tuple(torch.from_numpy(K.T).to(self.device))] = 0
+        self.write(torch.from_numpy(np.concatenate([I[speck], J[speck]])).to(self.device), looked=0)  # of each two at least one is in a piece that has cubes
         return int(speck.sum())
 
+    @torch.inference_mode()
+    def write(self, q, both=None, looked=None):
+        """Cubes q (n, 3), each once, are to say this from now on, as `sums` reads it, whatever light came through them. For the finished room: after that nothing can be taken out any more.
+        -> which of them could be told: those in pieces that have cubes"""
+        ok = self._inside(*q.unbind(-1))
+        x, y, z = torch.where(ok[:, None], q, 0).unbind(-1)
+        row, cube = torch.where(ok, self.fine.on_card[self.piece(x // SIDE, y // SIDE, z // SIDE)], -1).long(), (x % SIDE * SIDE + y % SIDE) * SIDE + z % SIDE
+        sure, seen = self.light.read(*self._lit(x // CELL, y // CELL, z // CELL), "sure", "looked")
+        for p, part in enumerate(self.fine.parts):
+            here = row // self.fine.step == p
+            for name, new, light in (("both", both, sure.long() * AIR), ("looked", looked, seen)):
+                if new is not None:
+                    part[name][row[here] - p * self.fine.step, cube[here]] = (new - light)[here]
+        return row >= 0
+
     def unlike(self, other):
-        """In how many cubes two rooms are not the same."""
-        return int((self.both != other.both).sum()) + int((self.looked != other.looked).sum()) + int((self.tint != other.tint).any(-1).sum())
+        """In how many cubes two rooms are not the same, and in how many cells of their light."""
+        return self.fine.unlike(other.fine, ("both", "looked", "tint")) + self.light.unlike(other.light, ("sure", "looked"))
+
+
+def _steps(n):
+    """The places in a cube of n x n x n, the last axis first: (n^3, 3)."""
+    return np.stack(np.meshgrid(*[np.arange(n, dtype=np.int64)] * 3, indexing="ij"), -1).reshape(-1, 3)
+
+
+def _both(count, d):
+    return (count * (d * BAND).round().int()).long() * (1 << LOW) + count
 
 
 def _up(x, dev):
