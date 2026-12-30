@@ -311,13 +311,21 @@ films; what a render leaves out is said there.
 **One round about a body on the board in 50 s, by the same hand**, through the
 host as a live scan goes (`replay-pair`, `replay`):
 
-| | Two phones at 15 | One phone at 30 |
-|---|---|---|
-| Points in the fitted cloud | 67 819 | 68 017 |
-| Off the body, median / 95 %, mm | 0.17 / 0.54 | 0.19 / 0.58 |
-| Of what the laser reached, with a point within 1 / 2 mm | 48.7 / 59.5 % | 48.3 / 57.4 % |
-| Frames without a pose | 0 of 743 | 0 of 1314 |
-| The body off by the pose, median / 95 %, mm | 0.16 / 0.29 | 0.19 / 0.25 |
+| | Two phones at 15 | One phone at 30 | Two phones at 30 |
+|---|---|---|---|
+| Points in the fitted cloud | 67 819 | 68 017 | 153 728 |
+| Off the body, median / 95 %, mm | 0.17 / 0.54 | 0.19 / 0.58 | 0.16 / 0.54 |
+| Of what the laser reached, with a point within 1 / 2 mm | 48.7 / 59.5 % | 48.3 / 57.4 % | 65.1 / 73.0 % |
+| Frames without a pose | 0 of 743 | 0 of 1314 | 0 of 1485 |
+| The body off by the pose, median / 95 %, mm | 0.16 / 0.29 | 0.19 / 0.25 | 0.14 / 0.22 |
+
+With the calibration as `calibrate.py` found it from a film of its own, in place
+of the true one, the first column is the same: 0.17 / 0.53 mm, 48.9 / 59.8 %.
+
+**The last column is what the way to [30 frames a second](#one-flash-two-shutters) is
+worth**: two phones whose readouts are short enough (it was rendered with 10 ms
+each), or two like the A23 with one camera's phase shifted, which needs a change
+in the app.
 
 **So two phones at 15 frames a second are no better than one at 30 where the hand
 goes all round.** There is one line of light, and it passes half as often. What
@@ -352,6 +360,13 @@ What each part is worth:
 | Stereo of one flash's two pictures | nothing for the model: as much reached, the same error, for the poses are good to 0.02 mm there already. **Left out.** A search over many views where the laser missed did help, with one phone too (`--fill`): 19 to 16 % of a toy car's surface guessed |
 | The size by the distance between the cameras, without a board | **Not built.** By calculation, from a calibration 0.024 deg and 0.05 mm off, as one was on a rendered film: 0.1 % at 350 mm, but 0.5 % at 2 m, no better than the laser's plane gives a room today (0.2 to 0.6 % on a recorded walk). It is worth having at a table; a room needs phones farther apart |
 | Colour from both | one phone's white is brought to the other's within 1.3 % |
+
+**Does the PC keep up?** Both streams of the rendered pair played at the camera's
+pace, 15 frames a second each, decoded and followed at the same time in WSL with
+7 processors: 94 % of the frames were taken, most of the others are where the
+player opens the next file of the film, and the load was 1.6 processors. The
+tracker took 5 ms a frame, 37 the longest. At 30 the player itself was too slow,
+so that says nothing yet. Not in it: the network, the joint, the preview.
 
 **The point gate.** One phone's settings ask for 15 deg between the line of sight
 and the light. On the mount it is 14 deg at 350 mm and less beyond, and with that
