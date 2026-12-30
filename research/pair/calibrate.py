@@ -22,6 +22,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from scipy import sparse
 from scipy.interpolate import RBFInterpolator
 
 for part in ("boardless", "postscan", "."):
@@ -30,7 +31,8 @@ import laser as stripes  # noqa: E402
 from shared import charuco  # noqa: E402
 from shared.film import GYRO, Film, objects, pictures, records, sensor  # noqa: E402
 from shared.lens import project, rays, slopes  # noqa: E402
-from shared.space import exp, log, ortho, skew  # noqa: E402
+from shared.space import exp, ortho, skew  # noqa: E402
+from shared.space import log as vector  # noqa: E402
 
 EYES = "a", "b"
 GOOD = 1.2  # px: a corner further off is no crossing (the edge of a thing, a shadow)
@@ -262,60 +264,99 @@ class Together:
         Y, _ = self.seen()
         return np.where((self.eye == 0)[:, None], project(Y, self.lens[0]), project(Y, self.lens[1])) - self.uv
 
-    def solve(self, use=None, free="lens place board", rounds=24, warm=False):
-        """Gauss-Newton with the flashes' poses taken out of the system; `use`: which corners have a say; `free`: what beside the
-        poses may move. charuco.bundle, for two cameras."""
+    def system(self, w, e, JY, Jc, turned):
+        """The normal equations with each flash's pose taken out of them, for what all flashes share: (H, g), and what gives the
+        poses back from it. `w`: each corner's say, `e`: its error, `JY`: how that moves with the point in the camera that saw it,
+        `Jc`: with both lenses and b's place."""
         N, M, fi, pi, b = len(self.R), len(self.X), self.fi, self.pi, self.eye == 1
         G = 24 + 3 * M
-        used = np.ones(len(fi)) if use is None else use.astype(float)
-        held = 1e18
-        # the print is where it was drawn, give or take: this holds the size and the place, which the pictures do not tell; the lenses
-        # and b's place are not pulled anywhere, only kept from running off where nothing tells of them
-        prior = np.r_[np.full(18, 1e-6 if "lens" in free else held), np.full(6, 1e-6 if "place" in free else held), np.full(3 * M, 0.1 if "board" in free else held)]
-        gather = lambda at, a, n: np.stack([np.bincount(at, c, n) for c in a.reshape(len(a), -1).T], 1).reshape(n, *a.shape[1:])  # noqa: E731
-        for it in range(rounds):
-            Y, turned = self.seen()
-            px, JY, Jc = np.empty((len(fi), 2)), np.empty((len(fi), 2, 3)), np.zeros((len(fi), 2, 24))
-            for e in (0, 1):
-                k = self.eye == e
-                px[k], JY[k], Jc[k, :, 9 * e : 9 * e + 9] = slopes(Y[k], self.lens[e])
-            e = px - self.uv
-            n2 = (e**2).sum(1)
-            wide = not warm and it < 6
-            w = used / (1 + n2 / (3.0 if wide else 0.35) ** 2) ** 2 * ((wide or it < 9 and not warm) | (n2 < 2.5**2))
-            J = JY.copy()
-            J[b] = JY[b] @ self.r.T  # by a point in a's camera
-            Jc[b, :, 18:21], Jc[b, :, 21:24] = J[b] @ skew(self._from_b(turned)[b]), -J[b]
-            Jp, JX = np.concatenate([-J @ skew(turned), J], 2), J @ self.R[fi]
-            wJp, we = w[:, None, None] * Jp, w[:, None] * e
-            Hpp, bp = gather(fi, Jp.transpose(0, 2, 1) @ wJp, N), gather(fi, np.einsum("nki,nk->ni", Jp, we), N)
-            Hpg = np.zeros((N, 6, G))
-            Hpg[:, :, :24] = gather(fi, wJp.transpose(0, 2, 1) @ Jc, N)
-            # a corner is seen by either eye at one flash: both add to the same place
-            Hpg[:, :, 24:] = gather(fi * M + pi, wJp.transpose(0, 2, 1) @ JX, N * M).reshape(N, M, 6, 3).transpose(0, 2, 1, 3).reshape(N, 6, -1)
-            H, g = np.zeros((G, G)), np.zeros(G)
-            H[:24, :24], g[:24] = np.einsum("nki,n,nkj->ij", Jc, w, Jc), np.einsum("nki,nk->i", Jc, we)
-            cX, XX = gather(pi, np.einsum("nki,n,nkj->nij", Jc, w, JX), M), gather(pi, np.einsum("nki,n,nkj->nij", JX, w, JX), M)
-            g[24:] = gather(pi, np.einsum("nki,nk->ni", JX, we), M).ravel()
-            for m in range(M):
-                s = np.s_[24 + 3 * m : 27 + 3 * m]
-                H[:24, s], H[s, :24], H[s, s] = cX[m], cX[m].T, XX[m]
-            inv = np.linalg.inv(Hpp + 1e-6 * (np.einsum("nii->ni", Hpp) + 1e-9)[:, :, None] * np.eye(6))
-            H += np.diag(prior) - Hpg.reshape(-1, G).T @ (inv @ Hpg).reshape(-1, G)
-            g += np.r_[np.zeros(24), (0.1 if "board" in free else 0) * (self.X - self.X0).ravel()] - np.einsum("nia,nij,nj->a", Hpg, inv, bp)
-            dg = -np.linalg.solve(H, g)
-            dp = -np.einsum("nij,nj->ni", inv, bp + Hpg @ dg)
-            self.R, self.T = exp(dp[:, :3]) @ self.R, self.T + dp[:, 3:]
+
+        def gather(at, x, n):
+            by = sparse.csr_matrix((np.ones(len(at)), (at, np.arange(len(at)))), (n, len(at)))
+            return (by @ x.reshape(len(x), -1)).reshape(n, *x.shape[1:])
+
+        J = JY.copy()
+        J[b] = JY[b] @ self.r.T  # with the point in a's camera
+        Jp, JX = np.concatenate([-J @ skew(turned), J], 2), J @ self.R[fi]
+        wJp, wJX, we = (w[:, None, None] * Jp).transpose(0, 2, 1), (w[:, None, None] * JX).transpose(0, 2, 1), (w[:, None] * e)[:, :, None]
+        Hpp, bp = gather(fi, wJp @ Jp, N), gather(fi, Jp.transpose(0, 2, 1) @ we, N)[:, :, 0]
+        Hpp = Hpp + 1e-6 * (np.einsum("nii->ni", Hpp) + 1e-9)[:, :, None] * np.eye(6)
+        if Jc is None:
+            return Hpp, bp
+        Jc[b, :, 18:21], Jc[b, :, 21:24] = J[b] @ skew(turned[b] + self.T[fi[b]] - self.t), -J[b]
+        Hpg = np.zeros((N, 6, G))
+        Hpg[:, :, :24] = gather(fi, wJp @ Jc, N)
+        Hpg[:, :, 24:] = gather(fi * M + pi, wJp @ JX, N * M).reshape(N, M, 6, 3).transpose(0, 2, 1, 3).reshape(N, 6, -1)
+        H, g = np.zeros((G, G)), np.zeros(G)
+        wJc = w[:, None, None] * Jc
+        H[:24, :24], g[:24] = np.tensordot(wJc, Jc, ((0, 1), (0, 1))), np.einsum("nki,nk->i", wJc, e)
+        cX = gather(pi, Jc.transpose(0, 2, 1) @ wJX.transpose(0, 2, 1), M).transpose(1, 0, 2).reshape(24, -1)
+        H[:24, 24:], H[24:, :24], g[24:] = cX, cX.T, gather(pi, JX.transpose(0, 2, 1) @ we, M).ravel()
+        k = 24 + np.arange(3 * M).reshape(M, 3)
+        H[k[:, :, None], k[:, None, :]] = gather(pi, wJX @ JX, M)
+        inv = np.linalg.inv(Hpp)
+        back = inv @ Hpg
+        return H - np.tensordot(Hpg, back, ((0, 1), (0, 1))), g - np.einsum("nia,ni->a", back, bp), lambda dg: -np.einsum("nij,nj->ni", inv, bp + Hpg @ dg)
+
+    def held(self, free):
+        """What keeps each number that all share where it is: 1e18 where it is not `free`. The print is where it was drawn, give or
+        take: this holds the size and the place, which the pictures do not tell. The lenses and b's place are not pulled anywhere,
+        only kept from running off where nothing tells of them."""
+        return np.r_[np.full(18, 1e-6 if "lens" in free else 1e18), np.full(6, 1e-6 if "place" in free else 1e18), np.full(3 * len(self.X), 0.1 if "board" in free else 1e18)]
+
+    def step(self, use, free, wide, cut):
+        """One step of the solve; how far all but the poses went. `wide`: px within which an error is no outlier's."""
+        Y, turned = self.seen()
+        px, JY, Jc = np.empty((len(Y), 2)), np.empty((len(Y), 2, 3)), np.zeros((len(Y), 2, 24)) if free else None
+        for i in (0, 1):
+            k = self.eye == i
+            px[k], JY[k], own = slopes(Y[k], self.lens[i])
+            if free:
+                Jc[k, :, 9 * i : 9 * i + 9] = own
+        e = px - self.uv
+        n2 = (e**2).sum(1)
+        w = use / (1 + n2 / wide**2) ** 2 * (~cut | (n2 < 2.5**2))
+        if not free:
+            H, g = self.system(w, e, JY, None, turned)
+            dp, dg = -np.linalg.solve(H, g[:, :, None])[:, :, 0], np.zeros(24)
+        else:
+            H, g, poses = self.system(w, e, JY, Jc, turned)
+            dg = -np.linalg.solve(H + np.diag(self.held(free)), g + np.r_[np.zeros(24), (0.1 if "board" in free else 0) * (self.X - self.X0).ravel()])
+            dp = poses(dg)
             self.lens = self.lens + dg[:18].reshape(2, 9)
             self.r, self.t = ortho(exp(dg[18:21]) @ self.r), self.t + dg[21:24]
             self.X = self.X + dg[24:].reshape(-1, 3)
-            if (it > 12 or warm) and np.abs(dg[18:21]).max() < 1e-7 and np.abs(dg[21:]).max() < 2e-4 and np.abs(dp[:, 3:]).max() < 1e-2:
+        self.R, self.T = exp(dp[:, :3]) @ self.R, self.T + dp[:, 3:]
+        return max(np.abs(dg[18:21]).max() * 1e3, np.abs(dg[21:]).max(), np.abs(dp[:, 3:]).max() / 30)
+
+    def solve(self, use=None, free="lens place board", rounds=24, near=False):
+        """Gauss-Newton with the flashes' poses taken out of the system: charuco.bundle, for two cameras. `use`: which corners have a
+        say; `free`: what beside the poses may move; `near`: it is all but there already."""
+        use = np.ones(len(self.fi)) if use is None else use.astype(float)
+        for it in range(rounds):
+            # wide at first: the start is off by the print's bend; then what is not a corner has no say
+            far = self.step(use, free, 3.0 if it < 6 and not near else 0.35, near or it >= 9)
+            if (near or it > 9) and far < 3e-4:
                 break
         self.R = np.array([ortho(x) for x in self.R])
         return self
 
-    def _from_b(self, turned):
-        return turned + self.T[self.fi] - self.t
+    def without_each(self, part, free="lens place board"):
+        """b's place (turn as a vector, shift) as each `part` (one for each corner) less would have it, as far as it moves from the
+        one found with all: of the normal equations at the end of the solve, each part's own is taken off."""
+        Y, turned = self.seen()
+        own = []
+        for k in range(part.max() + 1):
+            q, i = self.part(np.unique(self.fi[part == k])), part == k
+            jy, jc = np.empty((i.sum(), 2, 3)), np.zeros((i.sum(), 2, 24))
+            for e in (0, 1):
+                m = q.eye == e
+                _, jy[m], jc[m, :, 9 * e : 9 * e + 9] = slopes(Y[i][m], self.lens[e])
+            e = q.errors()
+            n2 = (e**2).sum(1)
+            own.append(q.system(1 / (1 + n2 / 0.35**2) ** 2 * (n2 < 2.5**2), e, jy, jc, turned[i])[:2])
+        H, g = sum(h for h, _ in own) + np.diag(self.held(free)), sum(x for _, x in own)
+        return np.array([-np.linalg.solve(H - h, g - x)[18:24] for h, x in own])
 
     def part(self, flashes):
         """The same of some of the flashes only."""
@@ -336,7 +377,7 @@ def middle(turns, shifts):
     t = np.median(shifts, 0)
     R = turns[int(np.argmin(np.linalg.norm(shifts - t, axis=1)))]
     for _ in range(20):
-        w = np.array([log(x @ R.T) for x in turns])
+        w = np.array([vector(x @ R.T) for x in turns])
         R = exp(np.median(w, 0)) @ R
     return ortho(R), t
 
@@ -367,7 +408,7 @@ def together(found, phones, X, X0, log):
     stretch = np.arange(len(flashes)) // max(5, len(flashes) // 60)
     back = twice & (stretch % 5 == 2)
     fit = np.nonzero(~back)[0]
-    fit = fit[:: max(1, len(fit) // 700)]
+    fit = fit[:: -(-len(fit) // 500)]
     s = whole.part(fit).solve()
     known = np.bincount(s.pi[np.linalg.norm(s.errors(), axis=1) < GOOD], minlength=len(X0)) >= 15
     log(f"  {len(fit)} flashes, {len(s.fi)} corners: {np.median(np.linalg.norm(s.errors(), axis=1)):.3f} px at the median; the print {(s.X - X0)[known, 2].min():+.1f} to {(s.X - X0)[known, 2].max():+.1f} mm off flat")
@@ -377,35 +418,35 @@ def together(found, phones, X, X0, log):
     worse, e = {}, np.minimum(np.linalg.norm(s.errors(), axis=1), GOOD)
     for i, eye_ in enumerate(EYES):
         k = s.eye == i
-        q = Together(s.fi, s.eye, s.pi, s.uv, s.R, s.T, s.lens, s.r, s.t, s.X, X0).solve(k, free="lens board", rounds=8, warm=True)
+        q = Together(s.fi, s.eye, s.pi, s.uv, s.R, s.T, s.lens, s.r, s.t, s.X, X0).solve(k, free="lens board", rounds=6, near=True)
         worse[eye_] = [float(np.sqrt((x[k] ** 2).mean())) for x in (e, np.minimum(np.linalg.norm(q.errors(), axis=1), GOOD))]
     log("  " + ", ".join(f"phone {x}: {a:.3f} px together, {b:.3f} by itself" for x, (a, b) in worse.items()))
 
-    # how well it is known: solved again with each eighth of the film left out
-    eighth, rest = (np.arange(len(fit)) * 8 // len(fit))[s.fi], []
-    for k in range(8):
-        q = Together(s.fi, s.eye, s.pi, s.uv, s.R, s.T, s.lens, s.r, s.t, s.X, X0).solve(eighth != k, rounds=8, warm=True)
-        size = charuco.laid(q.R, q.T, q.X, X0, known)[3]
-        rest.append(np.r_[np.degrees(log(q.r @ s.r.T)), size * q.t])
-    rest = np.array(rest)
+    # how well it is known: what it would be with each eighth of the film left out
+    eighth = np.arange(len(fit)) * 8 // len(fit)
+    rest = s.without_each(eighth[s.fi])
     var = 7 / 8 * ((rest - rest.mean(0)) ** 2).sum(0)
-    sure = float(np.sqrt(var[:3].sum())), float(np.sqrt(var[3:].sum()))
+    sure = float(np.degrees(np.sqrt(var[:3].sum()))), float(np.sqrt(var[3:].sum()))
 
-    # and whether it stayed so: what each eighth says alone, the rest held
-    eighths = []
+    # and whether it stayed so: what each eighth says alone, begun anew from its own pairs, the lenses and the board held
+    eighths, at = [], {k: i for i, k in enumerate(both)}
     for k in range(8):
-        own = np.unique(s.fi[(eighth == k)])
-        own = own[twice[fit[own]]]
-        if len(own) >= 12:
-            q = s.part(own).solve(free="place", rounds=8, warm=True)
-            eighths.append(np.r_[np.degrees(log(q.r @ s.r.T)), q.t - s.t])
+        own = [i for i in fit[eighth == k] if flashes[i] in at]
+        own = own[:: -(-len(own) // 40) or 1]
+        if len(own) < 12:
+            continue
+        mine = [at[flashes[i]] for i in own]
+        q = whole.part(np.array(own))
+        q.lens, q.X, (q.r, q.t) = s.lens, s.X, middle(turns[mine], shifts[mine])
+        q.solve(free="place", rounds=14)
+        eighths.append(np.r_[np.degrees(vector(q.r @ s.r.T)), q.t - s.t])
     eighths = np.array(eighths)
 
     s.R, s.T, s.X, size = charuco.laid(s.R, s.T, s.X, X0, known)
     s.t = size * s.t
     s.X[~known] = np.nan
     whole.lens, whole.r, whole.t, whole.X = s.lens, s.r, s.t, np.where(np.isnan(s.X), X0, s.X)
-    whole.solve(known[whole.pi], free="", rounds=12, warm=True)
+    whole.solve(known[whole.pi], free="", rounds=12)
     e = np.linalg.norm(whole.errors(), axis=1)
     kept = back[whole.fi] & known[whole.pi]
     held_out = float(np.sqrt((np.minimum(e[kept], GOOD) ** 2).mean()))
@@ -413,7 +454,7 @@ def together(found, phones, X, X0, log):
     per = np.bincount(whole.fi[ok], minlength=len(flashes))
     whole.good = per >= 12
     whole.rms = {n: float(np.sqrt((e[ok & (whole.eye == i)] ** 2).mean())) for i, n in enumerate(EYES)}
-    log(f"  b is {np.linalg.norm(s.t):.2f} mm from a, turned {np.degrees(np.linalg.norm(log(s.r))):.2f} deg; sure to {sure[0]:.4f} deg, {sure[1]:.3f} mm; {held_out:.3f} px on {int(back.sum())} flashes kept back; size x {size:.5f}")
+    log(f"  b is {np.linalg.norm(s.t):.2f} mm from a, turned {np.degrees(np.linalg.norm(vector(s.r))):.2f} deg; sure to {sure[0]:.4f} deg, {sure[1]:.3f} mm; {held_out:.3f} px on {int(back.sum())} flashes kept back; size x {size:.5f}")
     return whole, flashes, dict(sure=sure, views=int(twice.sum()), held_out_px=held_out, worse=worse), s.X, eighths
 
 
@@ -473,6 +514,8 @@ def light(lines, whole, X, board, stands, log):
     if not P:
         return None
     P, step, who, when = (np.concatenate(x) for x in (P, step, who, when))
+    some = np.s_[:: -(-len(P) // 60000)]
+    P, step, who, when = P[some], step[some], who[some], when[some]
     one = lambda k, start=None: _sheet(P[k], step[k], start)  # noqa: E731
     counts = [int((who == e).sum()) for e in (0, 1)]
     if min(counts) < 1500:
@@ -487,7 +530,7 @@ def light(lines, whole, X, board, stands, log):
     tenth, rest = np.searchsorted(np.unique(when), when) * 10 // len(np.unique(when)), []
     for k in range(10):
         m, f, _ = one(tenth != k, (n, d))
-        rest.append([np.degrees(np.arccos(np.clip(m @ n, -1, 1))), m @ at - f])
+        rest.append([np.degrees(np.arccos(np.clip(m @ n, -1, 1))), m @ at - f - (n @ at - d)])
     sure = np.sqrt(9 / 10 * (np.array(rest) ** 2).sum(0))
     rms, deep = float(np.sqrt((off[ok] ** 2).mean())), np.percentile(P[ok, 2], [3, 97])
     log(f"  {len(P)} places on {len(np.unique(when))} flashes, {deep[0]:.0f} to {deep[1]:.0f} mm away: {rms:.3f} mm; sure to {sure[0]:.4f} deg, {abs(sure[1]):.3f} mm; the two phones' own planes are {turn:.3f} deg, {gap:+.3f} mm apart")

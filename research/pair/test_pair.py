@@ -1,0 +1,347 @@
+"""The pair's tools on exactly known data. `python -m pytest research/pair/test_pair.py`, or the file by itself.
+
+The calibration is tried on what a film of 75 s would show, worked out and not rendered: corners and lines with the errors that
+rendered films have. A film of a second and a half is rendered too, to see that what is in it is where it should be.
+"""
+
+import json
+import os
+import re
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+for threads in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(threads, "2")  # many small steps: more threads only wait for each other
+
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import calibrate  # noqa: E402
+import evaluate  # noqa: E402
+import phone_check  # noqa: E402
+import scene  # noqa: E402
+import synth  # noqa: E402
+from shared import charuco, ply  # noqa: E402
+from shared.film import Film, pictures  # noqa: E402
+from shared.lens import project  # noqa: E402
+from shared.space import exp, log  # noqa: E402
+
+DOC = Path(__file__).resolve().parents[2] / "docs" / "TWO_PHONES.md"
+# the mount as it is drawn, and one with nothing alike on both sides and the phones on their long side
+MOUNTS = {"drawn": {}, "other": dict(baseline=160, turn_in=9, ahead=-6, laser_off=24, lying=True)}
+
+
+class NoFilm:
+    """In place of synth.Films: the frames' records without pictures."""
+
+    def __init__(self, folder, fps, bitrate, size):
+        self.folder, self.per, self.rows, self.chunk = folder, 5 * fps, [], 0
+
+    def put(self, picture, row):
+        self.rows.append(row)
+
+    def end(self):
+        for k in range(0, len(self.rows), self.per):
+            self.chunk += 1
+            (self.folder / f"video_{self.chunk:04d}.json").write_text(json.dumps({"chunk": self.chunk, "frames": self.rows[k : k + self.per]}))
+
+
+def seen(folder, truth, rng, noise=0.12):
+    """What `calibrate.look` would find in the capture's pictures: {eye: {time: (corners, line)}}"""
+    out = {}
+    w, h = scene.BOARD.size
+    pair = calibrate.Pair(folder)
+    for e in "ab":
+        own = "" if e == "a" else "_b"
+        lens, n = truth["lens_" + e], truth["sheet_" + e]
+        out[e] = {}
+        for i, ts in enumerate(truth["ts_" + e]):
+            if ts < 0:
+                continue
+            R, t = truth["R" + own][i], truth["t" + own][i]
+            Y = truth["corners"] @ R.T + t
+            uv = project(Y, lens) + rng.normal(0, noise, (len(Y), 2))
+            ok = (Y[:, 2] > 50) & (np.hypot(Y[:, 0], Y[:, 1]) < 0.95 * Y[:, 2]) & (uv > 8).all(1) & (uv < [synth.W - 9, synth.H - 9]).all(1)
+            line = None
+            if pair.eyes[e].metas[ts].get("laser"):
+                line = drawn(R, t, lens, n, w, h, rng, noise)
+            out[e][int(ts)] = ((np.nonzero(ok)[0], uv[ok]) if ok.sum() >= 4 else None), line
+    return out
+
+
+def drawn(R, t, lens, sheet, w, h, rng, noise):
+    """The laser's line over the bent board as a camera sees it: along and across, or None where it misses the board."""
+    n, d = sheet[:3], sheet[3]
+    # its way over the flat sheet, then down to the paper within the plane of light
+    a, b = n @ R[:, 0], n @ R[:, 1]
+    g = np.linspace(-0.2, 1.2, 1500)[:, None]
+    at = np.array([w / 2, h / 2]) + (d - n @ t - a * w / 2 - b * h / 2) / (a * a + b * b) * np.array([a, b]) + (g - 0.5) * 700 * np.array([-b, a]) / np.hypot(a, b)
+    for _ in range(4):
+        X = np.c_[at, -scene.paper(at[:, 0], h - at[:, 1])]
+        at = at + ((d - (X @ R.T + t) @ n) / (a * a + b * b))[:, None] * [a, b]
+    X = np.c_[at, -scene.paper(at[:, 0], h - at[:, 1])]
+    Y = X @ R.T + t
+    uv = project(Y, lens)
+    ok = (at > 0).all(1) & (at < [w, h]).all(1) & (uv > 5).all(1) & (uv < [synth.W - 6, synth.H - 6]).all(1) & (Y[:, 2] > 60)
+    if ok.sum() < 50:
+        return None
+    k = 1 if abs(n[0]) > abs(n[1]) else 0  # along: x of the picture, or y where the line stands
+    o = np.argsort(uv[ok, k])
+    along = np.arange(np.ceil(uv[ok, k].min()), uv[ok, k].max(), 4)
+    return along, np.interp(along, uv[ok, k][o], uv[ok, 1 - k][o]) + rng.normal(0, 1.5 * noise, len(along))
+
+
+def film(name, tmp_path_factory):
+    """(capture, its truth, what is seen in it, whether the line stands) of a calibration's film."""
+    out = tmp_path_factory.mktemp(name) / "film"
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(synth, "Films", NoFilm)
+        m.setattr(synth, "yuv", lambda x: x)
+        m.setattr(synth.Filming, "picture", lambda *a: None)
+        m.setattr(synth, "reached", lambda *a: {})
+        synth.make(out, what="calib", seconds=75, laser_from=55, mount=MOUNTS[name], seed=3, device="cpu", tile=64, size=8, say=lambda *a, **k: None)
+    truth = dict(np.load(out / "truth.npz"))
+    stands = bool(MOUNTS[name].get("lying"))
+    return out, truth, seen(out, truth, np.random.default_rng(5)), {"a": stands, "b": stands}
+
+
+@pytest.fixture(scope="module")
+def drawn_mount(tmp_path_factory):
+    return film("drawn", tmp_path_factory)
+
+
+@pytest.fixture(scope="module")
+def other_mount(tmp_path_factory):
+    return film("other", tmp_path_factory)
+
+
+class Told:
+    """`calibrate.look` and `calibrate.alone` as the film would have them; each phone by itself is worked out once."""
+
+    kept = {}
+
+    def __init__(self, m, found, stands, name):
+        m.setattr(calibrate, "look", lambda pairs, log: ({(0, e): v for e, v in found.items()}, stands))
+        real = calibrate.alone
+
+        def once(*a):
+            if name not in self.kept:
+                self.kept[name] = real(*a)
+            return {e: dict(p) for e, p in self.kept[name].items()}  # calibrate writes into it
+
+        m.setattr(calibrate, "alone", once)
+
+
+@pytest.mark.parametrize("which", ["drawn_mount", "other_mount"])
+def test_the_calibration_finds_the_mount(which, request, monkeypatch, tmp_path):
+    film, truth, found, stands = request.getfixturevalue(which)
+    Told(monkeypatch, found, stands, film.parent.name)
+    said = []
+    got = calibrate.calibrate(film, tmp_path / "two", log=said.append)
+    print("\n".join(said))
+    r, t = np.array(got["b_in_a"]["r"]), np.array(got["b_in_a"]["t_mm"])
+    turn, shift = np.degrees(np.linalg.norm(log(r @ truth["b_in_a_r"][0].T))), np.linalg.norm(t - truth["b_in_a_t"][0])
+    n, d, m = np.array(got["laser"]["n"]), got["laser"]["d"], truth["sheet_a"]
+    at = np.array([0, 0, 350.0])
+    at = at + (m[3] - m[:3] @ at) * m[:3]
+    print(f"b in a: {turn:.4f} deg, {shift:.3f} mm off (sure to {got['sure']}); the plane at 350 mm: {n @ at - d:+.3f} mm, {np.degrees(np.arccos(min(1, n @ m[:3]))):.4f} deg")
+    assert turn < 0.02 and shift < 0.15
+    assert abs(n @ at - d) < 0.05 and np.degrees(np.arccos(min(1, n @ m[:3]))) < 0.03
+    # it knows how well it knows
+    assert turn < 4 * got["sure"]["turn_deg"] and shift < 4 * got["sure"]["shift_mm"] and got["sure"]["shift_mm"] < 0.15
+    assert [s for s in said if s.startswith("step ")] == [f"step {k + 1} of 5: {name}" for k, name in enumerate(calibrate.STEPS)]
+    # b's own files say the same as pair.json, and the lens is the one that everything was fitted with
+    plane = json.loads((tmp_path / "two" / "b" / "laser_plane.json").read_text())
+    assert np.allclose(np.r_[plane["n"], plane["d"]], truth["sheet_b"], atol=[1e-3] * 3 + [0.1])
+    for e in "ab":
+        lens, told = (json.loads((tmp_path / "two" / e / x).read_text()) for x in ("live_intrinsics.json", "boardless.json"))
+        assert abs(lens["fx"] / truth["lens_" + e][0] - 1) < 5e-4 and told["camera"] == {k: lens[k] for k in told["camera"]}
+        assert np.abs(np.array(told["board"]["corners"]) - truth["corners"]).max() < 0.15
+
+
+def refused(film):
+    with pytest.raises(calibrate.NotGood) as e:
+        calibrate.calibrate(film, log=lambda s: None)
+    print(e.value)
+    return str(e.value)
+
+
+def test_a_film_that_is_no_good_is_refused_with_a_reason(drawn_mount, monkeypatch):
+    film, truth, found, stands = drawn_mount
+    name = film.parent.name
+
+    def tried(change):
+        with monkeypatch.context() as m:
+            Told(m, change(found), stands, name)
+            return refused(film)
+
+    # one phone looked past the board
+    assert "Phone b saw the board in only" in tried(lambda f: f | {"b": {ts: (c if i < 100 else None, x) for i, (ts, (c, x)) in enumerate(f["b"].items())}})
+    # the laser is off, or only a sees it
+    assert "Phone b hardly saw the laser's line" in tried(lambda f: f | {"b": {ts: (c, None) for ts, (c, x) in f["b"].items()}})
+
+    # b's clamp gave way half way through the film
+    def slipped(f):
+        out, times = {}, sorted(f["b"])
+        for ts, (c, x) in f["b"].items():
+            if c is not None and ts > times[len(times) // 2]:
+                i = int(np.nonzero(truth["ts_b"] == ts)[0][0])
+                turn = exp(np.radians([0.3, 0.2, 0]))
+                Y = (truth["corners"][c[0]] @ truth["R_b"][i].T + truth["t_b"][i]) @ turn.T
+                c = c[0], project(Y, truth["lens_b"])
+            out[ts] = c, x
+        return f | {"b": out}
+
+    assert "moved against each other" in tried(slipped)
+
+    # b's flashes counted one too many: its pictures are taken for those of 66 ms later
+    lines = [json.loads(x) for x in (film / "pair.jsonl").read_text().splitlines()]
+    real = calibrate.objects
+    monkeypatch.setattr(calibrate, "objects", lambda f: [r | {"n": r["n"] + (r["eye"] == "b")} if r["k"] == "flash" else r for r in lines] if Path(f).name == "pair.jsonl" else real(f))
+    assert "not of the same moments" in tried(lambda f: f)
+
+
+def shape(o):
+    """The keys of an object, and of those in it."""
+    return {k: shape(v) for k, v in o.items()} if isinstance(o, dict) else [shape(v) for v in o[:1]] if isinstance(o, list) else type(o) in (int, float) and "number" or type(o).__name__
+
+
+def examples():
+    """The JSON of the design's two examples."""
+    out = [json.loads(re.sub("…", "x", x)) for x in re.findall(r"```json\n(.*?)```", DOC.read_text(encoding="utf8"), re.S)]
+    return {o["schema"]: o for o in out}
+
+
+def test_the_files_are_as_the_design_says(drawn_mount):
+    film = drawn_mount[0]
+    doc = examples()
+    two = json.loads((film / "two" / "pair.json").read_text())
+    assert shape(two) == shape(doc["easyscanner.pair.v1"])
+    pair, told = json.loads((film / "pair.json").read_text()), doc["easyscanner.pair_capture.v1"]
+    assert shape({k: v for k, v in pair.items() if k != "rig"}) == shape({k: v for k, v in told.items() if k != "rig"}) and pair["rig"] is None
+    flash = [json.loads(x) for x in (film / "pair.jsonl").read_text().splitlines()]
+    flash = [r for r in flash if r["k"] == "flash"]
+    assert all(set(r) == {"k", "eye", "ts_ns", "n", "t_ns"} for r in flash)
+    for e in "ab":
+        n = [r["n"] for r in flash if r["eye"] == e]
+        assert n == list(range(n[0], n[0] + len(n))) and len(n) > 1100
+        assert {p.name for p in (film / "two" / e).iterdir()} == {"live_intrinsics.json", "laser_plane.json", "boardless.json"}
+
+
+def test_the_mount_is_the_one_that_is_drawn():
+    """As the design's example has it: 180 mm across, each turned in by 12 deg, and b's lens further forward."""
+    rig = synth.Rig(seed=0)
+    want = examples()["easyscanner.pair.v1"]["b_in_a"]
+    r, t = rig.b_in_a()
+    assert np.degrees(np.linalg.norm(log(r @ np.array(want["r"]).T))) < 2 and np.linalg.norm(t - want["t_mm"]) < 16
+    (na, da), (nb, db) = rig.plane("a"), rig.plane("b")
+    x = np.array([30.0, -20, 400])  # in b's camera
+    assert np.isclose(abs(na @ (r @ x + t) - da), abs(nb @ x - db))
+    # the sheet passes between the cameras, and each has it on its own side
+    assert 70 < da < 100 and 70 < db < 100 and na[1] < 0 < nb[1]
+
+
+def test_what_is_rendered_is_where_it_should_be(tmp_path):
+    out = synth.make(tmp_path / "film", what="calib", seconds=1.7, fps=5, dark=0.3, laser_from=0.8, device="cpu", tile=256, size=8, say=lambda *a, **k: None)
+    truth, detector = np.load(out / "truth.npz"), scene.BOARD.detector()
+    pair = calibrate.Pair(out)
+    lit = 0
+    for e, own in (("a", ""), ("b", "_b")):
+        film = Film(out / e)
+        frames = [(r, im) for v in film.videos for _, r, im in pictures(v)]
+        assert len(frames) == 8
+        for r, im in frames:
+            if r["ts_ns"] not in pair.lit[e]:
+                assert im.mean() < 60 and "flash_at_ns" not in r
+                continue
+            i = int(np.nonzero(truth["ts_" + e] == r["ts_ns"])[0][0])
+            R, t, lens = truth["R" + own][i], truth["t" + own][i], truth["lens_" + e]
+            ids, uv = charuco.corners(im[..., 1], detector)
+            off = uv - project(truth["corners"][ids] @ R.T + t, lens)
+            assert len(ids) > 20 and np.median(np.linalg.norm(off, axis=1)) < 0.4
+            if r["laser"]:
+                lit += 1
+                want = drawn(R, t, lens, truth["sheet_" + e], *scene.BOARD.size, np.random.default_rng(0), 0)
+                at, strong, rival, width = calibrate.stripes.line(im, "green", False, None)
+                k = want[0].astype(int)
+                ok = (strong[k] > 18) & (rival[k] < 0.5 * strong[k])
+                assert ok.mean() > 0.8 and abs(np.median(at[k][ok] - want[1][ok])) < 0.15
+    assert lit >= 6
+
+
+def test_a_cloud_is_judged_by_what_is_wrong_with_it(tmp_path):
+    s = scene.Scene("desk", device="cpu", tile=64)
+    P, N, part, mm2 = s.surface((3.0, 1.2, 12.0), 480)
+    assert np.abs(s.distance(P)).max() < 1e-3 and (s.distance(P + 0.5 * N) > 0.2).mean() > 0.99
+    lit = (P[:, 2] > 5).astype(np.uint8)
+    synth.truth_ply(tmp_path / "truth.ply", P, N, dict(part=part, mm2=mm2, seen_a=np.ones(len(P), np.uint8), lit_a=lit))
+    surface = evaluate.Surface(tmp_path)
+    rng = np.random.default_rng(1)
+    body = part == scene.OBJECT
+    ply.write(tmp_path / "good.ply", (P + 0.1 * N)[body])
+    good = evaluate.result(tmp_path / "good.ply", None, surface)
+    assert abs(good["body"]["median"] - 0.1) < 0.01 and good["of_lit"] > 0.99 and good["body"]["over_1mm"] < 0.01
+    # half of it only, noisy, some of it far off, and all of it moved
+    half = P[body & (P[:, 0] > 178)]
+    Q = np.r_[half + rng.normal(0, 0.2, half.shape) + [0, 0.8, 0], P[:200] + [0, 0, 300]]
+    ply.write(tmp_path / "bad.ply", Q)
+    bad = evaluate.result(tmp_path / "bad.ply", None, surface)
+    assert bad["stray"] > 0 and 0.2 < bad["of_seen"] < 0.7 and bad["body_laid"]["median"] < bad["body"]["median"] and 0.5 < bad["moved_mm"] < 1.1
+    assert "over 1 mm" in evaluate.table({"good": good, "bad": bad})
+
+
+def test_the_poses_are_held_against_the_same_moments(tmp_path):
+    ns = 10**12 + 66_000_000 * np.arange(50)
+    R, t = np.array([exp([0.1 * k / 50, 0.2, 0]) for k in range(50)]), np.tile([-170.0, -220, 380], (50, 1))
+    np.savez(tmp_path / "truth.npz", t_ns=ns, ts_a=ns - 30_000_000, R=R, t=t)
+    rows = [dict(n=5 + k, t_ns=int(ns[k]) + 1000, r=R[k].tolist(), t=(t[k] + [0, 0, 1.0]).tolist()) if k % 10 else dict(n=5 + k, t_ns=int(ns[k]), by=None, r=None, t=None) for k in range(50)]
+    (tmp_path / "joint.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    got = evaluate.poses(evaluate.told(tmp_path), tmp_path, True)
+    assert got["frames"] == 50 and got["without"] == 5 and abs(got["place_mm"]["median"] - 1) < 1e-6 and got["turn_deg"]["most"] < 1e-4 and abs(got["body_mm"]["p95"] - 1) < 1e-6
+
+
+STATUS = {"app": "easyscanner", "protocol": "easyscanner.hosted", "protocol_version": 1, "app_version": "0.7.0", "state": "ready", "last_error": None, "device": {"manufacturer": "samsung", "model": "SM-A236B", "sdk_int": 34, "thermal": "none"}}
+CAN = {"camera_id": "0", "lens": "main", "manual_sensor": True, "exposure_range_ns": [10000, 500000000], "stream": {"version": 1, "port": 8081, "imu": {"kinds": [1, 2, 3, 4], "max_hz": 500}, "clock": True}, "stream_refusal": None}
+
+
+def asked(status, can, monkeypatch, capsys, *more):
+    """What phone_check.py says of a phone that answers so: (exit code, text)"""
+    class Phone(BaseHTTPRequestHandler):
+        def do_GET(self):
+            b = json.dumps({"/status": status, "/capabilities": can}[self.path]).encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b)
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Phone)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(sys, "argv", ["phone_check.py", f"http://127.0.0.1:{server.server_port}", *more])
+    with pytest.raises(SystemExit) as e:
+        phone_check.main()
+    server.shutdown()
+    server.server_close()
+    return int(e.value.code), capsys.readouterr().out
+
+
+def test_a_phone_is_told_whether_it_will_do(monkeypatch, capsys):
+    code, said = asked(STATUS, CAN, monkeypatch, capsys)
+    assert code == 0 and "It will do" in said and "Readouts of 29.65 and 29.65 ms: 14 frames a second" in said and "NO " not in said
+    code, said = asked(STATUS, CAN, monkeypatch, capsys, "--readouts", "29.65", "10")
+    assert code == 0 and "20 frames a second" in said
+    # the two of the old scanner: no manual exposure, and one without a gyroscope
+    code, said = asked(STATUS, CAN | {"manual_sensor": False, "stream": None, "stream_refusal": "no manual exposure"}, monkeypatch, capsys)
+    assert code == 1 and "Manual exposure: no" in said and "no manual exposure" in said and "will not do" in said
+    code, said = asked(STATUS, CAN | {"stream": CAN["stream"] | {"imu": {"kinds": [2]}}}, monkeypatch, capsys)
+    assert code == 1 and "Gyroscope: no" in said and "Accelerometer: yes" in said
+    code, said = asked({"app": "something else"}, {}, monkeypatch, capsys)
+    assert code == 1 and "not EasyScanner" in said
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q", *sys.argv[1:]]))
