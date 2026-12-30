@@ -127,6 +127,24 @@ impl Inertia {
         self.state = Some(State { t, r: pose.r, p: self.sensor(pose), v: [0.0; 3], bias: [0.0; 3], g: scale(down, G), cov });
     }
 
+    /// The turn of a camera at `t` in a frame whose z points down, by what was felt just before, give or take the hand's own push: what lies
+    /// ahead of it is along the frame's x, or what is above it in the picture where it looks straight down or up.
+    pub fn level(&self, t: f64) -> Option<M3> {
+        const OVER_S: f64 = 0.3;
+        if !self.acc.covers(t - OVER_S, t) {
+            return None;
+        }
+        let felt = self.acc.between(t - OVER_S, t);
+        let g = felt.iter().fold([0.0; 3], |s, f| sub(s, f.1));
+        let unit = |v: V3| scale(v, 1.0 / norm(v).max(1e-9));
+        let down = unit(g);
+        let flat = |v: V3| sub(v, scale(down, dot(v, down)));
+        let ahead = flat([0.0, 0.0, 1.0]);
+        let x = unit(if norm(ahead) > 0.3 { ahead } else { flat([0.0, -1.0, 0.0]) });
+        let y = cross(down, x);
+        Some(std::array::from_fn(|i| [x[i], y[i], down[i]]))
+    }
+
     /// Whether both sensors tell of all the time from the state's to `t`.
     pub fn tells(&self, gyro: &Gyro, t: f64) -> bool {
         self.state.as_ref().is_some_and(|s| gyro.covers(s.t, t) && self.acc.covers(s.t, t))
@@ -281,6 +299,11 @@ impl Inertia {
             mat::put(&mut m, k, k, &by.r);
         }
         s.cov = mat::around(&m, &s.cov);
+    }
+
+    /// Which way it is believed to pull, a unit vector.
+    pub fn down(&self) -> Option<V3> {
+        self.state.as_ref().map(|s| scale(s.g, 1.0 / norm(s.g).max(1e-9)))
     }
 
     /// How strong gravity is believed to be, for a check.
