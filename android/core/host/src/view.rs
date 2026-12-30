@@ -100,6 +100,31 @@ pub fn serve(port: u16, view: Arc<View>) -> Result<Server, String> {
     Server::start(l, Arc::new(move |r: &Request| answer(&view, r))).map_err(|e| format!("--view {port}: {e}"))
 }
 
+/// A cloud and its number, x, y, z and level of each dot; `None` when it is not another than the one asked with.
+pub type Newer = Option<(u64, Vec<[f32; 4]>)>;
+
+/// What two phones see on one port: `/frame?eye=b` b's frames, a's where no eye is named, and `/cloud` the one `joined` has for
+/// both, asked with the number a program has. Where that says `None`, nothing joins them, it is the cloud of a's engine.
+pub fn serve_two(port: u16, views: [Arc<View>; 2], joined: impl Fn(u64) -> Option<Newer> + Send + Sync + 'static) -> Result<Server, String> {
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|e| format!("--view {port}: {e}"))?;
+    let both = move |r: &Request| {
+        let a = answer(&views[usize::from(r.query("eye") == Some("b"))], r);
+        // who may not have a phone's picture may not have the cloud
+        if !(r.path == "/cloud" && matches!(a.status, 200 | 204)) {
+            return a;
+        }
+        let have = r.query("have").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let Some(newer) = joined(have) else { return a };
+        let bytes = newer.map(|(n, dots)| {
+            let mut b = format!("{}\n", json!({"cloud": n, "dots": dots.len()})).into_bytes();
+            b.extend(dots.iter().flatten().flat_map(|f| f.to_le_bytes()));
+            b
+        });
+        Answer::bytes(if bytes.is_some() { 200 } else { 204 }, "application/octet-stream", bytes.unwrap_or_default())
+    };
+    Server::start(l, Arc::new(both)).map_err(|e| format!("--view {port}: {e}"))
+}
+
 fn answer(view: &View, r: &Request) -> Answer {
     // a page of the web whose name was made to lead here does not get the camera's picture
     if !r.header("host").is_some_and(|h| matches!(h.rsplit_once(':').map_or(h, |(name, _)| name), "127.0.0.1" | "localhost")) {

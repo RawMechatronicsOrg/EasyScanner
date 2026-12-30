@@ -254,13 +254,13 @@ pub struct Reply {
 
 /// Mean pictures, row by row, of the frames with the flash and of those without.
 #[derive(Default)]
-struct Rows {
+pub(crate) struct Rows {
     sums: [Vec<f64>; 2],
     n: [usize; 2],
 }
 
 impl Rows {
-    fn add(&mut self, lit: bool, rows: &[f32]) {
+    pub(crate) fn add(&mut self, lit: bool, rows: &[f32]) {
         let i = lit as usize;
         if self.sums[i].len() != rows.len() {
             *self = Rows::default();
@@ -272,7 +272,7 @@ impl Rows {
         }
     }
 
-    fn full(&self) -> bool {
+    pub(crate) fn full(&self) -> bool {
         self.n.iter().all(|&n| n >= MEASURE_FRAMES)
     }
 
@@ -282,7 +282,7 @@ impl Rows {
     }
 
     /// What the flash adds.
-    fn light(&self) -> Vec<f64> {
+    pub(crate) fn light(&self) -> Vec<f64> {
         self.mean(true).iter().zip(self.mean(false)).map(|(a, b)| a - b).collect()
     }
 }
@@ -386,6 +386,11 @@ impl Core {
                 }
             }
         }
+    }
+
+    /// Another aim: the train the board runs is not the one it should.
+    pub(crate) fn again(&mut self) {
+        self.begin(None);
     }
 
     /// A `STATUS`: the phone's exchanges with the board since the last one.
@@ -498,7 +503,7 @@ impl Core {
                 // a pulse due just now may have been moved to before now, and is lost
                 if let Some(s) = self.shutter {
                     let longest = self.pulses.iter().map(|p| p.width_us as i64 * 500).max().unwrap_or(0);
-                    let at = s.middle_ns() + self.trim_ns;
+                    let at = self.aim_ns.unwrap_or(s.middle_ns()) + self.trim_ns;
                     let n = line.number(now_ns - at);
                     if (now_ns - line.time_ns(n) - at).abs() < longest + DOUBT_NS {
                         self.doubts.push_back(n);
@@ -536,7 +541,7 @@ impl Core {
     }
 
     /// The number of the flash of the frame at `ts_ns`, when it was taken under a train.
-    fn under(&self, ts_ns: i64) -> Option<i64> {
+    pub(crate) fn under(&self, ts_ns: i64) -> Option<i64> {
         let r = self.running.filter(|r| r.made == self.state && (r.from_ns..=r.until_ns).contains(&ts_ns))?;
         debug_assert_eq!(r.made, self.state);
         self.frames.line().map(|l| l.number(ts_ns)).filter(|n| !self.doubts.contains(n)).map(|n| n + self.offset)
@@ -550,7 +555,7 @@ impl Core {
             meta.laser = Some(running && laser.fires(n));
         }
         if running && self.lit && let Some(long) = self.pulses.iter().filter(|p| p.is_led() && p.fires(n)).map(|p| p.width_us).max() {
-            meta.flash_at_ns = Some(s.middle_ns());
+            meta.flash_at_ns = Some(self.aim_ns.unwrap_or(s.middle_ns()));
             meta.flash_ns = Some(long as i64 * 1000);
         }
     }
@@ -652,7 +657,7 @@ fn median(v: &[f64]) -> f64 {
 ///
 /// The step that fits best over all rows, so that noise and a dark object
 /// move it little.
-fn edge(all: &[f64], light: &[f64]) -> Result<f64, String> {
+pub(crate) fn edge(all: &[f64], light: &[f64]) -> Result<f64, String> {
     let typical = median(all);
     if typical < MIN_LIGHT {
         return Err(format!("it adds {typical:.1} of 255 levels to the picture: too weak, or the room too bright"));

@@ -592,6 +592,12 @@ impl PairStrobe {
         held(&self.core).back(eye);
     }
 
+    /// The streams are ending: what runs is not told again.
+    pub fn ending(&self) {
+        let mut c = held(&self.core);
+        [A, B].into_iter().for_each(|e| c.gone(e));
+    }
+
     pub fn describe(&self) -> Value {
         held(&self.core).describe()
     }
