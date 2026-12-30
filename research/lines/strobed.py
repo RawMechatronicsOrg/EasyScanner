@@ -239,9 +239,11 @@ def layer(draw, kind):
 class Eyes(threading.Thread):
     """The newest picture with what the engine found in it: from the running stream, else the phone's preview."""
 
-    def __init__(self, phone):
+    def __init__(self, phone, beside=None):
+        """`beside`: the other phone's, where two scan together: one lock for both, and one cloud, which is the other's."""
         super().__init__(daemon=True)
-        self.phone, self.live, self.lock = phone, False, threading.Condition()
+        self.phone, self.live, self.lock, self.scene = phone, False, beside.lock if beside else threading.Condition(), beside or self
+        self.on, self.of, self.came = True, "", 0.0           # whether a preview is wanted; which of the stream's pictures (twophones.py); when the last came
         self.n, self.jpg, self.size, self.h, self.draw, self.picture, self.levels = 0, b"", (640, 480), None, b"", None, []
         self.cloud, self.dots, self.kept, self.ts, self.tall = 0, b"", False, 0, 0
         self.red = np.zeros((0, 3))           # what the running scan has not reached yet
@@ -252,7 +254,7 @@ class Eyes(threading.Thread):
         ok, j = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 72])
         with self.lock:
             self.n, self.jpg, self.picture, self.h, self.draw, self.ts = self.n + 1, j.tobytes(), bgr, h, draw, ts
-            self.size = size or bgr.shape[1::-1]
+            self.size, self.came = size or bgr.shape[1::-1], time.monotonic()
             self.levels = (self.levels + [float(np.median(bgr[::6, ::6]))])[-25:]
             self.lock.notify_all()
 
@@ -301,7 +303,7 @@ class Eyes(threading.Thread):
                 time.sleep(0.4)
 
     def stream(self, ts):
-        s, b = http("GET", f"http://127.0.0.1:{VIEW}/frame?after={ts}", limit=3)
+        s, b = http("GET", f"http://127.0.0.1:{VIEW}/frame?{self.of}after={ts}", limit=3)
         if s != 200:
             time.sleep(0.015)
             return ts
@@ -310,17 +312,21 @@ class Eyes(threading.Thread):
         f = np.frombuffer(b, "<f4", j["floats"])
         yuv = np.frombuffer(b, np.uint8, offset=4 * j["floats"]).reshape(j["h"] * 3 // 2, j["w"])
         self.give(cv2.cvtColor(yuv, cv2.COLOR_YUV2BGR_I420), f[:j["header"]], f[j["header"]:].tobytes(), (int(f[0]), int(f[1])), j["ts_ns"])
-        if not self.kept and self.n % 6 == 0:
-            s, c = http("GET", f"http://127.0.0.1:{VIEW}/cloud?have={self.cloud}", limit=3)
+        if not self.scene.kept and self.n % 6 == 0:
+            s, c = http("GET", f"http://127.0.0.1:{VIEW}/cloud?have={self.scene.cloud}", limit=3)
             if s == 200:
                 line, c = c.split(b"\n", 1)
-                self.take(json.loads(line)["cloud"], np.frombuffer(c, "<f4").reshape(-1, 4))
+                self.scene.take(json.loads(line)["cloud"], np.frombuffer(c, "<f4").reshape(-1, 4))
         return j["ts_ns"]
 
     def preview(self):
+        if not self.on:
+            self.dark()
+            time.sleep(0.3)
+            return
         with urllib.request.urlopen(self.phone + "/preview", timeout=5) as f:
             b = b""
-            while not self.live:
+            while not self.live and self.on:
                 got = f.read1(65536)
                 if not got:
                     raise OSError("the preview ended")
@@ -340,8 +346,12 @@ class Live:
         self.a, self.log, self.eyes, self.second = a, Path(a.out) / f"{name}.log", eyes, None
         args = ["live", a.phone, "--out", wsl(a.out), "--config", wsl(a.config), "--control", str(CONTROL), "--view", str(VIEW), "--no-stdin", "--script", "none",
                 "--calibrations", wsl(a.calibrations), "--quiet", "--max-long-side", str(a.long_side), *(["--bitrate", str(a.bitrate)] if a.bitrate else []), "--strobe", a.strobe, "--readout-ns", str(a.readout_ns), *options]
-        line = "export LD_LIBRARY_PATH=/opt/opencv-4.14.0/lib; exec " + a.host + " " + " ".join("'" + x + "'" for x in args)
-        eyes.live = True
+        self.begin(args)
+
+    def begin(self, args):
+        """The host, with these words."""
+        line = "export LD_LIBRARY_PATH=/opt/opencv-4.14.0/lib; exec " + self.a.host + " " + " ".join("'" + x + "'" for x in args)
+        self.eyes.live = True
         self.p = subprocess.Popen(["wsl.exe", "-d", "Ubuntu-24.04", "-e", "bash", "-c", line], stdin=subprocess.DEVNULL, stdout=self.log.open("w"), stderr=subprocess.STDOUT)
 
     def text(self):
@@ -438,6 +448,7 @@ class Guide:
     MODES = MODES
     LEADS = {"board", "world"}      # the modes that are this guide's own
     WISHES = set()                  # what else than its steps a button may ask for
+    HEADS = {1}                     # with how many phones it scans
     # how bright the print's white is to be, of 255, and the ISO tried first. A white thing stands nearer to the LEDs than the print and
     # is brighter, and the laser's line comes on top of it: brighter than this it drowns
     WHITE, ISO = 150, 200
@@ -465,6 +476,7 @@ class Guide:
         self.stood = 270.0                       # where the phone was last round the board, deg: at first at its near edge
         self.traced = 0.0
         self.elsewhere = None                    # a scan that was opened and is another guide's to show
+        self.phones = 2 if getattr(a, "second", None) and self.kept().get("phones") == 2 else 1      # with how many the person wants to scan
 
     # ── what the screen shows ──
 
@@ -507,12 +519,51 @@ class Guide:
 
     def phone(self, method, path, body=None):
         """The phone's answer to a request."""
+        at, name = self.whom()
         try:
-            return json.loads(http(method, self.a.phone + path, body)[1])
+            return json.loads(http(method, at + path, body)[1])
         except urllib.error.HTTPError as e:
-            raise Trouble("The phone refused", f"{method} {path}: {e.read()[:300].decode('utf8', 'replace')}") from e
+            raise Trouble(f"The {name} refused", f"{method} {path}: {e.read()[:300].decode('utf8', 'replace')}") from e
         except OSError as e:
-            raise Trouble("The phone does not answer", "", ["Is EasyScanner open on it, in Hosted mode?", "Are the phone and this PC on the same Wi-Fi?", f"Is its address still {self.a.phone}?"], str(e)) from e
+            raise Trouble(f"The {name} does not answer", "", ["Is EasyScanner open on it, in Hosted mode?", "Are the phone and this PC on the same Wi-Fi?", f"Is its address still {at}?"], str(e)) from e
+
+    def whom(self):
+        """The address of the phone that is asked, and what it is called."""
+        return self.a.phone, "phone"
+
+    def leads(self):
+        """Whether what is picked on the start screen is for this guide."""
+        return not self.MODES or self.mode in self.LEADS and self.phones in self.HEADS
+
+    def heads(self):
+        """The start screen's choice between one phone and two."""
+        second, tool = getattr(self.a, "second", None), "tool" in self.LEADS
+        why = "The scan tool walks with one phone." if tool else "" if second else "For two on one mount, start the guide with --phone twice, the left one first."
+        return {"heads": {"n": 1 if tool else self.phones, "two": bool(second) and not tool, "why": why}} if self.MODES else {}
+
+    @staticmethod
+    def of_two(u):
+        """The start screen with what was scanned by two phones named so."""
+        for r in u["scans"]:
+            if r.get("phones") == 2:
+                name = u["mode_names"].get(r["mode"])
+                r["mode"] = f"two {r['mode']}"
+                u["mode_names"] = u["mode_names"] | {r["mode"]: f"{name}, two phones" if name else "Two phones"}
+        return u
+
+    def hear(self, what, which):
+        """Something the page says beside its wishes."""
+        if what == "phones" and which in ("1", "2") and self.heads().get("heads", {}).get("two") and int(which) != self.phones:
+            self.phones = int(which)
+            note(f"phones  {which}")
+
+    def await_picture(self, asked):
+        """Waits a moment for a picture the page, which has number `asked["n"]`, does not have."""
+        self.eyes.newer(asked.get("n", 0), 0.6)
+
+    def second(self, asked):
+        """What the page gets of a second phone, with every answer."""
+        return {}
 
     def frames(self, limit=None):
         """The results as they come, each once; gives way to the person's wishes."""
@@ -532,19 +583,25 @@ class Guide:
             elif self.run and self.run.p.poll() is not None:
                 self.run.status()
 
-    def trace(self, h, every=0.2):
+    def trace(self, h, every=0.2, whose=""):
         """A line of the log for a frame, some times a second."""
         t = time.monotonic()
         if t - self.traced >= every:
             self.traced = t
             g = int(h[H["gate"]]) if np.isfinite(h[H["gate"]]) else 1
-            note(f"frame   {number(h[H['corners']]):>2} corners {number(h[H['rms']], 2):>5} px  {number(h[H['distance']]):>4} mm  {number(h[H['speed']]):>4} mm/s {number(h[H['turn']], 1):>5} deg/s  line {number(h[H['laser']]):>4} px, "
+            note(f"frame {whose:<2}{number(h[H['corners']]):>2} corners {number(h[H['rms']], 2):>5} px  {number(h[H['distance']]):>4} mm  {number(h[H['speed']]):>4} mm/s {number(h[H['turn']], 1):>5} deg/s  line {number(h[H['laser']]):>4} px, "
                  f"{number(h[H['in_volume']]):>4} in volume  {GATE.get(g, 'accepted' if g == 0 else g)}", echo=False)
 
     def close(self):
         if self.run:
             self.run.end()
             self.run = None
+
+    def enter(self):
+        """It leads from now on."""
+
+    def leave(self):
+        """Another guide does."""
 
     def pause(self, s):
         end = time.monotonic() + s
@@ -591,8 +648,8 @@ class Guide:
         self.bench.on = True
         try:
             while True:
-                self.ui = self.start_screen()
-                if self.MODES and self.mode not in self.LEADS:
+                self.ui = self.of_two(self.start_screen()) | self.heads()
+                if not self.leads():
                     raise Over(self.mode, self.elsewhere)
                 self.check()
                 time.sleep(0.2)
@@ -960,6 +1017,18 @@ class Guide:
             if str(s) != "next":
                 raise
 
+    def covering(self, begun):
+        """What asks, during a scan, what is still missing; None where that cannot be asked."""
+        return cover.Cover.of(self.a.gpy, self.a.calibrations, self.board, begun)
+
+    def covers(self, cov, h, pose, now):
+        """The laser's line of a frame that was taken, for `cov`."""
+        cov.add(self.eyes.line(h), pose.axes, pose.at, now)
+
+    def together(self, h, g, stage, now):
+        """What the person is told by, of a frame's result, its verdict and where the phone is: with one phone these."""
+        return h, g, stage
+
     def held(self, h, b, free, stuck):
         """What gives the camera's place, for the screen: [what, more of it, whether it is lost]."""
         k = self.board
@@ -1005,7 +1074,7 @@ class Guide:
         gate = self.config.get("gate") or {}
         own = gate.get("max_speed_mm_s", 50), gate.get("max_turn_deg_s", 10)      # else the engine's own (scan_algo::gate::GateCfg)
         begun = self.had if more else []                                          # what the scans this one goes on with have seen of the thing
-        cov = cover.Cover.of(self.a.gpy, self.a.calibrations, self.board, begun) if self.without and not stuck else None
+        cov = self.covering(begun) if self.without and not stuck else None
         since, trouble = None, None      # when all sides had been seen; what was said of the search for what is missing
         went, calm, fast, t0, s, t, free, asking, told = [], Calm(), deque(maxlen=12), time.monotonic(), {}, 0.0, False, False, ""
         turned_at, waits, passed = -1e9, False, 0        # board-driven, after a turn: for the board's first poses in its new place; frames taken in a row
@@ -1027,7 +1096,10 @@ class Guide:
                     if g == 0 and h[H["in_volume"]] > 15 and pose.tilt > 12:
                         went.append((now, int(round_ // 45)))
                     if g == 0 and cov:
-                        cov.add(self.eyes.line(h), pose.axes, pose.at, now)
+                        self.covers(cov, h, pose, now)
+                h, g, stage = self.together(h, g, stage, now)
+                if pose := stage["at"] is not None:
+                    round_ = self.stood = stage["bearing"]
                 if cov and cov.look(now):
                     self.eyes.red = cov.red
                     note(f"so far  {cov.missed:.0f} cm2 can still be scanned, from {len(cov.open)} places" + (f"; {cov.lost:.0f} the laser does not take" if cov.lost else ""))
@@ -1323,7 +1395,7 @@ class Guide:
     # ── all of it ──
 
     def go(self):
-        if self.MODES and self.mode not in self.LEADS:
+        if not self.leads():
             raise Over(self.mode)
         at, start, self.a.start = "home", self.a.start, None
         if start:
@@ -1380,7 +1452,7 @@ class Stage:
 
     def __init__(self, guide):
         self.guide = self.first = guide
-        self.tool = guide if "tool" in guide.LEADS else None
+        self.tool, self.pair = guide if "tool" in guide.LEADS else None, None
 
     def go(self):
         while True:
@@ -1390,7 +1462,14 @@ class Stage:
                 self.over(o.mode, o.scan)
 
     def over(self, mode, scan):
-        g = self.first
+        g, phones = self.first, self.guide.phones
+        g.phones = phones
+        if mode != "tool" and phones == 2:
+            if not self.pair:
+                import twophones
+                self.pair = twophones.Pair(twophones.settings(g.a), of=g)
+                g.a.start = g.a.show = None
+            g = self.pair
         if mode == "tool":
             if not self.tool:
                 sys.path.append(str(SCANTOOL))
@@ -1398,7 +1477,10 @@ class Stage:
                 self.tool, g.a.start = scantool.ScanTool(scantool.settings(g.a), of=g), None
             g = self.tool
         g.mode, g.ui, g.elsewhere, g.wish = mode, self.guide.ui, None, None      # a click on its way was for the guide before
-        self.first.kept(mode=mode)          # beside the first one's calibrations: it is asked for it the next time
+        g.phones = phones
+        self.first.kept(mode=mode, **({"phones": phones} if getattr(self.first.a, "second", None) else {}))          # beside the first one's calibrations: it is asked for it the next time
+        self.guide.leave()
+        g.enter()
         self.guide = g
         if scan:
             g.open(scan)
@@ -1437,13 +1519,14 @@ def serve(stage, port):
                 self.answer(page.read_bytes(), "text/html; charset=utf-8")
             elif path == "/live":
                 n = asked.get("n", 0)
-                e.newer(n, 0.6)
+                guide.await_picture(asked)
                 last, lines = LOG.since(asked.get("l", 0))
                 with e.lock:
                     j = {"n": e.n, "size": e.size, "cloud": e.cloud, "solid": e.solids, "ui": guide.ui, "muted": guide.voice.muted, "live": e.live, "lit": guide.run is not None, "dim": guide.dim, "mode": guide.of if guide.old else guide.mode, "l": last, "log": lines,
                          "board": [guide.board["squares_x"], guide.board["squares_y"], guide.board["square_mm"]]}
                     if e.n != n:
                         j.update(jpg=base64.b64encode(e.jpg).decode(), draw=base64.b64encode(e.draw).decode())
+                    j.update(guide.second(asked))
                 self.answer(json.dumps(j, default=float).encode())
             elif path == "/cloud":
                 self.answer(e.dots, "application/octet-stream")
@@ -1479,6 +1562,8 @@ def serve(stage, port):
                 guide.reply = which
             elif what == "do" and which in ("folder", "blender", "report"):
                 guide.act(which)
+            elif what == "phones" or what == "do" and which in ("swap", "fine"):
+                guide.hear(what if what == "phones" else which, which)
             elif what == "do" and (which in wishes or which in guide.WISHES or which in guide.FLOWS["calibrate"]) and ("k" not in asked or asked["k"][0] == str(guide.ui["k"])):
                 guide.wish = which
             self.answer(b"{}")
@@ -1506,7 +1591,7 @@ def serve(stage, port):
 
 def parser(about):
     p = argparse.ArgumentParser(description=about, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--phone", required=True)
+    p.add_argument("--phone", required=True, action="append", help="given twice: two phones on one mount, the left one first (docs/TWO_PHONES.md)")
     p.add_argument("--strobe", required=True)
     p.add_argument("--config", required=True)
     p.add_argument("--out", required=True)
@@ -1525,6 +1610,7 @@ def parser(about):
     p.add_argument("--two-flashes", type=float, metavar="N", help="a short and a long flash in turn, the long one N times as long (try 4): for a thing both white and black. It flickers 15 times a second, a danger for people with photosensitive epilepsy")
     p.add_argument("--laser-us", type=int, default=2500)
     p.add_argument("--readout-ns", type=int, default=29_650_000, help="a Galaxy A23's")
+    p.add_argument("--readout-ns-b", type=int, help="the second phone's (default: as the first's)")
     p.add_argument("--port", type=int, default=8770)
     p.add_argument("--long-side", type=int, default=1440, help="the picture's, px")
     p.add_argument("--bitrate", type=int, help="of the film, bit/s (default: the phone's for the size)")
@@ -1535,7 +1621,11 @@ def parser(about):
 
 def lead(kind, a):
     """A guide of `kind` and its page, until it is ended."""
-    a.phone, a.strobe = a.phone.rstrip("/"), a.strobe.rstrip("/")
+    phones = [a.phone] if isinstance(a.phone, str) else a.phone
+    if len(phones) > 2 or len({p.rstrip("/") for p in phones}) < len(phones):
+        raise SystemExit("--phone: one phone, or two of them")
+    a.phone, a.second = (*(p.rstrip("/") for p in phones), None)[:2]
+    a.strobe = a.strobe.rstrip("/")
     sys.stdout.reconfigure(encoding="utf-8")          # into a file too
     a.calibrations = a.calibrations or str(Path(a.out).resolve().parent / "calibrations")
     a.farm = a.farm or str(Path(a.out).resolve().parent / "farm.json")
