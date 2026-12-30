@@ -495,6 +495,8 @@ pub struct Tracker {
     worn: usize,
     /// When known points were beside its line, whether below it, and how deep it was against them, a share.
     beside: std::collections::VecDeque<(f64, bool, f64)>,
+    /// What these say of the map in hand ([`Tracker::against`]).
+    says: Option<[f64; 2]>,
     /// Kept pictures it had when its points were last compared with those of another part.
     compared: usize,
     /// How much deeper the laser shows known points of the board's map, shares; and the scene than the board's face, about.
@@ -564,6 +566,7 @@ impl Tracker {
             denied: 0,
             worn: 0,
             beside: Default::default(),
+            says: None,
             compared: 0,
             deeper: Default::default(),
             scene: 1.0,
@@ -609,6 +612,7 @@ impl Tracker {
         (self.aside, self.met, self.relay, self.hint, self.left, self.young) = (Vec::new(), Vec::new(), None, None, None, false);
         (self.compared, self.scene, self.mute, self.denied, self.worn) = (0, 1.0, 0, 0, 0);
         self.beside.clear();
+        self.says = None;
         if let Some(i) = &mut self.inertia {
             i.forget();
         }
@@ -1356,7 +1360,7 @@ impl Tracker {
     /// Whether what was found is a pose to tell and to map from. A young part's points are all in doubt yet, and so is its pose.
     fn told(&self, o: &Out) -> bool {
         // also where nothing tells how sure it is
-        !(!self.young && o.sure_mm > self.opt.lost_mm || o.points < self.opt.tell && o.share < self.opt.tell_seen || self.poor(o))
+        !(!self.young && o.sure_mm > self.opt.lost_mm || o.points < self.opt.tell && o.share < self.opt.tell_seen)
     }
 
     fn poor(&self, o: &Out) -> bool {
@@ -1409,6 +1413,8 @@ impl Tracker {
         if self.opt.alone && self.young {
             self.resize(laser, pose, motion);
         }
+        // where the points on either side of the line are all off alike it is the map that is: they are put right
+        let agreed = self.says.filter(|k| (k[0] > 1.0) == (k[1] > 1.0)).map_or(1.0, |k| (k[0] * k[1]).sqrt());
         let off = 1.0 + if self.deeper.len() >= 100 { median(&mut self.deeper.iter().copied().collect::<Vec<_>>()) } else { 0.0 };
         let k = self.keyframes.len() - 1;
         let kept = self.keyframes[k].pose;
@@ -1429,7 +1435,7 @@ impl Tracker {
             let Some((_, l)) = near.filter(|n| n.0 < LINE_PX) else { continue };
             let share = motion.of_row(laser[l].x, laser[l].px[1], self.cam.h)[2] / y[2];
             let known = p.known(&self.opt);
-            if known && (share / off - 1.0).abs() > OTHER {
+            if known && (share / off / agreed - 1.0).abs() > OTHER {
                 continue;
             }
             if self.now.laid && !self.opt.alone {
@@ -1525,6 +1531,7 @@ impl Tracker {
         self.pose = self.pose.map(|p| of(&p));
         self.speed = scale(self.speed, k);
         self.beside.clear();
+        self.says = None;
         let rate = self.rate(self.t);
         if let (Some(i), Some(p)) = (&mut self.inertia, &self.pose) {
             i.again(p, self.t, &doubt(0.05, 0.5), Some((self.speed, rate)));
@@ -1605,6 +1612,7 @@ impl Tracker {
         (self.hint, self.left) = (None, None);
         (self.compared, self.mute, self.denied, self.worn) = (0, 0, 0, 0);
         self.beside.clear();
+        self.says = None;
         self.speed = hands(self.speed);
         if let Some(i) = &mut self.inertia {
             // its frame is told by where the camera is believed to be: that is no guess in it
@@ -1791,6 +1799,7 @@ impl Tracker {
         self.from = usize::MAX;
         (self.compared, self.scene, self.mute, self.denied, self.worn) = (0, 1.0, 0, 0, 0);
         self.beside.clear();
+        self.says = None;
         self.met.clear();
     }
 
@@ -2017,7 +2026,8 @@ impl Tracker {
                 return;
             };
             self.mute = if self.told(out) { 0 } else { self.mute + 1 };
-            self.worn = if self.poor(out) { self.worn + 1 } else { self.worn.saturating_sub(1) };
+            let poor = self.poor(out);
+            self.worn = if poor { self.worn + 1 } else { self.worn.saturating_sub(1) };
             if self.opt.anew > 0 && self.worn >= POOR_LONG {
                 return self.anew(&s, &laser, out);
             }
@@ -2026,7 +2036,8 @@ impl Tracker {
                 // not a pose to give or to map from, but a better guess of where to look next than none
                 return;
             }
-            if !self.young {
+            // the map learns by a poor one all the same: it may be got over, and the map would starve
+            if !self.young && !poor {
                 (out.pose, out.how) = (Some(got.pose), if self.now.laid { How::Map } else { How::Apart });
             }
             if (out.points as f64) < self.opt.learn * out.found as f64 {
@@ -2042,8 +2053,9 @@ impl Tracker {
         }
         let seen: Vec<Found> = found.into_iter().filter(|f| f.ok).collect();
         if self.opt.alone {
-            out.laser = self.against(&laser, &pose, &motion, &seen);
-            if let Some(k) = out.laser {
+            self.says = self.against(&laser, &pose, &motion, &seen);
+            out.laser = self.says;
+            if let Some(k) = self.says {
                 self.denied = if k.iter().all(|k| *k > 1.0 + WRONG) || k.iter().all(|k| *k < 1.0 - WRONG) { self.denied + 1 } else { 0 };
             }
             if self.opt.anew > 0 && !self.young && self.denied >= DENIED {
@@ -2060,7 +2072,7 @@ impl Tracker {
         }
         let pose = self.keyframe(&s, &pose, &motion, &seen, board.is_some(), out);
         self.pose = Some(pose);
-        if !self.young {
+        if out.pose.is_some() {
             out.pose = self.pose;
         }
         if let Some(i) = self.inertia.as_mut().filter(|i| i.t() == Some(f.t)) {
@@ -2628,14 +2640,13 @@ mod tests {
 
     /// What a map that falls apart gives: a few of its points agree, and badly. With a board such a pose is told, for the board mends it.
     #[test]
-    fn with_no_board_a_poor_pose_is_not_told() {
+    fn with_no_board_a_poor_pose_is_known_for_one() {
         let mut k = alone(0.1);
-        let of = |share: f64, rms: f64| Out { points: 60, sure_mm: 0.5, share, rms, ..Out::default() };
-        let good = |k: &Tracker| [k.told(&of(0.5, 4.0)), k.told(&of(0.2, 1.5)), k.told(&of(0.2, 4.0))];
-        (k.opt.tell, k.opt.tell_seen) = (Options::alone().tell, Options::alone().tell_seen);
-        assert_eq!(good(&k), [true, true, false]);
+        let of = |share: f64, rms: f64| Out { share, rms, ..Out::default() };
+        let poor = |k: &Tracker| [k.poor(&of(0.5, 4.0)), k.poor(&of(0.2, 1.5)), k.poor(&of(0.2, 4.0))];
+        assert_eq!(poor(&k), [false, false, true]);
         k.opt.alone = false;
-        assert_eq!(good(&k), [true; 3]);
+        assert_eq!(poor(&k), [false; 3]);
     }
 
     /// Specks as green as the line, on a screen beside it, are none of it.
