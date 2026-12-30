@@ -11,7 +11,7 @@ good to the tracker. What it is and how to run it: [`../../android/twin`](../../
 
 **In short.** It fits into the loop: some 1.5 ms of a frame's 33. **What it is good for is the laser's line**: against a room that is known, the line tells within a
 second that the map has slipped at a bare wall, by how much and to which side, where the tracker itself says it is sure to 2 mm. That needs a room known from before:
-the room of the same walk so far does not know the wall at which it happens. Of the points it says little that helps: the tracker hardly looks for what is hidden.
+the room of the same walk so far does not know the wall at which it happens. Six large planes do it nearly as well as the whole room, and more quietly. Of the points it says little that helps: the tracker hardly looks for what is hidden.
 
 ## What it was tried on
 
@@ -65,6 +65,23 @@ What a room of the same walk that is no longer built on after the slip would say
 walk, from the one half of the walk for the other. On A it is 5 to 15 mm at 1 m, up to 29 at the left end and 36 at the right. Then the same without taking anything off: the slip is told at the same moment (131.9 and 132.1 s), of the readings over 30 mm
 off 83 and 93 %, wolf is cried in 0 and 2.8 %. Then with the left 15 and 30 % of the picture left out: told within 0.2 s of that. And a slip is no slope along the line but the whole of it
 at once: a wall that lies the same way, at the same places of the line, said 4 mm at 124 s and -50 at 133.
+
+**A few planes do nearly as well as the whole room.** The research on rooms fits planes to a room's surface (`things.json`), 90 and 92 of them on these two walks. Of
+those measured well enough to be taken only the large ones, floor, walls and ceiling, in the place of the mesh, laid on the other walk by their own room's shape:
+
+| the other day's | seconds with a wall, A / B | A: told, of those over 30 mm off | A: falsely | B: falsely | the slip told at |
+|---|---|---|---|---|---|
+| the mesh, 450 000 to 605 000 triangles | 54 / 57 % | 95 % | 1.2 %, 4 times | 11 %, 4 times, up to 7 s | 132.0 s |
+| planes over 1 m2, 6 (for A) and 7 (for B) | 43 / 25 % | 92 % | 3.0 %, twice, up to 1 s | 0.2 %, once | 132.1 s |
+| planes over 0.5 m2, 13 and 13 | 51 / 51 % | 87 % | 0.5 %, twice | 0.1 %, once | 132.5 s |
+| all planes, 78 and 68 | 55 / 57 % | 84 % | 4 %, 6 times | 0 | not looked at |
+
+The table that cried wolf on B is not among the large ones: that is the gain. What they say is less exact, 16 mm from the truth at the median during the slip against 8 by the mesh, for a plane's direction is good to a
+degree only and so is how one walk lies on the other; so with planes of another day the laser's own part must be taken off: without that of A's readings over 30 mm off 57 % are told, not 92.
+
+Whether planes of the **same walk, so far**, would do was only looked at for one wall, chosen because it is the one at which A slips. A plane goes on past the piece of it that was seen, and the line had been on this wall from 95 s on. Fitted to what the line
+had shown of it before 121 s (1.9 by 0.5 m), by the tracker's own poses, and without an end, it tells the slip at 133.1 s, a second late, and 31 mm of 55: it is a degree askew. Fitted until 126 s, when the map wavers already, it tells a third of the
+readings only. So it may be done live, with planes that are not learnt from a pose in doubt; that it is easy is not shown.
 
 **To put the pose right by it** is not built. Done safely it would not move the pose: told of a slip by two surfaces that agree and are known to stand (walls, floor), the tracker would stop learning, look for the map as it was before the slip from where the walls put the camera,
 and go on only when the picture finds it there and the walls fall silent; else it tells no pose. Where nothing slips the pose is better than any room (B: 1.3 mm across the wall, against 2 by its own room and 13 by the other day's), and must be left alone.
