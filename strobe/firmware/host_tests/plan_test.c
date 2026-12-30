@@ -181,6 +181,17 @@ static void retune(void)
     CHECK(strobe_level(&b, b.t0_us + 10) == 0);
 }
 
+/* A steady output of a train that would begin only after it is over: it changes at the end, not at that beginning. */
+static void over_before_it_begins(void)
+{
+    strobe_train_t t = { .t0_us = 0, .period_ns = 33321484, .from_us = 9000, .until_us = 4000 };
+    t.ch[3] = (strobe_channel_t){ .steady = true };
+    CHECK(strobe_level(&t, 3000) == 0 && strobe_next_edge(&t, 3000) == 4000);
+    CHECK(strobe_level(&t, 4000) == 0 && strobe_next_edge(&t, 4000) == STROBE_NEVER);
+    t.from_us = 2000;
+    CHECK(strobe_next_edge(&t, 1000) == 2000 && strobe_next_edge(&t, 2000) == 4000);
+}
+
 static void refusals(void)
 {
     strobe_train_t t = a23();
@@ -243,6 +254,7 @@ int main(void)
     keep_awake();
     every_microsecond();
     retune();
+    over_before_it_begins();
     refusals();
     parsing();
     puts(failed ? "FAILED" : "ok");

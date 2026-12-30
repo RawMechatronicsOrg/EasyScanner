@@ -87,7 +87,8 @@ static bool channel_at(const strobe_train_t *t, const strobe_channel_t *c, int64
     if (!used(c) || t_us >= t->until_us) return false;
     if (c->steady) {
         bool on = t_us >= t->from_us;
-        *change = on ? t->until_us : t->from_us;
+        /* it may be over before it begins */
+        *change = on || t->until_us < t->from_us ? t->until_us : t->from_us;
         return on;
     }
     bool on = pulse_at(t, c, c->delay_us, c->width_us, c->steps, t->from_us, t_us, change);

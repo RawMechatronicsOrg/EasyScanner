@@ -126,16 +126,19 @@ static IRAM_ATTR void step(void)
     uint8_t was = s_on, on = s.running ? strobe_level(&s.train, now + SLACK_US) : 0;
     /* a pulse without light costs the flash after it nothing: a new train need not wait half a frame from it */
     if ((was & ~steady & ~s_keeping) && !(on & ~steady)) s_dark = now;
+    /* what ends now is off before a new train begins, which has to know how long that output rests */
+    pins(was & on, now);
     if (s_has_pending && !(on & ~steady)) {
         begin(&s_pending, now);
-        /* a steady output stays on from one train to the next */
-        uint8_t kept = on & strobe_steady(&s.train);
+        /* a steady output stays on from one train to the next, unless that one is over already: no edge would switch it off */
+        uint8_t kept = now + SLACK_US < s.train.until_us ? on & strobe_steady(&s.train) : 0;
         on = strobe_level(&s.train, now + SLACK_US) | kept;
     }
     pins(on, now);
     s_keeping = s.running ? strobe_keeping(&s.train, now + SLACK_US) : 0;
     int64_t next = s.running ? strobe_next_edge(&s.train, now + SLACK_US) : STROBE_NEVER;
     if (next == STROBE_NEVER) {
+        pins(0, now); /* nothing would switch it off later */
         s.running = false;
         s_due = STROBE_NEVER;
         gptimer_set_alarm_action(s_timer, NULL);

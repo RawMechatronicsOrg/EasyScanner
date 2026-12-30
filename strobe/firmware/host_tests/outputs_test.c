@@ -184,6 +184,48 @@ int main(void)
     until(now + 200000, 0);
     CHECK(!level[33] && alarm_at < 0);
 
+    /* the laser held on while an LED flashes, asked for again in the middle of that flash and for a millisecond or two only, over
+     * before the flash is; or for a little longer, over before the new train may begin: it goes out when its time is over */
+    for (int64_t hold = 1000; hold <= 40000; hold += 3000) {
+        outputs_stop();
+        until(now + 100000, 0);
+        t = (strobe_train_t){ .t0_us = now + 1000, .period_ns = 33321484, .from_us = now, .until_us = now + 2000000 };
+        t.ch[0] = (strobe_channel_t){ .steps = 1, .width_us = { 2500 }, .every = 1 };
+        t.ch[3] = (strobe_channel_t){ .steady = true };
+        outputs_run(&t);
+        until(now + 1100, 0);
+        CHECK(level[25] && level[33]);
+        t.from_us = now;
+        t.until_us = now + hold;
+        outputs_run(&t);
+        until(t.until_us > now + 2400 ? t.until_us - 5 : now + 2380, 0);
+        CHECK(level[33]);
+        until(now + 200, 0);
+        CHECK(!level[33] && !level[25] && alarm_at < 0 && !outputs_state().running);
+        until(now + 200000, 0);
+        CHECK(!level[33]);
+    }
+
+    /* asked for again in the middle of a pulse, for one that is due right after it: the LED rests for that pulse first, ten times as
+     * long as it was on */
+    for (int64_t after = 100; after < 2500; after += 200) {
+        outputs_stop();
+        until(now + 100000, 0);
+        strobe_train_t r = { .t0_us = now + 1000, .period_ns = 5000000, .from_us = now, .until_us = now + 2000000 };
+        r.ch[0] = (strobe_channel_t){ .steps = 1, .width_us = { 2500 }, .every = 10 };
+        CHECK(strobe_refuse(&r, OUTPUT_LIMITS) == NULL);
+        outputs_run(&r);
+        until(now + 1000 + after, 0);
+        CHECK(level[25]);
+        int64_t before = rose[25];
+        int n = rises[25];
+        r.t0_us += 5000;
+        r.from_us = now;
+        outputs_run(&r);
+        while (rises[25] == n && now < before + 400000) until(now + 50, 0);
+        CHECK(rises[25] == n + 1 && rose[25] - before >= 25000 - 250);
+    }
+
     /* trains asked for one after another, each within the limits, light an LED no more of the time than one does */
     until(now + 100000, 0);
     int64_t on = 0, from = now, lit = 0;
