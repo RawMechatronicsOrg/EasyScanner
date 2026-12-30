@@ -144,7 +144,7 @@ class Built:
 
 
 class ScanTool(room.Room):
-    LEADS, WISHES = {"tool"}, {"setup", "check", "things"}
+    LEADS, WISHES = {"tool"}, {"setup", "check", "things", "lens"}
     ORDER = STEPS = None
     FLOWS = {"scan": ("dark", "walk", "room"), "calibrate": ("sharp", "light", "camera", "laser", "walk", "room")}
     TITLES = strobed.Guide.TITLES | {"walk": "Walk", "room": "Room"}
@@ -154,6 +154,7 @@ class ScanTool(room.Room):
     built, listed, lost, asked, said, file = None, None, 0, 0.0, {}, None
     ran, back, till = False, FAR, 0.0  # whether the stream was begun for no board; m walked and it is said to go back, and till when that is said, s of the walk
     build = None  # build.py of the last walk, whatever room is looked at since
+    capture = None  # the film of the last walk
 
     def __init__(self, a, of=None):
         super().__init__(a, of)
@@ -526,14 +527,35 @@ class ScanTool(room.Room):
                     self.check()
                     time.sleep(0.1)
             except Stop as s:
-                if str(s) != "things":
+                if str(s) not in ("things", "lens"):
                     raise
-                self.things()
+                self.things() if str(s) == "things" else self.lens()
 
     def next_steps(self):
         """The buttons under a finished room."""
         named = self.a.names and (self.built.folder / "seen.npz").is_file() and "things" not in self.built.state()
-        return [*([["things", "Name the things", "What stands in the room. Takes minutes on this PC’s card."]] if named else []), ["folder", "Show in folder"], ["scan", "Walk another room"], ["home", "Back to the start"]]
+        film = self.capture and not (self.old or self.alone) and any(Path(self.capture).glob("video_*.mp4"))
+        return [*([["things", "Name the things", "What stands in the room. Takes minutes on this PC’s card."]] if named else []), ["folder", "Show in folder"], ["scan", "Walk another room"],
+                *([["lens", "Calibrate by this walk", "The lens and the laser for the next rooms, from all that this film shows, not from the board alone. Takes five to ten minutes on this PC’s processor."]] if film else []), ["home", "Back to the start"]]
+
+    def lens(self):
+        """The lens and the laser's plane anew from the film of this walk (calibrate.py): the next rooms have them. The one on the screen stays as it is."""
+        was = {k: self.ui[k] for k in ("title", "text")}
+        self.show(title="Calibrating by this walk", text="Where everything stands, and with it the lens; then where the laser’s plane must lie. If the film does not tell enough, it says what is missing, and nothing is changed.", buttons=[["home", "Stop, back to the start"]])
+        said, good = [], True
+        try:
+            for x in self.program(self.a.gpy, "-u", HERE / "calibrate.py", self.capture, "--calibrations", self.a.calibrations, "--out", self.a.calibrations):
+                note(x)
+                said.append(x)
+                self.show(small=x if len(x) < 90 else self.ui["small"])
+        except (OSError, subprocess.CalledProcessError) as e:
+            good, said = False, said or [str(e)]
+        lacks = [x[2:] for x in said if x.startswith("- ")]
+        self.capture = None if good else self.capture
+        self.show(**was, small="", error="" if good else "Not calibrated. " + " ".join(lacks or said[-1:]), buttons=self.next_steps())
+        if good:
+            self.show(text=f"{was['text']}\nThe lens and the laser are calibrated by this walk, for the next ones.")
+            self.voice.say("Calibrated.")
 
     def things(self):
         """What stands in the room (label.py): the page can colour it by that then."""
