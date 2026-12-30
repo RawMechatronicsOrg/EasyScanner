@@ -36,6 +36,7 @@ from shared.space import log as vector  # noqa: E402
 
 EYES = "a", "b"
 WORKERS = max(1, (cpu_count() or 4) - 4)
+SHARED = 2  # how much further off than the film's parts are from each other
 GOOD = 1.2  # px: a corner further off is no crossing (the edge of a thing, a shadow)
 STEPS = "the board in the pictures", "each phone's lens and sensors", "where the phones are to each other", "the laser's plane", "the check"
 
@@ -53,14 +54,15 @@ def two_files(phones, board, b_in_a, plane, made_utc, film, sure, rms_mm, points
     `plane`: (n, d) in a's camera."""
     r, t = np.array(b_in_a[0], float), np.array(b_in_a[1], float)
     n, d = np.array(plane[0], float), float(plane[1])
+    # b's as it comes from a's, with the same side of it in front: the host holds the two against each other
     planes = {"a": (n, d), "b": (r.T @ n, d - float(n @ t))}
     out, whose = {}, {}
     for e, p in phones.items():
         k, (w, h) = [float(x) for x in p["lens"]], p["size"]
         camera = dict(fx=k[0], fy=k[1], cx=k[2], cy=k[3], dist=k[4:], width=w, height=h)
-        (m, f), s = planes[e], 1.0 if planes[e][1] >= 0 else -1.0
+        m, f = planes[e]
         out[f"{e}/live_intrinsics.json"] = camera | dict(calibrated=True, camera_id=p["camera_id"], focus_diopters=p["focus"], rms_px=float(p["rms_px"]))
-        out[f"{e}/laser_plane.json"] = dict(n=(s * m).tolist(), d=s * f, rms_mm=float(rms_mm), n_points=int(points), frame="opencv_camera_mm", camera_id=p["camera_id"], k=camera)
+        out[f"{e}/laser_plane.json"] = dict(n=m.tolist(), d=f, rms_mm=float(rms_mm), n_points=int(points), frame="opencv_camera_mm", camera_id=p["camera_id"], k=camera)
         axes, late, bias = p["gyro"]
         out[f"{e}/boardless.json"] = dict(
             schema="easyscanner.boardless.v1", film=film, camera=camera,
@@ -425,10 +427,11 @@ def together(views, phones, X, X0, log):
         worse[eye_] = [float(np.sqrt((x[k] ** 2).mean())) for x in (e, np.minimum(np.linalg.norm(q.errors(), axis=1), GOOD))]
     log("  " + ", ".join(f"phone {x}: {a:.3f} px together, {b:.3f} by itself" for x, (a, b) in worse.items()))
 
-    # how well it is known: what it would be with each eighth of the film left out
+    # how well it is known: what it would be with each eighth of the film left out. What all of the film shares does not show in
+    # that: on two rendered films the truth lay two to three such spreads away in the turn, one to two in the shift
     eighth = np.arange(len(fit)) * 8 // len(fit)
     rest = s.without_each(eighth[s.fi])
-    var = 7 / 8 * ((rest - rest.mean(0)) ** 2).sum(0)
+    var = SHARED**2 * 7 / 8 * ((rest - rest.mean(0)) ** 2).sum(0)
     sure = float(np.degrees(np.sqrt(var[:3].sum()))), float(np.sqrt(var[3:].sum()))
 
     # and whether it stayed so: what each eighth says alone, begun anew from its own pairs, the lenses and the board held
@@ -577,8 +580,14 @@ def calibrate(captures, out=None, log=print, workers=WORKERS):
 
     step(2)
     X0 = board.drawn()
-    longest = max(range(len(pairs)), key=lambda k: min(len(found[k, e]) for e in EYES))
-    phones = alone(pairs[longest], {e: found[longest, e] for e in EYES}, log)
+    # a lens comes from one film: the one in which both phones saw the most of the board alone. That of the laser may be longer
+    def shown(k, bare):
+        return min(sum(c is not None and len(c[0]) >= 12 and not (bare and pairs[k].eyes[e].metas[ts].get("laser")) for ts, (c, _) in found[k, e].items()) for e in EYES)
+
+    best = max(range(len(pairs)), key=lambda k: (shown(k, True), shown(k, False)))
+    if len(pairs) > 1:
+        log(f"  the lenses from {pairs[best].folder.name}: the board alone in {shown(best, True)} of its pictures")
+    phones = alone(pairs[best], {e: found[best, e] for e in EYES}, log)
 
     step(3)
     seen = {}
@@ -591,7 +600,7 @@ def calibrate(captures, out=None, log=print, workers=WORKERS):
     views = Views(seen, phones, X0)
     # before anything is solved with them: are the pictures taken for one moment's of one moment?
     phones["a"]["turn"], phones["b"]["turn"] = np.eye(3), views.r
-    ms = ticks(pairs[longest], phones)
+    ms = ticks(pairs[best], phones)
     if ms is None:
         log("  the clocks: the phones turned too little for the gyroscopes to say")
     else:
@@ -607,7 +616,7 @@ def calibrate(captures, out=None, log=print, workers=WORKERS):
     for e, (joint, own) in told["worse"].items():
         if joint > 1.3 * own + 0.05:
             raise NotGood(f"The two phones do not agree on where the board is: phone {e} is {joint:.2f} px off together with the other, {own:.2f} px by itself. Did the board or a phone move during the film? Film it again.")
-    if told["held_out_px"] > 0.6 or told["sure"][0] > 0.05 or told["sure"][1] > 0.4:
+    if told["held_out_px"] > 0.6 or told["sure"][0] > 0.1 or told["sure"][1] > 0.8:
         raise NotGood(f"Where the phones are to each other is not known well enough: to {told['sure'][0]:.2f} degrees and {told['sure'][1]:.1f} mm, {told['held_out_px']:.2f} px off. Film the board again, longer, from more sides and nearer.")
 
     step(4)
