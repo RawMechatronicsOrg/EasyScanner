@@ -40,7 +40,8 @@ static strobe_train_t      s_pending;
 static bool                s_has_pending;
 static uint8_t             s_on;      /* what the pins are at */
 static int64_t             s_due;     /* the edge the alarm is set for */
-static int64_t             s_dark;    /* when the last pulse ended */
+static int64_t             s_dark;    /* when the last pulse that gives light ended */
+static uint8_t             s_keeping; /* the pins that are on only to keep a driver awake */
 static int64_t             s_rose[STROBE_CHANNELS];
 static int64_t             s_rested[STROBE_CHANNELS]; /* when a new train may light it again */
 
@@ -104,6 +105,8 @@ static IRAM_ATTR void begin(const strobe_train_t *t, int64_t now)
     }
     s.train = *t;
     if (s.train.from_us < now) s.train.from_us = now;
+    /* asked for again just before that pulse was due, the laser's driver still gets it, or it would sleep through the next flash */
+    s.train.keep_from_us = s.train.from_us;
     if (s.train.from_us < earliest) s.train.from_us = earliest;
     s.running = true;
     s_has_pending = false;
@@ -115,7 +118,8 @@ static IRAM_ATTR void step(void)
     int64_t now = esp_timer_get_time();
     uint8_t steady = s.running ? strobe_steady(&s.train) : 0;
     uint8_t was = s_on, on = s.running ? strobe_level(&s.train, now + SLACK_US) : 0;
-    if ((was & ~steady) && !(on & ~steady)) s_dark = now;
+    /* a pulse without light costs the flash after it nothing: a new train need not wait half a frame from it */
+    if ((was & ~steady & ~s_keeping) && !(on & ~steady)) s_dark = now;
     if (s_has_pending && !(on & ~steady)) {
         begin(&s_pending, now);
         /* a steady output stays on from one train to the next */
@@ -123,6 +127,7 @@ static IRAM_ATTR void step(void)
         on = strobe_level(&s.train, now + SLACK_US) | kept;
     }
     pins(on, now);
+    s_keeping = s.running ? strobe_keeping(&s.train, now + SLACK_US) : 0;
     int64_t next = s.running ? strobe_next_edge(&s.train, now + SLACK_US) : STROBE_NEVER;
     if (next == STROBE_NEVER) {
         s.running = false;

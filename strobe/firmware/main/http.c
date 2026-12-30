@@ -18,6 +18,7 @@
 #include "lwip/sockets.h"
 
 #define QUERY_MAX    256
+#define LASER        3 /* the output with a driver to keep awake */
 #define HOLD_MS      2000
 #define HOLD_MAX_MS  10000
 /* what an update has to be, unless ?project= says other */
@@ -61,9 +62,9 @@ static esp_err_t send_state(httpd_req_t *r)
     int n = snprintf(body, sizeof body,
                      "{\"device\":\"easyscanner-strobe\",\"version\":1,\"boot\":%" PRIu32 ",\"now_us\":%" PRId64
                      ",\"running\":%s,\"t0_us\":%" PRId64 ",\"period_ns\":%" PRIu32 ",\"until_us\":%" PRId64
-                     ",\"late_max_us\":%" PRIu32 ",\"outputs\":{",
+                     ",\"late_max_us\":%" PRIu32 ",\"keep\":true,\"keep_us\":%" PRIu32 ",\"outputs\":{",
                      s_boot, esp_timer_get_time(), s.running ? "true" : "false", s.train.t0_us, s.train.period_ns,
-                     s.train.until_us, s.late_max_us);
+                     s.train.until_us, s.late_max_us, s.train.ch[LASER].keep_us);
     for (int i = 0; i < STROBE_CHANNELS; i++) {
         const strobe_channel_t *c = &s.train.ch[i];
         const strobe_limit_t *l = &OUTPUT_LIMITS[i];
@@ -95,7 +96,7 @@ static esp_err_t post_strobe(httpd_req_t *r)
     int64_t now = esp_timer_get_time();
     char q[QUERY_MAX];
     if (httpd_req_get_url_query_str(r, q, sizeof q) != ESP_OK) return refuse(r, "query", "missing or too long");
-    int64_t t0 = now, period = 0, hold = HOLD_MS, owner = 0;
+    int64_t t0 = now, period = 0, hold = HOLD_MS, owner = 0, keep = 0;
     bool given;
     if (!number(q, "t0_us", now - 3600000000LL, now + 3600000000LL, &t0, &given)) {
         return refuse(r, "t0_us", "a moment within an hour of now");
@@ -103,6 +104,7 @@ static esp_err_t post_strobe(httpd_req_t *r)
     if (!number(q, "period_ns", 1, UINT32_MAX, &period, &given) || !given) return refuse(r, "period_ns", "one frame, in ns");
     if (!number(q, "hold_ms", 1, HOLD_MAX_MS, &hold, &given)) return refuse(r, "hold_ms", "1 to 10000");
     if (!number(q, "owner", 0, UINT32_MAX, &owner, &given)) return refuse(r, "owner", "a whole number");
+    if (!number(q, "keep", 0, STROBE_KEEP_MAX_US, &keep, &given)) return refuse(r, "keep", "0 to 2000 us");
     if (owner != s_owner && outputs_state().running) {
         /* two programs in turn would each take the other's flashes for its own */
         return refuse_as(r, "409 Conflict", "owner", "another program drives this board");
@@ -116,6 +118,8 @@ static esp_err_t post_strobe(httpd_req_t *r)
             return refuse(r, OUTPUT_NAMES[i], "width[,delay[,every[,phase]]] or steady");
         }
     }
+    if (keep > 0 && t.ch[LASER].width_us == 0) return refuse(r, "keep", "for a laser that is pulsed");
+    t.ch[LASER].keep_us = (uint32_t)keep;
     const char *why = strobe_refuse(&t, OUTPUT_LIMITS);
     if (why) return refuse(r, "strobe", why);
     s_owner = owner;

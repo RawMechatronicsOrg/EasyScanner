@@ -4,6 +4,7 @@
     python strobe.py 192.168.0.50 clock
     python strobe.py 192.168.0.50 run --a 500 --d 500,0,2 --seconds 10
     python strobe.py 192.168.0.50 run --d steady --seconds 60
+    python strobe.py 192.168.0.50 run --a 300 --d 2500 --keep 500 --period-ns 66666667 --seconds 10
     python strobe.py 192.168.0.50 stop
 
 `run` flashes on the board's own clock, not in step with a camera: for trying
@@ -51,7 +52,7 @@ def run(board, outputs, period_ns, seconds):
     s = ask(board, "POST", "/strobe", owner=owner, period_ns=period_ns, **outputs)
     first, end = s, time.monotonic() + seconds
     # the board wants a recent frame 0: moved on by as many frames as every output's rate divides
-    rates = [int(o.split(",")[2]) for o in outputs.values() if o.count(",") >= 2]
+    rates = [int(o.split(",")[2]) for o in map(str, outputs.values()) if o.count(",") >= 2]
     round_ns = period_ns * math.lcm(1, *rates)
     try:
         while time.monotonic() < end:
@@ -79,6 +80,7 @@ def main():
     r = sub.add_parser("run")
     for k in "abcd":
         r.add_argument(f"--{k}", help="the laser" if k == "d" else f"LED {k.upper()}")
+    r.add_argument("--keep", type=int, help="so long, us, the laser's signal is on once more halfway between two of its pulses: short enough to give no light, it keeps the laser's driver awake")
     r.add_argument("--seconds", type=float, default=5)
     r.add_argument("--period-ns", type=int, default=FRAME_NS)
     a = p.parse_args()
@@ -93,7 +95,7 @@ def main():
         outputs = {k: getattr(a, k) for k in "abcd" if getattr(a, k)}
         if not outputs:
             p.error("run: which output? --a, --b, --c or --d")
-        run(a.board, outputs, a.period_ns, a.seconds)
+        run(a.board, outputs | ({"keep": a.keep} if a.keep else {}), a.period_ns, a.seconds)
 
 
 if __name__ == "__main__":
