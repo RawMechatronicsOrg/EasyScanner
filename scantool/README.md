@@ -169,15 +169,16 @@ Rooms built with either (`--steady`, two parts of each kind held back; the laser
 
 | Held back | | First walk | Second walk |
 |---|---|---|---|
-| Whole cells of 40 cm | from the surface, median, mm | 11.3 → 10.1, -1.1 [-1.9, -0.3] | 10.6 → 9.9, -0.6 [-2.3, +0.3] |
-| | 90 %, mm | 41 → 39, -3 [-7, +2] | 40 → 39, -1 [-8, +7] |
-| | first surface along the light over 30 mm off, or none, % | 26.3 → 23.8, -2.5 [-4.8, -0.1] | 23.3 → 21.2, -2.1 [-6.1, +0.6] |
-| Whole visits of 20 s | from the surface, median, mm | 14.8 → 11.3, -3.5 [-4.8, -1.7] | 8.2 → 7.9, -0.3 [-0.8, -0.1] |
-| | 90 %, mm | 72 → 66, -6 [-15, +1] | 39 → 39, 0 [-6, +9] |
-| | first surface along the light over 30 mm off, or none, % | 35.5 → 26.9, -8.6 [-13.8, -3.0] | 13.0 → 11.7, -1.3 [-2.9, -0.1] |
+| Whole cells of 40 cm | from the surface, median, mm | 11.3 → 10.2, -1.1 [-1.8, -0.5] | 10.6 → 10.2, -0.4 [-1.6, +0.2] |
+| | 90 %, mm | 41 → 39, -2 [-7, +1] | 40 → 39, -1 [-12, +2] |
+| | first surface along the light over 30 mm off, or none, % | 26.3 → 23.5, -2.8 [-4.5, -0.9] | 23.3 → 21.3, -2.0 [-5.6, +0.2] |
+| Whole visits of 20 s | from the surface, median, mm | 14.8 → 11.4, -3.4 [-4.7, -1.6] | 8.2 → 7.9, -0.3 [-0.7, -0.1] |
+| | 90 %, mm | 72 → 67, -5 [-14, +2] | 39 → 35, -4 [-7, +6] |
+| | first surface along the light over 30 mm off, or none, % | 35.5 → 27.3, -8.2 [-13.5, -2.7] | 13.0 → 11.5, -1.5 [-3.0, -0.4] |
 
-By the places that the pictures alone have, without laser or net, neither room is nearer at the median but for one case (first walk, visits, 9.5 → 8.7 mm). The rooms have 0 to 2 % fewer points. The net's depths were those of the old lens, moved to the
-pixels of the new one; what it would say to pictures without the new lens was not tried, nor was the tracker run with it.
+There is one witness that knows neither the laser nor the net: the places that the pictures alone have. By it neither room is nearer, median 8.9 to 9.8 mm before and after, and **of the second walk with whole visits held back the worst tenth
+is further off, 119 → 126 mm [+3, +7]**: places of which the room has no surface at all. Both rooms have about 1 % fewer points. Why is not known. The net's depths were those of the old lens, moved to the pixels of the new one; what the net would say to pictures
+with the new lens taken out was not tried, nor was the tracker run with it.
 
 **What it cannot see**
 
