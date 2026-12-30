@@ -102,11 +102,12 @@ fn a_mount_that_moved_is_told_of_once() {
     eprintln!("knocked by 0.15 deg after a minute: told {:.0} s later at the median, {:.0} at most", median(&mut when), when.iter().fold(0.0f64, |a, b| a.max(*b)));
     assert!(when.iter().all(|w| (0.0..60.0).contains(w)));
     // by less than a calibration may be off: only the change tells
-    let k = Knock { turn: [0.04f64.to_radians(), 0.0, 0.0], at_s: 65.0, ..NONE };
+    let k = Knock { turn: [0.025f64.to_radians(), 0.0, 0.0], at_s: 65.0, ..NONE };
     let v = many(RUNS, |seed| scan(300 + seed, &bench, &k, 130));
     let mut when: Vec<f64> = v.iter().map(|v| v.0.as_ref().expect("told").0 - 65.0).collect();
-    eprintln!("knocked by 0.04 deg: told {:.0} s later at the median, {:.2} mm more than in the first minute", median(&mut when), median(&mut v.iter().map(|v| v.1.unwrap().changed.unwrap().0).collect::<Vec<_>>()));
-    assert!(when.iter().all(|w| (0.0..60.0).contains(w)) && v.iter().all(|v| v.0.as_ref().unwrap().1.contains(" during this scan: the scan is ")), "{:?}", v[0].0);
+    eprintln!("knocked by 0.025 deg: told {:.0} s later at the median, {:.2} mm more than in the first minute", median(&mut when), median(&mut v.iter().map(|v| v.1.unwrap().changed.unwrap().0).collect::<Vec<_>>()));
+    let during = v.iter().filter(|v| v.0.as_ref().unwrap().1.contains(" during this scan: the scan is ")).count() as u64;
+    assert!(when.iter().all(|w| (0.0..60.0).contains(w)) && during > RUNS / 2, "{during} {:?}", v[0].0);
 }
 
 /// What the line cannot tell apart, and what it hardly sees: each move of b against the three moves of the plane.

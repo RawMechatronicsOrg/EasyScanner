@@ -35,7 +35,10 @@
 //! shines, none was doubted. The scan was 0.3 mm off then at the median and 1.0
 //! at most, and the limit about 1.3. b turned in by 0.06 deg was told of in 24 of
 //! 30 scans, by 0.08 in all; 1.3 mm off is told in half of the cases, 1.8 in
-//! nearly all, 26 s after the first flash or within 50 s of a knock.
+//! nearly all, 26 s after the first flash. A knock after the first minute is
+//! told of within 50 s once it moves the scan by [`CHANGED_MM`], which b turned
+//! in by 0.02 deg or moved by 0.15 mm does; of 200 scans of 150 s without one
+//! none was doubted.
 
 use std::collections::VecDeque;
 
@@ -56,8 +59,9 @@ const CORNERS: usize = 100;
 /// The scan off by less than this, mm, is never worth a word; nor is it before it is so many times what the calibration may be off.
 const LEAST_MM: f64 = 0.35;
 const SIGMAS: f64 = 3.0;
-/// The scan off by so much more than in the first minute, mm: something moved.
-const CHANGED_MM: f64 = 0.6;
+/// The scan off by so much more than in the first minute, mm: something moved. Where nothing did it came to 0.02 at most on made-up
+/// scans, 0.10 on a part that shines.
+const CHANGED_MM: f64 = 0.4;
 /// Said once it is over the limit so often in a row, and taken back once it was so often under this share of it.
 const STRIKES: usize = 2;
 const AGAIN: usize = 5;

@@ -346,11 +346,11 @@ fn of_two_poses_apart_the_right_one_is_taken_or_none() {
     let before = r.frames().0;
     r.flash(80, &rig, [bad, GOOD], A);
     assert_eq!((r.by("b"), r.frames().0), (11, before + 1), "{}", r.joint.status());
-    // where nothing was scanned that does not tell either, and for long that is said
-    let far = bench.looking(add(TARGET, [0.0, 0.0, -400.0]), 200.0, 60.0, 0.0);
+    // both are wrong: by neither does the line lie on the surface, and for long that is said
+    let worse = Says::Pose(How::Map, [-0.012, 0.01, 0.0], [-4.0, 3.0, -6.0]);
     let times = AT_ODDS as i64 + 5;
     for i in 0..times {
-        r.flash(200 + 20 * i, &far, [bad, GOOD], A);
+        r.flash(200 + 20 * i, &rig, [bad, worse], A);
     }
     assert_eq!((r.by("none"), r.frames().0), (1 + times as u64, before + 1));
     let said = r.joint.said();
