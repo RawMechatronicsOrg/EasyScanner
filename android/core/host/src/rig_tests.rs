@@ -130,8 +130,8 @@ fn the_pose_of_both_is_better_than_either() {
 #[test]
 fn what_a_phone_says_of_itself_is_brought_to_one_measure() {
     let told = |sigma_mm: f64, how: How| Told { pose: Pose { r: rodrigues([3.0, 0.0, 0.0]), t: [0.0, 0.0, 300.0] }, sigma_mm, how }.off_mm();
-    // the map's 0.1 is 0.4 and what its points share; the result holds it with 0.6 already
-    assert!((told(0.6f64.hypot(0.1), How::Map) - 0.5).abs() < 1e-9 && told(0.5, How::Map) == MAP_SHARED_MM);
+    // the map's 0.1 is 0.4, and what its points share comes on top; the result holds it with 0.6 already
+    assert!((told(0.6f64.hypot(0.1), How::Map) - 0.4f64.hypot(MAP_SHARED_MM)).abs() < 1e-9 && told(0.5, How::Map) == MAP_SHARED_MM);
     assert!((told(0.4, How::Board) - 0.447).abs() < 1e-3);
     assert_eq!(told(f64::NAN, How::Map), UNSAID_MM);
 }

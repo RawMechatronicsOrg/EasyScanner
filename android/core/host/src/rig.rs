@@ -46,7 +46,7 @@ const LEAST_BASE_MM: f64 = 20.0;
 /// What the board's corners share, and the points of a map, is in no reckoning of theirs, mm. By the finished surface the poses of the
 /// board were 0.4 mm off on the strobed films, 0.3 of it their noise, and those of the map 0.24 to 0.63 (research/boardless/README.md).
 const BOARD_SHARED_MM: f64 = 0.2;
-const MAP_SHARED_MM: f64 = 0.3;
+const MAP_SHARED_MM: f64 = 0.4;
 /// The tracker's own figure is a third to a fifth of the error.
 const MAP_OWN: f64 = 4.0;
 /// What [`crate::boardless`] has added to it in the result.
@@ -217,7 +217,10 @@ impl Rig {
         };
         let (w, v) = between(&pa, &pb, at);
         let own = |i: usize, off: f64| told[i].and_then(|t| knows(&t.pose, at, off));
-        let (Some(ka), Some(kb)) = (own(A, oa), own(B, ob)) else { return Fused::default() };
+        let (Some(ka), Some(kb)) = (own(A, oa), own(B, ob)) else {
+            // by one of them what is scanned is behind its camera
+            return Fused::default();
+        };
         let loose = |i: &M<6, 6>| -> [f64; 2] {
             let c = mat::inv(i);
             [0, 3].map(|k| (c[k][k] + c[k + 1][k + 1] + c[k + 2][k + 2]).sqrt())
