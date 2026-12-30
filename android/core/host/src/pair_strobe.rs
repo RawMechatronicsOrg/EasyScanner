@@ -1041,12 +1041,13 @@ mod tests {
         }
     }
 
-    /// Two A23 at 15 frames a second, held where both overlaps are equally short, 3.4 ms: how far inside the time every row is open
-    /// a laser's pulse is at the least, for some lengths of it.
+    /// Two A23 at 15 frames a second, held where both overlaps are equally short, 3.4 ms: forty runs, and a laser's pulse of 2.5 ms
+    /// is 0.1 ms and more inside the time every row is open. Over Wi-Fi a flash was once 0.65 ms off (strobe/README.md): one of
+    /// 1.8 ms bears that too.
     #[test]
     fn at_the_worst_phase_the_lasers_pulse_is_whole() {
         let mut least = Vec::new();
-        for width in [2500, 2300, 2100, 1900, 1700] {
+        for width in [2500, 1800] {
             let (mut inside, mut frames, mut lit, mut cut) = (f64::INFINITY, 0, 0, 0);
             for seed in 1..=40 {
                 let clocks = [(seed as f64 - 20.0) * 3e-6, (seed as f64 * 7.0 % 40.0 - 20.0) * 3e-6];
@@ -1060,10 +1061,12 @@ mod tests {
                 frames += t.frames[A] + t.frames[B];
                 lit += t.lit[A] + t.lit[B];
             }
+            // one that is not told of has not passed
+            assert!(frames > 40_000 && lit * 100 >= frames * 95, "{width} us: {lit} of {frames}");
             eprintln!("a pulse of {width} us: {inside:.2} ms inside at the least, {cut} of {lit} frames cut, {lit} of {frames} told lit");
             least.push((width, inside, cut));
         }
-        assert!(least.iter().all(|l| l.1 > 0.1), "{least:?}");
+        assert!(least[0].1 > 0.1 && least[1].1 > 0.4 && least.iter().all(|l| l.2 == 0), "{least:?}");
     }
 
     /// The cameras' periods 500 ppm apart: in four minutes the phase goes round, and the flash from one overlap to the other.
