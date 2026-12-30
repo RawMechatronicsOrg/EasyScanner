@@ -247,6 +247,33 @@ impl Options {
         Ok(self)
     }
 
+    fn led_us(&self) -> u32 {
+        self.pulses.iter().filter(|p| p.is_led()).map(Pulse::longest).max().unwrap_or(0)
+    }
+
+    /// The LEDs' first length, us, or the short one's and the long one's, where the board lets a pulse be `most_us` long: the long one is as
+    /// many times as long as was asked for, and the short one shorter where that takes it.
+    fn first_us(&self, most_us: u32) -> [u32; 2] {
+        let led = self.led_us().min(most_us);
+        let Some(times) = self.two else { return [led; 2] };
+        let short = led.min((most_us as f64 / times) as u32);
+        [short, (short as f64 * times).round() as u32]
+    }
+
+    /// The longest pulse of any output, us, the long one of two flashes with them.
+    pub(crate) fn longest(&self) -> u32 {
+        self.pulses.iter().map(Pulse::longest).max().unwrap_or(0).max(self.first_us(LED_MOST_US)[1])
+    }
+
+    /// What is to be told where the short one of two flashes is not what was asked for.
+    fn shorter(&self, most_us: u32) -> Option<(String, Value)> {
+        let (times, [short, long], asked) = (self.two?, self.first_us(most_us), self.led_us());
+        (short < asked).then(|| {
+            let text = format!("the short flash begins with {short} us and not with {asked}: the long one is to be {times} times as long, and this board lights an LED for {most_us} us at most");
+            (text, json!({"what": "shorter", "us": [short, long], "asked_us": asked}))
+        })
+    }
+
     /// A laser in every second frame would always meet the same one of two flashes: it is lit in two frames in a row and not in the
     /// next two. In every frame it meets both.
     fn laser_in_both(mut self) -> Options {
@@ -300,9 +327,7 @@ pub(crate) struct Lamps {
 
 impl Lamps {
     pub(crate) fn new(o: &Options, most_us: u32) -> Lamps {
-        let first = o.pulses.iter().filter(|p| p.is_led()).map(Pulse::longest).max().unwrap_or(0).min(most_us);
-        let long = o.two.map_or(first, |t| ((first as f64 * t).round() as u32).min(most_us));
-        Lamps { given: o.pulses.clone(), two: o.two, auto: o.auto, most_us, dial: Dial::new([first, long]) }
+        Lamps { given: o.pulses.clone(), two: o.two, auto: o.auto, most_us, dial: Dial::new(o.first_us(most_us)) }
     }
 
     /// The outputs' pulses, as the dial has them.
@@ -1084,6 +1109,7 @@ impl Board {
         let (o, less) = if self.cycles { (o.clone().laser_in_both(), None) } else { o.without_cycles() };
         let mut told: Vec<(String, Value)> = o.warning(pair).map(|w| (w, json!({"what": "warning"}))).into_iter().collect();
         told.extend(less.map(|t| (t, json!({"what": "no cycle"}))));
+        told.extend(o.shorter(self.led_most_us));
         (o, self.led_most_us, told)
     }
 
@@ -1679,6 +1705,22 @@ pub(crate) mod tests {
             let o = Options::new("").with(pulses(&["a=300", d]), false, Some(4.0)).unwrap();
             assert_eq!(o.clone().laser_in_both().pulses, o.pulses);
         }
+    }
+
+    /// The board cuts neither of two flashes: the short one begins shorter where the long one would be too long.
+    #[test]
+    fn the_long_flash_is_as_many_times_as_long_as_was_asked_for() {
+        for (us, times, want) in [(2000, 4.0, [625, 2500]), (300, 4.0, [300, 1200]), (2000, 1.5, [1666, 2499]), (2500, 1.0, [2500, 2500])] {
+            for auto in [false, true] {
+                let o = Options::new("").with(pulses(&[&format!("a={us}"), "d=2500"]), auto, Some(times)).unwrap();
+                assert_eq!(Core::lit(&o, 2500).pulses[0].widths.steps(), want, "{us} and {times} times");
+                assert_eq!(o.shorter(2500).map(|t| t.1["us"].clone()), (want[0] < us).then(|| json!(want)));
+            }
+        }
+        // one flash stays what it is
+        let o = Options::new("").with(pulses(&["a=2000", "b=900"]), false, None).unwrap();
+        assert_eq!(Core::lit(&o, 2500).pulses, o.pulses);
+        assert!(o.shorter(2500).is_none() && o.longest() == 2000);
     }
 
     /// Whatever flickers is warned of, and with 15 times a second where that is so.

@@ -256,7 +256,9 @@ By default it stays as `--flash` says. `--auto-flash` regulates it:
 as long: white things show in the one and black things in the other, and the
 tracker and the laser use both. With `--auto-flash` the short one is regulated
 as above, and the long one is up to four times as long, but burns out no more
-than half of the picture. Read the warning at the top first. A laser asked for
+than half of the picture. An LED is lit for 2.5 ms at most: where four times the
+`--flash` is more, the short one begins with a quarter of that, and the host says so.
+Read the warning at the top first. A laser asked for
 in every second frame (`d=1500/2`) is then lit in two frames in a row and dark in
 the next two, so that either flash comes with it and without it. (The module of
 the prototype sleeps through that, [below](#the-laser-module): give it every frame.)

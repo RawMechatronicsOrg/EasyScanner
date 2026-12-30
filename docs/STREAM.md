@@ -763,7 +763,9 @@ reconnection goes on in the same capture.
   flash for another time from now on: `us`, one or two in turn, `by` what, and
   `of`, what the last pictures showed), `outshone` (`is`: the room gives more
   light than the flash, or no longer; the frames then have no `flash_ns`; not
-  where the flash has one length that stays as it is),
+  where the flash has one length that stays as it is), `shorter` (`us`: the two
+  flashes it begins with, the short one shorter than `asked_us`, for the long one
+  to be as many times as long as was asked for),
   `warning` or `running`; `lit`,
   whether the flash and not the room exposes the frames; and with `running`
   `period_ns` and the `laser`: the `ts_ns` of one frame it is on in, and that
