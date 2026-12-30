@@ -33,7 +33,7 @@ def guide(tmp_path, monkeypatch):
     (tmp_path / "cal").mkdir()
     (tmp_path / "out").mkdir()
     a = Namespace(phone="http://127.0.0.1:9", strobe="http://127.0.0.1:9", config=str(tmp_path / "engine.json"), out=str(tmp_path / "out"), calibrations=str(tmp_path / "cal"), iso=None, boardless=True, board_s=None, voice=False, start=None, show=None,
-                  led_us=1500, laser_us=2500, bitrate=None, gpy=sys.executable, farm=str(tmp_path / "farm.json"), mode=None)
+                  led_us=1500, laser_us=2500, auto_flash=False, two_flashes=None, bitrate=None, gpy=sys.executable, farm=str(tmp_path / "farm.json"), mode=None)
     return st.Guide(a)
 
 
@@ -251,7 +251,7 @@ def walk(guide, tmp_path, monkeypatch):
     g.mode, g.flow = "tool", "scan"
     monkeypatch.setattr(g, "told", lambda file: True)
 
-    def start(name, *flashes):
+    def start(name, *flashes, more=()):
         g.beside(name)
         g.run = Head()
         g.run.folder = tmp_path

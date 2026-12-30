@@ -185,7 +185,7 @@ class Room(strobed.Guide):
         plane = np.array(j["n"]), j["d"]
         if not self.run or "d=" not in " ".join(map(str, self.run.p.args)):
             self.show("walk", "Hold the phone still", "Something is to be in front of it, a metre or a metre and a half away.", say="Hold the phone still. The flashes are made ready.")
-            self.start("room", f"a={self.a.led_us}", f"d={self.a.laser_us}")
+            self.start("room", f"a={self.a.led_us}", f"d={self.a.laser_us}", more=self.lamps())
         self.dim = True
         self.wake()
         self.run.ask("PLANE_STOP")          # from here on the tracker may begin its map

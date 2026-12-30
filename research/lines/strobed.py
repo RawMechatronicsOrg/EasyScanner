@@ -646,12 +646,19 @@ class Guide:
         return Trouble("The camera can’t see the flash", "The controller answers, but no flash shows up in the pictures. Check in this order:",
                        ["Is the 12 V supply to the controller on?", "Do the LEDs point at the board, not past it?", "Are the room lights on? They may outshine the flash."], self.run.text()[-500:] if self.run else "")
 
-    def start(self, name, *flashes):
+    def lamps(self):
+        """How the flash goes in a scan where it is not to stay as it is: the host's options, and a warning first."""
+        if self.a.two_flashes:
+            self.show(alert="A short and a long flash in turn flicker 15 times a second. That can trigger a seizure in people with photosensitive epilepsy: nobody who has it may be in the room.")
+            self.pause(6)
+        return [*(["--auto-flash"] if self.a.auto_flash else []), *(["--two-flashes", f"{self.a.two_flashes:g}"] if self.a.two_flashes else [])]
+
+    def start(self, name, *flashes, more=()):
         """A stream with the flashes in step; how many times the flash outshines the room, and whether the engine may go by it."""
         self.close()
         self.aim()
         self.iso = self.iso or self.bright() or self.ISO
-        self.run = Live(self.a, self.eyes, name, "--iso", str(self.iso), "--adjust", "live", *self.beside(name), *(x for f in flashes for x in ("--flash", f)))
+        self.run = Live(self.a, self.eyes, name, "--iso", str(self.iso), "--adjust", "live", *self.beside(name), *(x for f in flashes for x in ("--flash", f)), *more)
         self.show(text="Catching the flash: hold the phone over the board and keep it still.", alert="", progress=0.02)
         t, ratio = time.monotonic(), None
         for h in self.frames(75):
@@ -750,8 +757,9 @@ class Guide:
         self.show("dark", "Hold the phone over the board", "The lights still on: the camera is made ready.")
         self.aim()
         self.lights_out("dark", "Turn off the lights.")
+        more = self.lamps()
         for _ in range(12):
-            ratio, lit = self.start("scan", f"a={self.a.led_us}", f"d={self.a.laser_us}")
+            ratio, lit = self.start("scan", f"a={self.a.led_us}", f"d={self.a.laser_us}", more=more)
             self.dim = lit
             if lit:
                 self.show(title="Dark enough", text="", ratio=ratio)
@@ -973,9 +981,10 @@ class Guide:
         n, x, fit = s.get("numbers") or {}, s.get("last_second") or {}, ((s.get("adjust") or {}).get("fit") or {})
         raw, sure = n.get("cloud_raw") or 0, (s.get("adjust") or {}).get("confirmed") or n.get("cloud_points") or 0
         mid = lambda k: number((x.get(k) or {}).get("median"))  # noqa: E731
+        lit = ((x.get("strobe") or {}).get("flash") or {}).get("lit") or []
         return [["points", number(raw)], ["confirmed twice", number(sure)], ["frames accepted", f"{number(h[H['accept']])}%"], ["speed, mm/s", number(h[H["speed"]])], ["turn, deg/s", number(h[H["turn"]], 1)], ["distance, mm", number(h[H["distance"]])],
                 ["corners", number(h[H["corners"]])], ["corner error, px", number(h[H["rms"]], 2)], ["line, px", number(h[H["laser"]])], ["points held", f"{b.get('points') or 0}" + (f" / {b['looked']}" if b.get("looked") else "") if b else "-"], ["tracker, ms", number(b.get("ms"), 1)],
-                ["engine, ms", mid("engine_ms")], ["delay, ms", mid("result_ms")], ["film, Mbit/s", number(x.get("bytes", 0) * 8e-6, 1)], ["passes apart, mm", number(fit.get("visits_apart_after_mm"), 2)]]
+                ["engine, ms", mid("engine_ms")], ["delay, ms", mid("result_ms")], ["film, Mbit/s", number(x.get("bytes", 0) * 8e-6, 1)], ["flash, ms (burnt out)", ", ".join(f"{f['us'] / 1000:.2f} ({100 * f['burnt']:.0f}%)" for f in lit) or "-"], ["passes apart, mm", number(fit.get("visits_apart_after_mm"), 2)]]
 
     def scan(self):
         if not self.run or "d=" not in " ".join(map(str, self.run.p.args)):
@@ -1512,6 +1521,8 @@ def parser(about):
     p.add_argument("--iso", type=int, help="the first tried")
     p.add_argument("--show", help="a cloud to begin with, .ply")
     p.add_argument("--led-us", type=int, default=300, help="how long the LEDs light the table: with more the laser's line drowns on a white thing; a room has 2000")
+    p.add_argument("--auto-flash", action="store_true", help="in a scan --led-us is only what it begins with: how long the LEDs flash is found from the pictures and the distance")
+    p.add_argument("--two-flashes", type=float, metavar="N", help="a short and a long flash in turn, the long one N times as long (try 4): for a thing both white and black. It flickers 15 times a second, a danger for people with photosensitive epilepsy")
     p.add_argument("--laser-us", type=int, default=2500)
     p.add_argument("--readout-ns", type=int, default=29_650_000, help="a Galaxy A23's")
     p.add_argument("--port", type=int, default=8770)

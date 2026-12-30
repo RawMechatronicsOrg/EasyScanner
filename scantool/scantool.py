@@ -421,7 +421,7 @@ class Trial(ScanTool):
     MODES = {}
     FLOWS = {"scan": ("walk", "room"), "calibrate": ("walk", "room")}
 
-    def start(self, name, *flashes):
+    def start(self, name, *flashes, more=()):
         self.close()
         at = Path(self.a.out) / time.strftime("film-%Y%m%d-%H%M%S")
         at.mkdir(parents=True)

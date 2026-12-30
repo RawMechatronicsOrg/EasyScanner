@@ -58,7 +58,7 @@ class Head:
 
     def status(self):
         ms = {"median": 5.0, "p95": 7.0}         # as `second` in android/core/host/src/live.rs has it
-        return {"boardless": self.boardless | self.SAYS, "numbers": {}, "last_second": {"frames_received": 900, "frames": 30, "bytes": 2_500_000, "latency_ms": ms, "decode_ms": ms, "engine_ms": ms, "result_ms": None}, "engine_dir": str(self.folder / "c.engine"), "capture_dir": str(self.folder / "c")}
+        return {"boardless": self.boardless | self.SAYS, "numbers": {}, "last_second": {"frames_received": 900, "frames": 30, "bytes": 2_500_000, "latency_ms": ms, "decode_ms": ms, "engine_ms": ms, "result_ms": None, "strobe": {"flash": {"us": [300, 1200], "lit": [{"us": 300, "burnt": 0.004, "dark": 0.2}, {"us": 1200, "burnt": 0.31, "dark": 0.0}]}}}, "engine_dir": str(self.folder / "c.engine"), "capture_dir": str(self.folder / "c")}
 
     def end(self):
         self.ended = True
@@ -70,7 +70,7 @@ class Made(unittest.TestCase):
         self.at = Path(self.folder.name)
         (self.at / "engine.json").write_text(json.dumps(CONFIG))
         (self.at / "cal").mkdir()
-        self.a = Namespace(phone="http://127.0.0.1:9", strobe="http://127.0.0.1:9", config=str(self.at / "engine.json"), out=str(self.at / "now" / "run"), calibrations=str(self.at / "cal"), iso=None, boardless=True, board_s=None, voice=False, start=None, show=None, led_us=1500, laser_us=2500, gpy="none")
+        self.a = Namespace(phone="http://127.0.0.1:9", strobe="http://127.0.0.1:9", config=str(self.at / "engine.json"), out=str(self.at / "now" / "run"), calibrations=str(self.at / "cal"), iso=None, boardless=True, board_s=None, voice=False, start=None, show=None, led_us=1500, laser_us=2500, auto_flash=False, two_flashes=None, gpy="none")
         Path(self.a.out).mkdir(parents=True)
         for name in ("Eyes", "Bench", "Voice"):          # they would ask for a phone, and speak
             p = mock.patch.object(getattr(st, name), "start", lambda self: None)
@@ -289,6 +289,7 @@ class Scan(Made):
     def test_what_the_stream_does_is_on_the_screen(self):
         nums = dict(self.scan("world", [result()] * 5).shown[-1]["nums"])
         self.assertEqual((nums["engine, ms"], nums["delay, ms"], nums["film, Mbit/s"]), ("5", "-", "20.0"))
+        self.assertEqual(nums["flash, ms (burnt out)"], "0.30 (0%), 1.20 (31%)")
         live = st.Live.__new__(st.Live)
         live.p, live.second, live.ask = Namespace(poll=lambda: None), {}, lambda line: Head(self.at).status()
         self.assertEqual(live.status()["last_second"]["frames"], 30)
@@ -455,6 +456,16 @@ class Phone(Made):
 
     def test_a_focus_left_by_another_guide_is_put_back(self):
         self.assertEqual(self.asked({"mode": "locked", "profile": {"focus_diopters": 0.7}})[0], [("POST", "/profile", {"focus_diopters": 2.0})])
+
+    def test_a_flash_that_is_not_to_stay_as_it_is_is_asked_for_and_two_are_warned_of_first(self):
+        for auto, two, more in ((False, None, []), (True, None, ["--auto-flash"]), (True, 4.0, ["--auto-flash", "--two-flashes", "4"])):
+            g = self.guide()
+            g.a.auto_flash, g.a.two_flashes = auto, two
+            begun, warned = [], []
+            with mock.patch.object(g, "aim"), mock.patch.object(g, "pause", lambda s: warned.append(g.ui["alert"])), mock.patch.object(g, "start", lambda name, *f, more=(): begun.append([*f, *more]) or (9.0, True)):
+                g.dark()
+            self.assertEqual((begun, len(warned)), ([["a=1500", "d=2500", *more]], bool(two)))
+            self.assertTrue(all("photosensitive epilepsy" in w for w in warned))
 
     def test_no_flash_and_a_bright_room_are_told_apart(self):
         for level, said in ((12.0, st.Trouble), (180.0, False)):
