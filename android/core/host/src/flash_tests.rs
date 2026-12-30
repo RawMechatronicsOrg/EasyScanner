@@ -38,11 +38,15 @@ struct Scene {
     loses: f64,
     /// The board's answer takes so much longer, ms, one time in three.
     late_ms: f64,
+    /// A lamp gives so much of the light that makes a place white.
+    lamp: fn(f64) -> f64,
+    /// The tracker is lost from the first to the second of these times, s.
+    lost: (f64, f64),
 }
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { name: "", things: vec![Thing(1.0, 0.5, 0.0)], far: |_| 300.0, speed: |t| 150.0 + 100.0 * (t * 2.0).sin(), from: 10.0, gap: (0.0, 0.0), loses: 0.03, late_ms: 0.0 }
+        Scene { name: "", things: vec![Thing(1.0, 0.5, 0.0)], far: |_| 300.0, speed: |t| 150.0 + 100.0 * (t * 2.0).sin(), from: 10.0, gap: (0.0, 0.0), loses: 0.03, late_ms: 0.0, lamp: |_| 0.0, lost: (0.0, 0.0) }
     }
 }
 
@@ -57,7 +61,7 @@ fn levels(s: &Scene, t: f64, us: f64) -> Vec<u8> {
         let far = (s.far)(t) + behind;
         for k in 0..(share * PLACES as f64).round() as usize {
             let texture = 1.0 + 0.35 * (k as f64 * 2.4).sin();
-            let light = full * albedo * texture * us / far.powi(2) + 0.0004;
+            let light = full * albedo * texture * us / far.powi(2) + 0.0004 + albedo * texture * (s.lamp)(t);
             all.push((16.0 + 219.0 * light.min(1.0).sqrt()).round() as u8);
         }
     }
@@ -91,6 +95,8 @@ struct Run {
     shots: Vec<Shot>,
     trains: usize,
     seconds: f64,
+    /// What the core had to tell, and when, s.
+    said: Vec<(f64, Value)>,
 }
 
 fn play(s: &Scene, o: &Options, seconds: f64, seed: u64) -> Run {
@@ -120,7 +126,7 @@ fn play(s: &Scene, o: &Options, seconds: f64, seed: u64) -> Run {
         t += 1_000_000_000;
     }
     put(&mut events, &mut store, begin, Event::Poll);
-    let (mut shots, mut trains) = (Vec::new(), 0);
+    let (mut shots, mut trains, mut said) = (Vec::new(), 0, Vec::new());
     let meta = FrameMeta { exposure_ns: Some(w.shutter.exposure_ns), skew_ns: Some(w.shutter.skew_ns), duration_ns: Some(33_333_333), ..FrameMeta::default() };
     while let Some(Reverse((now, i))) = events.pop() {
         if now > end {
@@ -151,7 +157,7 @@ fn play(s: &Scene, o: &Options, seconds: f64, seed: u64) -> Run {
                     let [(middle, wide)] = lit[..] else { panic!("{}: {} flashes in the frame at {:.3} s, told of {ns} ns", s.name, lit.len(), since(ts)) };
                     assert_eq!((wide.round() as i64, m.laser), (ns, Some(true)), "{}: at {:.3} s", s.name, since(ts));
                     assert!(middle - wide / 2.0 >= from && middle + wide / 2.0 <= to, "{}: at {:.3} s it is not in every row", s.name, since(ts));
-                    c.shows(ts, &m, &seen(&levels(s, since(ts), us)));
+                    c.shows(ts, &mut m, &seen(&levels(s, since(ts), us)));
                 }
                 shots.push(Shot { t: since(ts), told: m.flash_ns.map(|ns| (ns / 1000) as u32), us });
                 let takes = 25_000_000 + (30e6 * w.uniform()) as i64;
@@ -160,6 +166,10 @@ fn play(s: &Scene, o: &Options, seconds: f64, seed: u64) -> Run {
             Event::Followed(n) => {
                 // the middle of what is seen, and not exactly
                 let ts = w.frame_ns(n);
+                if (s.lost.0..s.lost.1).contains(&since(ts)) {
+                    c.light.seen(ts, None, None, 1280);
+                    continue;
+                }
                 let mut behind: Vec<(f64, f64)> = s.things.iter().map(|t| (t.2, t.0)).collect();
                 behind.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let mut all = 0.0;
@@ -175,7 +185,7 @@ fn play(s: &Scene, o: &Options, seconds: f64, seed: u64) -> Run {
                 c.exchanged(&xs);
             }
             Event::Poll => {
-                c.said();
+                said.extend(c.said().into_iter().map(|x| (since(now), x.1)));
                 match c.next() {
                     Some(t) => put(&mut events, &mut store, now + 1_000_000 + (12e6 * w.uniform()) as i64, Event::Taken(t)),
                     None => put(&mut events, &mut store, now + 30_000_000, Event::Poll),
@@ -194,7 +204,7 @@ fn play(s: &Scene, o: &Options, seconds: f64, seed: u64) -> Run {
         }
     }
     shots.sort_by(|a, b| a.t.total_cmp(&b.t));
-    Run { shots, trains, seconds }
+    Run { shots, trains, seconds, said }
 }
 
 /// What came of a run, in shares.
@@ -355,5 +365,48 @@ fn a_scene_that_stands_still_costs_no_trains() {
             trains.push((r.trains, widths));
         }
         assert!(trains[1].0 <= trains[0].0 + 10 && trains[1].1 <= 2, "{trains:?}");
+    }
+}
+
+/// A lamp is switched on in the middle of a scan and off again. While it gives more light than the flash, no frame is told of a flash, but
+/// for the first ones; that is said; and once it is dark again everything is as before. A flash that stays as it is cannot tell a lamp
+/// that burns everything out from a thing that is too near, so for that only the middling one is tried.
+#[test]
+fn a_lamp_switched_on_is_noticed_and_no_frame_is_told_of_a_flash_it_outshines() {
+    let table = scenes()[0].things.clone();
+    let lamps: [(&str, fn(f64) -> f64); 2] = [("bright", |t| if (14.0..22.0).contains(&t) { 3.0 } else { 0.0 }), ("middling", |t| if (14.0..22.0).contains(&t) { 0.5 } else { 0.0 })];
+    for (name, lamp) in lamps {
+        for (auto, two) in [(true, None), (true, Some(4.0)), (false, Some(4.0))].into_iter().filter(|x| x.0 || name == "middling") {
+            let s = Scene { name, things: table.clone(), lamp, ..Scene::default() };
+            let r = play(&s, &options(300, auto, two), 32.0, 5);
+            // the flash's light at a place that gives back as much as the brightest thing, against the lamp's
+            let flash = |x: &Shot| ((WHITE.3 - 16.0) / 219.0).powi(2) * x.us / WHITE.2 * (WHITE.1 / ((s.far)(x.t) + 60.0)).powi(2) / WHITE.0;
+            let wrong: Vec<&Shot> = r.shots.iter().filter(|x| x.told.is_some() && lamp(x.t) > flash(x)).collect();
+            let last = wrong.iter().map(|x| x.t - 14.0).fold(0.0, f64::max);
+            let again = r.shots.iter().filter(|x| x.t > 25.0).filter(|x| x.told.is_none()).count() as f64 / r.shots.iter().filter(|x| x.t > 25.0).count() as f64;
+            let said: Vec<(f64, bool)> = r.said.iter().filter(|x| x.1["what"] == "outshone").map(|x| (x.0, x.1["is"] == true)).collect();
+            eprintln!("a {name} lamp, auto {auto}, {two:?}: {} frames told of a flash it outshines, the last {last:.2} s after it came on; {:.1} % in doubt from 3 s after it went off; said {said:.2?}", wrong.len(), 100.0 * again);
+            assert!(last < 1.5 && again < 0.05, "{last} {again}");
+            if name == "bright" {
+                assert!(said.len() == 2 && said[0].1 && (14.0..16.0).contains(&said[0].0) && !said[1].1 && (22.0..25.0).contains(&said[1].0), "{said:?}");
+            }
+        }
+    }
+}
+
+/// The tracker is lost for three seconds while the phone comes nearer: the pictures alone do, and the distance that is then told, less
+/// than half of the last one, is no jump of the flash.
+#[test]
+fn a_tracker_lost_in_the_middle_leaves_the_flash_to_the_pictures() {
+    let far: fn(f64) -> f64 = |t| 600.0 - 350.0 * ((t - 14.0) / 2.5).clamp(0.0, 1.0);
+    for two in [None, Some(4.0)] {
+        let s = Scene { name: "lost", things: scenes()[0].things.clone(), far, lost: (14.0, 17.0), ..Scene::default() };
+        let r = play(&s, &options(300, true, two), 26.0, 9);
+        let short: Vec<&Shot> = r.shots.windows(2).filter(|p| two.is_none() || p[0].us <= p[1].us && p[1].t - p[0].t < 0.05).map(|p| &p[0]).filter(|x| x.t > 12.0).collect();
+        let burnt = short.iter().filter(|x| seen(&levels(&s, x.t, x.us)).burnt() > 0.02).count() as f64 / short.len() as f64;
+        let (before, after) = (r.shots.iter().rfind(|x| x.t < 14.0).unwrap().us, r.shots.last().unwrap().us);
+        let least = short.iter().filter(|x| x.t > 17.0).map(|x| seen(&levels(&s, x.t, x.us)).below(GLINTS)).fold(255.0, f64::min);
+        eprintln!("{two:?}: {before:.0} us before, {after:.0} at the end; {:.0} % of the frames with too much burnt out, the brightest places at {least} at the least once it is back", 100.0 * burnt);
+        assert!(burnt < 0.12 && least > 130.0 && r.shots.iter().filter(|x| x.t > 12.0 && x.told.is_none()).count() < 20, "{burnt} {least}");
     }
 }

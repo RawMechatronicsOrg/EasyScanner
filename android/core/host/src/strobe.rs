@@ -259,12 +259,21 @@ impl Options {
         self
     }
 
-    /// What is to be told before anything flashes.
-    fn warning(&self) -> Option<&'static str> {
+    /// What is to be told before anything flashes, for one phone or for two that share the flash.
+    fn warning(&self, pair: bool) -> Option<String> {
+        if !self.pulses.iter().any(Pulse::is_led) {
+            return None;
+        }
         let turns = self.two.is_some() || self.pulses.iter().any(|p| p.is_led() && (p.widths.steps().len() > 1 || p.every > 1));
-        turns.then_some(
-            "WARNING: flashes of different lengths in turn flicker at half the frame rate or less, 15 times a second at 30 frames. For people with photosensitive epilepsy that is worse than 30: nobody who has it may be in the room",
-        )
+        let how = match (turns, pair, self.measure) {
+            (true, false, _) => "of different lengths in turn, so that it flickers at half the frame rate or less: 15 times a second at 30 frames",
+            (true, true, _) => "of different lengths in turn, so that it flickers at half the frame rate or less: 7 times a second at 15 frames",
+            (false, true, true) => "once a frame, about 15 times a second, and half as often while their moment is measured",
+            (false, true, false) => "once a frame, about 15 times a second",
+            (false, false, true) => "once a frame, and at first, for some seconds while their moment is measured, in every second one: 15 times a second at 30 frames",
+            (false, false, false) => "once a frame, 30 times a second at 30 frames",
+        };
+        Some(format!("WARNING: the LEDs flash {how}. That can trigger a seizure in people with photosensitive epilepsy, around 15 times a second most of all: nobody who may have it may be in the room"))
     }
 
     /// As a board can do it whose firmware knows no cycles: one flash, and what is told of that.
@@ -319,13 +328,29 @@ impl Lamps {
         want(self.two, most).filter(|w| self.dial.turn(w, now_ns, due))
     }
 
-    /// Of flash `n`: the how manieth of the LEDs' cycle is it, and what share of the one that is regulated?
-    pub(crate) fn part(&self, n: i64) -> (usize, f64) {
+    /// Whether the pictures decide how long the pulses are.
+    pub(crate) fn auto(&self) -> bool {
+        self.auto
+    }
+
+    /// The longest one an LED has now; and that it may get, where every row is open for `open_us`.
+    pub(crate) fn longest(&self) -> u32 {
+        self.dial.us[1].max(self.dial.us[0])
+    }
+
+    fn reach(&self, open_us: f64) -> f64 {
+        if self.auto { open_us.min(self.most_us as f64) } else { self.longest() as f64 }
+    }
+
+    /// Of flash `n`: the how manieth of the LEDs' cycle is it, what share of the one that is regulated, and from which side does it
+    /// come? Two in turn come from the same.
+    pub(crate) fn part(&self, n: i64) -> (usize, f64, usize) {
         let leds = || self.given.iter().filter(|p| p.is_led());
         let round = leds().fold(1, |m, p| lcm(m, p.round() * if self.two.is_some() { 2 } else { 1 }));
         // of two each is what it is for: the short one is regulated, and the long one says "no more than" of it
         let share = if self.two.is_some() { 1.0 } else { lit_for(&self.given, n).unwrap_or(0) as f64 / leds().map(Pulse::longest).max().unwrap_or(0).max(1) as f64 };
-        (n.rem_euclid(round) as usize, share)
+        let step = n.rem_euclid(round) as usize;
+        (step, share, if self.two.is_some() { 0 } else { step })
     }
 
     pub(crate) fn describe(&self) -> Value {
@@ -847,12 +872,15 @@ impl Core {
         }
     }
 
-    /// How bright the picture of a frame is whose flash is known ([`Core::light`]).
-    pub fn shows(&mut self, ts_ns: i64, meta: &FrameMeta, l: &Levels) {
-        if let (Some(n), Some(ns)) = (self.under(ts_ns), meta.flash_ns) {
-            let (step, share) = self.lamps.part(n);
-            self.light.picture(ts_ns, (ns / 1000) as u32, share, step, l);
+    /// How bright the picture of a frame is whose flash is known ([`Core::light`]). Where the room lit it rather than that flash, `meta`
+    /// has none any more.
+    pub fn shows(&mut self, ts_ns: i64, meta: &mut FrameMeta, l: &Levels) {
+        let (Some(n), Some(ns)) = (self.under(ts_ns), meta.flash_ns) else { return };
+        let told = shown(&mut self.light, &self.lamps, ts_ns, n, (ns / 1000) as u32, l);
+        if !told.0 {
+            (meta.flash_at_ns, meta.flash_ns) = (None, None);
         }
+        self.said.extend(told.1);
     }
 
     /// Whether [`Core::picture`] has a use for the frame at `ts_ns`.
@@ -870,10 +898,12 @@ impl Core {
         }
         let (nth, light) = (*nth, rows.light());
         let Some((all, level)) = full.take() else {
-            // a pulse is longer than the one measured with: does it outshine the room over the whole exposure?
-            let gain = |p: &Pulse| p.longest() as f64 / p.longest().min(MEASURE_US) as f64;
-            let gain = self.pulses.iter().filter(|p| p.is_led()).map(gain).fold(1.0, f64::max);
-            self.lit = median(&light) * gain > median(&rows.mean(false)).max(MIN_LIGHT);
+            // does the longest pulse there may be outshine the room over the whole exposure? Each shorter one is judged by its own picture
+            let us = self.pulses.iter().filter(|p| p.is_led()).map(|p| p.longest().min(MEASURE_US)).max().unwrap_or(1).max(1);
+            let (added, room) = (median(&light), median(&rows.mean(false)));
+            let open_us = (s.exposure_ns - s.skew_ns - SPARE_NS) as f64 / 1000.0;
+            self.lit = added * self.lamps.reach(open_us) / us as f64 > room.max(MIN_LIGHT);
+            self.light.room_was(ts_ns, us, room, added);
             *full = Some((light, median(&rows.mean(true))));
             *rows = Rows::default();
             self.state += 1;
@@ -933,6 +963,21 @@ impl Core {
             "clock": fit.map(|f| json!({"rms_us": f.rms_us.round(), "min_rtt_us": f.min_rtt_us.round(), "drift_ppm": (f.drift * 1e7).round() / 10.0})),
         })
     }
+}
+
+/// The picture of a frame that flash `n` of `us` was to light: whether it did and not the room, and what there is to tell of that.
+pub(crate) fn shown(light: &mut Regulator, lamps: &Lamps, ts_ns: i64, n: i64, us: u32, l: &Levels) -> (bool, Option<(String, Value)>) {
+    let (step, share, side) = lamps.part(n);
+    light.picture(ts_ns, us, share, step, side, l);
+    let told = light.outshone(ts_ns, lamps.longest(), lamps.auto()).map(|is| {
+        let text = if is {
+            format!("the room outshines the flash, which is at {} us: is a lamp on? The frames count as lit by the room, until it is dark again", lamps.longest())
+        } else {
+            "the flash outshines the room again".to_string()
+        };
+        (text, json!({"what": "outshone", "is": is, "us": lamps.longest()}))
+    });
+    (light.outshines(ts_ns, us, lamps.auto()), told)
 }
 
 fn lcm(a: i64, b: i64) -> i64 {
@@ -1025,9 +1070,10 @@ impl Board {
     }
 
     /// What it is to run of what was asked for, how long an LED's pulse may be, and what a person is told of it.
-    pub(crate) fn fit(&self, o: &Options) -> (Options, u32, Vec<(String, Value)>) {
+    /// `pair`: two phones share it.
+    pub(crate) fn fit(&self, o: &Options, pair: bool) -> (Options, u32, Vec<(String, Value)>) {
         let (o, less) = if self.cycles { (o.clone().laser_in_both(), None) } else { o.without_cycles() };
-        let mut told: Vec<(String, Value)> = o.warning().map(|w| (w.to_string(), json!({"what": "warning"}))).into_iter().collect();
+        let mut told: Vec<(String, Value)> = o.warning(pair).map(|w| (w, json!({"what": "warning"}))).into_iter().collect();
         told.extend(less.map(|t| (t, json!({"what": "no cycle"}))));
         (o, self.led_most_us, told)
     }
@@ -1171,7 +1217,7 @@ pub struct Strobe {
 
 impl Strobe {
     pub fn start(board: Board, o: &Options) -> Result<Strobe, String> {
-        let (o, most_us, told) = board.fit(o);
+        let (o, most_us, told) = board.fit(o, false);
         let mut core = Core::lit(&o, most_us);
         core.said = told;
         let core = Arc::new(Mutex::new(core));
@@ -1621,6 +1667,17 @@ pub(crate) mod tests {
             let o = Options::new("").with(pulses(&["a=300", d]), false, Some(4.0)).unwrap();
             assert_eq!(o.clone().laser_in_both().pulses, o.pulses);
         }
+    }
+
+    /// Whatever flickers is warned of, and with 15 times a second where that is so.
+    #[test]
+    fn every_flicker_is_warned_of() {
+        let o = |measure, two| Options { measure, ..Options::new("") }.with(pulses(&["a=300", "d=2500"]), false, two).unwrap();
+        for (o, pair, says) in [(o(true, None), false, "in every second one: 15 times"), (o(false, None), false, "30 times"), (o(false, Some(4.0)), false, "15 times a second at 30"), (o(true, None), true, "about 15 times a second, and half"), (o(true, Some(4.0)), true, "7 times")] {
+            let w = o.warning(pair).unwrap();
+            assert!(w.contains(says) && w.contains("photosensitive epilepsy"), "{says}: {w}");
+        }
+        assert_eq!(Options::new("").with(pulses(&["d=2500"]), false, None).unwrap().warning(false), None, "the laser alone is a line");
     }
 
     #[test]

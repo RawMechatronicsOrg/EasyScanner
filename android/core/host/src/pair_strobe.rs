@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use crate::rig::{A, B, EYES};
 use crate::flash::{Levels, Luma, Want};
 use crate::strobe::{
-    AGAIN_NS, ANSWER, Board, Conductor, Core, DOUBT_NS, Flash, KEEP_RAN_NS, LASER, Lamps, Light, Line, Options, Pulse, Reply, Runner, SPARE_NS, Shutter, Train, brightness, held, lit_for,
+    AGAIN_NS, ANSWER, Board, Conductor, Core, DOUBT_NS, Flash, KEEP_RAN_NS, LASER, Lamps, Light, Line, Options, Pulse, Reply, Runner, SPARE_NS, Shutter, Train, brightness, held, lit_for, shown,
 };
 
 /// A row is closed for so long between two frames: 33.0 of 33.32 ms are open on the A23.
@@ -423,11 +423,15 @@ impl Pair {
     }
 
     /// How bright the picture of a frame is that a flash lit ([`Pair::light`]).
-    pub fn shows(&mut self, eye: usize, ts_ns: i64, meta: &FrameMeta, f: &Flash, l: &Levels) {
-        if let Some(ns) = meta.flash_ns {
-            let (step, share) = self.lamps.part(f.n);
-            self.eyes[eye].light.picture(ts_ns, (ns / 1000) as u32, share, step, l);
+    /// `false`: the room lit it and not that flash, and `meta` has none any more.
+    pub fn shows(&mut self, eye: usize, ts_ns: i64, meta: &mut FrameMeta, f: &Flash, l: &Levels) -> bool {
+        let Some(ns) = meta.flash_ns else { return false };
+        let (by_flash, told) = shown(&mut self.eyes[eye].light, &self.lamps, ts_ns, f.n, (ns / 1000) as u32, l);
+        if !by_flash {
+            (meta.flash_at_ns, meta.flash_ns) = (None, None);
         }
+        self.said.extend(told.map(|(text, line)| (Some(eye), Some(format!("phone {}: {text}", EYES[eye])), line)));
+        by_flash
     }
 
     /// Whether [`Pair::picture`] has a use for the frame.
@@ -621,7 +625,7 @@ pub struct PairStrobe {
 
 impl PairStrobe {
     pub fn start(board: Board, o: &Options) -> Result<PairStrobe, String> {
-        let (o, most_us, told) = board.fit(o);
+        let (o, most_us, told) = board.fit(o, true);
         let mut core = Pair::new(&o, most_us, board.keeps);
         core.said = told.into_iter().map(|(text, line)| (None, Some(text), line)).collect();
         let core = Arc::new(Mutex::new(core));
@@ -687,12 +691,12 @@ impl Light for Side {
         }
         let flash = core.light(self.eye, ts_ns, meta);
         drop(core);
-        if let Some(f) = flash {
+        let flash = flash.filter(|f| {
             let levels = Levels::of(luma);
-            held(&self.strobe.core).shows(self.eye, ts_ns, meta, &f, &levels);
-            (self.heard)(self.eye, ts_ns, f);
-        }
-        flash
+            held(&self.strobe.core).shows(self.eye, ts_ns, meta, f, &levels)
+        })?;
+        (self.heard)(self.eye, ts_ns, flash);
+        Some(flash)
     }
 
     fn seen(&self, ts_ns: i64, far_mm: Option<f64>, px_s: Option<f64>, width: usize) {
@@ -917,11 +921,11 @@ mod tests {
                             c.picture(eye, ts, &p);
                         }
                         let mut m = self.meta(eye);
-                        let flash = c.light(eye, ts, &mut m);
+                        let mut flash = c.light(eye, ts, &mut m);
                         if let (Some(f), Some(suits_us)) = (flash, self.suits_us[eye]) {
                             // a plain wall, at 180 of 255 with the flash that suits this phone
                             let v = (255.0 * ((180.0f64 / 255.0).powi(2) * m.flash_ns.unwrap() as f64 / 1000.0 / suits_us).min(1.0).sqrt()).round() as u8;
-                            c.shows(eye, ts, &m, &f, &Levels::of(Luma { w: 64, h: 48, y: &[v; 64 * 48], limited: false }));
+                            flash = flash.filter(|_| c.shows(eye, ts, &mut m, &f, &Levels::of(Luma { w: 64, h: 48, y: &[v; 64 * 48], limited: false })));
                         }
                         self.told.push((eye, ts, m, flash));
                     }

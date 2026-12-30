@@ -204,6 +204,7 @@ pub fn run(phone: &str, strobe: &str, lock: Option<&Value>, iso: Option<i64>) ->
     let board = Board::find(strobe)?;
     let clock_url = board.clock_url();
     let m = Arc::new(Mutex::new(Measure::new()));
+    eprintln!("WARNING: the LEDs flash 7 times a second for a minute or less. Flicker can trigger a seizure in people with photosensitive epilepsy: nobody who may have it may be in the room");
     let runner = Runner::start(board, m.clone())?;
     let mut body = json!({"fps": FPS, "exposure_ns": 1_000_000_000 / FPS - GAP_NS, "clock": clock_url, "imu_hz": 0, "results": false});
     if let Some(iso) = iso {

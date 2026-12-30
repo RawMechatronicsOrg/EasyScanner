@@ -1189,7 +1189,7 @@ fn hosted_each_frame_has_the_length_of_its_own_flash() {
         let (capture, _) = the_capture(&out);
         let st = lines(&capture.join("stream.jsonl"));
         let told = |what: &str| st.iter().any(|l| l["k"] == "strobe" && l["what"] == what);
-        assert_eq!((told("warning"), told("no cycle")), (cycle, !cycle), "{st:?}");
+        assert_eq!((told("warning"), told("no cycle")), (true, !cycle), "{st:?}");
         assert!(st.iter().any(|l| l["k"] == "strobe" && l["what"] == "flash" && l["us"].as_array().unwrap().len() == 1 + usize::from(cycle)), "{st:?}");
         let run: Value = serde_json::from_str(&fs::read_to_string(capture.join("run.json")).unwrap()).unwrap();
         let xs = run["stream"]["last_status"]["clock"]["exchanges"].as_array().unwrap().clone();

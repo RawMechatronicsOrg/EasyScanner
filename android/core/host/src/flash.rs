@@ -68,9 +68,27 @@ const HALF_NS: f64 = 400_000_000.0;
 /// No shorter than this, µs: LEDs and their switches take tens of them to come on.
 pub const LEAST_US: u32 = 100;
 
+/// A picture is the flash's, and not that of the whole exposure, where the flash gives so many times the light of the room: some
+/// twice its level.
+const OUTSHINES: f64 = 3.6;
+/// Two flashes so different, in two pictures no further apart in time and in the square of the distance, tell the light of the room
+/// from theirs …
+const UNLIKE: f64 = 1.5;
+const SAME_NS: i64 = 100_000_000;
+const SAME: f64 = 1.1;
+/// … by places that are not near black in either.
+const PLAIN: f64 = 70.0;
+/// So many pictures in a row are to say so before it is believed.
+const SURE: usize = 3;
+
 /// What an amount of light there is behind a level of 255.
 fn light_of(level: f64) -> f64 {
     (level.max(0.5) / 255.0).powf(GAMMA)
+}
+
+/// The same with black at 16, as films have it: for the light of a dark room, which is not to be taken for more than it is.
+fn light_over_black(level: f64) -> f64 {
+    ((level - 16.0).max(0.0) / 219.0).powf(GAMMA)
 }
 
 /// A luma plane.
@@ -183,6 +201,60 @@ impl Suits {
     }
 }
 
+/// A picture: its time, where its flash came from, how long it was, µs, the square of the distance, and the levels of its brightest
+/// places and of the middle one.
+#[derive(Clone, Copy)]
+struct Lit {
+    ts_ns: i64,
+    side: usize,
+    us: f64,
+    square: f64,
+    levels: [f64; 2],
+}
+
+/// The light of the room: the shortest flash that outshines it, µs for each mm² of the distance, for the flash's light falls with that
+/// and the room's does not.
+#[derive(Default)]
+struct Room {
+    /// Before the scan, by frames with a flash and without.
+    measured: f64,
+    /// By the last pictures that had different flashes one right after the other.
+    pairs: VecDeque<f64>,
+    before: Option<Lit>,
+    /// So many pictures in a row were far too bright by the shortest flash there is.
+    glare: usize,
+    /// What was last told, and for how many pictures it has been otherwise.
+    told: (bool, usize),
+}
+
+impl Room {
+    fn picture(&mut self, new: Lit) {
+        let Some(old) = self.before.replace(new) else { return };
+        let (short, long) = if old.us < new.us { (old, new) } else { (new, old) };
+        let near = (old.square / new.square).max(new.square / old.square) < SAME && (0..SAME_NS).contains(&(new.ts_ns - old.ts_ns));
+        if !near || old.side != new.side || long.us < UNLIKE * short.us {
+            return;
+        }
+        let (x1, x2) = (short.us / short.square, long.us / long.square);
+        // light = what the place gives back · (the flash + as much of a flash as the room is)
+        let Some((a, b)) = short.levels.into_iter().zip(long.levels).find(|(a, b)| *a > PLAIN && a.max(*b) < FULL) else { return };
+        let more = light_over_black(b) / light_over_black(a);
+        self.pairs.push_back(if more < 1.02 { f64::INFINITY } else { OUTSHINES * ((x2 - more * x1) / (more - 1.0)).max(0.0) });
+        if self.pairs.len() > 5 {
+            self.pairs.pop_front();
+        }
+    }
+
+    fn least(&self) -> f64 {
+        if self.pairs.len() < SURE {
+            return self.measured;
+        }
+        let mut all: Vec<f64> = self.pairs.iter().copied().collect();
+        all.sort_by(f64::total_cmp);
+        all[all.len() / 2]
+    }
+}
+
 /// How far off what is seen is: the logarithms of the last distances, mm, and the line through them.
 struct Far {
     seen: VecDeque<(i64, f64)>,
@@ -246,24 +318,30 @@ pub struct Regulator {
     far: Option<Far>,
     /// The fastest the picture went lately, px/s of a frame 1280 wide.
     fast: Option<(i64, f64)>,
+    room: Room,
     /// Of the last frame with each flash of the cycle: its time, the flash, and the shares burnt out and nearly black.
     last: [Option<(i64, u32, f64, f64)>; STEPS],
 }
 
 impl Default for Regulator {
     fn default() -> Regulator {
-        Regulator { bright: Suits::new(), most: Suits::new(), far: None, fast: None, last: [None; STEPS] }
+        Regulator { bright: Suits::new(), most: Suits::new(), far: None, fast: None, room: Room::default(), last: [None; STEPS] }
     }
 }
 
 impl Regulator {
-    /// A frame that a flash of `us` lit: the `step`-th of a cycle, and `share` of the one that is regulated.
-    pub fn picture(&mut self, ts_ns: i64, us: u32, share: f64, step: usize, l: &Levels) {
+    /// A frame that a flash of `us` lit: the `step`-th of a cycle, and `share` of the one that is regulated. `side`: where it came
+    /// from, for flashes from the same place to be compared.
+    pub fn picture(&mut self, ts_ns: i64, us: u32, share: f64, step: usize, side: usize, l: &Levels) {
         if us == 0 || share <= 0.0 || l.n == 0 {
             return;
         }
         let step = step % STEPS;
         self.last[step] = Some((ts_ns, us, l.burnt(), l.dark()));
+        self.room.picture(Lit { ts_ns, side, us: us as f64, square: self.square(ts_ns), levels: [l.below(GLINTS), l.below(0.5)] });
+        if us as f64 <= 1.2 * LEAST_US as f64 {
+            self.room.glare = if light_of(AIM) < 0.7 * light_of(l.below(GLINTS)) { self.room.glare + 1 } else { 0 };
+        }
         let per = us as f64 / share / self.square(ts_ns);
         for (suits, part, aim) in [(&mut self.bright, GLINTS, AIM), (&mut self.most, LONG_BURNT, LONG_AIM)] {
             let level = l.below(part);
@@ -272,6 +350,29 @@ impl Regulator {
             let less = if full { 1.0 - 0.7 * (l.burnt() - part).max(0.0) } else { 1.0 };
             suits.say(ts_ns, step, per * (light_of(aim) / light_of(level) * less).min(TIMES), full);
         }
+    }
+
+    /// Before the scan, without a flash the picture was at the level `room`, and one of `us` added `added` levels.
+    pub fn room_was(&mut self, ts_ns: i64, us: u32, room: f64, added: f64) {
+        let dark = light_over_black(room);
+        let flash = light_over_black(room + added) - dark;
+        // in a black room any flash will do, also one that hardly shows
+        self.room.measured = if dark > 0.0 { OUTSHINES * dark / flash.max(0.0) * us as f64 / self.square(ts_ns) } else { 0.0 };
+    }
+
+    /// Whether a flash of `us` lit the frame, and not the room. `auto`: at its shortest it is so because of the light there is.
+    pub fn outshines(&self, ts_ns: i64, us: u32, auto: bool) -> bool {
+        !(auto && self.room.glare >= SURE) && us as f64 / self.square(ts_ns) > self.room.least()
+    }
+
+    /// Whether the room outshines even `longest_us` from now on, or no more: told once each time.
+    pub fn outshone(&mut self, ts_ns: i64, longest_us: u32, auto: bool) -> Option<bool> {
+        let is = !self.outshines(ts_ns, longest_us, auto);
+        self.room.told.1 = if is == self.room.told.0 { 0 } else { self.room.told.1 + 1 };
+        (self.room.told.1 >= SURE).then(|| {
+            self.room.told = (is, 0);
+            is
+        })
     }
 
     /// The square of the distance at a time, mm²; 1 while none is known.
@@ -294,6 +395,12 @@ impl Regulator {
         }
         // known for the first time, or another thing is looked at: the flash stays as it is, and the picture shows whether it suits
         let by = self.square(ts_ns) / (mm * mm);
+        if self.far.is_none() {
+            // told of any distance so far. Later the light of the room stays what it is, whatever is looked at
+            self.room.measured *= by;
+            self.room.pairs.clear();
+        }
+        self.room.before = None;
         self.bright.scale(by);
         self.most.scale(by);
         self.far = Some(Far::new(ts_ns, mm));
@@ -331,7 +438,7 @@ impl Regulator {
         let last = self.last.iter().flatten().filter(|l| newest - l.0 < 1_000_000_000);
         json!({
             "lit": last.map(|&(_, us, burnt, dark)| json!({"us": us, "burnt": share(burnt), "dark": share(dark)})).collect::<Vec<_>>(),
-            "far_mm": self.far.as_ref().map(|f| f.now.exp().round()),
+            "far_mm": self.far.as_ref().map(|f| f.now.exp().round()), "outshone": self.room.told.0,
         })
     }
 }
@@ -360,7 +467,7 @@ impl Report {
     /// A frame that a flash of `us` lit, and its result; the line of `flash.jsonl`.
     pub(crate) fn frame(&mut self, ts_ns: i64, us: u32, p: Luma, (far, px_s): (Option<f64>, Option<f64>)) -> Value {
         let l = Levels::of(p);
-        self.light.picture(ts_ns, us, 1.0, 0, &l);
+        self.light.picture(ts_ns, us, 1.0, 0, 0, &l);
         self.light.seen(ts_ns, far, px_s, p.w);
         let dial = self.dial.get_or_insert(Dial::new([us; 2]));
         let due = ts_ns - self.told_ns >= 500_000_000;
@@ -499,7 +606,7 @@ mod tests {
             let mut trains = 0;
             for n in 0..300 {
                 let ts = n * FRAME;
-                r.picture(ts, d.us[0], 1.0, 0, &plain(level(2.0, d.us[0] as f64, 300.0)));
+                r.picture(ts, d.us[0], 1.0, 0, 0, &plain(level(2.0, d.us[0] as f64, 300.0)));
                 if let Some(w) = r.want(ts, None, 2500.0) {
                     trains += usize::from(d.turn(&w, ts, n % 15 == 0));
                 }
@@ -515,7 +622,7 @@ mod tests {
         let (mut r, mut d) = (Regulator::default(), Dial::new([300; 2]));
         for n in 0..120 {
             let ts = n * FRAME;
-            r.picture(ts, 300, 1.0, 0, &plain(if n % 20 == 19 { 255 } else { 180 }));
+            r.picture(ts, 300, 1.0, 0, 0, &plain(if n % 20 == 19 { 255 } else { 180 }));
             assert!(!r.want(ts, None, 2500.0).is_some_and(|w| d.turn(&w, ts, true)), "frame {n}: {:?}", d.us);
         }
     }
@@ -527,7 +634,7 @@ mod tests {
         for _ in 0..30 {
             ts += FRAME;
             r.seen(ts, Some(400.0), Some(100.0), 1280);
-            r.picture(ts, 800, 1.0, 0, &plain(180));
+            r.picture(ts, 800, 1.0, 0, 0, &plain(180));
         }
         let at_first = r.want(ts, None, 2500.0).unwrap().us[0];
         assert!((at_first - 800.0).abs() < 1.0, "{at_first}");
@@ -561,7 +668,7 @@ mod tests {
             for n in 0..60 {
                 let ts = begin + n * FRAME;
                 r.seen(ts, Some(mm), Some(100.0), 1280);
-                r.picture(ts, d.us[0], 1.0, 0, &plain(level(2.0, d.us[0] as f64, mm)));
+                r.picture(ts, d.us[0], 1.0, 0, 0, &plain(level(2.0, d.us[0] as f64, mm)));
                 if let Some(w) = r.want(ts, None, 2500.0) {
                     d.turn(&w, ts, n % 15 == 0);
                 }
@@ -575,13 +682,13 @@ mod tests {
     fn a_quick_hand_has_a_short_flash_and_a_slow_one_the_long_one_again() {
         let mut r = Regulator::default();
         for n in 0..30 {
-            r.picture(n * FRAME, 500, 1.0, 0, &plain(180));
+            r.picture(n * FRAME, 500, 1.0, 0, 0, &plain(180));
         }
         let now = 30 * FRAME;
         assert_eq!(r.want(now, Some(4.0), 2500.0).unwrap().by, "light");
         // a picture that is dark but for a few places: the long one is as long as it may be
         for n in 30..60 {
-            r.picture(n * FRAME, 500, 1.0, 0, &levels(|x, _| if x < 40 { 180 } else { 30 }));
+            r.picture(n * FRAME, 500, 1.0, 0, 0, &levels(|x, _| if x < 40 { 180 } else { 30 }));
         }
         let now = 60 * FRAME;
         let slow = r.want(now, Some(4.0), 2500.0).unwrap();
@@ -606,7 +713,7 @@ mod tests {
             for n in 0..200 {
                 let long = n % 2 == 1;
                 let us = d.us[long as usize];
-                r.picture(n * FRAME, us, 1.0, long as usize, &see(us));
+                r.picture(n * FRAME, us, 1.0, long as usize, 0, &see(us));
                 if let Some(w) = r.want(n * FRAME, Some(4.0), 2500.0) {
                     d.turn(&w, n * FRAME, n % 15 == 0);
                 }
@@ -619,12 +726,33 @@ mod tests {
         for n in 0..200 {
             let long = n % 2 == 1;
             let us = d.us[long as usize];
-            r.picture(n * FRAME, us, 1.0, long as usize, &see(us));
+            r.picture(n * FRAME, us, 1.0, long as usize, 0, &see(us));
             if let Some(w) = r.want(n * FRAME, Some(4.0), 2500.0) {
                 d.turn(&w, n * FRAME, n % 15 == 0);
             }
         }
         assert!(see(d.us[0]).burnt() == 0.0 && (3.4..=4.6).contains(&(d.us[1] as f64 / d.us[0] as f64)), "{:?}", d.us);
+    }
+
+    /// Measured before the scan: what outshines the room at 300 mm does not at 600, and less of it does nearer by.
+    #[test]
+    fn each_flash_is_judged_by_the_light_of_the_room() {
+        let mut r = Regulator::default();
+        r.seen(0, Some(300.0), None, 1280);
+        assert!(r.outshines(0, LEAST_US, true), "nothing is known of a room");
+        // the dark picture at 40 of 255, and 300 us bring it to 100
+        r.room_was(0, 300, 40.0, 60.0);
+        assert_eq!([20, 60, 120, 300].map(|us| r.outshines(0, us, false)), [false, false, true, true]);
+        let far = 400_000_000;
+        for k in 1..=12 {
+            r.seen(k * far / 12, Some(300.0 + 25.0 * k as f64), None, 1280);
+        }
+        assert_eq!([120, 250, 600].map(|us| r.outshines(far, us, false)), [false, false, true]);
+        // a black one; and one the flash adds nothing to
+        r.room_was(far, 100, 12.0, 1.0);
+        assert!(r.outshines(far, 10, false));
+        r.room_was(far, 1000, 200.0, 0.0);
+        assert!(!r.outshines(far, 2500, false));
     }
 
     /// Light from the left and from the right in turn: what is lit from the right is twice as bright, and that is what counts.
@@ -633,7 +761,7 @@ mod tests {
         let (mut r, mut d) = (Regulator::default(), Dial::new([900; 2]));
         for n in 0..90 {
             let side = n as usize % 2;
-            r.picture(n * FRAME, d.us[0], 1.0, side, &plain(level([1.0, 2.0][side], d.us[0] as f64, 300.0)));
+            r.picture(n * FRAME, d.us[0], 1.0, side, side, &plain(level([1.0, 2.0][side], d.us[0] as f64, 300.0)));
             if let Some(w) = r.want(n * FRAME, None, 2500.0) {
                 d.turn(&w, n * FRAME, n % 15 == 0);
             }
@@ -644,7 +772,7 @@ mod tests {
         let mut r = Regulator::default();
         for n in 0..30 {
             let side = n as usize % 2;
-            r.picture(n * FRAME, [800, 400][side], [1.0, 0.5][side], side, &plain(180));
+            r.picture(n * FRAME, [800, 400][side], [1.0, 0.5][side], side, side, &plain(180));
         }
         assert!((r.want(30 * FRAME, None, 2500.0).unwrap().us[0] - 800.0).abs() < 1.0);
     }
