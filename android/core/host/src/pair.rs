@@ -26,6 +26,7 @@ use easyscanner_engine::{FrameMeta, cmd};
 use easyscanner_stream::clock::{Fit, RefClock, fits};
 use easyscanner_stream::life;
 use easyscanner_stream::message::valid_stream_id;
+use scan_algo::gate::GateCfg;
 use scan_algo::geom::Pose;
 use serde_json::{Map, Value, json};
 
@@ -281,13 +282,23 @@ pub struct Options {
     pub give_up: Duration,
 }
 
-/// The engines' configuration at `fps`: the gate's `recover_frames`, 5 at 30 frames a second, lasts as long at any rate, where
-/// `given` does not say it.
+/// On the mount the light meets a camera's line of sight at 12 to 14 deg at a scan's distances, and at 9 where the gate still takes points
+/// (cad/two-phones/README.md): asked for the 15 deg that a laser beside one phone gives, it would throw most of them away.
+const LEAST_DEG: f64 = 8.0;
+
+/// The engines' configuration for a pair at `fps`. `given` is meant for one phone at 30 frames a second: the gate's `recover_frames` is to
+/// last as long, and its `min_incidence_deg` to suit the mount.
 fn paced(given: Option<&Value>, fps: u32) -> Value {
     let mut cfg = given.filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
     let gate = cfg.as_object_mut().expect("an object").entry("gate").or_insert_with(|| json!({}));
     if let Some(g) = gate.as_object_mut() {
-        g.entry("recover_frames").or_insert(json!((5.0 * f64::from(fps) / 30.0).round().max(2.0) as u32));
+        let of_one = GateCfg::default();
+        let frames = g.get("recover_frames").and_then(Value::as_f64).unwrap_or(f64::from(of_one.recover_frames));
+        // none is none
+        let frames = if frames > 0.0 { (frames * f64::from(fps) / 30.0).round().max(2.0) } else { 0.0 };
+        g.insert("recover_frames".into(), json!(frames as u32));
+        let deg = g.get("min_incidence_deg").and_then(Value::as_f64).unwrap_or(of_one.min_incidence_deg);
+        g.insert("min_incidence_deg".into(), json!(deg.min(LEAST_DEG)));
     }
     cfg
 }
@@ -1142,7 +1153,8 @@ pub fn replay(o: &ReplayOptions) -> Result<ReplaySummary, String> {
             capture: dirs[e].clone(),
             out: out.join(eye),
             source: o.source,
-            config: o.config.clone(),
+            // by an engine's log it is what the live run gave
+            config: o.config.as_ref().map(|c| paced(Some(c), about["fps"].as_u64().map_or(30, |f| f as u32))),
             script: o.script.clone().unwrap_or_else(|| vec![Step::Calib, Step::Plane, Step::Scan]),
             force: o.force,
             sidecar_meta: o.sidecar_meta,
@@ -1204,12 +1216,15 @@ mod tests {
     }
 
     #[test]
-    fn the_gate_recovers_in_the_same_time_at_any_rate_unless_the_configuration_says_other() {
-        let frames = |given: Option<Value>, fps| paced(given.as_ref(), fps)["gate"]["recover_frames"].clone();
-        assert_eq!([30, 15, 14, 18, 5].map(|fps| frames(None, fps)), [5, 3, 2, 3, 2].map(|n| json!(n)));
-        assert_eq!(frames(Some(json!({"gate": {"recover_frames": 7}})), 15), 7);
+    fn the_settings_of_one_phone_are_made_to_suit_a_pair() {
+        let gate = |given: Option<Value>, fps| paced(given.as_ref(), fps)["gate"].clone();
+        let is = |frames: u32, deg: f64| json!({"recover_frames": frames, "min_incidence_deg": deg});
+        assert_eq!([gate(None, 30), gate(None, 15), gate(None, 5)], [is(5, 8.0), is(3, 8.0), is(2, 8.0)]);
+        // what the settings say is said for one phone at 30 frames a second; none is none, and a smaller angle stays
+        assert_eq!(gate(Some(json!({"gate": {"recover_frames": 8, "min_incidence_deg": 15}})), 15), is(4, 8.0));
+        assert_eq!(gate(Some(json!({"gate": {"recover_frames": 0, "min_incidence_deg": 5}})), 15), is(0, 5.0));
         let kept = paced(Some(&json!({"gate": {"max_speed_mm_s": 200}, "volume": {"height_mm": 90}})), 15);
-        assert_eq!(kept, json!({"gate": {"max_speed_mm_s": 200, "recover_frames": 3}, "volume": {"height_mm": 90}}));
+        assert_eq!(kept, json!({"gate": {"max_speed_mm_s": 200, "recover_frames": 3, "min_incidence_deg": 8.0}, "volume": {"height_mm": 90}}));
     }
 
     #[test]
