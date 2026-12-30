@@ -21,3 +21,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sh strobe/firmware/host_tests/run.sh
+
+  # the scan guides on the PC, without a phone, a board or a graphics card
+  guides:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy scipy opencv-python-headless pytest
+      - run: python -m pytest -q test_strobed.py test_room.py
+        working-directory: research/lines
+      - run: python -m pytest -q test_guide.py
+        working-directory: scantool
