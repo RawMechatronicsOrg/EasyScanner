@@ -41,7 +41,7 @@ WAKING = 125  # s a card has to come up; build.py goes on without those that tak
 
 # ── a walk with no board anywhere ──
 
-TRUE_TO = "on the walks tried the size was within 2 %"  # what the screens say of such a room, all of them from here
+TRUE_TO = "on the walks tried the size was within 3 %"  # what the screens say of such a room, all of them from here
 BESIDE = {"sharp", "light", "camera", "laser"}  # the steps on the board, whatever the walk after them goes without
 LINE = 20  # points of the laser's line in a picture: with fewer it is not seen
 SPOT = "Point at something with a pattern on it, a metre or a metre and a half away, the laser’s line on it, and move the phone slowly sideways, a hand’s width."

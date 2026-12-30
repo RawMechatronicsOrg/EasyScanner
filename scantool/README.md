@@ -123,7 +123,7 @@ and the millimetres, and it is where drift is taken out and who is lost is found
 up, the laser the size, and what you have filmed already does the rest.
 
 **What comes out is for reference, not for measuring.** On the two walks tried a room was up to half a per cent too small, a
-centimetre in two metres, once it was put together; on the way a single stretch may be some per cent off, once it was ten. The larger the place, and the fewer places you came back to, the less
+centimetre in two metres, once it was put together; on the way a single stretch may be two or three per cent off, once it was six. The larger the place, and the fewer places you came back to, the less
 exact it is; the more care you take, the better. For a thing on a table keep the board.
 
 The board is still needed once, at home: "Calibrate and scan". After that leave the focus and the laser on the phone exactly as they
@@ -132,7 +132,7 @@ are. The laser's plane is the only ruler of such a walk, and nothing in it can t
 1. **Begin** at something with a pattern on it, a metre or a metre and a half away, the laser's line on it. Hold the phone there until the
    brightness is found, then move it slowly sideways by a hand's width. Turning is not enough: from one spot nobody can tell how far
    off the things beside the line are. The screen says what is lacking, and when the walk has begun.
-2. **Lost?** Hold still a moment, then go slowly sideways again. A new stretch begins by itself within one to five seconds, with a size of its
+2. **Lost?** Hold still a moment, then go slowly sideways again. A new stretch begins by itself within one to five seconds, at a bad place ten, with a size of its
    own. Where it belongs is not known before it shows something you have filmed already, and until then it is not in the room:
    the screen says so. Go past such a thing. What loses the way is a quick turn, or a blank wall close before the lens.
 3. **End** where you began. That takes out what has drifted.
@@ -251,15 +251,16 @@ The same two rooms with the board painted out of the film from the first picture
 
 | | 2026-12-27, 246 s | 2026-12-29, 221 s |
 |---|---|---|
-| The first pose | after 1.0 s | after 1.7 s |
-| Frames with a pose | 95 % | 98 % |
-| Times the way was lost for over half a second, the longest | 5, 4.8 s | 2, 0.8 s |
-| Stretches with a map of their own | 5 | 1 |
-| Each stretch: how far the camera is off, median | 1 to 3 mm | 6 mm |
-| … and its size | -1.4 to +0.1 % | -1.0 % |
+| The first pose | after 0.6 s | after 4.7 s |
+| Frames with a pose | 91 % | 97 % |
+| Times the way was lost for over half a second, the longest | 6, 14 s at a blank wall | none |
+| Stretches with a map of their own | 4 | 1 |
+| Each stretch: how far the camera is off, median | 1 to 5 mm | 3 mm |
+| … and its size | -0.6 to +1.8 % | +0.3 % |
 
 With the board that first walk was lost for good after two minutes when the board was not in its place. The room then, by the same film at
-15 pictures a second, the net's depths the same in both, put together on an RTX 2060 SUPER:
+15 pictures a second, the net's depths the same in both, put together on an RTX 2060 SUPER. With no board these are the ways that the tracker told
+before its last change, in five stretches and one:
 
 | Median and 90 % | 2026-12-27, board | none | 2026-12-29, board | none |
 |---|---|---|---|---|
@@ -275,26 +276,33 @@ same workshop, full of things to go by.
 
 All stretches were joined during the walk, 1.3 to 2.1 s after enough of a common place was in sight.
 
-That was each piece by itself. The whole path as a phone would drive it, the host, the tracker, the guide and the room, both films played at the camera's
-pace, the depth from three RTX 2060 SUPER in two other machines, 15 pictures a second:
+That was each piece by itself. The whole path as a phone would drive it, the host, the tracker, the guide and the room, the films played at the camera's
+pace, the depth from one RTX 2060 SUPER in another machine, 7 pictures a second:
 
-| | 2026-12-27 | 2026-12-29 |
-|---|---|---|
-| Frames that the host could follow | 80 to 90 % | 70 to 90 % |
-| Points | 1.66 million | 1.51 million |
-| Left out of the room, for nothing in it was seen twice | 0.6 s | 0.8 s |
-| The laser's points that were not used, from the surface, median and 90 % | 10, 34 mm | 9, 34 mm |
-| Surface that stands there twice | 4.7 % | 6.1 % |
-| From a frame's coming to its being in the room | 0.6 s | 0.5 s |
+| | 2026-12-27 | the same once more | 2026-12-29 |
+|---|---|---|---|
+| Frames that the host could follow | 80 to 96 % | 80 to 97 % | 55 to 96 % |
+| Stretches with a map of their own | 7 | 5 | 3 |
+| … and the size of those that tell one | -0.3 to +2.1 % | -0.2 to +0.4 % | -1.0 to +2.4 % |
+| Points | 1.21 million | 1.24 million | 1.51 million |
+| **Left out of the room, for nothing in it was seen twice** | **42 s** | **34 s** | none |
+| The laser's points that were not used, from the surface, median and 90 % | 10, 34 mm | 9, 27 mm | 9, 37 mm |
+| Surface that stands there twice | 4.9 % | 5.1 % | 6.0 % |
+| From a frame's coming to its being in the room | 0.5 s | 0.5 s | 0.5 s |
 
-**It wants a PC with nothing else to do, more than with a board.** The same first film while other programs took the processor: for a minute the host
-followed one frame in three, the way broke into eleven stretches, and 112 seconds of it were left out. Even in the quiet run one
-stretch of 24 s came out 10 % too small.
+The walk of 2026-12-29 came out whole all four times. That of 2026-12-27 goes close by a blank wall, where the way is lost for some ten seconds, and what comes
+after may be a stretch that shows nothing the others do: in nine runs with this tracker and those before it between 1 and 115 seconds were left out. What is left
+out is said, and is not put in askew. A film cannot do what the guide asks of who is lost, to go past something filmed already; a person can.
 
-A map's size hangs on how it begins. Of 29 maps begun at places all over the two walks half were within 0.6 % and 28 within 2.1 %. **One came
-out 24 % too large**; the laser denied it nine seconds later, and a new one was begun. On a table film with the board
-masked, where the line fell on nothing with a pattern on it, one map of four was 11 % too large and stayed so. That is why the
-walk is to begin at something with a pattern on it.
+**It wants a PC with nothing else to do, more than with a board.** While other programs took the processor the host followed one frame in
+three of the first film for a minute: the way broke into eleven stretches, and 112 seconds of it were left out.
+
+A map's size hangs on how it begins, so none tells poses before the laser and the camera's shift agree on it. Of 26 walks begun at places all over
+the two films 23 went far enough to tell their size: half were within 0.7 %, all but one within 2, and that one 4 % too large. The 12 that could be told of 14
+begun at the hardest places of the first were within 1 %. Before that was asked for one in 29 came out 24 % too large. The price is time: half told
+the first pose within 2 seconds, one in ten took over 5.
+**It is no proof of the size**: on a table film with the board masked, where the camera hardly had anything but the rim of the picture to go by,
+one map of four was 8 % too large, and both agreed. That is why the walk is to begin at something with a pattern on it.
 
 ## Not there yet
 
