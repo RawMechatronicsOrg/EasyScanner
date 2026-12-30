@@ -4,6 +4,7 @@ make of it is held against the body's own shape and size.
   synth.py <folder> [--body box|bracket|posts] [--down 0|180] [--frames 420]
   synth.py <folder> --pair [--rounds 3] [--sweeps 16]     two phones on one mount: <folder>/a and /b are a phone's capture each
   synth.py <folder> --judge <folder of postscan.py>
+  synth.py - --reach [--body posts --frames 1800 --rounds 1 --sweeps 6]     what one phone and what two can see of a body
 """
 
 import argparse
@@ -271,6 +272,37 @@ def _frame(stage, which, R, t, seed):
     return np.clip(im[..., ::-1] * 255 + rng.normal(0, 1.5, im.shape), 0, 255).astype(np.uint8)
 
 
+def reach(name, flashes, rounds, sweeps, every=2):
+    """What a scan can measure at all, with no pictures drawn: the share of the body's surface, its underside aside, that the line
+    passed over within half a millimetre in sight of a camera. -> of a alone, of both, of a alone at a frame rate `every` times as high"""
+    rig, eyes, (Ra, a) = two()
+    s = Stage(name, 0, 25, eyes)
+    m = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(s.V @ s.A.T + s.o), o3d.utility.Vector3iVector(s.F))
+    m.compute_triangle_normals()
+    o3d.utility.random.seed(0)
+    pc = m.sample_points_uniformly(40000, use_triangle_normal=True)
+    P, N = np.asarray(pc.points), np.asarray(pc.normals)
+    P, N = (v[P[:, 2] > P[:, 2].min() + 1.5] for v in (P, N))
+    Rm, tm = path(flashes * every, s.mid, rounds, sweeps, upright=True)
+    R, t = Ra.T @ Rm, (tm - a) @ Ra
+    seen = np.zeros((flashes * every, 2, len(P)), bool)
+    for f in range(len(R)):
+        i = np.where(np.abs((P @ R[f].T + t[f]) @ eyes[0].n - eyes[0].d) < 0.5)[0]
+
+        def free(S, steep):
+            d = S - P[i]
+            r = np.linalg.norm(d, axis=1, keepdims=True)
+            hid = s.scene.test_occlusions(o3d.core.Tensor(np.c_[P[i] + N[i] * 0.05, d / r].astype(np.float32)), tfar=float(r.max(initial=1))).numpy()
+            return ((d * N[i]).sum(1) / r[:, 0] > steep) & ~hid
+        lit = free(R[f].T @ (eyes[0].source - t[f]), 0.05)
+        for k in ((0,) if f % every else (0, 1)):
+            Rk, tk = (v[0] for v in rig.camera(np.array([k]), R[f:f + 1], t[f:f + 1]))
+            uv = camera.project(P[i] @ Rk.T + tk, eyes[k].cam)
+            seen[f, k, i] = lit & free(-Rk.T @ tk, 0.2) & ((uv > 0) & (uv < [W, H])).all(1)
+    slow = seen[::every]
+    return [float(v.mean()) for v in (slow[:, 0].any(0), slow.any((0, 1)), seen[:, 0].any(0))]
+
+
 def reached(T, P, near=1.2):
     """The share of the body's surface, its underside aside, with a measured point within `near` mm."""
     from scipy.spatial import cKDTree
@@ -334,9 +366,13 @@ if __name__ == "__main__":
     p.add_argument("--sweeps", type=float, default=16)
     p.add_argument("--pair", action="store_true")
     p.add_argument("--judge", metavar="POST")
+    p.add_argument("--reach", action="store_true", help="only how much of the body one phone, two, and one at twice the frame rate can measure; nothing is written")
     a = p.parse_args()
     if a.judge:
         judge(a.folder, a.judge)
+        raise SystemExit
+    if a.reach:
+        print("one phone {:.1%}, two {:.1%}, one at twice the frame rate {:.1%}".format(*reach(a.body, a.frames, a.rounds, a.sweeps)))
         raise SystemExit
     (make_pair if a.pair else make)(a.folder, a.body, a.down, a.frames, a.turn, a.rounds, a.sweeps)
     print(a.folder)

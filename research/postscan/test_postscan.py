@@ -22,6 +22,7 @@ import passport
 import sofar
 import stages
 import thin
+import views
 import without
 from capture import Capture
 
@@ -714,6 +715,46 @@ class Thin(unittest.TestCase):
         self.assertLess(r["one_side_share"], 0.05)
 
 
+class Pictures(unittest.TestCase):
+    """Of two phones whose pictures are of two sizes and two colours."""
+
+    def test_a_smaller_picture_lies_in_a_corner_and_the_rest_is_masked(self):
+        cams = np.array([[300.0, 300, 160, 120, 0, 0, 0, 0, 0], [240.0, 240, 128, 96, 0, 0, 0, 0, 0]])
+        sizes = [(320, 240), (256, 192)]
+        R, t = np.stack([np.diag([1.0, -1, -1])] * 24), np.tile([0, 0, 300.0], (24, 1))
+        t[:, 0], t[:, 1] = 16 * (np.arange(24) % 12) - 88, 40 * (np.arange(24) // 12) - 20  # each apart from all others
+        phone = np.arange(24) % 2
+        poses = board.Poses(frame=np.arange(24), R=R, t=t, phone=phone, cam=cams, corners=np.zeros((63, 3)), rms=np.full(24, 0.2), seen=np.full(24, 30), sharp=np.where(phone == 0, 0.2, 0.1))
+        made = [np.full((h, w, 3), 90, np.uint8) for w, h in sizes]
+        cap = SimpleNamespace(size=sizes[0], sizes=sizes, colour="green", flash=np.arange(24) // 2, each=lambda work, frames, *a: [work(int(f), made[phone[f]], *a) for f in frames])
+        none = np.zeros((24, 320), np.float32)
+        body = mesh.Mesh(np.array([[-20.0, -10, 5], [20, -10, 5], [20, 10, 5], [-20, 10, 5]]), np.array([[0, 1, 2], [0, 2, 3]]), np.zeros(4), np.eye(3), np.zeros(3))
+        with tempfile.TemporaryDirectory() as d:
+            v = views.prepare(cap, poses, laser.Stripes(none, none, none, none, False), body, Path(d), {})
+            self.assertGreater(min(np.bincount(v.phone)), 5)  # the duller of the two is not left out for that
+            for k in range(len(v)):
+                w, h = sizes[v.phone[k]]
+                self.assertEqual((int(v.K[k, 0, 0]), bool(v.masked[k][5:h - 5, 5:w - 5].any()), bool(v.masked[k][h:].all()), bool(v.masked[k][:, w:].all())), (int(cams[v.phone[k], 0]), False, True, True))
+                self.assertEqual(int(v.pictures[k][h // 2, w // 2, 0]), 90)
+            v.pictures = v.masked = None  # let go of the files
+
+    def test_what_both_see_is_brought_to_one_colour(self):
+        import torch
+        import texture
+        phone = np.arange(40) % 2
+        T = torch.rand(9000, 3, dtype=torch.float64) * 0.5 + 0.1
+        white = np.array([[1.0, 1, 1], [0.7, 0.8, 1.1]])  # what each is taken to draw white as; in truth b's red is a tenth brighter
+
+        def average(of, *_):
+            k = int(phone[of[0]])
+            return T * torch.tensor([[1.0, 1, 1], [1.1, 1, 0.95]][k]) * torch.tensor(white[k] / b.light[of[0]][1]), torch.ones(9000)
+        b, r = SimpleNamespace(views=SimpleNamespace(phone=phone), light=[(None, white[k]) for k in phone], average=average), {}
+        texture.match(b, r)
+        (A, _), (B, _) = (average(np.where(phone == k)[0]) for k in (0, 1))
+        self.assertLess(float((torch.log(A) - torch.log(B)).abs().max()), 0.02)
+        self.assertAlmostEqual(r["phones_colours_apart"][0], 0.1, delta=0.01)
+
+
 class Steps(unittest.TestCase):
     def test_a_stopped_rerun_leaves_nothing_old_behind(self):
         with tempfile.TemporaryDirectory() as d:
@@ -787,6 +828,12 @@ class Words(unittest.TestCase):
         self.assertEqual(passport.verdict(self.but("mesh", guessed_share=0.2))[0], "more")
         self.assertEqual(passport.verdict(self.but("poses", kept_back_px=1.1))[0], "bad")
         self.assertEqual(passport.verdict(self.but("poses", posed=30))[0], "bad")
+        self.assertEqual(passport.verdict(self.but("surface", phones_apart_mm=-0.5))[0], "bad")
+
+    def test_of_two_phones_it_says_when_they_moved_on_the_mount(self):
+        flat = {"flashes": 100, "flashes_both_saw": 80, "placed_by_the_other": 30, "mount_off_calibration": [0.02, 0.1]}
+        self.assertEqual(len(passport.decisions(flat)), 1)
+        self.assertIn("calibrate them anew", passport.decisions({**flat, "mount_off_calibration": [0.4, 0.1]})[1])
 
     def test_advice(self):
         self.assertIn("taken away", gaps.advice(self.good["gaps"])[0])

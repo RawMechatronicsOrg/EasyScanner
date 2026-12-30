@@ -151,6 +151,8 @@ def solve(cap, X0, found, report, good):
     a, b = at[:, (at >= 0).all(0)]
     rig = cap.rig
     start = _between(R[a], t[a], R[b], t[b]) if len(a) >= 8 else rig
+    if start is None and (phone == phone[0]).all():
+        start = Rig(np.eye(3), np.zeros(3))  # the other gave no frame, and it does not matter
     if start is None:
         raise SystemExit(f"nothing tells where the two phones are to each other: no calibration, and {len(a)} flashes in which both saw the board. "
                          "Each of the two is a scan of its own, a and b in the folder")
@@ -168,7 +170,9 @@ def solve(cap, X0, found, report, good):
             break
         flash[wrong] = flash.max() + 1 + np.arange(len(wrong))
         two += len(wrong)
-    report["flashes_that_were_two"] = two
+    own = np.array([n[f] for f in frame])
+    seen = np.array([np.bincount(phone[(flash == g) & (n >= charuco.FEWEST)], minlength=2) for g in np.unique(flash[frame])]) > 0
+    report.update(flashes=len(seen), flashes_both_saw=int(seen.all(1).sum()), placed_by_the_other=int((own < charuco.FEWEST).sum()), flashes_that_were_two=two)
     return got
 
 
@@ -210,10 +214,12 @@ def _tied(cap, X0, found, report, good, flash, start, own_R, own_t, has, n):
     sub = np.isin(gi, few)
     g2, back = np.searchsorted(few, gi[sub]), np.random.default_rng(1).random(sub.sum()) < 0.2
     loose = rig and Rig(rig.r, rig.t, np.hypot(rig.turn, LENS_TURN), np.hypot(rig.shift, LENS_SHIFT))
-    kept = {}
+    kept, place = {}, {}
     for lens in (False, True):
-        e = np.linalg.norm(bundle(g2, ei[sub], pi[sub], uv[sub], R[few], t[few], cap.lens, start, X0, lens, loose if lens else rig, back)[5][back], axis=1)
-        kept[lens] = float(np.sqrt((np.minimum(e, good) ** 2).mean()))
+        _, _, _, place[lens], _, e = bundle(g2, ei[sub], pi[sub], uv[sub], R[few], t[few], cap.lens, start, X0, lens, loose if lens else rig, back)
+        kept[lens] = float(np.sqrt((np.minimum(np.linalg.norm(e[back], axis=1), good) ** 2).mean()))
+    if rig:  # with the lenses it was told with: with others it is another
+        report.update(mount_off_calibration=[float(np.degrees(np.linalg.norm(log(place[False].r @ rig.r.T)))), float(np.linalg.norm(place[False].t - rig.t))])
     lens = kept[True] < kept[False]
     R, t, cams, new, X, e = bundle(gi, ei, pi, uv, R, t, cap.lens, start, X0, lens, loose if lens else rig)
     R, t = new.camera(phone[frame], R[moment], t[moment])

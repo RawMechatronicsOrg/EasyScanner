@@ -24,9 +24,11 @@ LIMITS = {
     "one_side_share": (0.08, 0.25, "Share of a thin part seen from one side only", "%"),
     "missed_share": (0.08, 0.25, "Share of gaps worth going back for", "%"),
     "stereo_minus_laser_mm": (0.15, 0.3, "Laser against stereo, on average", "mm"),
+    "phones_apart_mm": (0.15, 0.4, "From one phone's surface to the other's", "mm"),
     "third_alike": (0.75, 0.5, "Texture likeness to the third of frames kept back", ""),
 }
-SPOILS = ("kept_back_px", "passes_spread_mm", "points_to_mesh_mm", "stereo_minus_laser_mm")  # bad here: no shooting more will help
+SPOILS = ("kept_back_px", "passes_spread_mm", "points_to_mesh_mm", "stereo_minus_laser_mm", "phones_apart_mm")  # bad here: no shooting more will help
+MOVED = (0.1, 0.5)  # degrees, mm: two phones further than this from their calibration have moved on the mount
 WORDS = {"good": "good", "more": "scan more", "bad": "unusable"}
 
 
@@ -80,6 +82,11 @@ def decisions(f):
             out.append(f"Of the scan of the whole {f['of_the_whole']:.0%} was taken for this part.")
     elif "turned_deg" in f:
         out.append(f"The second scan was turned by {f['turned_deg']}° and laid on the first, {f['apart_mm']:.2f} mm apart; {f['contradicts']:.0%} of the points contradict it.")
+    if "flashes_both_saw" in f:
+        out.append(f"Two phones: {f['flashes']} flashes, the board seen by both in {f['flashes_both_saw']}. {f['placed_by_the_other']} frames got their place from the other phone.")
+        turn, shift = f.get("mount_off_calibration", (0, 0))
+        if turn > MOVED[0] or shift > MOVED[1]:
+            out.append(f"The phones stand {turn:.2f}° and {shift:.1f} mm from where they were calibrated to each other. This scan has found their place by itself: calibrate them anew before the next.")
     if "lens" in f:
         out.append(f"Lens: {'refined from this film' if f['lens'] == 'refined' else 'taken from the phone calibration'}.")
     off = [f[k][0] for k in ("without_board_kept_back_mm", "without_board_open_kept_back_mm") if k in f]
