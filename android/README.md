@@ -1444,6 +1444,10 @@ the map has grown, which takes some steps aside: from a turn alone no depth is k
 `boardless.jsonl`, 0 being the first, with the way down in its frame, `"down"`; where the parts lie to each other is not found out here. What a program is told of
 it: [docs/REMOTE.md](../docs/REMOTE.md#a-walk-with-no-board).
 
+In a room only the 250 best of the known points are looked for in a picture, for there the time is short
+([why](../research/boardless/README.md#points-made-by-the-laser-and-only-the-best-points-2026-12-30)); at a table all are. `--best <n>` sets another number, 0 all.
+`boardless.jsonl` and the control port say of each frame how many were looked for (`looked`) and how many more should have been in the picture (`left`).
+
 `replay --view <port>` gives a program on the PC what is seen, as a live run does ([docs/REMOTE.md](../docs/REMOTE.md)). `replay --pace` gives the
 frames as the camera did and lets go those that come too fast: whether the PC
 keeps up.
