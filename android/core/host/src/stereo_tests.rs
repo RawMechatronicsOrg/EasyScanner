@@ -216,6 +216,11 @@ fn a_turned_mount_shows_across_the_lines() {
         let mut r = Rand::new(seed);
         Picture::of(Grey { w: 1440, h: 1080, px: (0..1440 * 1080).map(|_| (120.0 + 25.0 * r.gauss()).clamp(0.0, 255.0) as u8).collect() }, &[])
     };
+    // nor is there room for a piece in the smallest pictures that are taken
+    for (w, h) in [(16, 16), (40, 40), (58, 1080), (1440, 30)] {
+        let small = || Picture::of(Grey { w, h, px: vec![100; w * h] }, &[]);
+        assert!(s.depths(&small(), &small(), &o).is_empty() && s.depths(&pics[A], &small(), &o).is_empty() && s.depths(&small(), &pics[B], &o).is_empty());
+    }
     let none = s.depths(&noise(1), &noise(2), &o);
     assert!(none.len() < 4, "{}", none.len());
     assert!(s.depths(&pics[A], &noise(3), &o).len() < 4);

@@ -58,7 +58,7 @@ const SEEN_MM: [f64; 3] = [100.0, 100.0, 30.0];
 /// Two poses further apart than this many sigmas of both are not of one moment: one of them is wrong.
 const APART: f64 = 3.0;
 /// The rig's way is told from its last poses no older than this, ns.
-const WAY_NS: i64 = 250_000_000;
+pub const WAY_NS: i64 = 250_000_000;
 /// The next pose is expected by them and the gyroscope: its turn so well, deg (the last pose's own error and the gyroscope's), its
 /// place by how a hand speeds up, mm/s2, or how fast it goes where no speed is known yet, mm/s; and never better than this, mm.
 const WAY_DEG: f64 = 0.12;
@@ -68,6 +68,8 @@ const WAY_MM: f64 = 0.7;
 /// Of two poses the one so near to what a witness says, in its sigmas, and the other so many times farther off, is the right one.
 const NEAR: f64 = 2.5;
 const FARTHER: f64 = 2.0;
+/// A pose nobody else has a word on is not the rig's so many sigmas from where its way leads.
+pub const LEAPS: f64 = 5.0;
 
 /// `pair.json`.
 #[derive(Clone, Debug, Deserialize)]
@@ -223,9 +225,11 @@ impl Rig {
         };
         let (w, v) = between(&pa, &pb, at);
         let own = |i: usize, off: f64| told[i].and_then(|t| knows(&t.pose, at, off));
+        // whose it is where both cannot be right
+        let of_one = |apart: Apart, which: Option<usize>| Fused { one: which.map(|i| One { pose: [pa, pb][i], off_mm: [oa, ob][i], by: By::One(i) }), apart: Some(apart) };
         let (Some(ka), Some(kb)) = (own(A, oa), own(B, ob)) else {
-            // by one of them what is scanned is behind its camera
-            return Fused::default();
+            // by one of them what is scanned is behind its camera. `at` is one phone's word, so that alone does not say whose fault it is
+            return of_one(Apart { mm: norm(v), deg: norm(w).to_degrees(), most: f64::INFINITY }, which([&pa, &pb]));
         };
         let loose = |i: &M<6, 6>| -> [f64; 2] {
             let c = mat::inv(i);
@@ -234,8 +238,7 @@ impl Rig {
         let (la, lb) = (loose(&ka), loose(&kb));
         let apart = Apart { mm: norm(v), deg: norm(w).to_degrees(), most: (norm(w) / la[0].hypot(lb[0])).max(norm(v) / la[1].hypot(lb[1])) / APART };
         if apart.most > 1.0 {
-            let one = which([&pa, &pb]).map(|i| One { pose: [pa, pb][i], off_mm: [oa, ob][i], by: By::One(i) });
-            return Fused { one, apart: Some(apart) };
+            return of_one(apart, which([&pa, &pb]));
         }
         let all = mat::add(&ka, &kb);
         let one = mat::solve_vec(&all, &mat::vec_mul(&kb, &[w[0], w[1], w[2], v[0], v[1], v[2]]))

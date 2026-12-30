@@ -160,6 +160,11 @@ fn poses_too_far_apart_are_never_averaged() {
             assert_eq!((f.one.map(|o| o.by), f.apart.unwrap().most > 1.0), (by, true));
         }
     }
+    // by b's pose what a scans is behind b: they contradict each other like any two, and who is right is asked
+    for (which, by) in [(Some(A), Some(By::One(A))), (Some(B), Some(By::One(B))), (None, None)] {
+        let f = rig.fuse(told([std::f64::consts::PI, 0.0, 0.0], [0.0, 0.0, -900.0]), TARGET, |_| which);
+        assert_eq!((f.one.map(|o| o.by), f.apart.map(|a| a.most)), (by, Some(f64::INFINITY)));
+    }
     // one alone
     let [a, b] = told([0.0; 3], [0.0; 3]);
     assert_eq!(rig.fuse([a, None], TARGET, |_| panic!()).one.unwrap().by, By::One(A));

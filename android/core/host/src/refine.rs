@@ -117,7 +117,8 @@ struct Fitted {
 }
 
 impl Fitted {
-    /// The shots only laid where they were told to be: there are too few to fit, or none are to be yet.
+    /// The shots only laid where they were told to be: there are too few to fit, or none are to be yet. So where the scan is
+    /// [shown](Scan::shown) from the first shots on; elsewhere it is a fit whose first step had no solution.
     fn as_told(&self) -> bool {
         self.fit.report.steps == 0
     }
@@ -804,7 +805,7 @@ impl<M: Moment> Scan<M> {
         let next = if self.fitted.is_some() || self.shown { self.fitted_shots + NEXT_FIT } else { FIRST_FIT };
         if self.job.is_none() && self.shots.len() >= next {
             self.fitted_shots = self.shots.len();
-            let (shots, warm, cfg, pool) = (self.shots.clone(), self.fitted.clone().filter(|f| !f.as_told()), self.cfg.clone(), self.pool.clone());
+            let (shots, warm, cfg, pool) = (self.shots.clone(), self.fitted.clone().filter(|f| !(self.shown && f.as_told())), self.cfg.clone(), self.pool.clone());
             let fits = self.live && shots.len() >= FIRST_FIT;
             let work = move || {
                 pool.install(|| {
@@ -829,7 +830,7 @@ impl<M: Moment> Scan<M> {
     pub(crate) fn status(&self, (frames, held): (usize, usize)) -> Value {
         match &self.fitted {
             None => json!({"frames": frames, "held": held}),
-            Some(f) if f.as_told() => json!({"frames": frames, "held": held, "confirmed": f.confirmed}),
+            Some(f) if self.shown && f.as_told() => json!({"frames": frames, "held": held, "confirmed": f.confirmed}),
             Some(f) => json!({"frames": frames, "held": held, "confirmed": f.confirmed, "fit": f.fit.report}),
         }
     }
@@ -1402,6 +1403,28 @@ mod tests {
         assert_eq!(give(&mut r, 20_000_120.0, 30, false, on), n);
         assert_eq!(r.notes.iter().filter(|n| n.contains("camera calibration")).count(), 1);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A phone alone: a fit that took no step is a fit all the same, the next one goes on from it and the status tells of it. Only
+    /// where a scan is shown before it is fitted does that mean there was none.
+    #[test]
+    fn a_fit_without_a_step_is_one_unless_the_scan_is_shown_unfitted() {
+        let shots = adjust::tests::simulate(0, adjust::tests::FOUR).shots[..120].to_vec();
+        let mut before = adjust::as_solved(&shots);
+        // so that going on from it can be told from beginning anew
+        before.poses.iter_mut().for_each(|p| p.t[0] += 1.5);
+        let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let [warm, cold] = [Some(&before), None].map(|w| one.install(|| adjust::fit(&shots, w, &Options::default())));
+        assert_ne!(warm.poses[60].t, cold.poses[60].t);
+        for (shown, next) in [(false, &warm), (true, &cold)] {
+            let mut s: Scan<Arc<Shot>> = Scan::new(pool().unwrap(), When::Live);
+            (s.shown, s.shots) = (shown, shots.clone());
+            s.fitted = Some(Arc::new(Fitted { fit: before.clone(), levels: Levels::default(), confirmed: 7 }));
+            assert_eq!(s.status((120, 0)).get("fit").is_some(), !shown);
+            s.follow();
+            let fit = s.job.take().expect("begun").join().ok().expect("done").fit;
+            assert_eq!(fit.poses[60].t, next.poses[60].t, "shown: {shown}");
+        }
     }
 
     #[test]
