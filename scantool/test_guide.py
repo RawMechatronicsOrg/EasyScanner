@@ -354,3 +354,11 @@ def test_a_number_in_the_list_of_cards(guide, tmp_path):
     assert scantool.cards(tmp_path / "farm.json")[0][1][-1] == "5"
     (tmp_path / "farm.json").write_text(json.dumps({"workers": [{"name": "one", "command": 5}]}))
     assert scantool.ScanTool(scantool.settings(guide.a), of=guide).start_screen()["begin"][0] == "setup"
+
+
+def test_a_walk_that_was_filmed_warns_of_no_flicker_and_one_with_the_leds_does(guide, monkeypatch):
+    asked = []
+    monkeypatch.setattr(st.Guide, "agree", lambda self: asked.append(self.ui["title"]))
+    scantool.ScanTool.warn(guide, "walk")
+    scantool.Trial.warn(guide, "walk")
+    assert asked == ["The LEDs are about to flicker"]

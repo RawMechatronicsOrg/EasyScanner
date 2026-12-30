@@ -421,6 +421,9 @@ class Trial(ScanTool):
     MODES = {}
     FLOWS = {"scan": ("walk", "room"), "calibrate": ("walk", "room")}
 
+    def warn(self, step, scan=False):
+        """Nothing flashes: it is a film."""
+
     def start(self, name, *flashes, more=()):
         self.close()
         at = Path(self.a.out) / time.strftime("film-%Y%m%d-%H%M%S")
