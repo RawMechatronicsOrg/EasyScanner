@@ -343,6 +343,14 @@ class Without(unittest.TestCase):
             off[name] = np.median(np.linalg.norm(camera.centres(Rn, tn) - camera.centres(R[f], t[f]), axis=1))
         self.assertLess(off["both"], 0.2)
         self.assertLess(off["wanders"], 0.35)
+        wanders = [self.told(slip=0.3)[3], self.told(rig=rig, slip=0.3)[3]]
+        self.assertEqual([len(v) for v in without.fill_all(cap, wanders, p, np.array([180.0, 225, 0]), {})], [0, 0, 0, 0])
+        other = np.where((phone == 1) & gone[flash])[0][:20]  # twenty flashes with a number that is another's: what their two frames say does not go together
+        cap.flash = flash.copy()
+        cap.flash[other] = flash[other + 40]
+        cap.flash[other + 40] = flash[other]
+        f, *_ = without.fill_all(cap, [a, self.told(rig=rig)[3]], p, np.array([180.0, 225, 0]), {})
+        self.assertFalse(np.isin(f, other).any())
 
 
 class Thing(unittest.TestCase):

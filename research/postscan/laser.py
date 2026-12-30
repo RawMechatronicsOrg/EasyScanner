@@ -170,8 +170,9 @@ def fit_sheet(cap, poses, stripes, height, report, ground=None, start=None):
         on &= ~ground.inside(P)
     ray, z, k = ray[on], z[on], k[on]
     al, ac = (1, 0) if stripes.standing else (0, 1)
-    A, b = np.c_[np.ones(len(z)), ray[:, al], 1 / z], ray[:, ac].copy()
+    A, b = np.c_[np.ones(len(z)), ray[:, al], 1 / z], ray[:, ac]
     if rig is not None:  # b's rays end on the paper in places of a's frame, and those lie on the same sheet
+        b = b.copy()
         o = poses.phone[k] == 1
         X = (ray[o] * z[o, None]) @ rig.r.T + rig.t
         A[o], b[o] = np.c_[X[:, 2], X[:, al], np.ones(o.sum())] / z[o, None], X[:, ac] / z[o]

@@ -8,7 +8,7 @@ by a number measured on data kept back from it, and where a step does not help i
 gpy postscan.py <capture>                  the model: .blend, .glb, colours, cloud, passport
 gpy postscan.py <capture> --level cloud    the cloud, the map of gaps and the passport only
 gpy postscan.py <capture> --level full     stereo of the same frames too: fills what the laser missed, checks the rest
-gpy postscan.py <capture> --fill           stereo only where the laser did not reach: half a minute instead of ten
+gpy postscan.py <capture> --fill           stereo only where the laser did not reach: a minute or two instead of ten
 gpy gaps.py <capture>                      in a minute or two: what was missed and where to stand to get it
 gpy sofar.py <folder>                      the same of a scan that still runs, from its live points: for the guide
 gpy postscan.py <capture> <capture>        scans that go on with each other, board and object untouched in between, as one
@@ -87,7 +87,7 @@ With one phone the results are what they were.
 |---|---|
 | poses | A flash has one pose, from the corners in both pictures. One in which a single phone saw the board gives the other its place; seven corners in each are enough together. Where b's camera is in a's is solved along with it (`pair.py`), held by the calibration as far as that is sure of itself; without one (`"rig": null`) eight flashes in which both saw the board do. The lenses are refined for both or for neither |
 | | a flash given a wrong number, whose pose fits one of its two pictures only, is taken as two |
-| | the board in neither: each phone's tracker is judged against the board by itself, as with one phone, and what is left of the two is one pose, each weighed by how well it did |
+| | the board in neither: each phone's tracker is judged against the board by itself, as with one phone, and what is left of the two is one pose, each weighed by how well it did; none where they are more than 3 mm apart. Tested on numbers only, on no film |
 | surface | one sheet of light, fitted to what both see of it on the paper; the points of both in one cloud. How far one phone's surface lies from the other's stands in the passport: 0.4 mm and more is a lens or a mount that is wrong |
 | gaps | A place counts as seen when either saw it. The place to stand is for the middle between the phones, held side by side on a level: what either sees from there and the laser reaches |
 | stereo | at the level `model` already, but only where the laser did not reach (`--fill` does the same with one phone) |
@@ -136,12 +136,15 @@ The passport says when the phones have moved on the mount since.
 
 **Stereo.** The two pictures of one flash, put into every search beside those of other moments, changed nothing: as much reached, the same error. The poses are
 good to 0.02 mm already, so a distance known exactly adds nothing. Left out. What did help, with one phone as with two, is to search only where the laser did
-not reach, by every second pixel, in the few dozen views that show it:
+not reach, by every second pixel, in the few dozen views that show it (the times with other work on the machine):
 
-| | Time | Points added |
-|---|---|---|
-| a toy car, one phone, real film: `--level full` | 11 min | 1140 |
-| the same, `--fill` | 1.2 min | 1236 |
+| | Time of the search | Surface guessed, before and after | Worth going back for, cm² |
+|---|---|---|---|
+| a toy car, one phone, real film: `--level full` | 11 min | 19 %, 18 % | 31, 30 |
+| the same, `--fill` | 1.2 min | 19 %, 16 % | 32, 27 |
+| the three posts, two phones, by itself | 1.3 min | 34 %, 25 % | 53, 33 |
+
+Of the posts' model half lay within 0.31 mm of the truth before and within 0.27 after, nine tenths within 1.1 and 1.0.
 
 The colours of the two, one drawing white as 0.86, 0.72, 0.6 of the other, came out within 1.3 % of each other by the paper alone, and are brought together from there.
 

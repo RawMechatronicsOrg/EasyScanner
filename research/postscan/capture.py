@@ -57,7 +57,7 @@ class Capture:
         logs = [(t, p.phone) for p in parts if (t := without.find(p.folder, told))]
         self.told, self.told_by = [t for t, _ in logs], [k for _, k in logs]
         # what the results stand on: another part of the film, or other frames of it, is another scan
-        self.what = [*(p.name for p in parts), len(rows), int(rows[0, 3]), int(rows[-1, 3]), *(p.stat().st_size for p in self.told)]
+        self.what = [*(p.name for p in parts), len(rows), int(rows[0, 3]), int(rows[-1, 3]), *(p.stat().st_size for p in self.told), *(self.rig.t.round(4).tolist() if self.rig else [])]
         self.board = parts[0].film.board
         self.colour = parts[0].film.config.get("laser", {}).get("color", "green")
 

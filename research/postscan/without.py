@@ -162,17 +162,17 @@ def fill(cap, told, frame, R, t, solid, mid, report, doubt=False):
 
 def fill_all(cap, told, poses, mid, report):
     """`fill` for a capture of one phone or two. `told`: a Told, or None, for each phone; `poses`: the board's. Of a pair a flash
-    has one pose, from both trackers where both have one."""
+    has one pose, from both trackers where both have one and they agree."""
     if len(told) == 1:
         return fill(cap, told[0], poses.frame, poses.R, poses.t, poses.solid(), mid, report)
     flash, solid, rig = np.unique(cap.flash, return_inverse=True)[1].ravel(), poses.solid(), poses.placed()
-    of = [np.where(cap.phone == k)[0] for k in (0, 1)]
-    doubt = np.zeros(flash.max() + 1, bool)
+    G, of = flash.max() + 1, [np.where(cap.phone == k)[0] for k in (0, 1)]
+    doubt = np.zeros(G, bool)
     for k, i in enumerate(of):
         if told[k]:
             doubt[flash[i]] |= told[k].doubted(cap.own[i].astype(float))
-    n, G = np.zeros(flash.max() + 1), flash.max() + 1
-    A, x, px, each = np.zeros((G, 3, 3)), np.zeros((G, 3)), np.zeros(G), {}
+    # the rig's pose of every flash by each tracker: its turn, where it has the place `mid`, px; and what each is worth
+    A, x, px, w, each = np.zeros((2, G, 3, 3)), np.full((2, G, 3), np.nan), np.zeros((2, G)), np.zeros((2, G)), {}
     for k, i in enumerate(of):
         if not told[k]:
             continue
@@ -180,18 +180,23 @@ def fill_all(cap, told, poses, mid, report):
         f, R, t, p = fill(SimpleNamespace(ts=cap.own[i]), told[k], np.searchsorted(i, poses.frame[mine]), poses.R[mine], poses.t[mine], solid[mine], mid, r, doubt[flash[i]])
         each["ab"[k]] = r
         if len(f):
-            w = 1 / max(max(r[q][0] for q in r if q.endswith("_mm")), 0.05) ** 2  # by how well each did on what was kept back
             g = flash[i[f]]
             R, t = rig.whole(np.full(len(f), k), R, t)
-            A[g], x[g], px[g], n[g] = A[g] + w * R, x[g] + w * (R @ mid + t), px[g] + w * p, n[g] + w
-    has = n > 0
-    A[has] = [ortho(a) for a in A[has]]
-    x[has], px[has] = x[has] / n[has, None], px[has] / n[has]
+            A[k, g], x[k, g], px[k, g] = R, R @ mid + t, p
+            w[k, g] = 1 / max(max(v[0] for q, v in r.items() if q.endswith("_mm")), 0.05) ** 2  # by how well it did on what was kept back
+    # further apart than both can be wrong, measured as in `fill`: one of them is, or it was no one flash
+    w[:, np.linalg.norm(x[0] - x[1], axis=1) + 100 * np.linalg.norm(A[0] - A[1], axis=(1, 2)) / 2**0.5 > 2 * WORST] = 0
+    all_, has = w.sum(0), w.any(0)
+    w[:, has] /= all_[has]
     f = np.where(has[flash])[0]
-    R, t = rig.camera(cap.phone[f], A[flash[f]], (x - A @ mid)[flash[f]]) if len(f) else (np.zeros((0, 3, 3)), np.zeros((0, 3)))
-    worst = {q: max((r[q] for r in each.values() if q in r), default=None) for q in dict.fromkeys(q for r in each.values() for q in r)}
-    report.update(worst, without_board=len(f), without_board_by_phone={k: r["without_board"] for k, r in each.items()})
-    return f, R, t, px[flash[f]]
+    R = np.array([ortho(a) for a in np.einsum("kg,kgij->gij", w[:, has], A[:, has])]).reshape(-1, 3, 3)
+    t = np.einsum("kg,kgi->gi", w[:, has], np.nan_to_num(x[:, has])) - R @ mid
+    at = np.cumsum(has)[flash[f]] - 1
+    R, t = rig.camera(cap.phone[f], R[at], t[at])
+    used = [r for r in each.values() if r["without_board"]] or list(each.values())
+    report.update({q: max(r[q] for r in used if q in r) for q in dict.fromkeys(q for r in used for q in r)})
+    report.update(without_board=len(f), without_board_by_phone={k: r["without_board"] for k, r in each.items()})
+    return f, R, t, (w * px).sum(0)[flash[f]]
 
 
 def find(capture, given=None):
