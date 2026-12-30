@@ -198,6 +198,31 @@ def test_what_lies_outside_is_told_and_does_no_harm(walk):
     assert nothing(room)
 
 
+def test_given_cubes_and_those_about_them_are_read_and_written(walk):
+    frames, lines, poses = walk
+    with mock.patch.multiple(sums, PIECES=256):  # more than one part
+        room = Sums(*CORNERS, SIZE, DEV)
+    room.move(frames, puts(frames, np.random.default_rng(10)), [1] * len(frames))
+    told(room, lines, poses, [1] * len(lines))
+    whole, looked = all_of(room)
+    q = torch.nonzero((whole & (1 << LOW) - 1 > 0) & (room.far[:].abs() < 0.9))[::7]
+    about = torch.cartesian_prod(*[torch.arange(-1, 2, device=q.device)] * 3)
+    near, _ = room.sums(*(q[:, None] + about).unbind(-1))
+    assert len(room.fine.parts) > 1 and len(q) > 1000 and near.shape == (len(q), 27) and (near[:, 13] == whole[tuple(q.T)]).all()
+    edge = torch.tensor([[0, 0, 0], [room.dim[0] - 1] * 3], device=q.device)
+    assert not room.sums(*(edge[:, None] + about * 2).unbind(-1))[0][:, [0, 26]].diagonal().any()  # there is nothing outside
+    k = near & (1 << LOW) - 1
+    new = (k.sum(1) * 7) * (1 << LOW) + k.sum(1)  # as sure as all of them together, 0.07 bands before the surface
+    assert room.write(q, both=new).all()
+    after, still = all_of(room)
+    assert (after[tuple(q.T)] == new).all() and (still == looked).all() and torch.allclose(room.far[tuple(q.T)], torch.tensor(0.07, device=q.device), atol=1e-6)
+    after[tuple(q.T)] = whole[tuple(q.T)]
+    assert (after == whole).all()  # and no other
+    free = torch.nonzero((whole != 0) & (room.far[:] == 1))
+    has = room.write(free, looked=0)
+    assert has.any() and not has.all() and not all_of(room)[1][tuple(free[has].T)].any() and not room.write(edge + 999).any()
+
+
 def filled(loop):
     """The room made afresh of what the loop says is in it."""
     room, r = Sums(*CORNERS, SIZE, DEV), loop.l

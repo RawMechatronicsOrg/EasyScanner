@@ -35,6 +35,7 @@ WAY_S, PAUSES = 15.0, 3.0  # the way is solved again so often while places are k
 # longer the longer the walk is
 END_S = 30.0  # after the walk the loop has so long; then the room is as it is: all that was seen is in it, and what is left would make it a little better at most
 TOGETHER_S = 120.0  # and so long to put it together from nothing
+FOUR_MINUTES = 2500  # pictures that a walk of so long leaves: a longer one has as much longer for both
 OUTSIDE = 0.1  # of a picture's surface: more of it outside the room is worth a word
 
 
@@ -94,6 +95,9 @@ class AtTheEnd(build.Build):
             torch.cuda.empty_cache()
             super().together(mend, inside, got)
 
+    def so_long(self, s):
+        return s * max(1.0, len(self.past.frames) / FOUR_MINUTES)
+
     def place(self):
         """A room to put together what the walk has shown."""
         return Sums(self.a.low, self.a.high, self.a.voxel, self.room.device)
@@ -119,7 +123,7 @@ class AtTheEnd(build.Build):
         while patiently(one):
             depths.update({f.n: f.lying(d, f.stain()) for f, d in ((loop.frames[i], d) for i, d in loop.new) if d is not None and f.n in of})
             self.stats["finishing"] = round(max(self.stats.get("finishing", 0.0), 1 - loop.waiting() / len(frames)), 2)
-            if time.monotonic() - began > TOGETHER_S:
+            if time.monotonic() - began > self.so_long(TOGETHER_S):
                 raise TimeoutError("it takes too long")
         return loop, depths
 
@@ -442,7 +446,7 @@ class Steady(AtTheEnd):
 
     def at_last(self, mend, got):
         """-> whether the room is finished, and not plainly worse than it was: that is for the laser's held-back points to say."""
-        end, before = time.monotonic() + END_S, self.mend
+        end, before = time.monotonic() + self.so_long(END_S), self.mend
         if self.unknown():
             patiently(self.lay_again)
         was = self.judge(self.room, before, self.inside)
@@ -458,7 +462,7 @@ class Steady(AtTheEnd):
             self.stats["unsettled"] = f"it came out worse: {now}"
             self.mend = before
             self.loop.aim(before)
-            self.rest(time.monotonic() + END_S)
+            self.rest(time.monotonic() + self.so_long(END_S))
             return not build.poorer(self.judge(self.room, before, self.inside), was)
         if got:
             self.tried(lambda: self.stand(got))  # where it fails the room stands as it stood, and is whole

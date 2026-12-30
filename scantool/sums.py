@@ -603,12 +603,23 @@ class Sums(Grid):
         one, two = np.concatenate(one), np.concatenate(two)
         _, heap = connected_components(coo_matrix((np.ones(len(one), np.int8), (one, two)), (len(at), len(at))), directed=False)
         speck = (np.bincount(heap, points) < few)[heap][of.reshape(-1)]
-        x, y, z = torch.from_numpy(np.concatenate([I[speck], J[speck]]).T).to(self.device)
-        row, seen = self.fine.on_card[self.piece(x // SIDE, y // SIDE, z // SIDE)], self.light.read(*self._lit(x // CELL, y // CELL, z // CELL), "looked")[0]
-        for p, part in enumerate(self.fine.parts):
-            here = row // self.fine.step == p  # of each two at least one is in a piece that has cubes
-            part["looked"][row[here].long() - p * self.fine.step, ((x % SIDE * SIDE + y % SIDE) * SIDE + z % SIDE)[here]] = -seen[here]
+        self.write(torch.from_numpy(np.concatenate([I[speck], J[speck]])).to(self.device), looked=0)  # of each two at least one is in a piece that has cubes
         return int(speck.sum())
+
+    @torch.inference_mode()
+    def write(self, q, both=None, looked=None):
+        """Cubes q (n, 3), each once, are to say this from now on, as `sums` reads it, whatever light came through them. For the finished room: after that nothing can be taken out any more.
+        -> which of them could be told: those in pieces that have cubes"""
+        ok = self._inside(*q.unbind(-1))
+        x, y, z = torch.where(ok[:, None], q, 0).unbind(-1)
+        row, cube = torch.where(ok, self.fine.on_card[self.piece(x // SIDE, y // SIDE, z // SIDE)], -1).long(), (x % SIDE * SIDE + y % SIDE) * SIDE + z % SIDE
+        sure, seen = self.light.read(*self._lit(x // CELL, y // CELL, z // CELL), "sure", "looked")
+        for p, part in enumerate(self.fine.parts):
+            here = row // self.fine.step == p
+            for name, new, light in (("both", both, sure.long() * AIR), ("looked", looked, seen)):
+                if new is not None:
+                    part[name][row[here] - p * self.fine.step, cube[here]] = (new - light)[here]
+        return row >= 0
 
     def unlike(self, other):
         """In how many cubes two rooms are not the same, and in how many cells of their light."""
