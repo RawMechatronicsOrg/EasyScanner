@@ -1,6 +1,7 @@
-"""Scans of a rendered scene against what it was rendered from (synth.py), as a table.
+"""Scans of a rendered scene against what it was rendered from (synth.py), as a table; or the calibration made of a rendered film.
 
   python evaluate.py OUT "two phones=OUT.replay/joint" "one phone=OUT-one.replay,OUT-one" [--json FILE]
+  python evaluate.py CALIB --two FOLDER        FOLDER: what calibrate.py made of the film CALIB
 
 A result is NAME=WHERE or NAME=WHERE,CAPTURE. WHERE is a cloud (.ply), or the folder of a replay, of a live run's engine or of a
 pair's `joint`: the best cloud in it is taken (the fitted one with the laser's plane, else the fitted one, else the engine's own),
@@ -22,6 +23,7 @@ from scipy.spatial import cKDTree
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 from shared import ply  # noqa: E402
 from shared.film import objects  # noqa: E402
+from shared.lens import project, rays  # noqa: E402
 from shared.space import exp, log  # noqa: E402
 
 BODY = 1
@@ -170,12 +172,46 @@ def table(results):
     return "\n".join("  ".join(c.ljust(wide[0]) if k == 0 else c.rjust(wide[k]) for k, c in enumerate(r)) for r in cells)
 
 
+def placed(two):
+    """(b in a: r, t; the two lenses; the laser's plane: n, d) of a folder of calibrate.py."""
+    p = json.loads(Path(two, "pair.json").read_text(encoding="utf8"))
+    k = [json.loads(Path(two, e, "live_intrinsics.json").read_text(encoding="utf8")) for e in "ab"]
+    return np.array(p["b_in_a"]["r"]), np.array(p["b_in_a"]["t_mm"]), [np.r_[x["fx"], x["fy"], x["cx"], x["cy"], x["dist"]] for x in k], np.array(p["laser"]["n"]), p["laser"]["d"]
+
+
+def calibration(two, truth):
+    """How far a calibration is from the true one. b's turn and a lens's middle can stand in for each other: what counts is `shape_mm`,
+    how far points 340 to 460 mm away come out from where they are among each other when both phones' rays to them are cut."""
+    (r, t, lens, n, d), (R, T, LENS, N, D) = placed(two), placed(truth)
+    P = np.stack(np.meshgrid(*[np.linspace(-90, 90, 7)] * 2, np.linspace(340, 460, 5), indexing="ij"), -1).reshape(-1, 3)
+    a, b = rays(project(P, LENS[0]), lens[0], 40), rays(project((P - T) @ R, LENS[1]), lens[1], 40) @ r.T
+    # each point: where the two rays come nearest to each other
+    ab, aa, bb, at, bt = (a * b).sum(1), (a * a).sum(1), (b * b).sum(1), a @ t, b @ t
+    s, u = (at * bb - bt * ab) / (aa * bb - ab**2), (at * ab - bt * aa) / (aa * bb - ab**2)
+    Q = (a * s[:, None] + t + b * u[:, None]) / 2
+    q, p = Q - Q.mean(0), P - P.mean(0)
+    U, _, V = np.linalg.svd(p.T @ q)
+    off = np.linalg.norm(q @ (U @ np.diag([1, 1, np.linalg.det(U @ V)]) @ V).T - p, axis=1)
+    x = np.array([0, 0, 350.0])
+    x = x + (D - N @ x) * N
+    return dict(turn_deg=float(np.degrees(np.linalg.norm(log(r @ R.T)))), shift_mm=float(np.linalg.norm(t - T)), baseline_mm=float(np.linalg.norm(t) - np.linalg.norm(T)), plane_deg=float(np.degrees(np.arccos(min(1.0, abs(n @ N))))),
+                plane_mm=float(n @ x - d), shape_mm=float(np.sqrt((off**2).mean())), shape_most_mm=float(off.max()), size=float(np.sqrt((q**2).sum() / (p**2).sum()) - 1))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("truth")
-    p.add_argument("results", nargs="+", metavar="NAME=WHERE[,CAPTURE]")
+    p.add_argument("results", nargs="*", metavar="NAME=WHERE[,CAPTURE]")
+    p.add_argument("--two", metavar="FOLDER", help="a calibration, against the true one beside the film")
     p.add_argument("--json", type=Path)
     a = p.parse_args()
+    if a.two:
+        c = calibration(a.two, Path(a.truth, "two"))
+        print("b in a: {turn_deg:.4f} deg, {shift_mm:.3f} mm off, the distance between the cameras {baseline_mm:+.3f} mm\nthe laser's plane: {plane_deg:.4f} deg, {plane_mm:+.3f} mm at 350 mm\n"
+              "points by both phones' rays: {shape_mm:.3f} mm rms, {shape_most_mm:.3f} at most, among each other; the size {size:+.6f}".format(**c))
+        return
+    if not a.results:
+        p.error("which results?")
     surface, got = Surface(a.truth), {}
     for x in a.results:
         name, where = x.split("=", 1)

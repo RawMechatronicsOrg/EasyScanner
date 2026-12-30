@@ -143,14 +143,12 @@ def test_the_calibration_finds_the_mount(which, request, monkeypatch, tmp_path):
     said = []
     got = calibrate.calibrate(film, tmp_path / "two", log=said.append)
     print("\n".join(said))
-    r, t = np.array(got["b_in_a"]["r"]), np.array(got["b_in_a"]["t_mm"])
-    turn, shift = np.degrees(np.linalg.norm(log(r @ truth["b_in_a_r"][0].T))), np.linalg.norm(t - truth["b_in_a_t"][0])
-    n, d, m = np.array(got["laser"]["n"]), got["laser"]["d"], truth["sheet_a"]
-    at = np.array([0, 0, 350.0])
-    at = at + (m[3] - m[:3] @ at) * m[:3]
-    print(f"b in a: {turn:.4f} deg, {shift:.3f} mm off (sure to {got['sure']}); the plane at 350 mm: {n @ at - d:+.3f} mm, {np.degrees(np.arccos(min(1, n @ m[:3]))):.4f} deg")
-    assert turn < 0.02 and shift < 0.15
-    assert abs(n @ at - d) < 0.05 and np.degrees(np.arccos(min(1, n @ m[:3]))) < 0.03
+    off = evaluate.calibration(tmp_path / "two", film / "two")
+    print(off, "sure to", got["sure"])
+    turn, shift = off["turn_deg"], off["shift_mm"]
+    assert turn < 0.02 and shift < 0.15 and abs(off["size"]) < 1e-4 and off["shape_mm"] < 0.02
+    assert abs(off["plane_mm"]) < 0.05 and off["plane_deg"] < 0.03
+    assert np.allclose(got["b_in_a"]["t_mm"], truth["b_in_a_t"][0], atol=0.15)
     # it knows how well it knows
     assert turn < 4 * got["sure"]["turn_deg"] and shift < 4 * got["sure"]["shift_mm"] and got["sure"]["shift_mm"] < 0.15
     assert [s for s in said if s.startswith("step ")] == [f"step {k + 1} of 5: {name}" for k, name in enumerate(calibrate.STEPS)]
@@ -230,6 +228,21 @@ def test_the_files_are_as_the_design_says(drawn_mount):
         n = [r["n"] for r in flash if r["eye"] == e]
         assert n == list(range(n[0], n[0] + len(n))) and len(n) > 1100
         assert {p.name for p in (film / "two" / e).iterdir()} == {"live_intrinsics.json", "laser_plane.json", "boardless.json"}
+
+
+def test_a_calibration_is_judged_by_what_it_does_to_a_point(tmp_path):
+    rig = synth.Rig(seed=1)
+    r, t = rig.b_in_a()
+    phones = {e: dict(lens=synth.LENS[e], size=(1440, 1080), phone_number=1, camera_id="0", focus=2, gyro=(np.eye(3), 0, [0, 0, 0]), acc=None, corners=scene.corners(), rms_px=0.1) for e in "ab"}
+    told = dict(made_utc="", film="", sure=(0, 0), rms_mm=0, points=0, apart=(0, 0), views=0, held_out_px=0)
+    calibrate.write(tmp_path / "true", calibrate.two_files(phones, scene.BOARD, (r, t), rig.plane("a"), **told))
+    same = evaluate.calibration(tmp_path / "true", tmp_path / "true")
+    assert max(map(abs, same.values())) < 1e-6
+    n, d = rig.plane("a")
+    calibrate.write(tmp_path / "off", calibrate.two_files(phones, scene.BOARD, (exp([0, 1e-3, 0]) @ r, t * 1.01), (n, d + 0.3), **told))
+    off = evaluate.calibration(tmp_path / "off", tmp_path / "true")
+    assert abs(off["turn_deg"] - 0.0573) < 1e-3 and abs(off["baseline_mm"] - 0.01 * np.linalg.norm(t)) < 1e-6 and abs(off["plane_mm"] + 0.3) < 1e-6
+    assert 0.008 < off["size"] < 0.012 and off["shape_mm"] > 0.02
 
 
 def test_the_mount_is_the_one_that_is_drawn():
