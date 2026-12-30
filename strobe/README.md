@@ -286,8 +286,8 @@ for. Five recorded scans:
 
 | Film (2026-12-29) | Flash | > 2 % burnt out | `--auto-flash`, median (eight of ten) | > 2 % burnt out then, reckoned |
 |---|---|---|---|---|
-| a table, 4132 frames | 1.5 ms | 34 % | 0.87 ms (0.70 to 2.50) | 0 % |
-| a table, 2117 frames | 1.5 ms | 30 % | 0.86 ms (0.83 to 1.09) | 0 % |
+| a table, 4132 frames | 1.5 ms | 34 % | 0.86 ms (0.58 to 2.50) | 0 % |
+| a table, 2117 frames | 1.5 ms | 30 % | 0.86 ms (0.54 to 1.09) | 0 % |
 | a table, 5127 frames | 0.3 ms | 1 % | 0.29 ms (0.23 to 0.38) | 0 % |
 | a table, 3707 frames | 0.3 ms | 1 % | 0.30 ms (0.26 to 0.38) | 0 % |
 | a room, 8009 frames | 2 ms | 22 % | 1.95 ms (1.01 to 2.50) | 0 % |
@@ -295,7 +295,9 @@ for. Five recorded scans:
 The good scans were made with 0.3 ms, found by hand, and that is what it would
 have asked for. It would have changed the flash 0.4 to 0.8 times a second. How a
 picture would have looked is reckoned from the film: what is burnt out in it is
-taken as only just so, and may have needed less.
+taken as only just so, and may have needed less. The last three rows are from
+before white was known to be at 235 in these films; of the first two that changed
+the median by 0.01 ms at most.
 
 **Not tried with the board yet.** What to look at first:
 
