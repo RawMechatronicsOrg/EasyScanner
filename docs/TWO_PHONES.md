@@ -175,9 +175,9 @@ two/b/  live_intrinsics.json  laser_plane.json  boardless.json
 | Key | |
 |---|---|
 | `b_in_a` | A point of b's camera frame in a's: `x_a = r · x_b + t_mm`. Camera frames as OpenCV's: x right, y down, z forward, of the picture as the sensor gives it. The phones stand upright on the mount and the sensor lies a quarter turn in them, so the line between the cameras runs along y of the pictures and the laser's line along x. Nothing may count on that: the numbers say it |
-| `sure` | How well that is known, 1 sigma |
-| `laser` | The one plane of light, `n · x = d` in a's camera frame, mm, fitted to both cameras' views of it. `two/a/laser_plane.json` and `two/b/laser_plane.json` are this plane in each camera's own frame. `apart_*`: how far apart the two were when each was fitted alone |
-| `views`, `held_out_px` | Flashes both saw the board in, and the corners' error in those kept back |
+| `sure` | How well that is known, 1 sigma, all three directions together: twice the spread between parts of the film, for what the whole film shares does not show in it. It holds with the lenses beside it: whoever refines a lens has to loosen the mount too |
+| `laser` | The one plane of light, `n · x = d` in a's camera frame, mm, fitted to both cameras' views of it. `two/a/laser_plane.json` and `two/b/laser_plane.json` are this plane in each camera's own frame (`d` may be negative). `apart_*`: how far apart the two were when each was fitted alone, in the middle of where the line was drawn |
+| `views`, `held_out_px` | Flashes both saw the board in, and the corners' error (rms) in every fifth stretch of the film, which took no part |
 | `a`, `b` | Whose calibration it is. Another size or another focal length than the files beside it: not used, and that is said |
 
 ### The capture: `easyscanner.pair_capture.v1`
@@ -335,6 +335,11 @@ and in sight):
 And it brings places where little of the board is in sight: of frames that show a
 phone 0 to 15 of its corners, 62 % could be placed by both together in the
 post-scan, 20 % by one.
+
+**The calibration**, from a rendered film of 60 s with the room's light a fifth of
+the flash's: b's place 0.032 deg and 0.09 mm off, the distance between the cameras
+0.05 mm, the plane 0.007 deg and 0.02 mm at 350 mm. In half that light 0.024 deg
+and 0.05 mm: a darker room helps more than a longer film. It takes a minute.
 
 What each part is worth:
 
