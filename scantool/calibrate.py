@@ -48,7 +48,7 @@ from walk import Finder, Rays  # noqa: E402
 
 EVERY, MOST = 0.5, 400  # s, one picture for each, and no more than so many of a film
 FEATURES, FEW = 3500, 700  # of a picture; so many of them tell whether two pictures far apart in time show the same
-NEXT, THIRD = 12, 3  # each picture is held against so many after it, and every third against every third
+NEXT, THIRD = (1, 2, 3, 4, 6, 8, 12), 3  # each picture is held against these after it, and every third against every third
 SURE = 0.5, 0.15  # px: a feature, a corner of the board
 FEWEST = 30  # places known in a picture that is given a pose
 HOLD = np.array([30, 30, 30, 30, 0.3, 2, 0.02, 0.02, 4.0])  # how far the lens may go from the first one: hardly a hold, it only stays a lens
@@ -193,7 +193,7 @@ def matches(P, lens, threads=4):
 
     def pair(ij):
         i, j = ij
-        if j - i > NEXT and len(alike(i, j, FEW)) < 8:
+        if j - i > NEXT[-1] and len(alike(i, j, FEW)) < 8:
             return None
         m = alike(i, j)
         if len(m) < 15:
@@ -203,7 +203,7 @@ def matches(P, lens, threads=4):
 
     cv2.setNumThreads(1)
     n = len(P)
-    pairs = [(i, j) for i in range(n) for j in range(i + 1, n) if j - i <= NEXT or i % THIRD == 0 == j % THIRD]
+    pairs = [(i, j) for i in range(n) for j in range(i + 1, n) if j - i in NEXT or i % THIRD == 0 == j % THIRD]
     with ThreadPoolExecutor(threads) as pool:
         got = [m for m in pool.map(pair, pairs) if m is not None]
     return np.concatenate(got) if got else np.zeros((0, 5), int)
@@ -655,8 +655,8 @@ def apart(a, b, size):
 
 ENOUGH = 10  # pictures: that show the board well; that have something in a corner of the picture; that have an end of the line on something flat
 NEAR, FAR = 0.6, 1.0  # m: the line was so near and so far
-UNSURE, HALVES, SLIP, LENS = 0.005, 0.01, 0.015, 1.5  # the most that the ranges at 1 m may be unsure, of 1; that every other 10 s of the film may have them off the rest;
-# the second half off the first; and the lens, px
+UNSURE, SLIP = 0.005, 0.015  # the most that the ranges at 1 m may be unsure, of 1; that the second half of the film may have them off the first
+HALVES, LENS = 0.01, 3.0  # that every other 10 s of the film may have them off the rest, and the lens, px: all of it together is unsure by about half of that
 
 
 def so_many(n):
@@ -666,6 +666,8 @@ def so_many(n):
 def judged(s, line, old_lens, old_a, log=print):
     """(what is known of how good the lens and the plane are, what the film lacks)"""
     size, lacks, notes = s.wide_high, [], []
+    if abs(s.lens[4]) > 0.4 or abs(s.lens[5]) > 1.2:  # android/core/algo/src/config.rs, intrinsics_plausible: the engine leaves such a file alone
+        lacks.append("The lens came out as none is: the board, or a pattern, has to be seen from more sides and in all parts of the picture.")
     area = shows(s)
     boards = int((many(s.bcam[s.there[s.bcam]], len(s.P)) >= 20).sum())
     if boards < ENOUGH:

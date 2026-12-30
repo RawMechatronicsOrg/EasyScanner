@@ -141,7 +141,7 @@ Under the finished room there is a button, **"Calibrate by this walk"**. By hand
 python scantool/calibrate.py CAPTURE --calibrations D:/scans/calibrations/room --out D:/scans/calibrations/room
 ```
 
-`CAPTURE` is the walk's folder, the one with `walk.json` in it. It needs OpenCV 4.8 or newer and SciPy, and no card. A walk of four minutes takes some ten minutes on six cores, one of two and a half minutes six. The rooms after it have the new files; the room of that walk
+`CAPTURE` is the walk's folder, the one with `walk.json` in it. It needs OpenCV 4.8 or newer and SciPy, and no card. On six cores a film of five minutes takes five, one of two and a half three. The rooms after it have the new files; the room of that walk
 itself can be built again with them by `scantool.py try`. What lay in `--out` before is kept there in `before-DATE`.
 
 **It says how good it is**, by what had no say in it: every other ten seconds of the film alone, against the rest; the line on flat things, which must be straight. `calibration.json` has these numbers. And where the
@@ -154,7 +154,7 @@ Not good enough, and nothing was changed. What is missing:
 ```
 
 **What came of it**, on the two workshop walks, two days apart, the laser a centimetre elsewhere on the phone. The first was calibrated by its first 126 s (72 of them over the desk), the second by its first 150 s, each by
-itself. "Before" is the lens and the plane those walks were built with; what is compared had no say in the calibration, or comes from the later part of the walks.
+itself: nothing of the one had a say in the other's. "Before" is the lens and the plane those walks were built with. The ranges are judged by what came later in the same walk, the walls and the rooms by the whole of it.
 
 | | | Before | `calibrate.py` |
 |---|---|---|---|
@@ -181,7 +181,7 @@ pixels of the new one; what it would say to pictures without the new lens was no
 
 **What it cannot see**
 
-- **A print of the wrong size.** One that is a per cent larger than the settings say makes every room a per cent too small, and nothing in the film can tell. Measure it: eight squares of the default board are 360 mm.
+- **A print of the wrong size.** One that is a per cent larger than the settings say makes every room a per cent too small, and nothing in the film can tell. Measure the print with a ruler, over as many squares as there are: eight of 45 mm are 360 mm.
 - **A laser that moves after the film.** The walk of 2026-12-27 looks as if it had: before the walk there is no more than half of the lean that its walls ask for, and no calibration by the film before the walk takes that away.
   A move in the middle of the film is noticed when it is 4 px of the picture, a centimetre and a half at a metre; one of 2 px just so.
 - The outermost tenth of the picture, in the very corners: hardly anything is ever seen there, and two films had it 3 px apart.
@@ -197,7 +197,7 @@ centimetre in two metres, once it was put together; on the way a single stretch 
 exact it is; the more care you take, the better. For a thing on a table keep the board.
 
 The board is still needed once, at home: "Calibrate and scan". After that leave the focus and the laser on the phone exactly as they
-are. The laser's plane is the only ruler of such a walk, and nothing in it can tell that the ruler is wrong.
+are. The laser's plane is the only ruler of such a walk, and nothing in it can tell that the ruler is wrong. So calibrate it [by a walk with the board](#calibrate-for-a-room) before.
 
 1. **Begin** at something with a pattern on it, a metre or a metre and a half away, the laser's line on it. Hold the phone there until the
    brightness is found, then move it slowly sideways by a hand's width. Turning is not enough: from one spot nobody can tell how far

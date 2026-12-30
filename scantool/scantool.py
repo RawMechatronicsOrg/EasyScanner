@@ -536,7 +536,7 @@ class ScanTool(room.Room):
         named = self.a.names and (self.built.folder / "seen.npz").is_file() and "things" not in self.built.state()
         film = self.capture and not (self.old or self.alone) and any(Path(self.capture).glob("video_*.mp4"))
         return [*([["things", "Name the things", "What stands in the room. Takes minutes on this PC’s card."]] if named else []), ["folder", "Show in folder"], ["scan", "Walk another room"],
-                *([["lens", "Calibrate by this walk", "The lens and the laser for the next rooms, from all that this film shows, not from the board alone. Takes some ten minutes on this PC’s processor."]] if film else []), ["home", "Back to the start"]]
+                *([["lens", "Calibrate by this walk", "The lens and the laser for the next rooms, from all that this film shows, not from the board alone. Takes five to ten minutes on this PC’s processor."]] if film else []), ["home", "Back to the start"]]
 
     def lens(self):
         """The lens and the laser's plane anew from the film of this walk (calibrate.py): the next rooms have them. The one on the screen stays as it is."""
