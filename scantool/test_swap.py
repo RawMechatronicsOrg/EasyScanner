@@ -138,6 +138,18 @@ def sheet(frames, i, z):
     return Put(d, np.full(d.shape, 160, np.uint8), frames[i].pose, 1.0)
 
 
+def test_what_a_line_is_told_to_does_not_hang_on_the_others(walk):
+    _, lines, poses = walk
+    room, rng = Sums(*CORNERS, SIZE, DEV), np.random.default_rng(11)
+    points = [lines[i % 60][2][:rng.integers(1, W)] for i in range(300)]
+    at = [poses[i % 60] @ turned(rng.choice([0.0, 0.0, 1.0]), by=rng.choice([0, SIZE / 2, SIZE, 0.01], 3)) for i in range(300)]  # many of them right on the borders of pieces
+    whole, regions = room._along(points, at)
+    cuts = [0, *np.sort(rng.permutation(299)[:90] + 1), 300]
+    parts = [room._along(points[a:b], at[a:b]) for a, b in zip(cuts, cuts[1:])]
+    assert all((a == b).all() for a, b in zip(whole, (k for near, _ in parts for k in near), strict=True))
+    assert set(regions) == {r for _, some in parts for r in some}
+
+
 def test_a_piece_that_is_begun_late_knows_what_light_came_through_before(walk):
     frames, lines, poses = walk
     wall, rooms = puts(frames[:12], np.random.default_rng(4)), []

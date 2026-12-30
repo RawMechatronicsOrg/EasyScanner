@@ -734,6 +734,19 @@ def test_a_room_of_the_list_says_which_way_it_was_made(walk):
         assert walk.ui["no_board"] is says and ("Made without a board" in walk.ui["text"]) is says and ("1 stretch of the walk, 7 s, is left out: nothing in it was seen twice." in walk.ui["text"]) is says
 
 
+@pytest.mark.parametrize("room, says", [({}, ""), ({"mb": 200, "outside": 0, "full": 0}, ""), ({"mb": 200, "outside": 3, "full": 0}, "further out"), ({"mb": 200, "outside": 0, "full": 7}, "card was full")])
+def test_a_room_says_what_is_missing_in_it(walk, room, says):
+    at, _ = left(walk.tmp, "room-1")
+    (at / "room.json").write_text(json.dumps(json.loads((at / "room.json").read_text()) | ({"room": room} if room else {})))
+    walk.shelf.look()
+    walk.open("room-1")
+    walk.wish = None
+    shown(walk, "The room is ready", lambda: setattr(walk, "wish", "home"))
+    with pytest.raises(st.Stop, match="home"):
+        walk.room()
+    assert [w for w in ("further out", "card was full") if w in walk.ui["text"]] == ([says] if says else [])
+
+
 @pytest.mark.parametrize("said, passed", [([], []), (["--steady"], ["--steady", "walk"]), (["--steady", "end", "--firm"], ["--steady", "end", "--firm"])])
 def test_the_guide_hands_the_builder_s_switches_on(walk, monkeypatch, said, passed):
     told = []

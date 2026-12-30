@@ -361,7 +361,8 @@ class Sums(Grid):
         z = how(z[some].astype(np.float32) / METRE)
         ok = np.flatnonzero(z == z)
         z, some = z.reshape(-1)[ok], some[ok // z.shape[1]]
-        ray, at = pose[:3, :3].astype(np.float32).T @ self.rays[key] / S, (-pose[:3, 3] @ pose[:3, :3] - self.corner) / S + up
+        ray = _turn(self.rays[key].T, pose[:3, :3].astype(np.float32).T / S)
+        at = (np.array(_turn(-pose[:3, 3], pose[:3, :3].T)) - self.corner) / S + up
         q = [(ray[a][some] * z + np.float32(at[a])).astype(np.int32) - up for a in range(3)]
         n = len(z)
         if not n or any(a.min() < 0 or a.max() >= m for a, m in zip(q, self.n_pieces)):
@@ -490,7 +491,9 @@ class Sums(Grid):
         fourth = (np.arange(len(X)) - np.r_[0, np.cumsum(many)[:-1]][of]) % 4 == 0
         k = X[:, 2] < FAR
         of, X, fourth = of[k], X[k], fourth[k]
-        ray, at, S = np.einsum("ni,nij->nj", X, P[of, :3, :3]), (-np.einsum("ni,nij->nj", P[:, :3, 3], P[:, :3, :3]) - np.float32(self.corner))[of], SIDE * self.size
+        # number by number: numpy's own products may round the end of an array otherwise than its middle, and then it would matter what else is in the bunch
+        R = P[:, :3, :3].transpose(0, 2, 1)
+        ray, at, S = np.stack(_turn(X, R[of]), 1), (np.stack(_turn(-P[:, :3, 3], R), 1) - np.float32(self.corner))[of], SIDE * self.size
         z, key = X[:, 2:], []
         for s in np.linspace(-self.band, self.band + self.size, 4, dtype=np.float32):
             q = np.floor((ray[fourth] * (1 - s / z[fourth]) + at[fourth]) / S).astype(np.int64)

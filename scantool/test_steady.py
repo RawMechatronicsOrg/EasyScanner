@@ -104,12 +104,14 @@ def bare():
 def in_the_room(b):
     """How many cubes of the room are not as what the loop and the live path say is in it."""
     from sums import Sums
+    gc.collect()  # rooms of before hang in a circle with themselves
     fresh, r = Sums(b.a.low, b.a.high, b.a.voxel, b.room.device), b.loop.l
     for f, p in [*((f, p) for f, p in zip(b.loop.frames, b.loop.puts) if p), *((f, b.arrived[f.n]) for f in b.past.frames if f.n in b.arrived)]:
         fresh.move([f], [p], [1])
     for i in np.flatnonzero(r.loud > 0):
         X = b.loop.rule.X[r.first[i]:r.first[i] + r.many[i]]
         fresh.lines(X, torch.zeros(len(X), dtype=torch.long, device=X.device), r.lies[i][None], [1], r.loud[i][None])
+    assert fresh.fine.full == -np.inf, "the card has no space for a second room: nothing can be said"
     return fresh.unlike(b.room)
 
 
