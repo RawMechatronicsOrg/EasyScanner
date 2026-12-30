@@ -36,6 +36,7 @@ from live import Live
 from places import Places, upright
 from settle import Frame, Mend, Past, Ruler, again, trust
 from skin import AWAY, BLOCK, FINE, Pictures, Skin
+from ties import believed
 from walk import SIZE, Lens, Walk, quarters, without_specks
 
 from shared import ply
@@ -66,6 +67,12 @@ def worse(now, was):
     there twice, each line lies on its own; the 90 % do."""
     bare = "no_surface_within_0.3_m"
     return now[bare] > was[bare] + 0.05 or now.get("p90_mm", np.inf) > 1.2 * was.get("p90_mm", np.inf)
+
+
+def poorer(now, was, same=True):
+    """Whether what `judge` says of a new room is no reason to give up the one before: it is plainly worse, or there is nothing in it to be asked. `same`: at least
+    what was asked of the one before was asked of it too."""
+    return bool(was) and (not now or same and worse(now, was))
 
 
 def moved(a, b, m, deg):
@@ -120,7 +127,7 @@ class Build:
         self.behind, self.path, self.over = deque(maxlen=60), [], False
         self.started, self.stopped = None, False
         # the walk mended by places that are known again: what the tracker told stays as it was, `mend` says where that lies in the room
-        self.places, self.past, self.next, self.leg = Places(self.full.K, self.room.device, self.alone), Past(), None, 0
+        self.places, self.past, self.next, self.leg = Places(self.full.K, self.room.device, self.alone, a.firm), Past(), None, 0
         self.doubt, self.told_at, self.begins = 0.0, 0.0, []
         # with no board: the tracker's map that each stretch of the way is in, and those that are in the room; of the others nobody knows yet where
         # they lie, and what is seen in them waits
@@ -131,6 +138,10 @@ class Build:
         # the last picture that places were looked for in, those since then, with their depths, and when its leg began; those not yet held against the legs that
         # lie apart, and those not yet against their own
         self.asked, self.newest, self.began, self.unseen, self.unlinked = None, deque(maxlen=CLOSE), 0.0, [], []
+        self.album = None
+        if a.seen:
+            from label import Album
+            self.album = Album()
         self.mend, self.world = Mend(begins=self.begins, legs=self.legs), threading.Lock()  # held while legs are laid into it, or it is put in the place of another
 
     def empty(self, device=None):
@@ -254,7 +265,7 @@ class Build:
     def fuse(self):
         while True:
             try:
-                job, worker, depth, sure = self.farm.answers.get(timeout=0.01 if self.coming else 0.5)
+                job, worker, depth, sure = self.farm.answers.get(timeout=self.pause())
             except queue.Empty:
                 if self.over and not self.farm.left():
                     return
@@ -278,6 +289,10 @@ class Build:
                     self.world.release()
             self.bring()
 
+    def pause(self):
+        """How long the cards' next answer is waited for before it is looked what else there is to do, s."""
+        return 0.01 if self.coming else 0.5
+
     def take(self, raw, sure, view, ruler, taken, who):
         """One picture's depth into the room."""
         (picture, K, pose, line, _), (came, shot, at) = view, taken
@@ -289,6 +304,8 @@ class Build:
             self.meets(shot.t)
         colours = well and got[1] < 0.03 and (self.last is None or np.linalg.norm(self.last[1] - at) > 0.10 or self.last[0].pose[2, :3] @ shot.pose[2, :3] < np.cos(np.radians(8)))
         self.past.put(f, always=colours)
+        if self.album and self.past.frames and self.past.frames[-1] is f:
+            self.album.put(f.n, f.t, shot.filmed)
         if not well:
             self.stats["poor"] += 1
             return
@@ -296,7 +313,7 @@ class Build:
         stain, now = f.stain(), self.mend.pose(shot.n, shot.pose)  # the laser's line is no colour of the room
         there = self.inside is None or shot.leg in self.inside
         if there:
-            self.room.add(got[0], sure, f.rgb, f.K, upright @ now, who, trust=trust(got[1]), stain=stain)
+            self.into(f, got, upright @ now, stain)
         if colours:
             self.last = shot, at
             full, depth = self.in_full(shot), f.lying(got[0], stain)
@@ -312,7 +329,15 @@ class Build:
             self.count()
         else:
             self.stats["used"] += 1
+        self.there(f, came)
+
+    def there(self, f, came):
+        """A picture that was filmed at `came` is in the room."""
         self.behind.append(1000 * (time.monotonic() - came))
+
+    def into(self, f, got, pose, stain):
+        """A picture into the room as it comes: `got`, its depth by the lines of the last seconds and how far these are from it."""
+        self.room.add(got[0], f.sure, f.rgb, f.K, pose, f.who, trust=trust(got[1]), stain=stain)
 
     def count(self):
         """With no board: the pictures of the legs that are in the room, and of those that are not."""
@@ -348,7 +373,7 @@ class Build:
                     self.places.link(self.places.take(), self.mend)
                     self.stats["known_again"] = self.places.known
                 late = self.behind and np.median(list(self.behind)) > 1500
-                if self.places.wanted and not self.next and not self.coming and not late and time.monotonic() - last > AGAIN_S and self.spare() > SPARE_GB:
+                if self.due(last) and not self.next and not self.coming and not late and time.monotonic() - last > AGAIN_S and self.spare() > SPARE_GB:
                     self.next = self.anew()
                     last = time.monotonic()
             except Exception as e:  # the walk goes on without
@@ -358,6 +383,10 @@ class Build:
             time.sleep(0.3)
         if self.alone:
             other.join()
+
+    def due(self, last):
+        """Whether the walk is to be solved again; it was at `last`."""
+        return self.places.wanted
 
     def look_out(self):
         """With no board the places known again say where a leg lies, and who walks waits for that: it does not wait for a room that is put together anew."""
@@ -385,10 +414,22 @@ class Build:
         free = torch.cuda.mem_get_info(dev)[0] + torch.cuda.memory_reserved(dev) - torch.cuda.memory_allocated(dev)
         return (free - sum(x.nbytes for x in (r.far, r.weight, r.colour, r.who))) / 2**30
 
+    def solved(self, mend, inside):
+        """What places.solve gives; with --firm only the part of it that is to be believed (ties.believed), the rest stays with the tracker."""
+        got = self.places.solve(mend, inside)
+        if got is None or not self.places.firm:
+            return got
+        k = believed(self.places, got)
+        if not k.all():
+            r = self.stats.setdefault("refused", {"ways": 0, "pictures": 0})
+            r["ways"], r["pictures"] = r["ways"] + 1, r["pictures"] + int((~k).sum())
+            print(f"at {self.stats['t']:.0f} s: of a new way {(~k).sum()} of {len(k)} pictures are not believed", flush=True)
+        return tuple(x[k] for x in got)
+
     def anew(self):
         """(the walk mended, a room by it, how many of the frames are in it, the legs), or None where little would change"""
         t, inside = time.monotonic(), self.inside
-        got = self.places.solve(self.mend, inside)
+        got = self.solved(self.mend, inside)
         if got is None:
             return None
         mend = Mend(*got, self.begins, self.legs, self.mend.lies)
@@ -447,7 +488,10 @@ class Build:
             return None
         mend = self.lying(self.mend, self.inside, inside)
         self.places.link([k for k in self.places.keys if k.leg in inside - self.inside], mend)
-        return Coming(mend, inside, not self.inside & inside, Ruler(self.lines_of(inside), mend, self.room.device))
+        return Coming(mend, inside, not self.inside & inside, self.ruler(inside, mend))
+
+    def ruler(self, inside, mend):
+        return Ruler(self.lines_of(inside), mend, self.room.device)
 
     def lying(self, mend, now, inside):
         """`mend` for the legs `inside`: those that are in the room `now` stay as they are; whatever comes to them lies as a whole, also what was solved for when
@@ -525,22 +569,22 @@ class Build:
                 return mend, inside
             mend = self.lying(mend, inside, more)
             self.places.link([k for k in self.places.keys if k.leg in more - inside], mend)
-            if got := self.places.solve(mend, more):
+            if got := self.solved(mend, more):
                 mend = Mend(*got, self.begins, self.legs, mend.lies)
             inside = more
 
-    def settle(self):
-        """The walk is over: all of it once more, by everything it has shown, beside the room as it is. That one stays if this fails,
-        or if the laser's points that were held back say that it was the better one."""
-        self.next = None
-        torch.cuda.empty_cache()
+    def tried(self, what):
+        try:
+            return what()
+        except Exception as e:  # each is worth it without the others: the places found till now, the laser's lines of the whole walk
+            print("! at the end of the walk:", repr(e), flush=True)
+            traceback.print_exc()
 
-        def tried(what):
-            try:
-                return what()
-            except Exception as e:  # each is worth it without the others: the places found till now, the laser's lines of the whole walk
-                print("! at the end of the walk:", repr(e), flush=True)
-                traceback.print_exc()
+    def known(self):
+        """The walk is over: (its way as it was till now, with the legs that were only found to lie together at its end; these legs; the way by everything it has shown, as
+        places.solve gives it)."""
+        self.next, tried = None, self.tried
+        torch.cuda.empty_cache()
         while self.coming:  # it was on its way in: it is to be in the room though all else fail
             self.bring()
         mend, inside = self.mend, self.inside
@@ -551,11 +595,22 @@ class Build:
             self.stats["finishing"] = 0.0
             tried(lambda: self.places.seek(new))
             mend, inside = tried(lambda: self.gather(mend, inside)) or (mend, inside)
-        got = tried(lambda: self.places.solve(mend, inside))
+        got = tried(lambda: self.solved(mend, inside))
         self.stats["known_again"] = self.places.known
+        return mend, inside, got
+
+    def best(self, mend, got):
+        return Mend(*got, self.begins, self.legs, mend.lies) if got else mend
+
+    def settle(self):
+        self.together(*self.known())
+
+    def together(self, mend, inside, got):
+        """All of it once more, by all that is known at the walk's end, beside the room as it is. That one stays if this fails,
+        or if the laser's points that were held back say that it was the better one."""
+        tried, mend = self.tried, self.best(mend, got)
         frames, lines, depths, of = self.past.frames, self.lines_of(inside), {}, set(self.skin.pictures.n)
         frames = [f for f, k in zip(frames, self.within([f.n for f in frames], inside)) if k]
-        mend = Mend(*got, self.begins, self.legs, mend.lies) if got else mend
 
         def each(f, depth, stain):
             if f.n in of:
@@ -568,7 +623,7 @@ class Build:
         self.stats["settled"] = again(room, frames, mend, Ruler(lines, mend, room.device), told, each)
         was, now = tried(lambda: self.judge(self.room, self.mend, self.inside)), tried(lambda: self.judge(room, mend, inside))
         self.stats["judged_before"] = was
-        if was and now and worse(now, was) and (inside is None or inside >= self.inside):
+        if poorer(now, was, inside is None or inside >= self.inside):
             self.stats["unsettled"] = f"it came out worse: {now}"
             return
         if got and self.alone:  # by what it was before: what the tracker told lies elsewhere as a whole
@@ -660,6 +715,8 @@ class Build:
         while self.skin.update(all_of_it=True):
             pass
         s, out = self.state(), Path(self.a.out)
+        if self.album:  # who looks for things tells them in the order of room.ply, and the page has the points in that of room.bin
+            self.skin.pieces = dict(sorted(self.skin.pieces.items(), key=lambda p: p[1][0]))
         P, C = self.skin.cloud()
         ply.write(out / "room.ply", P * [1, -1, -1], C)
         (out / "room.bin").write_bytes(self.cloud(-1, 1 << 62))
@@ -672,9 +729,23 @@ class Build:
         s["took_s"], s["judged"] = round(took, 1), self.judge(self.room, self.mend, self.inside)
         if self.alone and (out_of_it := set(self.legs) - self.inside):
             s["left_out"] = {"stretches": len(out_of_it), "seconds": round(sum(self.spent.get(k, 0) for k in out_of_it), 1)}
+        if self.album:
+            try:
+                self.leave()
+            except Exception as e:  # the room is there without
+                print("! what stands in the room cannot be looked for later:", repr(e), flush=True)
+                traceback.print_exc()
         (out / "room.new").write_text(json.dumps(s, indent=1))
         os.replace(out / "room.new", out / "room.json")  # the last: whoever waits for it finds all of it
         print(json.dumps(s, indent=1), flush=True)
+
+
+    def leave(self):
+        """What label.py needs, to say what stands in the room."""
+        from label import keep
+        held = [(h.n, h.t, before(h.line, self.walk.lens.K), h.pose) for h in self.held if len(h.line)]
+        frames, held = ([a for a, k in zip(some, self.within([n(a) for a in some], self.inside)) if k] for some, n in ((self.past.frames, lambda f: f.n), (held, lambda a: a[0])))
+        keep(self.a.out, self.room, frames, self.album.all(), self.mend, self.lines_of(self.inside), held, self.walk.told["lens"])
 
 
 def serve(build, port):
@@ -728,6 +799,10 @@ def parser():
     p.add_argument("--low", type=float, nargs=3, metavar=("X", "Y", "Z"), help="the room's corner in the board's frame, m, z down; with --no-board from where the camera began, x ahead")
     p.add_argument("--high", type=float, nargs=3, metavar=("X", "Y", "Z"))
     p.add_argument("--pictures", type=int, default=420, help="full pictures kept on the card for the colours, 5 MB each")
+    p.add_argument("--seen", action="store_true", help="leaves what label.py needs beside the room, some 0.3 GB for four minutes")
+    p.add_argument("--firm", action="store_true", help="where nothing is known again the mended way keeps to the tracker's, and it does not hang on a map that did not last")
+    p.add_argument("--steady", nargs="?", const="walk", choices=("walk", "end"), help="steady.py: each pixel and each line of the laser counts by how sure it is. `end`: when the room is put together at the walk's end;"
+                   " `walk`: and it is put right a little all the time, instead of being put together anew now and then")
     p.add_argument("--port", type=int, default=8772)
     p.add_argument("--led", action="store_true", help="with --live: the walk is over once the standard input is; so it does not outlive who started it")
     return p
@@ -741,7 +816,9 @@ def main():
     a.low, a.high = a.low or LIMITS[a.no_board][0], a.high or LIMITS[a.no_board][1]
     sys.stdout.reconfigure(encoding="utf-8")
     Path(a.out).mkdir(parents=True, exist_ok=True)
-    o = Build(a)
+    if a.steady:
+        from steady import AtTheEnd, Steady
+    o = Build(a) if not a.steady else AtTheEnd(a) if a.steady == "end" else Steady(a)
     try:
         serve(o, a.port)
         if a.live and a.led:

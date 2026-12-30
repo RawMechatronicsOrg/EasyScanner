@@ -17,7 +17,7 @@ import pytest
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from places import Key, Places, beside, upright  # noqa: E402
+from places import FEWEST, Key, Places, beside, upright  # noqa: E402
 from settle import Frame, Mend, Past, Ruler, again, between  # noqa: E402
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs torch with CUDA")
@@ -188,6 +188,57 @@ def test_a_map_that_is_come_back_to_is_moved_as_it_was():
     assert np.abs(m.poses([5, 25], [a] * 2) - [a, a @ A]).max() < 1e-9
     m = Mend([10, 30, 50], [a] * 3, [a @ A, a @ B, a @ C], begins, legs).lying({0: B}, {1})  # what was solved for in the first holds no longer
     assert np.abs(m.poses([5, 25, 45], [a] * 3) - [a @ B] * 3).max() < 1e-9
+
+
+# ── what holds the way where little is to be seen ──
+
+def past_a_wall(wrong=0, off=25.0, n=60):
+    """Pictures taken sideways along a wall, every half second 0.1 m on, as points, with nothing in between. The middle of the wall is all but blank, and there each
+    picture has `wrong` sightings of what is nowhere: taken for one thing in four pictures, and in each some `off` px from where that would be."""
+    p, rng, along = Places(K, "cpu", firm=True), np.random.default_rng(0), 0.1 * (np.arange(n) - n / 2)
+    true = [looking([0, y, 0.05 * np.sin(i / 3)], [1.5, y, 0]) for i, y in enumerate(along)]
+    y = np.concatenate([rng.uniform(-4.2, -1.5, 270), rng.uniform(1.5, 4.2, 270), rng.uniform(-1.5, 1.5, 18)])
+    X, seen = np.c_[1.5 - rng.uniform(0, 0.2, len(y)), y, rng.uniform(-0.6, 0.6, len(y))], []
+    for P in true:
+        Y = X @ P[:3, :3].T + P[:3, 3]
+        q = Y[:, :2] / Y[:, 2:]
+        seen.append({j: (q[j] + rng.normal(0, 0.3 / F, 2), Y[j, 2] if j % 5 == 0 else np.nan) for j in np.flatnonzero((np.abs(q * F) < [W / 2, H / 2]).all(1))})
+    for i in np.flatnonzero(np.abs(along) < 0.6)[:-3]:
+        for k in range(wrong // 4):
+            at = rng.uniform([-300, -200], [300, 200]) / F
+            for s in range(4):
+                seen[i + s][-1 - k - 100 * i] = at - [0.07 * s, 0] + rng.normal(0, off / F, 2), np.nan
+    for i, (s, P) in enumerate(zip(seen, true)):
+        q, z = (np.array(x) for x in zip(*s.values()))
+        p.keys.append(Key(10 * i, 0.5 * i, P, 0.5 * i, 0, q, None, z, np.full(len(q), np.nan)))
+    at = [{j: k for k, j in enumerate(s)} for s in seen]
+    for a in range(n):
+        for b in range(a + 1, min(a + 5, n)):
+            both = [j for j in at[a] if j in at[b]]
+            if len(both) >= FEWEST:
+                p.links[10 * a, 10 * b] = np.array([at[a][j] for j in both]), np.array([at[b][j] for j in both])
+    return p, true
+
+
+def test_wrong_sightings_at_a_blank_wall_do_not_outshout_the_tracker():
+    for wrong in (0, 24):
+        p, true = past_a_wall(wrong)
+        assert apart(p.solve(Mend())[2], true) < 0.02
+    p.firm = False
+    assert apart(p.solve(Mend())[2], true) > 0.02
+
+
+def test_the_way_does_not_hang_on_a_map_that_did_not_last():
+    """The tracker lost its first map after one picture; where it had the camera then was some cm and deg off."""
+    p, true = past_a_wall()
+    for k in p.keys[1:]:
+        k.leg = 1
+    p.keys[0].pose = true[0] @ turned(2, by=(0.03, -0.02, 0.01))
+    assert apart(p.solve(Mend())[2], true) < 0.01
+    assert p._begun(p.keys) == list(range(1, 31))
+    assert p._begun(p.keys[:8]) == list(range(1, 8)) and p._begun(p.keys[:1]) == [0]  # none has lasted yet
+    p.firm = False
+    assert p._begun(p.keys) == [0]
 
 
 # ── with no board: legs of the way, each in a world of its own ──
@@ -546,14 +597,15 @@ class Cards:
 
 
 @cuda
-def test_a_whole_walk_is_mended_while_it_goes_on_and_once_more_at_its_end():
+@pytest.mark.parametrize("firm", (False, True))
+def test_a_whole_walk_is_mended_while_it_goes_on_and_once_more_at_its_end(firm):
     import json
 
     import build
     film, cards = Film({"fx": 330.0, "fy": 330.0, "cx": 239.5, "cy": 179.5, "dist": [0.0] * 5, "width": 480, "height": 360}), Cards()
     cards.film = film
     with tempfile.TemporaryDirectory() as out, mock.patch.multiple(build, Walk=lambda *_: film, Farm=lambda *_: cards, cards=lambda *_: [], AGAIN_S=0.5):
-        a = Namespace(live=None, capture="", way="", walk="", farm="", out=out, rate=30, new=3, pace=1000.0, start=0, until=None, voxel=0.02, low=(-2, -2, -1.6), high=(2, 2, 1.6), pictures=150, no_board=False)
+        a = Namespace(live=None, capture="", way="", walk="", farm="", out=out, rate=30, new=3, pace=1000.0, start=0, until=None, voxel=0.02, low=(-2, -2, -1.6), high=(2, 2, 1.6), pictures=150, no_board=False, firm=firm, seen=True)
         b = film.built = build.Build(a)
         rooms, was = [b.room], b.turn_to
         b.turn_to = lambda mend, room, depths=None: (rooms.append(room), was(mend, room, depths))
@@ -561,6 +613,12 @@ def test_a_whole_walk_is_mended_while_it_goes_on_and_once_more_at_its_end():
         b.log.close()
         s = json.loads((Path(out) / "room.json").read_text())
         assert (Path(out) / "room.ply").stat().st_size > 100_000
+        # and what label.py needs later: a picture for every 0.4 s, and the points in one order in both files
+        import label
+        from shared import ply
+        n = len(np.load(Path(out) / "seen.npz")["n"])
+        assert 100 < n <= 190 * 0.25 / label.EACH_S + 1  # 190 frames, a quarter of a second apart; one in ten is held back
+        assert np.abs(ply.read(Path(out) / "room.ply") * [1, -1, -1] - label.points(out)).max() < 1e-3
     assert not s.get("broken") and not s.get("unsettled") and s["known_again"] > 10, s
     assert len(rooms) >= 3 and b.skin.room is b.room is rooms[-1]  # while it went on, and at its end
 
@@ -620,7 +678,7 @@ def test_what_lies_apart_waits_till_it_is_known_where():
     film, cards = Parts({"fx": 330.0, "fy": 330.0, "cx": 239.5, "cy": 179.5, "dist": [0.0] * 5, "width": 480, "height": 360}), OtherCards()
     cards.film, cards.boxes = film, (Box(), Box(7))
     with tempfile.TemporaryDirectory() as out, mock.patch.multiple(build, Walk=lambda *_: film, Farm=lambda *_: cards, cards=lambda *_: [], AGAIN_S=0.5):
-        a = Namespace(live=None, capture="", way="", walk="", farm="", out=out, rate=30, new=3, pace=1000.0, start=0, until=None, voxel=0.02, low=(-2, -2, -1.6), high=(2, 2, 1.6), pictures=150, no_board=True)
+        a = Namespace(live=None, capture="", way="", walk="", farm="", out=out, rate=30, new=3, pace=1000.0, start=0, until=None, voxel=0.02, low=(-2, -2, -1.6), high=(2, 2, 1.6), pictures=150, no_board=True, firm=False, seen=False)
         b = film.built = build.Build(a)
         b.run()
         b.log.close()

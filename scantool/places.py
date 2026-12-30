@@ -28,7 +28,7 @@ BARE = 25  # sightings, with fewer a picture is not solved for but goes with tho
 ROUNDS = ((30, 5, 15), (6, 5, 15), (1.5, 5, 20))  # from coarse to fine: px where the loss lets go, times that where a sighting is left out, steps
 EACH = 100  # points a picture may bring in: the solve takes 5 s for a walk of four minutes, and more tell nothing new
 MOVE = 0.012  # m that the tracker may be off for each mm that it is unsure of, over a second: it slips without knowing
-BEGUN_S = 15.0  # the way is laid upon what the tracker told of the first seconds
+BEGUN_S, LASTS_S = 15.0, 10.0  # the way is laid upon what the tracker told of the first seconds of the first of its maps that lasts so long
 SLIPPED = 5.0  # px that matches of long ago are off the way: it is to be solved again
 # of a leg that lies nobody knows how each picture is held against all of the others:
 ONE_OF, CLOSER = 4, 8  # every so many-th of its features says which of them it is most like, and so many of those are looked at closely
@@ -109,10 +109,12 @@ def far_off(depth, K, q):
 
 
 class Places:
-    """`K`: of the full pictures, without the lens; `alone`: there is no board, and each leg has a world of its own."""
+    """`K`: of the full pictures, without the lens; `alone`: there is no board, and each leg has a world of its own; `firm`: the tracker is heard all
+    through the solve, and the way does not hang on a map of it that did not last."""
 
-    def __init__(self, K, device="cuda:0", alone=False):
-        self.K, self.focal, self.device, self.alone = K, float(K[0, 0]), device, alone
+    def __init__(self, K, device="cuda:0", alone=False, firm=False):
+        self.K, self.focal, self.device, self.alone, self.firm = K, float(K[0, 0]), device, alone, firm
+        self.rest = 0.0  # while others have work for the card that cannot wait: bundle.solve
         self.keys, self.links, self.known, self.wanted = [], {}, 0, False
         self.pool, self.lock, self.going = ThreadPoolExecutor(3 if alone else 2), threading.Lock(), []
         self.many = ThreadPoolExecutor(3) if alone else self.pool  # who measures what was found does not wait for features
@@ -451,7 +453,7 @@ class Places:
 
     def solve(self, mend, inside=None):
         """The pictures' poses with all that is known of them: (frames' numbers, the tracker's poses, the mended), or None where nothing is
-        to be solved. The first of them stays: with a board it was taken there, with none one is as good as another. `inside`: only those of these legs,
+        to be solved. The first of those that the way is laid on stays: with a board it was taken there, with none one is as good as another. `inside`: only those of these legs,
         which lie together."""
         with self.lock:
             keys = self.keys if inside is None else [k for k in self.keys if k.leg in inside]
@@ -466,6 +468,7 @@ class Places:
         first = np.cumsum([0, *(len(k.q) for k in keys)])
         q, z, of = np.concatenate([k.q for k in keys]), np.concatenate([k.z for k in keys]), np.repeat(when, np.diff(first))
         a, b, *ties = (np.array(x) for x in self._ties(keys))
+        begun = self._begun(keys)
         for px, times, steps in ROUNDS:
             e = off_line(m, first, q, R, t, self.focal)
             fits = m[e < px * times * np.where(m[:, 1] - m[:, 0] > NEXT, 3, 1)]
@@ -484,26 +487,42 @@ class Places:
             good &= broad[p] > 1.0  # deg: seen from one side only a point tells nothing
             good &= self._best(k, p, z, of, len(X), good)[p]
             there = np.bincount(of[k[good]], minlength=len(keys)) >= BARE
-            there[0] = True
+            there[begun[0]] = True
             good &= there[of[k]]
             good &= (np.bincount(p[good], minlength=len(X)) >= 2)[p]
             if there.sum() < 4 or not good.any():
                 return None
             k, (ids, j) = k[good], np.unique(p[good], return_inverse=True)
-            no, s = np.cumsum(there) - 1, there[a] & there[b] if len(a) else np.zeros(0, bool)
-            tied = (no[a[s]], no[b[s]], *(x[s] for x in ties[:4])) if s.any() else None
-            loose = torch.tensor(ties[4][s], dtype=torch.float64, device=self.device) if self.alone and s.any() else SLIPS
-            r, v, _, _ = solve(R[there], t[there], X[ids], no[of[k]], j, q[k], z[k], self.focal, self.device, tied, rounds=steps, px=px, loose=loose, say=False)
-            R, t = carried(R0, t0, when, there, r, v)
+            who, no, s = np.flatnonzero(there), np.zeros(len(keys), int), there[a] & there[b] if len(a) else np.zeros(0, bool)
+            who = np.r_[begun[0], who[who != begun[0]]]  # the first that `solve` is given stays
+            no[who] = np.arange(len(who))
+            # a sighting that is listened to from 30 px off may cost 400 times what one of 1.5 may, and where a wall is blank the wrong ones outshouted the
+            # tracker: so in every round it is as sure of itself beside them as in the last
+            as_sure = px / ROUNDS[-1][0] if self.firm else 1.0
+            tied = (no[a[s]], no[b[s]], ties[0][s], ties[1][s] / as_sure, ties[2][s], ties[3][s] / as_sure) if s.any() else None
+            loose = as_sure * (torch.tensor(ties[4][s], dtype=torch.float64, device=self.device) if self.alone and s.any() else SLIPS)
+            r, v, _, _ = solve(R[who], t[who], X[ids], no[of[k]], j, q[k], z[k], self.focal, self.device, tied, rounds=steps, px=px, loose=loose, say=False, rest=self.rest)
+            R, t = carried(R0, t0, when, there, r[no[there]], v[no[there]])
         self.wanted = False
         new = np.tile(np.eye(4), (len(keys), 1, 1))
         new[:, :3, :3], new[:, :3, 3] = R, t
         # what the solve left open: where all of it stands. It stands where the first seconds do, which the board gave; with no board they are no better than
         # the rest, and so few would turn all of it: there it stands as the first leg does
-        begun = [i for i, k in enumerate(keys) if k.leg == keys[0].leg and (self.alone or k.t < keys[0].t + BEGUN_S)]
         stood = told[begun] @ np.linalg.inv(self.lies[keys[0].leg][1]) if self.alone else told[begun]
         new = new @ _agreed(np.linalg.inv(new[begun]) @ stood)
         return np.array([k.n for k in keys]), told, new @ np.linalg.inv(self._level(keys, told, new)) if self.alone else new
+
+    def _begun(self, keys):
+        """Which pictures the way is laid on: with no board those of the first leg, else those of its first seconds. `firm`: of the first map that
+        lasts, where none does yet of the longest: a map may be lost after one picture, and all of the way would hang on that."""
+        if self.alone or not self.firm:
+            return [i for i, k in enumerate(keys) if k.leg == keys[0].leg and (self.alone or k.t < keys[0].t + BEGUN_S)]
+        lasts = {}
+        for k in keys:
+            began, _ = lasts.get(k.leg, (k.t, 0.0))
+            lasts[k.leg] = began, k.t - began
+        leg = next((leg for leg, (_, s) in lasts.items() if s > LASTS_S), max(lasts, key=lambda leg: lasts[leg][1]))
+        return [i for i, k in enumerate(keys) if k.leg == leg and k.t < lasts[leg][0] + BEGUN_S]
 
     def _level(self, keys, told, new):
         """The turn about where the first camera stood that makes down down again in the world of `new`: each leg knows it for itself, by the sensors, and all
