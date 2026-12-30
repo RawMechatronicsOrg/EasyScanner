@@ -10,8 +10,10 @@ from scipy.spatial import cKDTree
 
 from camera import sigma
 from cloud import voxel_mean
+from views import each_sees
 
 AT_MOST = 110  # reference views
+ENOUGH = 10  # of them see each place, where only some places are asked for
 
 
 def _blind(P):
@@ -34,8 +36,10 @@ def _neighbours(k, C, mid, n=8):
 
 
 class Stereo:
-    def __init__(self, views, mesh, dv):
-        self.v, self.dv = views, dv
+    """`only`: the faces to look for, by every second pixel each way, which is quick; None: all of the object, by every pixel."""
+
+    def __init__(self, views, mesh, dv, only=None):
+        self.v, self.dv, self.mesh, self.only, self.step = views, dv, mesh, only, 1 if only is None else 2
         put = self.put = lambda a: torch.tensor(np.asarray(a), dtype=torch.float32, device=dv)
         self.K, self.R, self.t, self.C = put(views.K), put(views.R), put(views.t), views.C
         self.w, self.h = views.size
@@ -95,11 +99,14 @@ class Stereo:
         met = self.scene.cast_rays(o3d.core.Tensor(torch.cat([eye.expand_as(d), d], -1).cpu().numpy()))
         th, tn = self.put(met["t_hit"].numpy()), self.put(met["primitive_normals"].numpy()) @ self.R[k].T
         hit = torch.isfinite(th)
-        on = (last > first) & (first > 30) & (F.max_pool2d(hit.float()[None, None], 41, 1, 20)[0, 0] > 0) & ~torch.isnan(self.g[k])
+        about = hit if self.only is None else hit & torch.tensor(self.only[np.minimum(met["primitive_ids"].numpy(), len(self.only) - 1).astype(np.int64)], device=self.dv)
+        on = (last > first) & (first > 30) & (F.max_pool2d(about.float()[None, None], 41, 1, 20)[0, 0] > 0) & ~torch.isnan(self.g[k])
         on[:9], on[-9:], on[:, :9], on[:, -9:] = False, False, False, False
+        if self.step > 1:
+            on &= (x % self.step == 0) & (y % self.step == 0)
         ys, xs = torch.where(on)
         n_ = len(ys)
-        if n_ < 2000:
+        if n_ < 2000 / self.step**2:
             return None
         px, slot = torch.stack([xs, ys], 1).float(), torch.full((self.h, self.w), -1, device=self.dv, dtype=torch.long)
         slot[ys, xs] = torch.arange(n_, device=self.dv)
@@ -109,7 +116,7 @@ class Stereo:
         unit = lambda v: v / v.norm(dim=1, keepdim=True)
         # half of the pixels start from the laser's surface, half from anywhere: it may be wrong. In the blind blocks all do
         D, N = lo + (hi - lo) * torch.rand(n_, device=self.dv), unit(rnd(n_, 3) * 0.9 + view * 1.2)
-        half = hit[ys, xs] & ((xs + ys) % 2 == 0) & ~_blind(eye + d[ys, xs] * torch.nan_to_num(th[ys, xs], posinf=0)[:, None])
+        half = hit[ys, xs] & ((xs + ys) // self.step % 2 == 0) & ~_blind(eye + d[ys, xs] * torch.nan_to_num(th[ys, xs], posinf=0)[:, None])
         D, N = torch.where(half, torch.nan_to_num(th[ys, xs], posinf=0) + rnd(n_) * 0.5, D), torch.where(half[:, None], tn[ys, xs], N)
         N = torch.where(((N * view).sum(1) < 0.1)[:, None], view, N)
         c = self.cost(k, others, px, D, N)
@@ -125,7 +132,7 @@ class Stereo:
         for it in range(7):
             step = [(1, 0), (-1, 0), (0, 1), (0, -1)] + ([(5, 0), (-5, 0), (0, 5), (0, -5)] if it < 5 else [])
             for dx, dy in step:
-                j = slot[(ys + dy).clamp(0, self.h - 1), (xs + dx).clamp(0, self.w - 1)]
+                j = slot[(ys + dy * self.step).clamp(0, self.h - 1), (xs + dx * self.step).clamp(0, self.w - 1)]
                 n1 = N[j.clamp(min=0)]
                 attempt((n1 * r0[j.clamp(min=0)]).sum(1) * D[j.clamp(min=0)] / (n1 * r0).sum(1).clamp(max=-1e-3), n1, j >= 0)
             s = 3.0 * 0.45**it
@@ -137,7 +144,7 @@ class Stereo:
 
     def points(self):
         """What at least three depth pictures agree on: points, normals, how many agree."""
-        ids = np.unique(np.linspace(0, len(self.v) - 1, min(AT_MOST, len(self.v))).astype(int))
+        ids = np.unique(np.linspace(0, len(self.v) - 1, min(AT_MOST, len(self.v))).astype(int)) if self.only is None else self.lookers()
         maps = {}
         for k in ids:
             m = self.depth(int(k))
@@ -153,7 +160,7 @@ class Stereo:
             for j in sorted(maps, key=lambda j: np.linalg.norm(self.C[j] - self.C[k]))[1:15]:
                 Dj, Nj, cj = (x.to(self.dv) for x in maps[j])
                 Y = X @ self.R[j].T + self.t[j]
-                uv = torch.round(Y[:, :2] / Y[:, 2:].clamp(min=1) * self.focal[j] + self.centre[j]).long()
+                uv = torch.round((Y[:, :2] / Y[:, 2:].clamp(min=1) * self.focal[j] + self.centre[j]) / self.step).long() * self.step
                 g = (uv >= 0).all(1) & (uv[:, 0] < self.w) & (uv[:, 1] < self.h) & (Y[:, 2] > 0)
                 u, v = uv[:, 0].clamp(0, self.w - 1), uv[:, 1].clamp(0, self.h - 1)
                 gap = self._world(j, u, v, Dj[v, u]) - X
@@ -165,14 +172,32 @@ class Stereo:
             out.append(torch.cat([P, n[ok], votes[ok, None]], 1).cpu().numpy())
         return np.concatenate(out).astype(float) if out else np.zeros((0, 7))
 
+    def lookers(self):
+        """The views that see most of the faces asked for, until ENOUGH see each."""
+        v = self.v
+        sees = np.zeros((len(v), len(self.only)), bool)
+        for k, f in enumerate(each_sees(self.mesh, v.R, v.t, v.K, [v.size] * len(v), 0.25)):
+            sees[k, f] = True
+        sees, area = sees[:, self.only], self.mesh.area[self.only]
+        want, out = np.full(sees.shape[1], ENOUGH), []
+        while len(out) < AT_MOST:
+            gain = sees @ (area * (want > 0))
+            gain[out] = 0
+            k = int(gain.argmax())
+            if gain[k] < 0.02 * area.sum():
+                break
+            out.append(k)
+            want -= sees[k]
+        return np.sort(np.array(out, int))
+
     def _world(self, k, x, y, d):
         return (self.ray(k, torch.stack([x, y], 1).float()) * d[:, None] - self.t[k]) @ self.R[k]
 
 
-def run(views, mesh, laser, dv, report):
-    """laser: (points, normals, raw points behind each) in the object's frame. -> points and normals in it; none when
+def run(views, mesh, laser, dv, report, only=None):
+    """`only`: as Stereo takes it. laser: (points, normals, raw points behind each) in the object's frame. -> points and normals in it; none when
     the two disagree by more than either can be wrong."""
-    a = Stereo(views, mesh, dv).points()
+    a = Stereo(views, mesh, dv, only).points()
     a = a[(a[:, 6] >= 4) & (a[:, 2] > 0.3)]
     if len(a) < 2000:
         report.update(stereo_points=len(a), stereo_used=False)

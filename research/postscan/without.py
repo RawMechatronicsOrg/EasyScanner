@@ -3,16 +3,19 @@
 Its poses stand on its own map, a little off from the board as it is solved here, and drifting. Where a frame has both,
 the step from the one to the other is known; between such frames it is interpolated, past the last of them carried on.
 How good that is, is measured on stretches of such frames kept back. Not good enough, or not to be measured: no frame is
-added, and the report says why.
+added, and the report says why. Of a pair each phone has a tracker and a map of its own; both are judged so, and what is left of
+them is one pose of the two.
 """
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
 
 from camera import rotation
 from shared.film import objects
+from shared.space import ortho
 
 SURE = 1.0  # mm: what the tracker may think it is off by
 NEAR = 15  # frames on each side the step is taken from
@@ -105,9 +108,10 @@ def _moved(Rm, tm, step, mid):
     return R, tm - np.einsum("nij,nj->ni", R, b)
 
 
-def fill(cap, told, frame, R, t, solid, mid, report):
+def fill(cap, told, frame, R, t, solid, mid, report, doubt=False):
     """Poses for the capture's frames without a solid one. `frame`, R, t: those the board gave one of, `solid`: whether it
-    is good enough for the laser. `mid`: a place on the board, mm. -> (frames, R, t, px) to put in their place"""
+    is good enough for the laser. `mid`: a place on the board, mm; `doubt`: frames in which somebody else says the board may have
+    been moved. -> (frames, R, t, px) to put in their place"""
     ts = cap.ts.astype(float)
     has, Rm, tm, px = told.poses(cap.ts)
     m = np.full(len(ts), -1)
@@ -115,7 +119,7 @@ def fill(cap, told, frame, R, t, solid, mid, report):
     part = told.stretch(ts)
     by = np.full(len(ts), -1)
     by[frame[solid]] = np.where(solid)[0]
-    doubt = told.doubted(ts)
+    doubt = told.doubted(ts) | doubt
     both, want = np.where((by >= 0) & has & ~doubt)[0], np.where((by < 0) & has & ~doubt)[0]
     report.update(without_board=0, board_in_doubt=int(doubt.sum()))
     none = np.zeros(0, int), np.zeros((0, 3, 3)), np.zeros((0, 3)), np.zeros(0)
@@ -154,6 +158,40 @@ def fill(cap, told, frame, R, t, solid, mid, report):
     report.update(without_board_in_parts=sum(int(v) in told.laid for v in cap.ts[want]))
     Rn, tn = _moved(Rm[m[want]], tm[m[want]], s, mid)
     return want, Rn, tn, px[m[want]]
+
+
+def fill_all(cap, told, poses, mid, report):
+    """`fill` for a capture of one phone or two. `told`: a Told, or None, for each phone; `poses`: the board's. Of a pair a flash
+    has one pose, from both trackers where both have one."""
+    if len(told) == 1:
+        return fill(cap, told[0], poses.frame, poses.R, poses.t, poses.solid(), mid, report)
+    flash, solid, rig = np.unique(cap.flash, return_inverse=True)[1].ravel(), poses.solid(), poses.placed()
+    of = [np.where(cap.phone == k)[0] for k in (0, 1)]
+    doubt = np.zeros(flash.max() + 1, bool)
+    for k, i in enumerate(of):
+        if told[k]:
+            doubt[flash[i]] |= told[k].doubted(cap.own[i].astype(float))
+    n, G = np.zeros(flash.max() + 1), flash.max() + 1
+    A, x, px, each = np.zeros((G, 3, 3)), np.zeros((G, 3)), np.zeros(G), {}
+    for k, i in enumerate(of):
+        if not told[k]:
+            continue
+        mine, r = poses.phone == k, {}
+        f, R, t, p = fill(SimpleNamespace(ts=cap.own[i]), told[k], np.searchsorted(i, poses.frame[mine]), poses.R[mine], poses.t[mine], solid[mine], mid, r, doubt[flash[i]])
+        each["ab"[k]] = r
+        if len(f):
+            w = 1 / max(max(r[q][0] for q in r if q.endswith("_mm")), 0.05) ** 2  # by how well each did on what was kept back
+            g = flash[i[f]]
+            R, t = rig.whole(np.full(len(f), k), R, t)
+            A[g], x[g], px[g], n[g] = A[g] + w * R, x[g] + w * (R @ mid + t), px[g] + w * p, n[g] + w
+    has = n > 0
+    A[has] = [ortho(a) for a in A[has]]
+    x[has], px[has] = x[has] / n[has, None], px[has] / n[has]
+    f = np.where(has[flash])[0]
+    R, t = rig.camera(cap.phone[f], A[flash[f]], (x - A @ mid)[flash[f]]) if len(f) else (np.zeros((0, 3, 3)), np.zeros((0, 3)))
+    worst = {q: max((r[q] for r in each.values() if q in r), default=None) for q in dict.fromkeys(q for r in each.values() for q in r)}
+    report.update(worst, without_board=len(f), without_board_by_phone={k: r["without_board"] for k, r in each.items()})
+    return f, R, t, px[flash[f]]
 
 
 def find(capture, given=None):
