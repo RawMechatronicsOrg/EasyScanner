@@ -50,14 +50,18 @@ def choose(cap, poses, mesh, most=MOST):
     middle = np.median(poses.rms[board])
     good = s - 1.2 * np.where(board, poses.rms - middle, 0) + 0.6 * np.minimum(part, 0.9) - 0.2 * r / np.median(r) + 0.004 * np.minimum(poses.seen, 30)
     fit = (part > 0.35) & (s > 0.85) & (~board | (poses.rms < max(0.45, np.percentile(poses.rms[board], 85))) & poses.well_seen(12))
+    ms = cap.flash_ms()[poses.frame]
+    fit &= np.isfinite(ms) | ~np.isfinite(ms).any()  # where the others' is told, one in doubt gives no colour
     order = np.argsort(-np.where(fit, good, -9))[: fit.sum()]
     if len(order) < 12:
         raise SystemExit(f"only {len(order)} frames are sharp and show the object: too few for a picture of it")
+    # a short flash and one three times as long show two different things from one place: both are taken
+    lit = np.nan_to_num(np.log(ms)) / np.log(3)
     apart = 14.0
     while True:
         took = []
         for i in order:
-            if not took or (np.linalg.norm(C[took] - C[i], axis=1) + 60 * np.linalg.norm(R[took, 2] - R[i, 2], axis=1)).min() > apart:
+            if not took or (np.linalg.norm(C[took] - C[i], axis=1) + 60 * np.linalg.norm(R[took, 2] - R[i, 2], axis=1) + apart * np.abs(lit[took] - lit[i])).min() > apart:
                 took.append(i)
             if len(took) > most:
                 break

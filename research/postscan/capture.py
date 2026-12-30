@@ -100,6 +100,17 @@ class Capture:
         """Width and height of the print, mm."""
         return self.board.size
 
+    def flash_ms(self):
+        """How long the flash of each frame was lit; nan where the log does not say."""
+        out = np.full(len(self), np.nan)
+        for n, folder in enumerate(self.folders):
+            metas = Film(folder).metas
+            for c in np.unique(self.chunk[self.film == n]):
+                i = np.where((self.film == n) & (self.chunk == c))[0]
+                rows = records(folder / f"video_{c:04d}.mp4")
+                out[i] = [(metas.get(rows[j]["ts_ns"]) or {}).get("flash_ns") or np.nan for j in self.index[i]]
+        return out / 1e6
+
     def each(self, work, frames=None, *args):
         """work(frame number, BGR picture, *args) for the frames asked for, chunk by chunk on all cores; the results
         in the frames' order."""

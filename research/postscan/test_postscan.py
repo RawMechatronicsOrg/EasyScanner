@@ -7,12 +7,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import cv2
 import numpy as np
 import open3d as o3d
+import torch
 
 import board
 import camera
 import cloud
+import curve
+import exposure
 import gaps
 import join
 import laser
@@ -21,10 +25,13 @@ import pair
 import passport
 import sofar
 import stages
+import synth_flash
+import texture
 import thin
 import views
 import without
 from capture import Capture
+from shared.charuco import Board
 
 CAM = np.array([1081.0, 1079, 744, 545, 0.2, -0.9, 3e-4, -2e-4, 1.1])
 
@@ -55,8 +62,8 @@ class Camera(unittest.TestCase):
 
 
 class Films(unittest.TestCase):
-    def film(self, d, first, fx=1000.0, plane=None, tracked=False):
-        """A capture of 12 frames, the scan from the third to the tenth, every other lit by the laser."""
+    def film(self, d, first, fx=1000.0, plane=None, tracked=False, flash=()):
+        """A capture of 12 frames, the scan from the third to the tenth, every other lit by the laser. `flash`: how long each flash was, in turn, ns."""
         d.mkdir()
         (d / "calibration").mkdir()
         (d / "calibration" / "live_intrinsics.json").write_text(json.dumps({"fx": fx, "fy": fx, "cx": 720, "cy": 540, "dist": [0.0], "width": 1440, "height": 1080}))
@@ -65,7 +72,7 @@ class Films(unittest.TestCase):
         ts = [first + i * 33 for i in range(12)]
         log = [{"k": "open", "config": {"board": {"squares_x": 8, "squares_y": 10, "square_mm": 45, "marker_mm": 33.3, "dict": 5}}}]
         for i, t in enumerate(ts):
-            log.append({"k": "frame", "ts_ns": t, "meta": {"flash_at_ns": t, "laser": i % 2 == 0}})
+            log.append({"k": "frame", "ts_ns": t, "meta": {"flash_at_ns": t, "laser": i % 2 == 0, **({"flash_ns": flash[i % len(flash)]} if flash else {})}})
             log += [{"k": "cmd", "name": {2: "SCAN_START", 10: "SCAN_STOP"}[i]}] if i in (2, 10) else []
         (d / "engine.jsonl").write_text("\n".join(map(json.dumps, log)))
         (d / "video_0001.mp4").touch()
@@ -93,6 +100,14 @@ class Films(unittest.TestCase):
                 Capture(b)
 
 
+    def test_each_frame_knows_how_long_its_flash_was(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            a, b = self.film(t / "a", 1000, flash=(150_000, 600_000)), self.film(t / "b", 9000)
+            self.assertEqual(Capture(a).flash_ms().tolist(), [0.15, 0.6] * 4 + [0.15])
+            both = Capture([a, b]).flash_ms()                       # the second is from before it was written down
+            self.assertEqual((both[:9].tolist(), np.isnan(both[9:]).all()), ([0.15, 0.6] * 4 + [0.15], True))
+
     def two(self, d, rig=True, **k):
         """A pair of such films: b's clock is another, its fifth frame is of a flash nobody knows, a's sixth is lost."""
         d.mkdir()
@@ -104,6 +119,18 @@ class Films(unittest.TestCase):
         lines = [{"k": "flash", "eye": e, "ts_ns": first + i * 33, "n": i - 3, "t_ns": 1000 + i * 33} for i in range(12) for e, first, lost in (("a", 1000, 5), ("b", 777000, 4)) if i != lost]
         (d / "pair.jsonl").write_text("\n".join(map(json.dumps, [{"k": "strobe", "overlap_ms": 20}, *lines])))
         return d
+
+    def test_of_a_pair_each_frame_has_its_flash_and_each_phone_its_curve(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = self.two(Path(t) / "p", flash=(150_000, 600_000))       # written down for b alone
+            c = Capture(t)
+            ms, i = c.flash_ms(), (c.own - 777000) // 33
+            self.assertTrue(np.isnan(ms[c.phone == 0]).all())
+            self.assertEqual(ms[c.phone == 1].tolist(), np.where(i % 2, 0.6, 0.15)[c.phone == 1].tolist())
+            (t / "b" / "calibration" / exposure.NAME).write_text("{}")
+            self.assertEqual([exposure.found(c, k) for k in (0, 1)], [None, t / "b" / "calibration" / exposure.NAME])
+            ends = [exposure.film_ends(SimpleNamespace(phone=c.phone, each=lambda work, frames: [np.eye(256)[60 + 9 * int(c.phone[k])] for k in frames]), k) for k in (0, 1, 2)]
+            self.assertEqual(ends, [(0.0, 1.0)] * 3)                    # also of a phone that gave no frame
 
     def test_a_pair_is_one_scan_of_two_phones(self):
         with tempfile.TemporaryDirectory() as t:
@@ -193,6 +220,167 @@ class Two(unittest.TestCase):
         p, r = self.solve(self.seen(), flash=flash)
         self.assertEqual(r["flashes_that_were_two"], 2 * len(late))
         self.assertLess(np.percentile(self.off(p), 99), 0.5)
+
+
+class Light(unittest.TestCase):
+    """The flash's length, the camera's curve, and what a pixel is worth."""
+
+    def test_the_curve_and_back(self):
+        x = torch.linspace(0, 1, 256)[:, None].expand(-1, 3)
+        bent = exposure.Curve(synth_flash.TRUE, (16 / 255, 235 / 255))
+        for c in (exposure.Curve(), bent):
+            self.assertLess(float((c.value(c.light(x)) - x.clamp(c.black, c.white)).abs().max()), 2e-3)
+        self.assertEqual((float(bent.light(x)[16].max()), float(bent.light(x)[235].min())), (0, 1))
+        self.assertTrue(torch.equal(exposure.Curve().light(x), exposure.linear(x)))
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / exposure.NAME
+            f.write_text(json.dumps({"light": bent.table.tolist(), "ends": [bent.black, bent.white]}))
+            c = exposure.Curve.load(f)
+            self.assertTrue(np.allclose(c.table, bent.table) and (c.black, c.white) == (bent.black, bent.white))
+
+    def test_one_channel_burnt_spoils_the_pixel(self):
+        e = exposure.Exposure([0.15, 0.6])
+        x = torch.full((1, 3, 20, 20), 0.5)
+        x[0, 0, 10, 10] = 1.0
+        s = e.sound(0, x)[0, 0]
+        self.assertEqual((float(s[10, 10]), float(s[10, 12]), float(s[10, 14])), (0, 0, 1))
+        w = e.worth(0, torch.tensor([0.02, 0.2, 0.7]).view(3, 1, 1, 1).expand(3, 3, 9, 9))[:, 0, 4, 4]
+        self.assertTrue(w[0] < 0.1 * w[1] < 0.1 * w[2])
+
+    def test_a_film_that_ends_at_235_burns_there(self):
+        """The phone's: 16 to 235, though the file calls it the full range, and the codec rings a little beyond."""
+        rng = np.random.default_rng(0)
+        light = np.clip(rng.exponential(0.4, (200, 200, 1)), 0, 1).repeat(3, 2)
+        for black, white in ((16, 235), (0, 255)):
+            im = np.clip(black + (white - black) * light**0.45 + rng.normal(0, 1, light.shape), 0, 255).astype(np.uint8)
+            at = exposure.ends(exposure.luma(im))
+            self.assertEqual(at, (black / 255, white / 255))
+            e = exposure.Exposure([0.3, 0.3], exposure.Curve(ends=at), True)
+            burnt = e.sound(0, torch.tensor(np.full((1, 3, 9, 9), white / 255.0)))
+            self.assertEqual((float(burnt.max()), e.report([im, im], at)["burnt_views"]), (0, 1))
+
+    def test_one_length_is_as_it_was(self):
+        e = exposure.Exposure([0.3, 0.3, np.nan])
+        self.assertEqual((e.several, e.weigh, e.ms.tolist()), (False, False, [0.3] * 3))
+        two = e + exposure.Exposure([1.5, 1.5])                     # another scan, another sensitivity
+        self.assertEqual((two.several, two.weigh), (False, False))
+        bent = exposure.Exposure([0.15, 0.6], exposure.Curve(synth_flash.TRUE)) + e  # each scan keeps the curve found in it
+        self.assertEqual((bent.weigh, [c.of for c in bent.curves]), (True, ["camera"] * 2 + ["screen"] * 3))
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / "exposure.npz"
+            self.assertEqual(exposure.Exposure.load(f, 4).ms.tolist(), [1.0] * 4)  # a model from before there was any
+            e.save(f)
+            self.assertEqual((exposure.Exposure.load(f, 3).ms.tolist(), exposure.Exposure.load(f, 3).weigh), ([0.3] * 3, False))
+
+    def test_a_short_and_a_long_flash_from_one_place_are_two_views(self):
+        R, t = (np.repeat(a, 3, 0) for a in around(20, far=400))    # short, long, not known
+        n, ms = len(R), np.resize([0.15, 0.6, np.nan], len(R))
+        b = o3d.geometry.TriangleMesh.create_box(60, 40, 30)
+        m = mesh.Mesh(np.asarray(b.vertices) - [30, 20, 0], np.asarray(b.triangles).astype(np.int64), np.zeros(8), np.eye(3), np.array([180.0, 225, 0]))
+        poses = board.Poses(R=R, t=t, cam=CAM, corners=np.zeros((63, 3)), sharp=np.ones(n), rms=np.full(n, 0.3), seen=np.full(n, 40), frame=np.arange(n))
+        cap = SimpleNamespace(sizes=[(1440, 1080)], flash_ms=lambda: ms)
+        got = np.bincount(views.choose(cap, poses, m) % 3, minlength=3)
+        self.assertEqual((got[0], got[2]), (got[1], 0))
+        self.assertGreater(got[0], 12)
+        cap.flash_ms = lambda: np.full(n, 0.3)                      # all alike: one of the three does
+        self.assertEqual(len(views.choose(cap, poses, m)), got[0])
+
+    def curve_of(self, *draw, ms=(0.15, 0.6), n=40, black=0, white=255, phone=0):
+        """What curve.find makes of a film of the board alone, drawn by `draw`, of a pair by each phone's, the flash in turn as long as `ms`."""
+        b = Board.of(synth_flash.synth.BOARD)
+        sheet = np.pad(b.cv().generateImage((720, 900)), 60, constant_values=255).astype(np.float32) / 255
+        rng, lens = np.random.default_rng(0), np.array([1081.0, 1079, 744, 545, 0, 0, 0, 0, 0])
+        K, far = np.array([[1081.0, 0, 744], [0, 1079, 545], [0, 0, 1]]), 420 + 180 * np.sin(np.arange(n) * 0.35)
+
+        def picture(k):
+            k, by = divmod(k, len(draw))
+            R = camera.rotation(np.array([[0.25 * np.sin(k / 5), 0.2 * np.cos(k / 7), 0.03 * k]]))[0]
+            t = np.array([0, 0, far[k]]) - R @ [180.0, 225, 0]
+            to = K @ np.c_[R[:, :2], t] @ np.array([[0.5, 0, -30], [0, 0.5, -30], [0, 0, 1]])
+            im = cv2.warpPerspective(sheet, to, (1440, 1080), flags=cv2.INTER_AREA, borderValue=1.0)
+            y, x = np.mgrid[:1080, :1440]
+            z = 1 / np.linalg.solve(np.c_[R[:, :2], t], np.stack([(x - 744) / 1081, (y - 545) / 1079, np.ones(x.shape)]).reshape(3, -1))[2].reshape(1080, 1440)
+            d = z * np.sqrt(((x - 744) / 1081) ** 2 + ((y - 545) / 1079) ** 2 + 1)
+            light = (0.04 + 0.78 * im) * 2.4 * ms[k % len(ms)] * (300 / d) ** 2
+            v = black + draw[by](np.clip(light, 0, 1)) * (white - black) + rng.normal(0, 1.5, light.shape)
+            return np.repeat(np.clip(v + 0.5, 0, 255).astype(np.uint8)[..., None], 3, 2)
+        of = np.tile(np.arange(len(draw)), n)
+        cap = SimpleNamespace(folder="made up", board=b, board_size=b.size, lens=np.stack([lens] * len(draw)), phone=of, ts=np.repeat(np.arange(n) * 33_000_000, len(draw)) + of, flash_ms=lambda: np.repeat(np.resize(ms, n), len(draw)),
+                              each=lambda work, frames, *a: [work(int(k), picture(int(k)), *a) for k in frames])
+        r = {}
+        return curve.find(cap, r, phone), r
+
+    def test_the_cameras_curve_is_found_from_two_lengths(self):
+        c, r = self.curve_of(synth_flash.phone, black=16, white=235)
+        self.assertEqual((c.black, c.white), (16 / 255, 235 / 255))
+        self.assertLess(r["kept_back_levels"], 0.6 * r["kept_back_levels_screen"])
+        x = np.arange(25, 245)
+        off = np.log(c.table[x, 1] / synth_flash.TRUE[x, 1])
+        plain = np.log(exposure.Curve().table[x, 1] / synth_flash.TRUE[x, 1])
+        self.assertLess(np.abs(off - np.median(off)).mean(), 0.4 * np.abs(plain - np.median(plain)).mean())
+
+    def test_each_of_two_phones_has_a_curve_of_its_own(self):
+        """b draws as a screen asks for: a's curve comes out as if a were alone, and b's is no better than a screen's."""
+        screen = lambda x: np.where(x < 0.0031308, 12.92 * x, 1.055 * np.maximum(x, 1e-9) ** (1 / 2.4) - 0.055)
+        (a, r), (b, _) = (self.curve_of(synth_flash.phone, screen, n=24, phone=k) for k in (0, 1))
+        x = np.arange(25, 245)
+        far = lambda c, true: (lambda e: np.abs(e - np.median(e)).mean())(np.log(c.table[x, 1] / true[x, 1]))
+        self.assertLess(r["kept_back_levels"], 0.6 * r["kept_back_levels_screen"])
+        self.assertLess(far(a, synth_flash.TRUE), 0.4 * far(exposure.Curve(), synth_flash.TRUE))
+        self.assertLess(far(b or exposure.Curve(), exposure.Curve().table), 0.03)
+
+    def test_what_is_kept_of_two_phones_is_each_ones(self):
+        bent = exposure.Curve(synth_flash.TRUE, (16 / 255, 235 / 255))
+        e = exposure.Exposure([0.15, 0.15, 0.6, 0.6], [bent, None] * 2)
+        with tempfile.TemporaryDirectory() as t:
+            e.save(Path(t) / "exposure.npz")
+            e = exposure.Exposure.load(Path(t) / "exposure.npz", 4)
+        self.assertEqual(([(c.of, c.white) for c in e.curves], e.weigh), ([("camera", 235 / 255), ("screen", 1.0)] * 2, True))
+        self.assertTrue(np.allclose(e.curves[2].table, bent.table))
+        r = e.report([np.zeros((8, 8, 3), np.uint8)] * 4, [(16 / 255, 235 / 255), (0.0, 1.0)] * 2)
+        self.assertEqual((r["curve"], r["black_white"], r["burnt_views"]), (["camera", "screen"], [[16, 235], [0, 255]], 0))
+
+    def test_a_film_of_one_length_has_no_curve_in_it(self):
+        with self.assertRaises(ValueError):
+            self.curve_of(synth_flash.phone, ms=(0.3,))
+
+    def test_white_and_black_come_each_from_the_flash_that_shows_them(self):
+        """A sheet, half white and half black, looked at by six views under a short and a long flash in turn; the third is under a short one."""
+        n = 24
+        g = np.stack(np.meshgrid(np.linspace(-30, 30, n), np.linspace(-20, 20, n), indexing="ij"), -1).reshape(-1, 2)
+        i = np.arange(n * n).reshape(n, n)
+        F = np.concatenate([np.stack([i[:-1, :-1], i[1:, :-1], i[1:, 1:]], -1).reshape(-1, 3), np.stack([i[:-1, :-1], i[1:, 1:], i[:-1, 1:]], -1).reshape(-1, 3)])
+        m = mesh.Mesh(np.c_[g, np.zeros(n * n)], F, np.zeros(n * n), np.eye(3), np.zeros(3))
+        uv = (m.V[m.F][..., :2] + [30, 20]) / [60, 40] * 0.9 + 0.05
+        w, h = 320, 240
+        K = np.array([[400.0, 0, 160], [0, 400, 120], [0, 0, 1]])
+        R = np.repeat(np.diag([1.0, -1, -1])[None], 6, 0)
+        t = np.c_[np.linspace(-5, 5, 6), np.zeros(6), np.linspace(280, 320, 6)]
+        lamp, true = texture.Lamp([20, 10, 0, 0.1, 0.02, np.log(4.0), 0, 0]), np.array([0.04, 0.85])
+        ms = np.array([0.15, 0.6] * 3)
+        rng, pictures = np.random.default_rng(0), []
+        for k in range(6):
+            x, y = np.meshgrid(np.arange(w), np.arange(h))
+            X = np.stack([(x - 160) / 400, (y - 120) / 400, np.ones(x.shape)], -1) * t[k, 2]
+            c = true[((X[..., 0] - t[k, 0]) > 0).astype(int)]
+            light = c * np.exp(lamp.lit(ms[k]).log_white(X, np.array([0, 0, -1.0]))) / texture.PAPER
+            v = np.clip(np.interp(light, exposure.Curve().table[:, 0], np.arange(256)) + rng.normal(0, 1.5, light.shape), 0, 255)
+            pictures.append(np.repeat(v.astype(np.uint8)[..., None], 3, 2))
+        self.assertGreater(np.mean(pictures[1] == 255), 0.2)
+        made = {}
+        for how in ("told", "not told"):
+            V = SimpleNamespace(R=R, t=t, K=np.repeat(K[None], 6, 0), C=-np.einsum("nji,nj->ni", R, t), size=(w, h), sharp=np.ones(6), pictures=pictures, masked=np.zeros((6, h, w), bool),
+                                exposure=exposure.Exposure(ms if how == "told" else np.full(6, np.nan)))
+            light = [(lamp.lit(x if how == "told" else 0.3), np.ones(3)) for x in ms]
+            b = texture.Baker(m, uv, 256, V, light, torch.device("cpu"))
+            T, side = b.average(range(6))[0].numpy()[:, 0], b.P[:, 0].numpy()
+            made[how] = [np.median(T[side < -4]), np.median(T[side > 4])]
+            if how == "told":
+                r = {}
+                texture.weigh(b, r)                                 # the third view had no say and is told by the rest
+                self.assertTrue(r["by_exposure"] and r["kept_back_levels"] < 0.9 * r["kept_back_levels_all_alike"], r)
+        self.assertLess(np.abs(made["told"] / true - 1).max(), 0.06)
+        self.assertGreater(np.abs(made["not told"] / true - 1).max(), 0.25)
 
 
 class Without(unittest.TestCase):
@@ -734,7 +922,7 @@ class Pictures(unittest.TestCase):
         phone = np.arange(24) % 2
         poses = board.Poses(frame=np.arange(24), R=R, t=t, phone=phone, cam=cams, corners=np.zeros((63, 3)), rms=np.full(24, 0.2), seen=np.full(24, 30), sharp=np.where(phone == 0, 0.2, 0.1))
         made = [np.full((h, w, 3), 90, np.uint8) for w, h in sizes]
-        cap = SimpleNamespace(size=sizes[0], sizes=sizes, colour="green", flash=np.arange(24) // 2, each=lambda work, frames, *a: [work(int(f), made[phone[f]], *a) for f in frames])
+        cap = SimpleNamespace(size=sizes[0], sizes=sizes, colour="green", flash=np.arange(24) // 2, flash_ms=lambda: np.full(24, np.nan), each=lambda work, frames, *a: [work(int(f), made[phone[f]], *a) for f in frames])
         none = np.zeros((24, 320), np.float32)
         body = mesh.Mesh(np.array([[-20.0, -10, 5], [20, -10, 5], [20, 10, 5], [-20, 10, 5]]), np.array([[0, 1, 2], [0, 2, 3]]), np.zeros(4), np.eye(3), np.zeros(3))
         with tempfile.TemporaryDirectory() as d:
