@@ -58,7 +58,7 @@ How it knows whether it is any good, and what is refused, always with a sentence
 The board is the one of the recorded scans, bent by a millimetre and more; on it a body with two steps, a slot 12 mm wide and
 43 deep, a lid that hangs over and two cylinders; a table with things on it, or a room of 4.2 by 3.6 m. The mount is the one
 of `cad/two-phones`: 180 mm between the lenses, each turned in by 12 deg, b's lens 10 mm further forward, the laser midway; each part a
-little off, by the seed. The lenses are two A23's. The hand goes round the body at the pace of the recorded scans (45 mm/s, 10
+little off, by the seed. The lenses are two A23's. The hand goes round the body, once in 80 s, a little slower than in the recorded scans (32 mm/s, 8
 deg/s at the median), with quick moves in between and a tremor.
 
 A frame is lit by one flash of 0.3 ms: one moment for all rows. The room's light, a tenth of the flash's, is smeared over the
