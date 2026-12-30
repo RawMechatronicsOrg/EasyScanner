@@ -5,7 +5,7 @@
   scan    a body on the board, a hand's way all round it
   calib   the bare board: a minute of it alone, then the laser's line drawn over it; what calibrate.py takes
   room    a walk through a room that begins at the board
-  --one   the same way filmed by phone a alone at 30 frames a second beside it, OUT.one, an ordinary capture (docs/CAPTURE.md)
+  --one   the same way filmed by phone a alone at 30 frames a second beside it, OUT-one, an ordinary capture (docs/CAPTURE.md)
   --two   the calibration the captures carry: a folder of calibrate.py; without it the true one
 
 Every frame is lit by one flash, so all its rows are of one moment; the room's light, a tenth of it, is smeared over the whole
@@ -625,7 +625,7 @@ def main():
     p.add_argument("--what", choices=("scan", "calib", "room"), default="scan")
     p.add_argument("--seconds", type=float, help="default 60, 90 for calib")
     p.add_argument("--fps", type=int, default=15)
-    p.add_argument("--one", action="store_true", help="phone a alone at 30 frames a second as well, in OUT.one")
+    p.add_argument("--one", action="store_true", help="phone a alone at 30 frames a second as well, in OUT-one")
     p.add_argument("--one-only", action="store_true", help="that alone, in OUT")
     p.add_argument("--one-fps", type=int, default=30)
     p.add_argument("--baseline", type=float, default=180, help="mm between the lenses, across")
@@ -655,7 +655,7 @@ def main():
     if not x.one_only:
         make(x.out, **files, **k, **two)
     if x.one or x.one_only:
-        make(x.out if x.one_only else x.out.with_name(x.out.name + ".one"), fps=x.one_fps, eyes="a", readouts=x.readouts[:1], **files, **k)
+        make(x.out if x.one_only else x.out.with_name(x.out.name + "-one"), fps=x.one_fps, eyes="a", readouts=x.readouts[:1], **files, **k)
 
 
 if __name__ == "__main__":

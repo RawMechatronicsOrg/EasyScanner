@@ -393,7 +393,7 @@ def together(found, phones, X, X0, log):
         first[e] = {keys[i]: (r, t) for i, r, t in zip(which, R, T)}
     both = [k for k in keys if k in first["a"] and k in first["b"]]
     if len(both) < 150:
-        raise NotGood(f"Both phones saw the board together at {len(both)} flashes, and 150 are needed. Film it again, from {'nearer to' if len(both) else 'before'} the board's middle, so that all of it is in both pictures.")
+        raise NotGood(f"Both phones saw the board together at only {len(both)} flashes, and 150 are needed. Film it again and keep the whole board in both pictures.")
     turns = np.array([first["a"][k][0] @ first["b"][k][0].T for k in both])
     shifts = np.array([first["a"][k][1] - r @ first["b"][k][1] for k, r in zip(both, turns)])
     r, t = middle(turns, shifts)

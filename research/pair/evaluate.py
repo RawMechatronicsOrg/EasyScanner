@@ -1,13 +1,14 @@
 """Scans of a rendered scene against what it was rendered from (synth.py), as a table.
 
-  python evaluate.py OUT "two phones=OUT.replay/joint" "one phone=OUT.one.replay,OUT.one" [--json FILE]
+  python evaluate.py OUT "two phones=OUT.replay/joint" "one phone=OUT-one.replay,OUT-one" [--json FILE]
 
 A result is NAME=WHERE or NAME=WHERE,CAPTURE. WHERE is a cloud (.ply), or the folder of a replay, of a live run's engine or of a
 pair's `joint`: the best cloud in it is taken (the fitted one with the laser's plane, else the fitted one, else the engine's own),
 and the poses it tells. CAPTURE is the rendered capture that these were made from, when that is not OUT: phone a alone. The surface is OUT's for all.
 
-A cloud is asked how far its points are from the surface, on the body and on the rest; and how much of the surface has a point
-within 1 mm: of what the laser passed over in sight of a camera, and of all that a camera saw.
+A cloud is asked how far its points are from the surface, on the body and on the rest; and how much of the body has a point
+within 1 mm, and within 2: of what the laser passed over in sight of a camera, and of all that a camera saw. The engine tells no
+points of the board itself.
 """
 
 import argparse
@@ -25,7 +26,7 @@ from shared.space import exp, log  # noqa: E402
 
 BODY = 1
 CLOUDS = "scan_adjusted_laser.ply", "scan_adjusted.ply", "scan.ply"
-NEAR = 1.0  # mm
+NEAR = 1, 2  # mm
 FAR = 6.0  # mm: a point further from everything is counted as stray, and has no say in where the cloud lies
 
 
@@ -86,10 +87,10 @@ def cloud(Q, surface):
     laid, _, _ = surface.off(Q @ R.T + t)
     out = dict(points=len(Q), stray=float(far.mean()), body=spread(e[body & ~far]), rest=spread(e[~body & ~far]), body_laid=spread(laid[body & ~far]), moved_mm=float(np.linalg.norm((np.mean(Q, 0) @ R.T + t) - np.mean(Q, 0))),
                moved_deg=float(np.degrees(np.linalg.norm(log(R)))))
-    d, _ = cKDTree(Q @ R.T + t).query(surface.P, distance_upper_bound=NEAR, workers=-1)
-    there, own = np.isfinite(d), surface.part == BODY
-    share = lambda k: float(surface.mm2[k & there].sum() / max(surface.mm2[k].sum(), 1e-9))  # noqa: E731
-    return out | dict(of_lit=share(own & surface.lit), of_seen=share(own & surface.seen), of_board=share((surface.part == 0) & surface.lit))
+    d, _ = cKDTree(Q @ R.T + t).query(surface.P, distance_upper_bound=max(NEAR), workers=-1)
+    own = surface.part == BODY
+    share = lambda k: [float(surface.mm2[k & (d <= near)].sum() / max(surface.mm2[k].sum(), 1e-9)) for near in NEAR]  # noqa: E731
+    return out | dict(of_lit=share(own & surface.lit), of_seen=share(own & surface.seen))
 
 
 def told(folder):
@@ -146,8 +147,8 @@ ROWS = (
     ("points", lambda r: f"{r['points']:,}"), ("stray, over 6 mm off", lambda r: f"{100 * r['stray']:.2f} %"),
     ("on the body: median", lambda r: f"{r['body']['median']:.3f} mm"), ("  95 % within", lambda r: f"{r['body']['p95']:.2f} mm"), ("  over 1 mm", lambda r: f"{100 * r['body']['over_1mm']:.1f} %"),
     ("the same laid on the truth: median", lambda r: f"{r['body_laid']['median']:.3f} mm"), ("  95 % within", lambda r: f"{r['body_laid']['p95']:.2f} mm"), ("  over 1 mm", lambda r: f"{100 * r['body_laid']['over_1mm']:.1f} %"),
-    ("  moved for that by", lambda r: f"{r['moved_mm']:.2f} mm, {r['moved_deg']:.2f} deg"), ("on the board: median", lambda r: f"{r['rest']['median']:.3f} mm"), ("  95 % within", lambda r: f"{r['rest']['p95']:.2f} mm"),
-    ("body covered: of what the laser reached", lambda r: f"{100 * r['of_lit']:.1f} %"), ("  of all that a camera saw", lambda r: f"{100 * r['of_seen']:.1f} %"),
+    ("  moved for that by", lambda r: f"{r['moved_mm']:.2f} mm, {r['moved_deg']:.2f} deg"), ("off the body: median", lambda r: f"{r['rest']['median']:.3f} mm"), ("  95 % within", lambda r: f"{r['rest']['p95']:.2f} mm"),
+    ("a point within 1, 2 mm: of what the laser reached", lambda r: "{:.1f}, {:.1f} %".format(*(100 * x for x in r["of_lit"]))), ("  of all that a camera saw", lambda r: "{:.1f}, {:.1f} %".format(*(100 * x for x in r["of_seen"]))),
     ("poses told", lambda r: f"{r['poses']['frames'] - r['poses']['without']:,}"), ("  frames without one", lambda r: f"{r['poses']['without']:,}"),
     ("  the camera's place: median, 95 %", lambda r: "{median:.2f}, {p95:.2f} mm".format(**r["poses"]["place_mm"])), ("  its turn: median, 95 %", lambda r: "{median:.3f}, {p95:.3f} deg".format(**r["poses"]["turn_deg"])),
     ("  the body by it: median, 95 %, most", lambda r: "{median:.2f}, {p95:.2f}, {most:.2f} mm".format(**r["poses"]["body_mm"])))
@@ -159,9 +160,10 @@ def table(results):
         row = [name]
         for r in results.values():
             try:
-                row.append(say(r))
+                said = say(r)
             except (KeyError, TypeError):
-                row.append("-")
+                said = "-"
+            row.append("-" if "nan" in said else said)
         cells.append(row)
     cells = [["", *results], ["cloud", *(r.get("cloud", "-") for r in results.values())], *cells]
     wide = [max(len(r[k]) for r in cells) for k in range(len(cells[0]))]

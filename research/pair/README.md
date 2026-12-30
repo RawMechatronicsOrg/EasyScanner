@@ -8,7 +8,7 @@ them, to try the rest on.
 python -u calibrate.py <pair capture> [<pair capture> ...] --out <calibrations>/two
 python phone_check.py http://PHONE:8080 [--readouts 29.65 20]
 gpy synth.py <folder> [--what scan|calib|room] [--seconds 60] [--one] [--two <calibrations>/two]
-python evaluate.py <folder> "two phones=<folder>.replay/joint" "one phone=<folder>.one.replay,<folder>.one"
+python evaluate.py <folder> "two phones=<folder>.replay/joint" "one phone=<folder>-one.replay,<folder>-one"
 python -m pytest test_pair.py
 ```
 

@@ -283,13 +283,13 @@ def test_a_cloud_is_judged_by_what_is_wrong_with_it(tmp_path):
     body = part == scene.OBJECT
     ply.write(tmp_path / "good.ply", (P + 0.1 * N)[body])
     good = evaluate.result(tmp_path / "good.ply", None, surface)
-    assert abs(good["body"]["median"] - 0.1) < 0.01 and good["of_lit"] > 0.99 and good["body"]["over_1mm"] < 0.01
+    assert abs(good["body"]["median"] - 0.1) < 0.01 and good["of_lit"][0] > 0.99 and good["body"]["over_1mm"] < 0.01
     # half of it only, noisy, some of it far off, and all of it moved
     half = P[body & (P[:, 0] > 178)]
     Q = np.r_[half + rng.normal(0, 0.2, half.shape) + [0, 0.8, 0], P[:200] + [0, 0, 300]]
     ply.write(tmp_path / "bad.ply", Q)
     bad = evaluate.result(tmp_path / "bad.ply", None, surface)
-    assert bad["stray"] > 0 and 0.2 < bad["of_seen"] < 0.7 and bad["body_laid"]["median"] < bad["body"]["median"] and 0.5 < bad["moved_mm"] < 1.1
+    assert bad["stray"] > 0 and 0.2 < bad["of_seen"][0] < bad["of_seen"][1] < 0.8 and bad["body_laid"]["median"] < bad["body"]["median"] and 0.5 < bad["moved_mm"] < 1.1
     assert "over 1 mm" in evaluate.table({"good": good, "bad": bad})
 
 
