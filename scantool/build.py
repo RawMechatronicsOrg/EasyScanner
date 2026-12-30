@@ -34,7 +34,7 @@ from fuse import Room
 from lines import Lines, put_right
 from live import Live
 from places import Places, upright
-from settle import Frame, Mend, Past, Ruler, again, trust
+from settle import APART_S, Frame, Mend, Past, Ruler, again, trust
 from skin import AWAY, BLOCK, FINE, Pictures, Skin
 from ties import believed
 from walk import SIZE, Lens, Walk, quarters, without_specks
@@ -55,6 +55,7 @@ SOME = {False: 400, True: 100}  # frames put together anew at a time: by then th
 HELD = 10  # of so many pictures one is not used, but asked: its laser's points are held against the room
 # the room's corners, m: in the board's frame, or, with no board, where the camera began, for a room reaches behind it too: 125 million cubes of 11 bytes, 1.3 GB
 LIMITS = {False: ((-4, -4, -2.4), (4, 4, 1.2)), True: ((-4, -5, -2.4), (6, 5, 1.8))}
+WIDE = (-20, -20, -5), (20, 20, 4)  # with --steady, where only what has a surface takes memory: a house, a floor above and one below
 
 
 def where(P):
@@ -73,6 +74,11 @@ def poorer(now, was, same=True):
     """Whether what `judge` says of a new room is no reason to give up the one before: it is plainly worse, or there is nothing in it to be asked. `same`: at least
     what was asked of the one before was asked of it too."""
     return bool(was) and (not now or same and worse(now, was))
+
+
+def every(rate):
+    """Every so many of the 30 frames a second are `rate` a second. Between all of them and every other one there is nothing, and what the cards cannot do they are not to be asked for."""
+    return max(round(30 / rate), 1 if rate > 27 else 2)
 
 
 def moved(a, b, m, deg):
@@ -105,6 +111,8 @@ class Coming:
 
 
 class Build:
+    between, least = None, 1  # who hears of the laser's lines of the frames between those that the net is asked for; every so many frames at most it is
+
     def __init__(self, a):
         self.a, self.alone = a, a.no_board
         if self.alone:  # places are looked for all along then, beside a tracker that needs its processors
@@ -128,6 +136,10 @@ class Build:
         self.started, self.stopped = None, False
         # the walk mended by places that are known again: what the tracker told stays as it was, `mend` says where that lies in the room
         self.places, self.past, self.next, self.leg = Places(self.full.K, self.room.device, self.alone, a.firm), Past(), None, 0
+        # what makes the finished room better are more of the laser's lines, not more pictures. So with --steady the frames between those that the net is asked for give theirs too:
+        # at once, or, with `end`, when the walk is over. And with --steady the net is asked only for what is kept: of the others nothing would go into the room
+        self.between = {"walk": self.past, "end": Past()}.get(steady := getattr(a, "steady", None))
+        self.least = int(np.ceil(30 * APART_S)) if steady == "walk" else 1
         self.doubt, self.told_at, self.begins = 0.0, 0.0, []
         # with no board: the tracker's map that each stretch of the way is in, and those that are in the room; of the others nobody knows yet where
         # they lie, and what is seen in them waits
@@ -164,7 +176,10 @@ class Build:
         def film():
             first = None
             try:
-                for shot in self.walk.shots(self.a.start, self.a.until, max(1, round(30 / self.a.rate))):
+                step, last = max(self.least, every(self.a.rate)), -np.inf
+                for shot in self.walk.shots(self.a.start, self.a.until, step if self.between is None else 1):
+                    shot.beside = self.between is not None and shot.t - last < (step - 0.5) / 30
+                    last = last if shot.beside else shot.t
                     first = first or (time.monotonic(), shot.t)
                     wait = first[0] + (shot.t - first[1]) / self.a.pace - time.monotonic()
                     if wait > 0 and not self.a.live:
@@ -191,6 +206,12 @@ class Build:
         while (got := ready.get()) is not None:
             came, shot = got
             self.started = self.started or came
+            if shot.beside:
+                anew |= not shot.sure and shot.board and bool(self.path) and not self.alone
+                if shot.sure and not anew and self.path and (not self.alone or shot.part == self.leg):
+                    line = without_specks(shot.line, self.walk.lens) if self.alone else shot.line
+                    self.between.line(shot.n, shot.t, before(line[::2], self.walk.lens.K), shot.pose)
+                continue
             self.stats["frames"] += 1
             self.stats["t"] = shot.t
             if not shot.sure:
@@ -703,6 +724,8 @@ class Build:
         took = time.monotonic() - self.started
         watches.join()
         self.farm.end()  # its card is wanted, and has nothing more to do
+        if self.between not in (None, self.past):
+            self.past.lines = sorted([*self.past.lines, *self.between.lines], key=lambda a: a[1])
         try:
             self.settle()
         except Exception as e:  # what the walk left is a room too
@@ -711,9 +734,7 @@ class Build:
         self.stopped = True
         shows.join()
         # all once more: some pieces were drawn before the picture that shows them best was there
-        self.room.changed += 1
-        while self.skin.update(all_of_it=True):
-            pass
+        self.skin.finish()
         s, out = self.state(), Path(self.a.out)
         if self.album:  # who looks for things tells them in the order of room.ply, and the page has the points in that of room.bin
             self.skin.pieces = dict(sorted(self.skin.pieces.items(), key=lambda p: p[1][0]))
@@ -789,7 +810,7 @@ def parser():
     p.add_argument("--calibrations", help="with --live: the folder of the calibrations it runs with")
     p.add_argument("--farm", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--rate", type=float, default=15, help="pictures a second of the 30 filmed")
+    p.add_argument("--rate", type=float, default=15, help="pictures a second of the 30 filmed that the net is asked for; with --steady 10 at most, and of the others the laser's line is taken")
     p.add_argument("--new", type=int, default=3, help="new pictures in a job")
     p.add_argument("--pace", type=float, default=1.0, help="2: twice as fast as it was filmed")
     p.add_argument("--start", type=float, default=0.0, metavar="S")
@@ -813,7 +834,7 @@ def main():
     a = p.parse_args()
     if not (a.calibrations if a.live else a.capture and a.way and a.walk):
         p.error("either --live with --calibrations, or CAPTURE with --way and --walk")
-    a.low, a.high = a.low or LIMITS[a.no_board][0], a.high or LIMITS[a.no_board][1]
+    a.low, a.high = (x or y for x, y in zip((a.low, a.high), WIDE if a.steady == "walk" else LIMITS[a.no_board]))
     sys.stdout.reconfigure(encoding="utf-8")
     Path(a.out).mkdir(parents=True, exist_ok=True)
     if a.steady:

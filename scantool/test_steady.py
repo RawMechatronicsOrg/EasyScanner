@@ -16,6 +16,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_places import Box, Cards, Film, OtherCards, Parts, apart  # noqa: E402
+from test_swap import both  # noqa: E402
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs torch with CUDA")
 LENS = {"fx": 330.0, "fy": 330.0, "cx": 239.5, "cy": 179.5, "dist": [0.0] * 5, "width": 480, "height": 360}
@@ -38,7 +39,7 @@ def walked(film, cards, of=None, **more):
         if a.seen:
             import label
             with np.load(Path(out) / "seen.npz") as z:  # an open file keeps Windows from removing the folder
-                s["seen"] = label.grid(z, b.room.device), len(z["n"]), len(z["laser"])
+                s["seen"] = label.Left(z, b.room.device), len(z["n"]), len(z["laser"])
         return b, s
 
 
@@ -59,6 +60,14 @@ def test_the_room_is_mended_while_the_walk_goes_on():
     assert s["settled"] > 0.9 * len(b.past.frames) and not b.loop.step(np.inf) and b.loop.swapped > len(b.past.frames)
     P, C = b.skin.cloud()
     assert off(P) < 0.02 and C.std() > 5 and s["steps"]["asked"] > 100 and s["steps"]["moved"] > 10 and b.behind
+    assert s["room"]["outside"] == s["room"]["full"] == 0 and 100 < s["room"]["mb"] < 200
+
+
+@cuda
+def test_who_walks_out_of_the_room_is_told_so(capsys):
+    b, s = walked(Film(LENS), Cards(), low=(-2, -2, -1.6), high=(0.5, 2, 1.6))
+    assert 10 < s["room"]["outside"] < s["settled"] and b.room.surface()[0][:, 0].max() < 0.7 and not s.get("broken"), s
+    assert capsys is None or capsys.readouterr().out.count("lies outside the room") == 1
 
 
 def bare():
@@ -95,12 +104,14 @@ def bare():
 def in_the_room(b):
     """How many cubes of the room are not as what the loop and the live path say is in it."""
     from sums import Sums
+    gc.collect()  # rooms of before hang in a circle with themselves
     fresh, r = Sums(b.a.low, b.a.high, b.a.voxel, b.room.device), b.loop.l
     for f, p in [*((f, p) for f, p in zip(b.loop.frames, b.loop.puts) if p), *((f, b.arrived[f.n]) for f in b.past.frames if f.n in b.arrived)]:
         fresh.move([f], [p], [1])
     for i in np.flatnonzero(r.loud > 0):
         X = b.loop.rule.X[r.first[i]:r.first[i] + r.many[i]]
         fresh.lines(X, torch.zeros(len(X), dtype=torch.long, device=X.device), r.lies[i][None], [1], r.loud[i][None])
+    assert fresh.fine.full == -np.inf, "the card has no space for a second room: nothing can be said"
     return fresh.unlike(b.room)
 
 
@@ -131,11 +142,11 @@ def test_a_longer_room_found_at_the_end_takes_the_place_of_the_other_only_when_i
     import steady
     b = begun()
     assert b.loop.f.n.tolist() == list(range(6)) and [f.n for f in b.waits[0]] == list(range(6, 12)) and len(b.loop.l) == 6
-    room, was = b.room, b.room.both.clone()
-    b.known, b.judge = lambda: (b.mend, frozenset([1]), None), lambda *_: GOOD if (b.room.both == was).all() else told
+    room, was = b.room, both(b.room)
+    b.known, b.judge = lambda: (b.mend, frozenset([1]), None), lambda *_: GOOD if (both(b.room) == was).all() else told
     with mock.patch.object(steady, "END_S", -1.0):  # however little time there is
         b.settle()
-    assert b.room is room and (room.both == was).all() == (not takes) and b.inside == frozenset([1 if takes else 0]) and in_the_room(b) == 0  # and no second one on the card
+    assert b.room is room and (both(room) == was).all() == (not takes) and b.inside == frozenset([1 if takes else 0]) and in_the_room(b) == 0  # and no second one on the card
     if takes:
         assert b.turned_to == [b.room] and sorted(b.loop.f.n.tolist()) == list(range(6, 12)) and all(b.loop.puts)
     else:
@@ -167,11 +178,11 @@ def test_a_card_that_is_full_for_a_moment_at_the_end_is_waited_for():
 def test_a_room_that_cannot_be_put_together_anew_comes_back():
     import build
     b = begun(judge=lambda *_: GOOD)
-    was, no = b.room.both.clone(), mock.Mock(side_effect=TimeoutError)
+    was, no = both(b.room), mock.Mock(side_effect=TimeoutError)
     b.known = lambda: (b.mend, frozenset([1]), None)
     with mock.patch.object(build, "again", no), breaks(b, torch.OutOfMemoryError), pytest.raises(TimeoutError):
         b.settle()
-    assert (b.room.both == was).all() and b.inside == frozenset([0]) and b.stats["fell_back"] and in_the_room(b) == 0
+    assert (both(b.room) == was).all() and b.inside == frozenset([0]) and b.stats["fell_back"] and in_the_room(b) == 0
 
 
 @pytest.mark.parametrize("breaks_off", [False, True])
@@ -179,7 +190,7 @@ def test_a_room_that_is_turned_at_the_end_is_not_lost(breaks_off):
     from test_places import turned
     b = begun(judge=lambda *_: GOOD)
     b.inside = frozenset([0])
-    got, was = solved(b, turned(3.0, by=(0.2, 0, 0))), b.room.both.clone()
+    got, was = solved(b, turned(3.0, by=(0.2, 0, 0))), both(b.room)
     b.places = Namespace(keys=[Namespace(n=i, t=float(i), leg=0, doubt=0.1 * i, q=None) for i in range(6)], links={}, focal=214.0, known=3, firm=True, take=lambda wait: [], link=lambda *_: None, seek=lambda *_: None, solve=lambda *_: got)
     b.unlinked, b.unseen, b.meets, b.gather = [], [], lambda *_: None, lambda *x: x
     turn, before = b.loop.turn, b.mend
@@ -191,7 +202,7 @@ def test_a_room_that_is_turned_at_the_end_is_not_lost(breaks_off):
         b.settle()
     assert b.stats["mended_mm"][-1] < 1  # the solve leaves open where all of it stands: nothing is moved for that
     if breaks_off:
-        assert (b.room.both == was).all() and "turned" not in b.stats and np.allclose(b.mend.pose(0, got[1][0]), before.pose(0, got[1][0]), atol=1e-6)
+        assert (both(b.room) == was).all() and "turned" not in b.stats and np.allclose(b.mend.pose(0, got[1][0]), before.pose(0, got[1][0]), atol=1e-6)
     else:
         assert abs(b.stats["turned"]["deg"] - 3) < 0.1 and in_the_room(b) == 0 and np.allclose(b.mend.pose(0, got[1][0]), got[2][0], atol=1e-6)
 
@@ -265,9 +276,9 @@ def test_a_picture_goes_into_the_room_that_is_there_when_it_goes_in():
     b = begun()
     f = b.past.frames[-1]
     x = (f.depth / 4000, 0.01), f.pose, np.zeros(f.depth.shape, bool)
-    was = b.room.both.clone()
+    was = both(b.room)
     b.into(f, *x)  # its leg is in the room no longer
-    assert not b.arrived and (b.room.both == was).all()
+    assert not b.arrived and (both(b.room) == was).all()
     b.inside, told = frozenset([0, 1]), np.array([x.pose for x in b.past.frames])
     b.mend = Mend(np.arange(12), told, told @ turned(2.0, by=(0.05, 0, 0)), b.begins, b.legs)
     b.into(f, *x)
@@ -356,12 +367,12 @@ def test_what_is_drawn_already_is_drawn_anew_when_the_room_begins_anew():
     b = bare()
     b.hand_over()
     b.rest()
-    was = b.room.both.clone()
+    was = both(b.room)
     b.begin()
-    assert b.turned_to == [b.room] and not b.room.both.any()
+    assert b.turned_to == [b.room] and not both(b.room).any()
     b.hand_over()
     b.rest()
-    assert ((b.room.both != was).float().mean() < 1e-3) and len(b.loop.f) == 6
+    assert ((both(b.room) != was).float().mean() < 1e-3) and len(b.loop.f) == 6
 
 
 @cuda
@@ -371,13 +382,29 @@ def test_at_the_end_only_the_room_is_put_together_as_sums():
     film = Film(LENS)
     b, s = walked(film, Cards(), steady="end", of=steady.AtTheEnd)
     assert isinstance(b.room, Sums) and b.skin.room is b.room and s["specks"] is not None and s["known_again"] > 10 and not s.get("unsettled") and not s.get("fell_back") and off(b.room.surface()[0]) < 0.02, s
+    assert s["room"]["full"] == 0 and s["room"]["mb"] > 0
+
+
+@cuda
+def test_at_the_end_a_room_with_holes_does_not_take_the_place_of_a_whole_one():
+    import steady
+    from fuse import Room
+    of_sums = steady.AtTheEnd.of_sums
+
+    def full(self, *x):
+        loop, depths = of_sums(self, *x)
+        loop.f.lacks[3] = True  # the card had no space for all of one picture
+        return loop, depths
+    with mock.patch.object(steady.AtTheEnd, "of_sums", full):
+        b, s = walked(Film(LENS), Cards(), steady="end", of=steady.AtTheEnd)
+    assert s["fell_back"] and isinstance(b.room, Room) and off(b.room.surface()[0]) < 0.02, s
 
 
 @cuda
 def test_what_stands_in_the_room_can_be_looked_for_later():
     b, s = walked(Film(LENS), Cards(), seen=True)
     room, pictures, points = s["seen"]
-    assert (room.far - b.room.far[:]).abs().max() < 1e-3 and (room.weight - b.room.weight[:]).abs().max() <= 1e-3 * b.room.weight[:].max()
+    assert (room.far[:] - b.room.far[:]).abs().max() < 1e-3 and (room.weight[:] - b.room.weight[:]).abs().max() <= 1e-3 * b.room.weight[:].max()
     assert pictures > 5 and points > 1000 and off(room.surface()[0]) < 0.02
 
 

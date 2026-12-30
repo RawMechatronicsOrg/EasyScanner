@@ -27,6 +27,21 @@ def packed(n):
     return ((xy * 0.5 + 0.5) * 255).round().clamp(0, 255).byte()
 
 
+def apart(P, most):
+    """Which `most` of the pictures taken from P (n, 4, 4) stay, in turn: again and again one of the two that show the same best goes, that which has another near it. So what was seen once
+    keeps its pictures, however long ago that was."""
+    ahead, eye = P[:, 2, :3], -np.einsum("nji,nj->ni", P[:, :3, :3], P[:, :3, 3])
+    far = np.linalg.norm(eye[:, None] + 1.2 * ahead[:, None] - eye - 1.2 * ahead, axis=2) + np.linalg.norm(eye[:, None] - eye, axis=2)  # of what they look at, and of where from
+    far[np.diag_indices(len(P))], gone = np.inf, []
+    far[P[:, 2, 3] < AWAY[2, 3] / 2] += 1e3  # of those that nobody knows yet where they belong there is nothing to be said
+    for _ in range(len(P) - most):
+        i, j = np.unravel_index(np.argmin(far), far.shape)
+        k = i if np.partition(far[i], 1)[1] < np.partition(far[j], 1)[1] else j
+        far[k], far[:, k] = np.inf, np.inf
+        gone.append(k)
+    return np.setdiff1d(np.arange(len(P)), gone).tolist()
+
+
 class Pictures:
     """Full pictures kept on the card, each with the depth found for it and where it was taken from."""
 
@@ -37,28 +52,28 @@ class Pictures:
         self.depth = torch.zeros((most, *depth_shape), device=device)
         self.R, self.t = torch.zeros((most, 3, 3), device=device), torch.zeros((most, 3), device=device)
         self.w, self.h = w, h
-        self.n = []  # of each its frame's number
+        self.n, self.P = [], np.zeros((most, 4, 4))  # of each its frame's number, and its pose once more, on the processor
 
     def put(self, rgb, K, depth, K_depth, pose, n=0):
-        """`rgb` (h, w, 3) bytes; `depth` (h, w) m, 0 where the picture is not to be asked. Every other of the older ones makes room."""
+        """`rgb` (h, w, 3) bytes; `depth` (h, w) m, 0 where the picture is not to be asked. Those that others can stand for best make room."""
         with self.lock:
             self._put(rgb, K, depth, K_depth, pose)
             self.n.append(n)
 
     def _put(self, rgb, K, depth, K_depth, pose):
         if self.count == self.most:
-            stay = torch.cat([torch.arange(0, self.most * 2 // 3, 2), torch.arange(self.most * 2 // 3, self.most)])
-            for a in (self.full, self.rough, self.depth, self.R, self.t):
-                for i, j in enumerate(stay.tolist()):  # in place: a copy of all would not fit
+            stay = apart(self.P, self.most * 2 // 3)
+            for a in (self.full, self.rough, self.depth, self.R, self.t, self.P):
+                for i, j in enumerate(stay):  # in place: a copy of all would not fit
                     if i != j:
                         a[i] = a[j]
-            self.count, self.n = len(stay), [self.n[j] for j in stay.tolist()]
+            self.count, self.n = len(stay), [self.n[j] for j in stay]
         i, dev = self.count, self.full.device
         x = torch.from_numpy(rgb).to(dev).permute(2, 0, 1)
         self.full[i] = x
         self.rough[i] = torch.nn.functional.avg_pool2d(x[None].float(), COARSE)[0]
         self.depth[i] = torch.from_numpy(depth).to(dev)
-        P = torch.tensor(np.asarray(pose), dtype=torch.float32, device=dev)
+        self.P[i], P = pose, torch.tensor(np.asarray(pose), dtype=torch.float32, device=dev)
         self.R[i], self.t[i] = P[:3, :3], P[:3, 3]
         self.K, self.K_depth = (torch.tensor(np.asarray(k), dtype=torch.float32, device=dev) for k in (K, K_depth))
         self.count += 1
@@ -66,7 +81,7 @@ class Pictures:
     def move(self, poses, depths=None):
         """`poses` (as many as there are, 4, 4): where they were taken from after all; `depths`: {frame's number: what was found for it}."""
         with self.lock:
-            P = torch.tensor(np.asarray(poses), dtype=torch.float32, device=self.full.device)
+            self.P[:len(poses)], P = poses, torch.tensor(np.asarray(poses), dtype=torch.float32, device=self.full.device)
             self.R[:len(P)], self.t[:len(P)] = P[:, :3, :3], P[:, :3, 3]
             for i, n in enumerate(self.n):
                 if depths and n in depths:
@@ -198,6 +213,16 @@ class Skin:
         with self.drawing:
             return self._update(most, least, all_of_it)
 
+    def finish(self):
+        """All there is drawn once more."""
+        with self.drawing:
+            some = self.room.drawn() if hasattr(self.room, "drawn") else slice(None)  # a room that is mostly air says where there is something: to look through the air takes minutes
+            self.room.changed.view(-1)[some] += 1
+            if self.pieces:  # and what was drawn once and may be gone since
+                self.room.changed.view(-1)[torch.tensor(list(self.pieces), device=self.room.device)] += 1
+        while self.update(all_of_it=True):
+            pass
+
     def turn_to(self, room, before=lambda: None):
         """Another room is drawn from now on, the pieces of the one before anew or not at all; `before` is done while nothing is drawn."""
         with self.drawing:
@@ -215,11 +240,11 @@ class Skin:
         changed[ids] = 0
         for part in ids.split(48):
             piece, X, N, c, who = self._draw(part, least)
-            r = np.empty(len(X), KIND)
-            r["p"] = ((X + 1) / (BLOCK + 2) * 65535).round().clamp(0, 65535).int().cpu().numpy()
-            r["n"], r["c"], r["who"] = packed(N).cpu().numpy(), c.clamp(0, 255).byte().cpu().numpy(), who.cpu().numpy()
-            o = np.argsort(piece.cpu().numpy(), kind="stable")
-            r, n = r[o], np.bincount(piece.cpu().numpy(), minlength=len(part))
+            # as KIND has them, and the piece of each behind: so the card is asked once
+            p = ((X + 1) / (BLOCK + 2) * 65535).round().clamp(0, 65535).int().to(torch.uint16)
+            r = torch.cat([p.view(torch.uint8), packed(N), c.clamp(0, 255).byte(), who.byte()[:, None], piece.int()[:, None].view(torch.uint8)], 1).cpu().numpy()
+            piece, r = r[:, KIND.itemsize:].copy().view("<i4")[:, 0], r[:, :KIND.itemsize].copy().view(KIND)[:, 0]
+            r, n = r[np.argsort(piece, kind="stable")], np.bincount(piece, minlength=len(part))
             ends = np.cumsum(n)
             with self.lock:
                 for i, a, b in zip(part.tolist(), ends - n, ends):

@@ -24,8 +24,8 @@ The program ships neither the model nor anything that runs on your graphics card
 - What the PC's guided scan needs, working: the phone with the app, the line laser, the flash controller, a printed ChArUco board
   (for a walk without one too: the camera and the laser are calibrated on it, once), and `easyscanner-host` built in WSL ([android/README.md](../android/README.md#the-host-on-a-pc)). Scan a small thing with
   `research/lines/strobed.py` first. If that does not work, this will not.
-- An NVIDIA card in this PC with 8 GB free: about 4 for the model, the rest for the room. More cards, here or in other machines on
-  the network, make it denser and need some 4 GB each. RTX 2060 SUPER and RTX 5060 Ti have been tried.
+- An NVIDIA card in this PC with 8 GB, free: 1.3 for the model, the rest for the room. One RTX 2060 SUPER does it all by itself. More cards, here or
+  in other machines on the network, take the model off it and need 1.5 GB each. RTX 2060 SUPER and RTX 5060 Ti have been tried.
 - Python 3.10 or newer with PyTorch for your CUDA, and `numpy`, `scipy`, `opencv-python`, `pyyaml`. Every command below is for
   this Python.
 - A processor that is not busy with something else. The tracker needs its 30 frames a second: on a PC at full load it got six
@@ -33,22 +33,23 @@ The program ships neither the model nor anything that runs on your graphics card
 
 ## Set it up
 
-**1. The model.** [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3), BASE; its code and these weights are
-Apache 2.0 (the larger ones are not: read their licence before you take one). Into any folder, here `D:\models\da3`:
+**1. The model.** [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3), METRIC-LARGE; its code and these weights are
+Apache 2.0 (that of others among its models is not: read their licence before you take one). Into any folder, here `D:\models\da3`:
 
 ```
 git clone --depth 1 https://github.com/ByteDance-Seed/Depth-Anything-3 D:/models/da3/code
 python -m pip install --no-deps --target D:/models/da3/deps einops addict omegaconf==2.3.0 antlr4-python3-runtime==4.9.3
-curl.exe -L --create-dirs -o D:/models/da3/DA3-BASE/config.json https://huggingface.co/depth-anything/DA3-BASE/resolve/main/config.json
-curl.exe -L -o D:/models/da3/DA3-BASE/model.safetensors https://huggingface.co/depth-anything/DA3-BASE/resolve/main/model.safetensors
+curl.exe -L --create-dirs -o D:/models/da3/DA3METRIC-LARGE/config.json https://huggingface.co/depth-anything/DA3METRIC-LARGE/resolve/main/config.json
+curl.exe -L -o D:/models/da3/DA3METRIC-LARGE/model.safetensors https://huggingface.co/depth-anything/DA3METRIC-LARGE/resolve/main/model.safetensors
 ```
 
-540 MB. (`curl.exe` is `curl` anywhere but in PowerShell.) Nothing else of its requirements is needed, and your PyTorch stays as
-it is.
+1.34 GB. (`curl.exe` is `curl` anywhere but in PowerShell.) Nothing else of its requirements is needed, and your PyTorch stays as
+it is. DA3-BASE, 540 MB, from the same place works too, and did until December 2026: [which of the two](#which-model).
 
 **2. The cards.** Copy [`farm.example.json`](farm.example.json) to a `farm.json` of your own and leave in it what you have. Each
 entry is one card: a name, and the command that starts its worker. `python` is the Python that runs the Scan Tool, `{here}` this
-folder.
+folder, `--model` the folder of the model in the one before it; without it it is `DA3-BASE`. Cards with one model and cards with the other may work side by side. A card that has nothing else to do
+may be given `--side 672`: [a larger picture](#which-model).
 
 For a card in another machine, put `worker.py`, `net.py`, `wire.py` and the model's folder there, the latter as `home`:
 
@@ -58,7 +59,7 @@ scp scantool/worker.py scantool/net.py scantool/wire.py USER@HOST:easyscanner-de
 scp -r D:/models/da3 USER@HOST:easyscanner-depth/home
 ```
 
-It needs PyTorch, numpy, OpenCV and PyYAML there, or a container that has them, and a login by key (`ssh -o BatchMode=yes
+Copy the three files again when they have changed here. It needs PyTorch, numpy, OpenCV and PyYAML there, or a container that has them, and a login by key (`ssh -o BatchMode=yes
 USER@HOST true` must pass without a question). No port is opened and nothing runs between walks: the pictures go through ssh, and
 the worker ends with it (where the network broke off, once that machine notices). The `ServerAlive` options tell a machine that went off the network from one that thinks. `--most-gb`
 keeps a worker from taking more of a card that others use too; while that card is full, its work goes to the rest. `--device
@@ -73,13 +74,11 @@ python scantool/scantool.py check --farm farm.json
 It wakes every card, gives each the work of a walk and says how fast it is, or why it does not work:
 
 ```
-This PC: RTX 5060 Ti, 208 ms for three pictures, 14 a second
-Second PC, card 0: RTX 2060 SUPER, 299 ms for three pictures, 10 a second
-together 24 pictures a second; the guide asks for no more than two thirds of it, 16
+This PC: RTX 2060 SUPER, 90 ms for three pictures, 33 a second
+together 33 pictures a second; the guide asks for no more than two thirds of it, 22
 ```
 
-One card is enough to begin with: fewer pictures a second make the room thinner where you walk fast. With several, all share the
-work.
+One card is enough. The rest of its time is for the room. As the film has 30 pictures a second, 22 come to every other one, 15. With several cards all share the work.
 
 ## Walk
 
@@ -93,7 +92,7 @@ outside this repository: it is a film of your home. Without `--farm` the list of
 
 The start screen says what is there and what is not; "Set up" beside the graphics cards leads to this instruction in short and to the
 check. The first time, "Calibrate and scan" sets the focus, the flash, the camera and the laser's plane on the board; a room has
-calibrations of its own, in `room/` of the guide's folder, for its focus is another. Then
+calibrations of its own, in `room/` of the guide's folder, for its focus is another. (Better ones come [from a walk](#calibrate-for-a-room).) Then
 
 1. it wakes the cards;
 2. you move the phone over the board for some fifteen seconds: the board gives the room its size, and the tracker learns what stands
@@ -116,6 +115,84 @@ python scantool/scantool.py try CAPTURE --calibrations DIR --farm farm.json --gp
 
 Dark and shiny things, glass and mirrors come out badly or not at all. Turn monitors off: they outshine the flash.
 
+## Calibrate for a room
+
+"Calibrate and scan" goes by the board alone. That hardly reaches the corners of the picture, and it is near. A room fills the corners, and is a metre away: in the two walks
+measured below the laser was 2 to 3 % out at the left end of its line, and what lay in the last fifth of the picture before its corners was 3 to 40 px from where the lens had it.
+`calibrate.py` does it anew from a film of the room itself: where everything stands, by what the pictures have in common; with it the lens, all nine numbers; the metre from the board
+among it; then the laser's plane, by where the line lay on the board and on other flat things, near and far.
+
+**The film.** Do "Calibrate and scan" once, as ever; it is what this begins with. Then take a walk of two and a half to four minutes for it, with the board, where shelves, boxes, books or posters stand:
+
+| | What to do | How long |
+|---|---|---|
+| 1 | The board lies flat. Hold the phone 30 to 50 cm above it and bring the board, or whatever lies around it, into each of the four corners of the picture, tilted a little each time | 30 s |
+| 2 | Go back until the board is a metre away, and turn round it, tilting the phone | 20 s |
+| 3 | Slowly sideways along the shelves, the line on flat things with a pattern on them: some half a metre away, most of them a metre to a metre and a half. Turn the phone so that also the ends of the line lie on such things | 60 s and more |
+| 4 | Come back to the board every half minute, for some seconds | |
+
+No blank walls: before one nobody can tell where the camera was, and what comes after it is of no use until something known is in view again. Nothing may be moved, and **the laser must sit
+firmly**: if it moves by as much as a tenth of a degree afterwards, all this is in vain.
+
+Under the finished room there is a button, **"Calibrate by this walk"**. By hand:
+
+```
+python scantool/calibrate.py CAPTURE --calibrations D:/scans/calibrations/room --out D:/scans/calibrations/room
+```
+
+`CAPTURE` is the walk's folder, the one with `walk.json` in it. It needs OpenCV 4.8 or newer and SciPy, and no card. On six cores a film of five minutes takes five, one of two and a half three. The rooms after it have the new files; the room of that walk
+itself can be built again with them by `scantool.py try`. What lay in `--out` before is kept there in `before-DATE`.
+
+**It says how good it is**, by what had no say in it: every other ten seconds of the film alone, against the rest; the line on flat things, which must be straight. `calibration.json` has these numbers. And where the
+film does not tell enough it says what is missing, and writes nothing:
+
+```
+Not good enough, and nothing was changed. What is missing:
+- Too little came into the upper right corner of the picture as it is filmed (8 pictures, 10 are needed): bring the board there, near, or anything with a pattern.
+- The line lay on something flat with a pattern in 7 pictures only, 10 are needed, that was further away than 1 m: lead it over things a metre to a metre and a half away.
+```
+
+How much is enough was set by judgement after these two films had been seen, and no third has tried it. The two halves of a film may have the lens 3 px apart at the rim: it was 1.5 at first, and that refused the first walk's, which has 2.2. An end of the line that stays bent on flat things by more than 1.5 px
+is said, but is no reason to refuse.
+
+**What came of it**, on the two workshop walks, two days apart, the laser a centimetre elsewhere on the phone. The first was calibrated by its first 126 s (72 of them over the desk), the second by its first 150 s, each by
+itself: nothing of the one had a say in the other's. "Before" is the lens and the plane those walks were built with. The line's left end was measured with calibrations by the whole of each film. The ranges are judged by what came later in the same walk, the walls and the rooms by the whole of it.
+
+| | | Before | `calibrate.py` |
+|---|---|---|---|
+| The lens at four fifths of the way to the picture's corners, against the calibration by the other walk | both | 2 to 9 px | 1.0 to 1.6 px |
+| The line's left end on flat walls, off straight | first walk | 3.8 px | 0.8 px |
+| | second | 1.7 px | 0.3 px |
+| The line's right end | first walk | 0.1 px | 0.1 px |
+| | second | 2.1 px | **1.9 px**: hardly mended, by 11 pictures; the program says so |
+| Ranges at the outer parts of the line against the depth that later pictures alone give, median | first | 0.77 % | 0.56 %, change -0.20 [-0.30, -0.06] |
+| | second | 0.62 % | 0.45 %, change -0.17 [-0.23, -0.02] |
+| Facing walls, how much further apart the first walk has them than the second: 2.23, 3.58, 3.77, 3.57, 3.46 m | both | +10, +28, +36, +39, +35 mm | +4, +7, +20, +19, +10 mm |
+
+Rooms built with either (`--steady`, two parts of each kind held back; the laser held back is put right by the same numbers as the room, so it cannot tell which numbers are true, only which fit together):
+
+| Held back | | First walk | Second walk |
+|---|---|---|---|
+| Whole cells of 40 cm | from the surface, median, mm | 11.3 → 10.2, -1.1 [-1.8, -0.5] | 10.6 → 10.2, -0.4 [-1.6, +0.2] |
+| | 90 %, mm | 41 → 39, -2 [-7, +1] | 40 → 39, -1 [-12, +2] |
+| | first surface along the light over 30 mm off, or none, % | 26.3 → 23.5, -2.8 [-4.5, -0.9] | 23.3 → 21.3, -2.0 [-5.6, +0.2] |
+| Whole visits of 20 s | from the surface, median, mm | 14.8 → 11.4, -3.4 [-4.7, -1.6] | 8.2 → 7.9, -0.3 [-0.7, -0.1] |
+| | 90 %, mm | 72 → 67, -5 [-14, +2] | 39 → 35, -4 [-7, +6] |
+| | first surface along the light over 30 mm off, or none, % | 35.5 → 27.3, -8.2 [-13.5, -2.7] | 13.0 → 11.5, -1.5 [-3.0, -0.4] |
+
+There is one witness that knows neither the laser nor the net: the places that the pictures alone have. By it neither room is nearer, median 8.9 to 9.8 mm before and after, and **of the second walk with whole visits held back the worst tenth
+is further off, 119 → 126 mm [+3, +7]**: places of which the room has no surface at all. Both rooms have about 1 % fewer points. Why is not known. The net's depths were those of the old lens, moved to the pixels of the new one; what the net would say to pictures
+with the new lens taken out was not tried, nor was the tracker run with it.
+
+**What it cannot see**
+
+- **A print of the wrong size.** Of one that is a per cent smaller than the settings say every room comes out a per cent too large, and nothing this program looks at can tell. Measure the print with a ruler, over as many squares as there are: eight of 45 mm are 360 mm.
+  It happens: the board of all the walks in this file measured 2.7 % less than it was drawn, which was found out only after them. So every length here is 2.7 % too long; shares, and what is held against what, stay. The phone's accelerometer had said 2 % on both walks. It is
+  good to a per cent or so, and is not asked yet.
+- **A laser that moves after the film.** The walk of 2026-12-27 looks as if it had: before the walk there is no more than half of the lean that its walls ask for, and no calibration by the film before the walk takes that away.
+  A move in the middle of the film is noticed when it is 4 px of the picture, a centimetre and a half at a metre; one of 2 px just so.
+- The outermost tenth of the picture, in the very corners: hardly anything is ever seen there, and two films had it 4 to 5 px apart.
+
 ## Without a board
 
 "Without a board", under "Scan tool" on the start screen, is for where nothing can be laid out. In a walk the board gives the zero, the way up
@@ -127,7 +204,7 @@ centimetre in two metres, once it was put together; on the way a single stretch 
 exact it is; the more care you take, the better. For a thing on a table keep the board.
 
 The board is still needed once, at home: "Calibrate and scan". After that leave the focus and the laser on the phone exactly as they
-are. The laser's plane is the only ruler of such a walk, and nothing in it can tell that the ruler is wrong.
+are. The laser's plane is the only ruler of such a walk, and nothing in it can tell that the ruler is wrong. So calibrate it [by a walk with the board](#calibrate-for-a-room) before.
 
 1. **Begin** at something with a pattern on it, a metre or a metre and a half away, the laser's line on it. Hold the phone there until the
    brightness is found, then move it slowly sideways by a hand's width. Turning is not enough: from one spot nobody can tell how far
@@ -249,17 +326,21 @@ python scantool/build.py … --steady end
 python scantool/build.py … --steady
 ```
 
-Three switches of `build.py`, all off by default. Without them everything is as it was. The guide takes the same ones and hands them on: `scantool.py … --steady end`.
+Three switches of `build.py`, all off by default. Without them everything is as it was, but for three small things: a `--rate` over 20 and up to 27 means 15 a second and no longer 30; once more pictures were kept in full than `--pictures`
+allows, others of them are let go; and what is kept for the names (`seen.npz`) is laid out anew, which older versions cannot read. The guide takes the same ones and hands them on: `scantool.py … --steady end`.
 
 - **`--firm`** is for the solve of the way. Where nothing is known again for a while the way keeps to the tracker's motion instead of being bent by a few wrong matches, and
   the walk no longer hangs on a map of the tracker that was lost after a picture or two. Solved every 15 s with what there was till then, 90 % of the cameras of the first walk
   were 21 mm off the reference on the mean, 71 at worst, without it 39 and 153; of the second, where the tracker hardly drifts, 5 either way. Finished rooms are no nearer to the laser by it.
 - **`--steady end`**: while you walk nothing is different. When the walk is over the room is put together once more, as ever, but each pixel of a depth, each point of the laser
   and each of its lines counts by how sure it is. It takes `--firm` with it.
+  The laser's line is taken from every frame of the film, also from those that the net is not asked for.
 - **`--steady`**: the same room from the first picture on. Without it the room is put together anew, all of it, when the way has moved by 2 cm: 12 to 27 s each time, on a card
   that must hold two of them. With it every picture and every line of the laser that lies otherwise than is known by now is taken out, exactly as it went in, and put in again as
   it should lie, the worst first, up to 12 depths a second. A new picture is in the room at once, and the loop rests while the live path is more than 0.6 s behind. After the
-  walk it goes on for 30 s; what is left then lies a few millimetres off.
+  walk it goes on for 30 s, longer after a walk of over four minutes; what is left then lies a few millimetres off. There are cubes only where there is a surface: [a room may be much larger](#a-larger-room) for it. Every frame gives its
+  laser line, and the net is asked for every third frame at most, whatever `--rate` says: it is the lines that make a room better, not more pictures ([below](#which-model)). To have them every frame
+  is taken from the host, 8 ms of one of this PC's processors each.
 
 Where a picture belongs follows from the way and the laser alone, never from the room. So the loop has nothing to confirm itself by: when nothing new is learnt it comes to rest,
 and a place that was taken for another and given up again leaves nothing behind.
@@ -284,6 +365,18 @@ cells or 10 s of the walk anew; they are rather too narrow, for both walks are o
 By every tenth picture, as in "What it came to", it is 25.9 against 16.4 mm at 90 %. That flatters `--steady`: seven in ten of the points near the camera lie within 4 mm of a line
 that was used, and its lines are loud.
 
+**The finished room is eased**, once, before the specks are taken out. A point of the laser counts up to five times as much as a pixel, and so the laser's lines stood out of the walls as ridges of 1 to 3 mm: the walls were
+rougher than without the switch, though truer. So each cube near the surface is told what those within two cubes of it say of the plane through it, as far as they agree with it to 10 mm. In places of
+10 cm that are flat in one of the rooms (the median of how thick the surface is there; both walks):
+
+| | Without | `--steady` as it was | eased |
+|---|---|---|---|
+| First walk, second walk, mm | 1.1, 1.5 | 1.8, 2.1 | 1.1, 1.3 |
+
+It costs something: the first surface along the light is over 30 mm off, or missing, at 0.3 to 0.6 % more of the points held back (with whole cells of the second walk at 0.1 % fewer), 0.1 to 0.7 % where they lie on edges and thin or bent things, and the surface has 6 to 8 % fewer
+points. **Thin things pay most**: in a made-up scene with noise like the net's, boards of 10 and 18 mm standing free had no surface near them at 11 to 12 and 6 to 8 % of their places in place of 9 to 10 and 3 to 4; bars of 12 and 20 mm
+were gone before that already. It takes 2 to 3 s and 0.4 GB of the card. The tables above were made without it. Making the lines less loud instead cost more and helped less. While you walk the ridges are there.
+
 **The pace**, at the camera's speed; the first two through this PC and three cards of others, one run each on 2026-12-30:
 
 | | Without | `--steady` |
@@ -307,7 +400,7 @@ after that run was only played on a card of the lab, with the depths of a record
   1660 points 216 to 1244 were left, without the switch 0, 0, 0, 18, 48 and 312. Do not use it where things are moved while you walk.
 - **It keeps a third of the pictures**, not all of them: what was seen for a moment only may be missing.
 - **What waits to be put a little better grows with the walk**, and so does the time of a solve. A walk of 8.6 minutes was 1.4 s behind at 90 %; longer ones were not tried.
-- **It needs memory**: the card holds one room of 14 bytes a cube beside the net, and the computer up to 1.8 GB more at the walk's end.
+- **It needs memory**: of the card 0.1 to 0.3 GB for a room like the workshop beside the net and the pictures for the colours, and of the computer 4 to 5 GB after four minutes, nearly all of it the pictures and depths that are kept to be put right.
 - **A way can still come out wrong.** In a play of the second walk one jumped by 0.3 m, just after the camera had passed a blank wall, and was put right by the next solve some 40 s
   later; 219 solves of that walk, most of them ending at that place, did not show it again. A piece of 40 s of the first walk that never comes back to a place gives such a way each
   time: a few matches found by chance between pictures 8 s apart bend all that lies between, by 0.3 m at the end. So since then a part of a new way that is further from the
@@ -316,14 +409,87 @@ after that run was only played on a card of the lab, with the depths of a record
   66 ways solved from pieces of both it held back 2 pictures of one, and no way was worse for it.
 - With no board it was tried on made-up walks only.
 
+### A larger room
+
+Without `--steady` the room is a box of 8 x 8 x 3.6 m about the board, all of it on the card, air and all. With it nothing has to be said beforehand: it may reach 20 m to every side of the
+board (or of where you began), 5 m up and 4 m down, a house with a floor above and one below, and what takes memory is the surface that was seen. The workshop, 4 x 3 m,
+walked for four minutes takes 0.15 to 0.3 GB of the card, where the box took 1.0; two such rooms 12 m apart, two films joined into one walk of nine minutes, 0.46.
+
+- **What lies further out** is left out, and it is said: once in the log, and in `room` of `room.json` and of `/state`, where `outside` counts the pictures of which more than a tenth lies out there.
+  `--low X Y Z --high X Y Z`, metres from the board with z down, make the box another; each piece of 12 cm in it takes 4 bytes of the card, whether there is anything or not.
+- **When the card is full** the room that is there stays and goes on being put right; new surface is left out, `full` counts the pictures that lack some, and they come in once there is space again. 0.5 GB of
+  the card are left to the others while the room grows.
+- **How it stays exact.** A piece of 12 cm gets its cubes when the first picture or line has its surface in it, and gives them back after the last. The light that went through before that must not be forgotten, or
+  sheets that are not there stay: it is kept in cells of 3 cm wherever a picture only looks through. Which of the two a picture does hangs on that picture alone. So a room still is the same to the last bit in whatever order
+  things came, and nothing is told again when a piece begins.
+- **The room is not the same as with cubes everywhere, but as good.** The tables above were made with those. Both walks along the same way, whole cells of 40 cm and whole visits held back: the first surface over 30 mm
+  off, or none, 27.7 and 27.7 % of the points (+0.05 [-0.05, +0.19]) and 23.2 and 23.3 % (+0.07 [+0.02, +0.14]); a surface before the point +0.02 and +0.01 %; no surface at all -0.11 and -0.06 %; 90 % from the surface
+  +0.3 and -0.1 mm. The difference is the light's: 3 cm are coarser than a cube. No surface was lost because its piece had no cubes.
+- **The guide ends a walk after four minutes** all the same. A longer one was only played, once: those two films as one, a net at work on the same RTX 2060 SUPER. The room fits the laser's held-back points as
+  the two alone do (7.5 and 15.5 mm, median and 90 %), and there was memory enough. What gives out first is the pace: a solve of the way took 3.5 s after a minute and 54 at the end, a new picture was in the room after 0.9 s
+  at the median, 4.9 at 90 % and 9.6 at most, 1310 of 4229 pictures were left up to 4 mm astray, and the room was there 94 s after the walk's end. More than nine minutes were not tried.
+
+## Which model
+
+**DA3METRIC-LARGE**, for everybody: `--model DA3METRIC-LARGE` in `farm.json`. It looks at each picture by itself, at 392 x 294, where DA3-BASE wants three kept pictures and all poses beside three new ones, at 504 x 378.
+So it costs a third, needs less of the card, and with one card for the model and the room that is the difference between a room that keeps up and one that does not.
+
+The two walks of the workshop, everything on **one RTX 2060 SUPER** (8 GB), the films played at the camera's pace through the builder and the model, one play each on 2026-12-30:
+
+| First walk; second walk | BASE | METRIC-LARGE |
+|---|---|---|
+| Pictures a second, by two thirds of what the check finds | 7 | 15, with `--steady` 10 |
+| **With `--steady`**: from the film to the room, median / 90 %, s | 0.53 / 0.70; 0.52 / 0.68 | 0.25 / 0.36; 0.24 / 0.40 |
+| The card is at work, % of the time | 80; 79 | 49; 46 |
+| Mends of the walk lost for want of memory, and pictures left out | 8, 27; 3, 25 | none |
+| While you walk: held-back points of the laser over 5 cm from the room, % | 20; 10 | 9; 8 |
+| **Without**: from the film to the room, s | 0.47 / 0.70; 0.53 / 0.69 | 0.22 / 0.32; 0.24 / 0.39 |
+| How often the walk is mended while you walk | never: a second room does not fit | 4 times; once |
+| Most of the card's 7.6 GB in use, 0.45 of them by others | 7.6: full | 7.3; 7.1 |
+
+BASE fits beside the room too if it is held to 2.4 GB (`--most-gb 2.4`) and `build.py` to 150 full pictures (`--pictures 150`). Then no mend is lost, a picture is 0.6 / 1.0 and 0.5 / 0.7 s on its way, and 13 and 10 % of the points are over 5 cm off. Asked for more than
+the guide does it falls behind: with 10 pictures a second and `--steady` 1.3 / 2.7 and 0.9 / 2.3 s, with 15 and without 14 s, and one job in five or so is thrown away.
+
+The finished rooms are equal within chance; it is the room on the way there that is not. Nobody has tried it with a live phone yet, nor on an RTX 5060 Ti.
+
+**The finished room is as good, and with a larger picture better.** `--side 672` in a worker's command makes a picture of 672 x 504 for the model of the one it is sent. Nothing else changes, but it takes 80 to 95 ms on an
+RTX 2060 SUPER instead of 31: for a card that has nothing else to do. The one card of the table above fell behind with it, 0.7 s at the median and 2.1 at 90 %.
+`--side 504` lies between: 48 ms, that card kept up (0.33 / 0.45 s), and what it gains is hardly beyond chance.
+
+Rooms put together with `--steady` along the same finished way from the same pictures, with laser lines held back that none of them had, less that of BASE, 95 % ranges; in bold what chance does not explain:
+
+| Held back | | METRIC-LARGE | with `--side 672` |
+|---|---|---|---|
+| First surface along the light over 30 mm off, or none, % | First walk, cells of 40 cm | -3.1 [-6.4, +0.4] | **-4.6 [-8.5, -1.2]** |
+| | visits of 20 s | +0.3 [-1.4, +2.6] | -0.8 [-2.2, +0.9] |
+| | Second walk, cells | **-5.7 [-11.4, -0.9]** | **-7.2 [-13.7, -2.2]** |
+| | visits | -0.2 [-1.8, +1.7] | -0.6 [-2.3, +1.2] |
+| From the surface, 90 %, mm | First walk, cells | -4.8 [-16.5, +3.3] | -7.2 [-19.8, +1.1] |
+| | visits | +4.2 [-4.1, +13.1] | -0.9 [-8.4, +7.6] |
+| | Second walk, cells | **-9.5 [-50.6, -0.2]** | **-15.8 [-52.5, -2.6]** |
+| | visits | -0.6 [-2.9, +6.2] | -0.2 [-3.0, +5.3] |
+| A surface 3 to 30 cm before the point, where there is nothing, % | First walk, cells | -0.7 [-2.4, +0.7] | -0.4 [-1.9, +1.1] |
+| | visits | -0.7 [-2.1, +0.3] | -0.7 [-2.4, +0.7] |
+| | Second walk, cells | -1.6 [-5.1, +1.4] | -1.4 [-4.8, +1.4] |
+| | visits | +1.1 [-0.6, +3.8] | +1.1 [-0.4, +2.8] |
+
+Without `--steady` it is much the same. Walls, floor and table tops are no rougher by it: with `--steady` the same within chance, without it flatter, 0.8 to 0.9 mm from the nearest tenth of the points to the farthest instead of 1.0 to 1.1.
+
+- **Where no laser comes near, no model is to be trusted.** With a whole visit held back and no line within 8 cm, METRIC-LARGE was 41 mm off at the median on the first walk, BASE 33 (with `--side 672` 37). It sees one picture at a time, so it takes what is
+  shown on a lit screen for things: of the points of two monitors a quarter had a sheet before them, with BASE one in sixteen. With the laser over them the difference was gone. Turn monitors off all the same.
+- **It gives metres by itself, but they are not used.** They are 7 to 11 % off at the median, and the error changes by 5 to 8 % within a second. So a picture that the laser tells too little of is left out, as before: 3 in 100.
+- **It does not say how sure it is.** BASE does; leaving out what BASE is least sure of made no room better, so nothing stands in for it.
+- **More pictures do not help, more lines do.** With whole visits held back, 30 pictures a second instead of 10 made the room denser by a sixth and a little worse: +4.2 mm [+2.4, +10.3] and +1.1 mm [+0.3, +2.8] at 90 % on the two walks. The laser's lines of 15
+  frames a second instead of 30 cost +4.7 mm [+0.9, +15.7] and +0.8 mm [+0.2, +2.7]. (In cells that every line was kept out of it was no help to have more of them beside; on one walk fewer were a hair better.) Hence with `--steady` every line and a third of the pictures.
+
 ## How it works
 
 | | | Where |
 |---|---|---|
 | `easyscanner-host --boardless … --room` | The film, the engine, the tracker that finds the camera's place without the board, the laser's line | this PC |
 | `live.py` | Takes each frame, its pose and its line from the host; `walk.py` does the same for a recorded walk whose way was found before | this PC |
-| `farm.py`, `wire.py` | Three new frames and three kept before them make a job; each goes to the card that has been idle longest. What a machine that goes away had in hand goes to the others | this PC |
-| `worker.py`, `net.py` | Depth of these frames by the net, told where each was taken from | every card |
+| `farm.py`, `wire.py` | Three new frames make a job, for BASE with three kept before them; each goes to the card that has been idle longest. What a machine that goes away had in hand goes to the others | this PC |
+| `worker.py`, `net.py` | Depth of these frames by the net; BASE is told where each was taken from | every card |
 | `lines.py` | The laser puts the depth right: the lines of the last six seconds, brought into the new picture, say all over it how far off it is | this PC |
 | `fuse.py` | All of it averaged in a grid of cubes of 15 mm; the surface is where it passes between two | this PC's card |
 | `skin.py` | Points 5 mm apart on that surface, each coloured from the full picture that shows it best | this PC's card |
@@ -331,11 +497,12 @@ after that run was only played on a card of the lab, with the depths of a record
 | `settle.py` | Puts the room together anew along the mended way, each depth put right by all the laser's lines of the walk | this PC's card |
 | `build.py` | Runs all of it, and tells the guide's page of the room as it grows | this PC |
 | `steady.py`, `swap.py` | With `--steady`: which pictures and lines lie wrong, and how far; a few of them put right at a time, beside the live path | this PC, its card |
-| `sums.py`, `worth.py` | With `--steady`: the grid as sums in whole numbers, so that what was put in can be taken out to the last bit; how much a pixel, a point of the laser and a line count | this PC's card |
+| `sums.py`, `worth.py` | With `--steady`: the grid as sums in whole numbers, so that what was put in can be taken out to the last bit, and only where there is a surface; how much a pixel, a point of the laser and a line count | this PC's card |
 | `ties.py` | With `--firm`: which of a new way is to be believed; with `--steady` also how it is laid where the room stands | this PC |
 | `label.py` | What stands in a finished room | this PC's card |
 | `names.py`, `things.py` | A picture's pieces and what each may be called, by four models; the pieces of all pictures joined to things | this PC's card, this PC |
 | `planes.py`, `bodies.py` | Floor, walls and planes with their outlines; a box or a tube where one fits | this PC's card |
+| `calibrate.py` | The lens and the laser's plane by a film of a room | this PC, no card |
 | `scantool.py` | The mode in the guide, `check` and `try` | |
 
 With no board `easyscanner-host … --no-board` begins the way where the camera is. After a loss it goes on in a new part with a map and a size of
@@ -394,7 +561,8 @@ The same walk on 2026-12-30, without a switch and with [`--steady`](#a-room-that
 | From a frame's coming to its being in the room, median and 90 % | 0.46, 2.3 s | 0.44, 0.54 s |
 
 
-What a card does, BASE, 504 x 378: RTX 5060 Ti 30 ms a picture with the card to itself, RTX 2060 SUPER 47 ms, about 4 GB.
+All of this was with BASE. What a card does with it, 504 x 378: RTX 5060 Ti 30 ms a picture with the card to itself, RTX 2060 SUPER 47 ms, and each new picture takes two; about 4 GB. With METRIC-LARGE,
+392 x 294: RTX 2060 SUPER 31 ms, and one for each; 1.3 GB.
 
 Tried and left out: stereo between the frames with the tracker's poses, to sharpen the net's depth. It made it worse, 29 mm
 off instead of 15: the poses of frames a second apart are not good to a pixel.

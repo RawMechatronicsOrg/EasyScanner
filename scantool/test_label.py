@@ -2,6 +2,7 @@
 
 import json
 import sys
+import zlib
 from pathlib import Path
 
 import cv2
@@ -62,10 +63,14 @@ def test_what_is_left_of_a_walk_is_what_was_there(left):
     k = (true > 0.4) & (true < 2.5)
     assert np.median(np.abs(d[k] / true[k] - 1)) < 0.02
     # the cubes as they were, and the points in the order of room.ply
-    r = label.grid(z, "cpu")
+    r = label.Left(z, "cpu")
     a, b = r.surface()[0], s.room.surface()[0]
     assert abs(len(a) - len(b)) < 0.02 * len(b)
     assert np.abs(label.points(out) - s.cloud()[0]).max() < 1e-3
+    # and as it was left before 2026-12-31, all cubes one after the other
+    pack = lambda a: np.frombuffer(zlib.compress(a.half().numpy().tobytes(), 1), np.uint8)  # noqa: E731
+    old = label.Left({"low": z["low"], "size": z["size"], "dim": z["dim"], "far": pack(s.room.far), "weight": pack(s.room.weight)}, "cpu")
+    assert (old.ids == r.ids).all() and all((a == b).all() for a, b in zip(old.a, r.a)) and (r.far[:] - s.room.far).abs().max() < 1e-3
 
 
 class Nets:

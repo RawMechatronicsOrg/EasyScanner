@@ -350,6 +350,42 @@ def test_a_walk_leaves_a_room_and_nothing_running(walk):
     assert ["walk", "0:10"] in walk.ui["nums"] and walk.build.wait(5) == 0 and walk.run is None
 
 
+CALIBRATE = """
+import sys
+print("  12 s  400 pictures of the film looked at")
+if "video_0001.mp4" in str(sorted(__import__("pathlib").Path(sys.argv[1]).iterdir())) and sys.argv[2:4] == ["--calibrations", sys.argv[5]] and not sys.argv[1].endswith("short"):
+    print("Written to there")
+else:
+    print("\\nNot good enough, and nothing was changed. What is missing:\\n- The board is hardly in the film.")
+    sys.exit(1)
+"""
+
+
+@pytest.mark.parametrize("short", [False, True])
+def test_the_next_rooms_can_be_calibrated_by_a_walk(walk, short):
+    (walk.tmp / "how").write_text("well")
+    (walk.tmp / "calibrate.py").write_text(CALIBRATE)
+    shown(walk, "Steady", lambda: (time.sleep(0.5), setattr(walk, "wish", "next")))
+    walk.walk()
+    walk.capture = walk.tmp / ("film-short" if short else "film")
+    walk.capture.mkdir()
+    (walk.capture / "video_0001.mp4").write_bytes(b"")
+    seen = []
+
+    def after():
+        seen.append(walk.ui)
+        walk.wish = "lens"
+        while not (walk.ui["error"] or "are calibrated" in walk.ui["text"]):
+            time.sleep(0.02)
+        walk.wish = "home"
+    shown(walk, "The room is ready", after)
+    with pytest.raises(st.Stop, match="home"):
+        walk.room()
+    offered = lambda ui: "lens" in [b[0] for b in ui["buttons"]]  # noqa: E731
+    assert offered(seen[0]) and walk.ui["title"] == "The room is ready"
+    assert (walk.ui["error"] == "Not calibrated. The board is hardly in the film." and offered(walk.ui)) if short else (not walk.ui["error"] and not offered(walk.ui))
+
+
 def test_a_room_that_could_not_be_straightened_says_so(walk):
     (walk.tmp / "how").write_text("crooked")
     shown(walk, "Steady", lambda: (time.sleep(0.5), setattr(walk, "wish", "next")))
@@ -697,6 +733,19 @@ def test_a_room_of_the_list_says_which_way_it_was_made(walk):
         with pytest.raises(st.Stop, match="home"):
             walk.room()
         assert walk.ui["no_board"] is says and ("Made without a board" in walk.ui["text"]) is says and ("1 stretch of the walk, 7 s, is left out: nothing in it was seen twice." in walk.ui["text"]) is says
+
+
+@pytest.mark.parametrize("room, says", [({}, ""), ({"mb": 200, "outside": 0, "full": 0}, ""), ({"mb": 200, "outside": 3, "full": 0}, "further out"), ({"mb": 200, "outside": 0, "full": 7}, "card was full")])
+def test_a_room_says_what_is_missing_in_it(walk, room, says):
+    at, _ = left(walk.tmp, "room-1")
+    (at / "room.json").write_text(json.dumps(json.loads((at / "room.json").read_text()) | ({"room": room} if room else {})))
+    walk.shelf.look()
+    walk.open("room-1")
+    walk.wish = None
+    shown(walk, "The room is ready", lambda: setattr(walk, "wish", "home"))
+    with pytest.raises(st.Stop, match="home"):
+        walk.room()
+    assert [w for w in ("further out", "card was full") if w in walk.ui["text"]] == ([says] if says else [])
 
 
 @pytest.mark.parametrize("said, passed", [([], []), (["--steady"], ["--steady", "walk"]), (["--steady", "end", "--firm"], ["--steady", "end", "--firm"])])
