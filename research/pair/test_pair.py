@@ -124,7 +124,7 @@ class Told:
     kept = {}
 
     def __init__(self, m, found, stands, name):
-        m.setattr(calibrate, "look", lambda pairs, log: ({(0, e): v for e, v in found.items()}, stands))
+        m.setattr(calibrate, "look", lambda *a: ({(0, e): v for e, v in found.items()}, stands))
         real = calibrate.alone
 
         def once(*a):

@@ -35,6 +35,7 @@ from shared.space import exp, ortho, skew  # noqa: E402
 from shared.space import log as vector  # noqa: E402
 
 EYES = "a", "b"
+WORKERS = max(1, (cpu_count() or 4) - 4)
 GOOD = 1.2  # px: a corner further off is no crossing (the edge of a thing, a shadow)
 STEPS = "the board in the pictures", "each phone's lens and sensors", "where the phones are to each other", "the laser's plane", "the check"
 
@@ -135,7 +136,7 @@ def _stands(film, laser_on, colour):
     return None if votes.max() < 0.05 * max(len(some), 1) else bool(votes[1] > votes[0])
 
 
-def look(pairs, log):
+def look(pairs, log, workers):
     """{(film's number, eye): {time: (corners, line)}}, and by eye whether the line stands."""
     laser_on = {(k, e): {ts for ts in p.lit[e] if p.eyes[e].metas[ts].get("laser")} for k, p in enumerate(pairs) for e in EYES}
     colour = pairs[0].eyes["a"].config.get("laser", {}).get("color", "green")
@@ -150,7 +151,7 @@ def look(pairs, log):
                 jobs.append((v, {ts: ts in laser_on[k, e] for ts in p.lit[e]}, p.eyes[e].board, colour, stands[e]))
                 whose.append((k, e))
     out = {(k, e): {} for k in range(len(pairs)) for e in EYES}
-    with ProcessPoolExecutor(max(1, min(len(jobs), (cpu_count() or 4) - 3))) as ex:
+    with ProcessPoolExecutor(max(1, min(len(jobs), workers))) as ex:
         for i, (key, got) in enumerate(zip(whose, ex.map(_look, jobs))):
             out[key] |= {ts: (c, line) for ts, c, line in got}
             if (i + 1) % 10 == 0:
@@ -548,7 +549,7 @@ def _sheet(P, move, start):
 # ── all of it ──
 
 
-def calibrate(captures, out=None, log=print):
+def calibrate(captures, out=None, log=print, workers=WORKERS):
     """pair.json as a dict, from one pair capture or several of one go; `out`: the folder that gets all the files."""
     began = time.monotonic()
     captures = [captures] if isinstance(captures, (str, Path)) else list(captures)
@@ -564,7 +565,7 @@ def calibrate(captures, out=None, log=print):
     if board is None:
         raise NotGood("The film does not say which board was used: it has no engine.jsonl with the scan's settings.")
     step(1)
-    found, stands = look(pairs, log)
+    found, stands = look(pairs, log, workers)
     for e in EYES:
         n = sum(len(v) for (k, x), v in found.items() if x == e)
         m = sum(c is not None and len(c[0]) >= 12 for (k, x), v in found.items() if x == e for c, _ in v.values())
@@ -634,9 +635,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("captures", nargs="+")
     p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--workers", type=int, default=WORKERS, help="films' files looked through at once")
     a = p.parse_args()
     try:
-        calibrate(a.captures, a.out, log=lambda s: print(s, flush=True))
+        calibrate(a.captures, a.out, log=lambda s: print(s, flush=True), workers=a.workers)
     except NotGood as e:
         print(e, flush=True)
         raise SystemExit(1) from None
