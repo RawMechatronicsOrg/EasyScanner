@@ -206,7 +206,7 @@ impl Placer {
 
 /// A turn `w` (rad) about `about` and a move `v` (mm) of what a pose sees,
 /// in the board's frame.
-fn moved(p: &Pose, w: V3, v: V3, about: V3) -> Pose {
+pub(crate) fn moved(p: &Pose, w: V3, v: V3, about: V3) -> Pose {
     let turn = rodrigues(w);
     let r = mat_mul(&p.r, &transpose(&turn));
     let c = add(add(mat_vec(&turn, sub(p.camera_position(), about)), about), v);
