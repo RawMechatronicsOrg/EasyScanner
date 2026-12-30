@@ -84,6 +84,14 @@ class Bench(st.Bench):
         return self.saw[self.a.phone][0]
 
 
+def upright(v, quarters):
+    """A direction in a picture as it is on the screen, where the picture is turned by so many quarters clockwise: x to the right, y down."""
+    x, y = v[0], v[1]
+    for _ in range(quarters % 4):
+        x, y = -y, x
+    return x, y
+
+
 class Rig:
     """The mount: where the right camera is in the left one's frame (pair.json)."""
 
@@ -91,11 +99,16 @@ class Rig:
         at = (told or {}).get("b_in_a") or {"r": np.eye(3), "t_mm": np.zeros(3)}
         self.R, self.t = np.array(at["r"], float), np.array(at["t_mm"], float)
 
+    def axes(self, which, pose):
+        """Both cameras' axes, their columns, by the pose of one of them."""
+        A = pose.axes @ self.R.T if which else pose.axes
+        return A, A @ self.R
+
     def places(self, which, pose):
         """Where both cameras are and where they look, by the pose of one of them: [(place, direction), ...]."""
-        A = pose.axes @ self.R.T if which else pose.axes
+        A, B = self.axes(which, pose)
         at = pose.at - A @ self.t if which else pose.at
-        return [(at, A[:, 2]), (at + A @ self.t, (A @ self.R)[:, 2])]
+        return [(at, A[:, 2]), (at + A @ self.t, B[:, 2])]
 
 
 class Held:
@@ -338,6 +351,23 @@ class Pair(st.Guide):
         """The number on its screen, or None."""
         return ((self.seen(i)[0] or {}).get("device") or {}).get("phone_number")
 
+    def stands(self, i):
+        """By how many quarters clockwise a phone's picture is upright when the phone is: it comes as the sensor has it."""
+        q = (self.seen(i)[1] or {}).get("sensor_orientation")
+        return 1 if q is None else round(q / 90) % 4
+
+    def turns(self):
+        """The same as they are on the mount, for the screen alone: what a hand does to the left is to be to the left there. They stand; where the calibration
+        has them above one another then, they lie on their sides, and the right one is brought to the right."""
+        q, made = [self.stands(0), self.stands(1)], self.made()
+        if made:
+            rig = Rig(made[0])
+            x, y = upright(rig.t, q[0])
+            if abs(y) > abs(x):
+                q[0] = max(range(4), key=lambda k: upright(rig.t, k)[0])
+                q[1] = max(range(4), key=lambda k: sum(np.dot(upright(rig.R @ v, q[0]), upright(v, k)) for v in np.eye(3)[:2]))
+        return q
+
     def called(self, i):
         n = self.shows(i)
         return f"{SIDES[i]} phone" + (f" ({n})" if n else "")
@@ -362,7 +392,7 @@ class Pair(st.Guide):
 
     def marks(self):
         """For each picture: the phone's number, its side, and what it lacks just now."""
-        now, out = time.monotonic(), []
+        now, out, turns = time.monotonic(), [], self.turns()
         for i in range(2):
             good, word = self.good[i], ""
             if self.ui.get("screen") == "home":
@@ -376,7 +406,7 @@ class Pair(st.Guide):
                 word = "Lost its way"
             elif now - self.looked < MARKED:
                 word = next((f"No {x}" for x in self.needs if now - max(good[x], self.begun) > MARKED), "")
-            out.append({"side": SIDES[i], "number": self.shows(i), "mark": word, "gone": word in ("Gone", "Not answering", "No picture")})
+            out.append({"turn": turns[i], "side": SIDES[i], "number": self.shows(i), "mark": word, "gone": word in ("Gone", "Not answering", "No picture")})
         return out
 
     def second(self, asked):
@@ -824,11 +854,13 @@ class Pair(st.Guide):
         self.needs = ("line",) if self.run.hold.free else ("board", "line")
         if by is None:
             return best[2], g_(best[3]), {"at": None, "look": None, "bearing": None}
-        heads = [(st.z_up(at, 2 * self.middle[1]), st.z_up(look, 0)) for at, look in self.rig.places(by[0], Pose(by[2]))]
+        pose = Pose(by[2])
+        heads = [(st.z_up(at, 2 * self.middle[1]), st.z_up(look, 0)) for at, look in self.rig.places(by[0], pose)]
+        tops = [st.z_up(A[:, :2] @ upright((0, -1), -self.stands(i)), 0) for i, A in enumerate(self.rig.axes(by[0], pose))]          # where each phone's upper end points
         at, look = (heads[0][0] + heads[1][0]) / 2, heads[0][1] + heads[1][1]
         x, y = at[:2] - self.middle
         return best[2], g_(best[3]), {"at": at.tolist(), "look": (look / np.linalg.norm(look)).tolist(), "bearing": float(np.degrees(np.arctan2(y, x)) % 360),
-                                  "heads": [{"at": a.tolist(), "look": k.tolist(), "off": i in self.away} for i, (a, k) in enumerate(heads)]}
+                                  "heads": [{"at": a.tolist(), "look": k.tolist(), "up": tops[i].tolist(), "off": i in self.away} for i, (a, k) in enumerate(heads)]}
 
     def takes(self):
         return not self.split
@@ -838,7 +870,7 @@ class Pair(st.Guide):
         return void
 
     def verdict(self, tone, title, small):
-        return ("board", "Show both phones the board", "they do not agree where they are, and nothing is scanned") if self.split else (tone, title, small)
+        return ("lost", "Show both phones the board", "they do not agree where they are, and nothing is scanned") if self.split else (tone, title, small)
 
     def held(self, h, b, free, stuck):
         what, more, lost = super().held(h, b, free, stuck)

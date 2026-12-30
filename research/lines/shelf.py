@@ -154,7 +154,13 @@ class Shelf:
         ok, im = film.retrieve()
         film.release()
         self.keep.mkdir(exist_ok=True)
-        return bool(ok and im is not None) and cv2.imwrite(str(to), cv2.resize(im, (480, 360), interpolation=cv2.INTER_AREA))
+        if not ok or im is None:
+            return False
+        im = cv2.resize(im, (480, 360), interpolation=cv2.INTER_AREA)
+        if pair:                         # the phones stand on the mount: as the person saw it, not as the sensor has it
+            q = json.loads((capture / "a/capture.json").read_text(encoding="utf8")).get("camera") or {}
+            im = np.rot90(im, -round((90 if q.get("sensor_orientation") is None else q["sensor_orientation"]) / 90)).copy()
+        return cv2.imwrite(str(to), im)
 
     @staticmethod
     def _moment(capture, session):

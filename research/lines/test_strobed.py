@@ -1261,7 +1261,8 @@ class ScanOfTwo(Pairs):
         # a side needs 90 frames: they contradict each other from the 110th on, the host says so at the 200th
         g = self.scan([(k % 2, result(290 if k < 110 else 20 if k < 400 else 65)) for k in range(520)], odds, cov=cov)
         sides = lambda i: [k for k, x in enumerate(g.shown[i]["scan"]["sides"]) if x > 0]  # noqa: E731
-        self.assertEqual((g.shown[190]["title"], g.shown[300]["title"], g.shown[300]["tone"], g.shown[-1]["title"]), ("Steady", "Show both phones the board", "board", "Steady"))
+        self.assertEqual((g.shown[190]["title"], g.shown[300]["title"], g.shown[300]["tone"], g.shown[-1]["title"]), ("Steady", "Show both phones the board", "lost", "Steady"))
+        self.assertEqual((bool(g.shown[190]["text"]), g.shown[300]["text"]), (True, ""))               # no way to go meanwhile
         self.assertEqual((sides(190), sides(390), sides(-1)), ([0, 6], [6], [1, 6]))
         self.assertFalse([t for t in got if 1000 + 230 / 30 < t < 1000 + 399 / 30])
         self.assertEqual((len(forgot), forgot[0][2]), (1, False))
@@ -1454,6 +1455,87 @@ class CalibrationOfTwo(Pairs):
         with self.assertRaises(st.Trouble) as e:
             g.tend(180.0)
         self.assertIn("right phone (2)", e.exception.title)
+
+
+def standing(left=0.0, away=0.0, high=350.0):
+    """A result of a phone that stands upright over the board, its screen towards the person at the near edge, and looks at the middle: so many mm
+    to the person's left, away from him, and up. Its sensor lies on its side in it: the picture's x goes down the phone, its y to the left."""
+    at = np.array([180.0 - left, 225 + away, high])
+    z = np.array([180.0, 225, 0]) - at
+    z /= np.linalg.norm(z)
+    right = np.cross(z, [0, 1.0, 0])
+    right /= np.linalg.norm(right)
+    m = np.diag([1, -1, -1]) @ np.stack([np.cross(z, right), -right, z], 1)
+    h = result()
+    h[0], h[1] = 1440, 1080
+    h[st.H["cam"]:st.H["cam"] + 3] = [at[0], 450 - at[1], -at[2]]
+    h[st.H["euler"]:st.H["euler"] + 3] = np.degrees([np.arctan2(m[2, 1], m[2, 2]), -np.arcsin(m[2, 0]), np.arctan2(m[1, 0], m[0, 0])])
+    return h
+
+
+class Upright(Pairs):
+    """What is shown agrees with the hand: the pictures come as the sensor has them, and the phones stand on the mount."""
+
+    MOUNT = {"r": [[1, 0, 0], [0, 0.91, 0.41], [0, -0.41, 0.91]], "t_mm": [0.0, -172.0, 50.0]}      # as in cad/two-phones: b to the right, which is up in the sensor's picture
+
+    def turned(self, *orientations, **calibration):
+        if calibration:
+            self.made(**calibration)
+        g = self.pair()
+        self.answer(g, can=[self.CAN | {"sensor_orientation": q} for q in orientations] or (None, None))
+        g.known = None, None
+        return g
+
+    def test_the_dot_goes_where_the_hand_goes(self):
+        turn = self.turned(90, 90).turns()[0]
+        for left, away, x, y in ((80, 0, -1, 0), (-80, 0, 1, 0), (0, 80, 0, -1), (0, -80, 0, 1)):
+            m = tp.Map()
+            m.look(standing(left, away), np.zeros((30, 2)), lambda *a: None, 1.0)
+            dot = tp.upright(m.dot, turn)
+            self.assertGreater(np.dot(dot, (x, y)), 0.2, (left, away))
+            self.assertLess(abs(np.dot(dot, (y, x))), 0.02)
+            self.assertAlmostEqual(np.hypot(*dot), np.hypot(*m.dot))
+            cell = tp.Map.WHERE[st.Pose(standing(left, away)).cell()]          # and the slice under it is on that side too
+            self.assertGreater(np.dot(tp.upright(cell, turn), (x, y)), 0.2)
+
+    def test_how_the_pictures_are_turned(self):
+        self.assertEqual(self.turned().turns(), [1, 1])                         # an app that does not say: as nearly every phone has it
+        self.assertEqual(self.turned(270, 90).turns(), [3, 1])
+        self.assertEqual(self.turned(0, 0).turns(), [0, 0])
+        self.assertEqual([m["turn"] for m in self.turned(90, 270).marks()], [1, 3])
+        self.assertEqual(self.turned(90, 90, b_in_a=self.MOUNT).turns(), [1, 1])
+        flat = {"r": [[0.91, 0, -0.41], [0, 1, 0], [0.41, 0, 0.91]], "t_mm": [172.0, 0.0, 50.0]}          # phones on their sides, beside each other along the picture's x
+        self.assertEqual(self.turned(90, 90, b_in_a=flat).turns(), [0, 0])
+        self.assertEqual(self.turned(90, 90, b_in_a=flat | {"t_mm": [-172.0, 0.0, 50.0]}).turns(), [2, 2])
+        over = {"r": [[-1, 0, 0], [0, -1, 0], [0, 0, 1]], "t_mm": [172.0, 0.0, 0.0]}                        # the one the other way up
+        self.assertEqual(self.turned(90, 90, b_in_a=over).turns(), [0, 2])
+
+    def test_the_phones_stand_on_the_stage(self):
+        g = self.turned(90, 90, b_in_a=self.MOUNT)
+        g.rig, g.run = tp.Rig({"b_in_a": self.MOUNT}), Namespace(hold=tp.Held())
+        stage = g.together(standing(0, -200, 300), 0, None, 1.0)[2]
+        a, b = stage["heads"]
+        for head in (a, b):
+            self.assertGreater(head["up"][2], 0.3)                               # the upper end is up, and away from the person
+            self.assertGreater(head["up"][1], 0.3)
+            self.assertLess(abs(np.dot(head["up"], head["look"])), 1e-6)
+        self.assertGreater(b["at"][0] - a["at"][0], 150)                         # the right one is on the person's right
+        self.assertLess(abs(b["at"][2] - a["at"][2]), 60)
+
+    def test_the_small_picture_in_the_list_is_upright(self):
+        for name, q, shape in (("one", 90, (480, 360)), ("two", 0, (360, 480))):
+            c = self.at / "now/run" / name
+            (c / "a").mkdir(parents=True)
+            (c / "pair.json").write_text("{}")
+            (c / "a/capture.json").write_text(json.dumps({"camera": {"sensor_orientation": q}}))
+            film = np.zeros((90, 120, 3), np.uint8)
+            film[:, :40] = 255                                                   # what is on the left comes to the top
+            s = shelf.Shelf(self.at / "now")
+            with mock.patch.object(shelf.Shelf, "_moment", staticmethod(lambda *a: ("film", 0))), mock.patch.object(shelf.cv2, "VideoCapture", lambda f: mock.Mock(retrieve=lambda: (True, film))):
+                self.assertTrue(s._picture(c, c / "joint/sessions/s"))
+            im = st.cv2.imread(str(s.keep / f"{name}.jpg"), 0)
+            self.assertEqual(im.shape, shape)
+            self.assertGreater(im[:60].mean() if q else im[:, :60].mean(), 200)
 
 
 class PageOfTwo(Pairs):
