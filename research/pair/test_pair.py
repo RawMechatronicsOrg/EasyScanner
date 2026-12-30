@@ -182,7 +182,9 @@ def test_the_calibration_finds_the_mount(which, request, monkeypatch, tmp_path):
     assert [s for s in said if s.startswith("step ")] == [f"step {k + 1} of 5: {name}" for k, name in enumerate(calibrate.STEPS)]
     # b's own files say the same as pair.json, and the lens is the one that everything was fitted with
     plane = json.loads((tmp_path / "two" / "b" / "laser_plane.json").read_text())
-    assert np.allclose(np.r_[plane["n"], plane["d"]], truth["sheet_b"], atol=[1e-3] * 3 + [0.1])
+    plane, r, t, n = np.r_[plane["n"], plane["d"]], np.array(got["b_in_a"]["r"]), np.array(got["b_in_a"]["t_mm"]), np.array(got["laser"]["n"])
+    assert np.allclose(plane, np.r_[r.T @ n, got["laser"]["d"] - n @ t], atol=1e-9)
+    assert np.allclose(plane * np.sign(plane[3]), truth["sheet_b"], atol=[1e-3] * 3 + [0.1])
     for e in "ab":
         lens, told = (json.loads((tmp_path / "two" / e / x).read_text()) for x in ("live_intrinsics.json", "boardless.json"))
         assert abs(lens["fx"] / truth["lens_" + e][0] - 1) < 5e-4 and told["camera"] == {k: lens[k] for k in told["camera"]}

@@ -53,14 +53,15 @@ def two_files(phones, board, b_in_a, plane, made_utc, film, sure, rms_mm, points
     `plane`: (n, d) in a's camera."""
     r, t = np.array(b_in_a[0], float), np.array(b_in_a[1], float)
     n, d = np.array(plane[0], float), float(plane[1])
+    # b's as it comes from a's, with the same side of it in front: the host holds the two against each other
     planes = {"a": (n, d), "b": (r.T @ n, d - float(n @ t))}
     out, whose = {}, {}
     for e, p in phones.items():
         k, (w, h) = [float(x) for x in p["lens"]], p["size"]
         camera = dict(fx=k[0], fy=k[1], cx=k[2], cy=k[3], dist=k[4:], width=w, height=h)
-        (m, f), s = planes[e], 1.0 if planes[e][1] >= 0 else -1.0
+        m, f = planes[e]
         out[f"{e}/live_intrinsics.json"] = camera | dict(calibrated=True, camera_id=p["camera_id"], focus_diopters=p["focus"], rms_px=float(p["rms_px"]))
-        out[f"{e}/laser_plane.json"] = dict(n=(s * m).tolist(), d=s * f, rms_mm=float(rms_mm), n_points=int(points), frame="opencv_camera_mm", camera_id=p["camera_id"], k=camera)
+        out[f"{e}/laser_plane.json"] = dict(n=m.tolist(), d=f, rms_mm=float(rms_mm), n_points=int(points), frame="opencv_camera_mm", camera_id=p["camera_id"], k=camera)
         axes, late, bias = p["gyro"]
         out[f"{e}/boardless.json"] = dict(
             schema="easyscanner.boardless.v1", film=film, camera=camera,
