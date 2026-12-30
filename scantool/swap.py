@@ -308,8 +308,8 @@ class Swap:
 
     @torch.inference_mode()
     def turn(self, M=np.eye(4), empty=None, at_once=2 * AT_ONCE):
-        """The whole room put together from nothing as it is, moved by M (4, 4): what lies in it keeps its depth and how loud it is. Some seconds, for nothing is
-        worked out anew. `empty`: who clears the room for it. Should it break off, it is half done, and moved: then once more, without M."""
+        """The whole room put together from nothing as it is, moved by M (4, 4): what lies in it keeps its depth and how loud it is. 10 s for a walk of
+        four minutes on an RTX 2060 SUPER, for nothing is worked out anew. `empty`: who clears the room for it. Should it break off, it is half done, and moved: then once more, without M."""
         by, f, r, self.half_done = np.linalg.inv(M), self.f, self.l, True
         (empty or self.room.clear)()
         for a in (f, r):

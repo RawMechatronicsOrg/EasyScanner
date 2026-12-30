@@ -36,6 +36,7 @@ from live import Live
 from places import Places, upright
 from settle import Frame, Mend, Past, Ruler, again, trust
 from skin import AWAY, BLOCK, FINE, Pictures, Skin
+from ties import believed
 from walk import SIZE, Lens, Walk, quarters, without_specks
 
 from shared import ply
@@ -413,10 +414,22 @@ class Build:
         free = torch.cuda.mem_get_info(dev)[0] + torch.cuda.memory_reserved(dev) - torch.cuda.memory_allocated(dev)
         return (free - sum(x.nbytes for x in (r.far, r.weight, r.colour, r.who))) / 2**30
 
+    def solved(self, mend, inside):
+        """What places.solve gives; with --firm only the part of it that is to be believed (ties.believed), the rest stays with the tracker."""
+        got = self.places.solve(mend, inside)
+        if got is None or not self.places.firm:
+            return got
+        k = believed(self.places, got)
+        if not k.all():
+            r = self.stats.setdefault("refused", {"ways": 0, "pictures": 0})
+            r["ways"], r["pictures"] = r["ways"] + 1, r["pictures"] + int((~k).sum())
+            print(f"at {self.stats['t']:.0f} s: of a new way {(~k).sum()} of {len(k)} pictures are not believed", flush=True)
+        return tuple(x[k] for x in got)
+
     def anew(self):
         """(the walk mended, a room by it, how many of the frames are in it, the legs), or None where little would change"""
         t, inside = time.monotonic(), self.inside
-        got = self.places.solve(self.mend, inside)
+        got = self.solved(self.mend, inside)
         if got is None:
             return None
         mend = Mend(*got, self.begins, self.legs, self.mend.lies)
@@ -556,7 +569,7 @@ class Build:
                 return mend, inside
             mend = self.lying(mend, inside, more)
             self.places.link([k for k in self.places.keys if k.leg in more - inside], mend)
-            if got := self.places.solve(mend, more):
+            if got := self.solved(mend, more):
                 mend = Mend(*got, self.begins, self.legs, mend.lies)
             inside = more
 
@@ -582,7 +595,7 @@ class Build:
             self.stats["finishing"] = 0.0
             tried(lambda: self.places.seek(new))
             mend, inside = tried(lambda: self.gather(mend, inside)) or (mend, inside)
-        got = tried(lambda: self.places.solve(mend, inside))
+        got = tried(lambda: self.solved(mend, inside))
         self.stats["known_again"] = self.places.known
         return mend, inside, got
 

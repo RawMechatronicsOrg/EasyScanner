@@ -60,6 +60,14 @@ class AtTheEnd(build.Build):
         a.firm = True
         super().__init__(a)
 
+    def settle(self):
+        super().settle()
+        self.tidy()
+
+    def tidy(self):
+        if isinstance(self.room, Sums):
+            self.stats["specks"] = self.tried(self.room.tidy)
+
     def together(self, mend, inside, got):
         best, was = self.best(mend, got), self.tried(lambda: self.judge(self.room, self.mend, self.inside))
         self.stats["judged_before"] = was
@@ -193,7 +201,7 @@ class Steady(AtTheEnd):
         self.places.rest = 1.0
         try:
             with aside(self.streams[0]):
-                got = self.places.solve(self.mend, inside)
+                got = self.solved(self.mend, inside)
         finally:
             self.places.rest = 0.0
         self.solved_with, self.solve_s = known, time.monotonic() - began
@@ -320,7 +328,7 @@ class Steady(AtTheEnd):
         return self.spoiled or self.loop.half_done
 
     def lay_again(self):
-        """The room once more from nothing, as it was: some seconds. The live path goes on putting in what comes."""
+        """The room once more from nothing, as it was (Swap.turn). The live path goes on putting in what comes."""
         late = []
 
         def empty():
@@ -413,6 +421,7 @@ class Steady(AtTheEnd):
             if self.unknown():  # should nothing come of the other either, this one is to be whole
                 self.tried(lambda: patiently(self.lay_again))
             self.together(mend, inside, got)
+        self.tidy()
 
     def at_last(self, mend, got):
         """-> whether the room is finished, and not plainly worse than it was: that is for the laser's held-back points to say."""

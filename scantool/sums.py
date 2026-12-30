@@ -14,8 +14,12 @@ What is given up: a thing that was carried away stays until the pictures that sa
 (30 mm); what is finer comes from the full pictures (skin.py) anyway. So a cube takes 15 bytes, as in fuse.py. (Which card found a
 thing is told by who was last there: that alone is not taken back.)"""
 
+import itertools
+
 import numpy as np
 import torch
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 
 from fuse import BLOCK, FAR, NEAR, NOBODY, plain
 from worth import laser
@@ -29,6 +33,7 @@ SIDE = 8  # cubes along the pieces that a picture is asked for
 BEFORE = 8.0  # bands before each point of the laser that are told to be empty, 0.3 m: its light came through there
 AT_ONCE = 6000  # of those: 3 million cubes, some ms of the card, then others may have it
 METRE = 4000  # of a kept depth
+FEW = 50  # points of the surface: what hangs together in fewer is a speck
 
 
 def worth_of(off):
@@ -255,6 +260,19 @@ class Sums:
     def surface(self, least=2.0, most=None):
         """As fuse.Room.surface, a part of the room at a time, so that it takes little memory beside."""
         P, C = [torch.zeros((0, 3), device=self.device)], [torch.zeros((0, 3), device=self.device)]
+        for axis, i, _, a, b in self._between(least):
+            at = self.low + (i + 0.5) * self.size
+            at[:, axis] += a / (a - b) * self.size
+            P.append(at), C.append(self.colour[tuple(i.T)])
+        P, C = torch.cat(P), torch.cat(C)
+        if most and len(P) > most:
+            k = torch.randperm(len(P), device=self.device)[:most]
+            P, C = P[k], C[k]
+        return P.cpu().numpy(), C.clamp(0, 255).byte().cpu().numpy(), np.zeros(len(P), np.uint8)
+
+    def _between(self, least):
+        """Where the surface passes from one cube to the next, along one axis after the other and a part of the room at a time: (axis, the one (n, 3), the other, how far the
+        surface is from each)."""
         for axis in range(3):
             for x in range(0, self.dim[0], 96):
                 y = min(x + 96 + (axis == 0), self.dim[0])
@@ -265,15 +283,27 @@ class Sums:
                 j[:, axis] += 1
                 a, b = self.far[tuple(i.T)], self.far[tuple(j.T)]
                 ok = (a * b < 0) & (a.abs() + b.abs() < 1.5)
-                i, a, b = i[ok], a[ok], b[ok]
-                at = self.low + (i + 0.5) * self.size
-                at[:, axis] += a / (a - b) * self.size
-                P.append(at), C.append(self.colour[tuple(i.T)])
-        P, C = torch.cat(P), torch.cat(C)
-        if most and len(P) > most:
-            k = torch.randperm(len(P), device=self.device)[:most]
-            P, C = P[k], C[k]
-        return P.cpu().numpy(), C.clamp(0, 255).byte().cpu().numpy(), np.zeros(len(P), np.uint8)
+                yield axis, i[ok], j[ok], a[ok], b[ok]
+
+    @torch.inference_mode()
+    def tidy(self, few=FEW, least=2.0):
+        """The specks out of the finished room: where fewer than `few` points of the surface hang together it is as if nobody had looked. The last that is done to it, for
+        after that nothing can be taken out any more. -> how many points"""
+        I, J = (np.concatenate(x) for x in zip(*((i.cpu().numpy(), j.cpu().numpy()) for _, i, j, _, _ in self._between(least))))
+        wide = np.array(self.dim) + 2  # with a rim: at the end of a row the next does not begin
+        at, of, points = np.unique(((I[:, 0] + 1) * wide[1] + I[:, 1] + 1) * wide[2] + I[:, 2] + 1, return_inverse=True, return_counts=True)
+        one, two = [], []
+        for x, y, z in list(itertools.product((-1, 0, 1), repeat=3))[14:]:  # each two that touch, once
+            next_ = at + (x * wide[1] + y) * wide[2] + z
+            k = np.searchsorted(at, next_).clip(max=max(len(at) - 1, 0))
+            there = np.flatnonzero(at[k] == next_)
+            one.append(there), two.append(k[there])
+        one, two = np.concatenate(one), np.concatenate(two)
+        _, heap = connected_components(coo_matrix((np.ones(len(one), np.int8), (one, two)), (len(at), len(at))), directed=False)
+        speck = (np.bincount(heap, points) < few)[heap][of.reshape(-1)]
+        for K in (I[speck], J[speck]):
+            self.looked[tuple(torch.from_numpy(K.T).to(self.device))] = 0
+        return int(speck.sum())
 
     def unlike(self, other):
         """In how many cubes two rooms are not the same."""

@@ -1,8 +1,11 @@
-"""Up to where the way is tied to what was seen long before. What comes after hangs on the tracker alone, and may stand beside the room."""
+"""Up to where the way is tied to what was seen long before: what comes after hangs on the tracker alone, and may stand beside the room. And which of a new way is to be
+believed at all."""
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from from_walk import off_line
+from places import MOVE
 
 LONG_S, MANY, FITS = 20.0, 30, 3.0  # s before; matches; px that they may be off the way at the median: a place that is known again and does not fit is no tie yet
 
@@ -21,6 +24,53 @@ def tied(places, mend):
             if np.median(off_line(m, np.array([0, len(a.q)]), np.concatenate([a.q, b.q]), P[:, :3, :3], P[:, :3, 3], places.focal)) < FITS:
                 return b.n
     return last
+
+
+# times the tracker's own doubt that a way may be off its motion. Ways that were right had 2.4 at most where the tracker hardly drifts and 5.7 where it slipped by 7 cm and 3 deg;
+# and so many places known again, no two of one picture, that must say so where it is more
+FAR_OFF, PLACES = 6.0, 2
+
+
+def believed(places, got):
+    """Of what places.Places.solve gives (the frames' numbers, the tracker's poses, the mended) which pictures are to be believed. Where a way is further from the tracker's
+    motion than its doubt allows, from one picture to the next or to the sixth after it, it falls apart into two; and a part that nobody knows again from the part the walk
+    began with, or from what is tied to that, stays with the tracker."""
+    n, told, new = got
+    all_, links = {k.n: k for k in list(places.keys)}, dict(places.links)
+    keys, part = [all_[i] for i in n.tolist()], np.zeros(len(n), int)
+    doubt, leg, off = np.array([k.doubt for k in keys]), np.array([k.leg for k in keys]), []
+    for step in (1, 6):
+        went, goes = (P[step:] @ np.linalg.inv(P[:-step]) for P in (told, new))
+        unsure = np.sqrt(np.maximum(doubt[step:] - doubt[:-step], 0))
+        turn = Rotation.from_matrix(goes[:, :3, :3] @ went[:, :3, :3].transpose(0, 2, 1)).magnitude() / np.radians(0.08 + 0.12 * unsure)
+        move = np.linalg.norm(goes[:, :3, 3] - went[:, :3, 3], axis=1) / (0.002 + MOVE * unsure)
+        off.append(np.where(leg[step:] == leg[:-step], np.maximum(turn, move), 0))  # each map of the tracker's begins at the board, or was laid by what is seen in it
+    breaks = off[0] > FAR_OFF
+    for i in np.flatnonzero(off[1] > FAR_OFF):  # it bends, a little from each to the next: from where that begins
+        if not breaks[max(i - 6, 0):i + 6].any():
+            breaks[i] = True
+    if not breaks.any():
+        return np.ones(len(n), bool)
+    part[1:] = np.cumsum(breaks)
+    at, known = {k.n: i for i, k in enumerate(keys)}, {}
+    for (a, b), m in links.items():
+        if m is not None and len(m[0]) >= MANY and a in at and b in at and part[at[a]] != part[at[b]]:
+            i, j = at[a], at[b]
+            m = np.c_[np.zeros(len(m[0]), int), np.ones(len(m[0]), int), m[0], m[1]]
+            if np.median(off_line(m, np.array([0, len(keys[i].q)]), np.concatenate([keys[i].q, keys[j].q]), new[[i, j], :3, :3], new[[i, j], :3, 3], places.focal)) < FITS:
+                known.setdefault((part[i], part[j]), []).append((i, j))
+    there, more = set(), {int(np.bincount(part[[k.t < keys[0].t + LONG_S for k in keys]]).argmax())}
+    while more:
+        there |= more
+        more = set()
+        for p in set(part.tolist()) - there:
+            some = []
+            for i, j in (x for (a, b), pairs in known.items() if a == p and b in there or b == p and a in there for x in pairs):
+                if all(i != u and j != v for u, v in some):
+                    some.append((i, j))
+            if len(some) >= PLACES:
+                more.add(p)
+    return np.isin(part, list(there))
 
 
 AHEAD = np.array([[0, 0, 0], [0, 0, 1.2], [0.6, 0, 1.2], [0, 0.6, 1.2]])  # what stands for a camera: where it is and what it looks at, m

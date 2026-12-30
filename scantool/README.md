@@ -240,6 +240,80 @@ names given, looked at 40 entries of each walk: 72 and 61 % right, but only 22 a
 - **`moves`** says how likely such things are to be moved, not what becomes of yours. That small things are carried about within days comes from these two walks,
   two days apart: 20 of 36 stood elsewhere, of 17 large ones none. The other figures are from other people's tables.
 
+## A room that is put right all the time
+
+```
+python scantool/build.py … --steady end
+python scantool/build.py … --steady
+```
+
+Three switches of `build.py`, all off by default. Without them everything is as it was.
+
+- **`--firm`** is for the solve of the way. Where nothing is known again for a while the way keeps to the tracker's motion instead of being bent by a few wrong matches, and
+  the walk no longer hangs on a map of the tracker that was lost after a picture or two. Solved every 15 s with what there was till then, 90 % of the cameras of the first walk
+  were 21 mm off the reference on the mean, 71 at worst, without it 39 and 153; of the second, where the tracker hardly drifts, 5 either way. Finished rooms are no nearer to the laser by it.
+- **`--steady end`**: while you walk nothing is different. When the walk is over the room is put together once more, as ever, but each pixel of a depth, each point of the laser
+  and each of its lines counts by how sure it is. It takes `--firm` with it.
+- **`--steady`**: the same room from the first picture on. Without it the room is put together anew, all of it, when the way has moved by 2 cm: 12 to 27 s each time, on a card
+  that must hold two of them. With it every picture and every line of the laser that lies otherwise than is known by now is taken out, exactly as it went in, and put in again as
+  it should lie, the worst first, up to 12 depths a second. A new picture is in the room at once, and the loop rests while the live path is more than 0.6 s behind. After the
+  walk it goes on for 30 s; what is left then lies a few millimetres off.
+
+Where a picture belongs follows from the way and the laser alone, never from the room. So the loop has nothing to confirm itself by: when nothing new is learnt it comes to rest,
+and a place that was taken for another and given up again leaves nothing behind.
+
+The room you see is not given up for one that is not there yet. Before all of it is changed it is copied into the computer's memory, and comes back where nothing better came of
+that. Where the card is full in the middle of a change, the room is laid again as it was, in some 10 s.
+
+**How good the room is.** Both workshop walks, both rooms put together along the same finished way, with laser lines held back that neither had. 95 % ranges by drawing whole
+cells or 10 s of the walk anew; they are rather too narrow, for both walks are of one workshop. Asked before the specks are taken out, which adds 0.4 to 3 mm to its 90 %.
+
+| Held back | | Without | `--steady` | Difference |
+|---|---|---|---|---|
+| All lines in whole cells of 40 cm, a tenth of the room | from the surface, median, mm | 12.1 | 11.4 | -0.7 [-1.9, -0.0] |
+| | 90 %, mm | 62 | 43 | -19 [-42, -9] |
+| | first surface along the light over 30 mm off, or none, % | 30.4 | 27.7 | -2.7 [-5.3, -0.9] |
+| | **a surface 3 to 30 cm before the point, where there is nothing, %** | 3.2 | 4.4 | **+1.2 [+0.5, +2.0]** |
+| All lines of whole visits of 20 s | from the surface, median, mm | 12.8 | 10.0 | -2.8 [-5.1, -1.0] |
+| | 90 %, mm | 73 | 47 | -26 [-51, -9] |
+| | first surface along the light over 30 mm off, or none, % | 33.6 | 26.0 | -7.5 [-11.3, -4.2] |
+| | a surface before the point, % | 6.3 | 6.5 | +0.2 [-0.3, +0.5] |
+
+By every tenth picture, as in "What it came to", it is 25.9 against 16.4 mm at 90 %. That flatters `--steady`: seven in ten of the points near the camera lie within 4 mm of a line
+that was used, and its lines are loud.
+
+**The pace**, at the camera's speed; the first two through this PC and three cards of others, one run each on 2026-12-30:
+
+| | Without | `--steady` |
+|---|---|---|
+| From the film to the room, median / 90 % / most, s | 0.46 / 2.3 / 6.0 | 0.44 / 0.54 / 1.6 |
+| Pictures a second, median / least of 10 s pieces | 27.1 / 9.4 | 26.9 / 20.9 |
+| The way mended while walking | 3 times | 9 times |
+| From the walk's end to the finished room, s | 22 | 30 |
+| Most of this PC's card without the net, GB | 3.3 | 3.3 |
+
+Part of the shorter delay is not the loop's: with `--steady` the solve of the way waits in a queue of its own on the card and rests between its rounds. What was mended in the code
+after that run was only played on a card of the lab, with the depths of a recorded walk and a net at work beside.
+
+**What speaks against it**
+
+- **More false sheets away from the laser.** Where no line passed within 4 cm there is a surface in the air before 6 % of the points instead of 4. They are seen as often and as
+  surely as true ones: no least weight tells them apart without losing more of the room than it clears.
+  Specks in the air, heaps of fewer than 50 points, are taken out of the finished room; it had 12 thousand points in heaps of fewer than 100, now 6, about as many as without the switch. While you
+  walk they are there. Of the points held back 0.05 to 0.2 % have no surface any more for it.
+- **A thing that is carried away during the walk stays.** The other grid forgets it by and by; this one forgets nothing. Of a made-up box of 25 cm up to 1275 of its 1660 points
+  were left, without the switch 94 at most.
+- **It keeps a third of the pictures**, not all of them: what was seen for a moment only may be missing.
+- **What waits to be put a little better grows with the walk**, and so does the time of a solve. A walk of 8.6 minutes was 1.4 s behind at 90 %; longer ones were not tried.
+- **It needs memory**: the card holds one room of 14 bytes a cube beside the net, and the computer up to 1.8 GB more at the walk's end.
+- **A way can still come out wrong.** In a play of the second walk one jumped by 0.3 m, just after the camera had passed a blank wall, and was put right by the next solve some 40 s
+  later; 219 solves of that walk, most of them ending at that place, did not show it again. A piece of 40 s of the first walk that never comes back to a place gives such a way each
+  time: a few matches found by chance between pictures 8 s apart bend all that lies between, by 0.3 m at the end. So since then a part of a new way that is further from the
+  tracker's motion than six times its doubt stays with the tracker, unless two places known again say otherwise; that piece is then 5 cm off, as the tracker has it. Of faults put
+  into real ways this stops four in five of 1 degree and 30 mm and nearly all of 2 degrees and more. The six was chosen on both walks, and no third has confirmed it. Of
+  66 ways solved from pieces of both it held back 2 pictures of one, and no way was worse for it.
+- With no board it was tried on made-up walks only.
+
 ## How it works
 
 | | | Where |
@@ -254,6 +328,9 @@ names given, looked at 40 entries of each walk: 72 and 61 % right, but only 22 a
 | `places.py` | Knows a place again, however long ago it was seen, and solves the cameras and the points they share together: the way is mended all along | this PC, its card |
 | `settle.py` | Puts the room together anew along the mended way, each depth put right by all the laser's lines of the walk | this PC's card |
 | `build.py` | Runs all of it, and tells the guide's page of the room as it grows | this PC |
+| `steady.py`, `swap.py` | With `--steady`: which pictures and lines lie wrong, and how far; a few of them put right at a time, beside the live path | this PC, its card |
+| `sums.py`, `worth.py` | With `--steady`: the grid as sums in whole numbers, so that what was put in can be taken out to the last bit; how much a pixel, a point of the laser and a line count | this PC's card |
+| `ties.py` | With `--firm`: which of a new way is to be believed; with `--steady` also how it is laid where the room stands | this PC |
 | `label.py` | What stands in a finished room | this PC's card |
 | `names.py`, `things.py` | A picture's pieces and what each may be called, by four models; the pieces of all pictures joined to things | this PC's card, this PC |
 | `planes.py`, `bodies.py` | Floor, walls and planes with their outlines; a box or a tube where one fits | this PC's card |
@@ -305,6 +382,14 @@ During the walk the room was put together anew three times, each in 12 to 27 s b
 The straightened room is not taken if the laser's held-back points say that it is plainly the worse one. For all
 this about 0.3 MB of memory go to each frame that is kept, 0.8 GB for four minutes. While it goes on the walk is mended only
 where some 2 GB are free on this PC's card, for the second room and the solving; else all of it waits for the end.
+
+The same walk on 2026-12-30, without a switch and with [`--steady`](#a-room-that-is-put-right-all-the-time), which also says how far these numbers can be trusted:
+
+| | Without | `--steady` |
+|---|---|---|
+| The laser's points that were not used, from the surface, when the walk ends, median and 90 % | 10, 32 mm | 8, 19 mm |
+| The same in the finished room | 9, 26 mm | 8, 16 mm |
+| From a frame's coming to its being in the room, median and 90 % | 0.46, 2.3 s | 0.44, 0.54 s |
 
 
 What a card does, BASE, 504 x 378: RTX 5060 Ti 30 ms a picture with the card to itself, RTX 2060 SUPER 47 ms, about 4 GB.
@@ -376,6 +461,7 @@ one map of four was 8 % too large, and both agreed. That is why the walk is to b
 
 - **A walk without a board with a live phone**, and any walk outdoors. With a board one was walked live, on 2026-12-29; without one all that comes after
   the phone has run on films.
+- `--steady` is off by default until it has been walked live: so far it had only films. What speaks against it stands [above](#a-room-that-is-put-right-all-the-time).
 - About a twentieth of the surface still stands there twice. Where a slip lies between two of the pictures that are compared, the few
   frames between them are moved by a guess; and where no line of the laser ever came the net alone tells the depth.
 - The splat, begun from this room and trained while the walk goes on.

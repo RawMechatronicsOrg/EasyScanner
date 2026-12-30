@@ -281,6 +281,22 @@ def test_a_full_card_spoils_nothing_unless_the_room_was_being_changed(walk):
     assert np.median(off_the_walls(loop.room)) < 0.006
 
 
+def test_specks_go_and_nothing_else():
+    room = Sums((0, 0, 0), (1.0, 1.0, 1.0), 0.02, DEV)
+    far, x = torch.ones(room.dim), (torch.arange(room.dim[0]) + 0.5) * 0.02
+    far[:, :, :8] = ((x[:8] - 0.093) / room.band).clamp(-1, 1)  # a floor
+    for i in (20, 21), (45, 46):  # a speck in the air, and one in the corner
+        far[i[0]:i[1] + 1, i[0]:i[1] + 1, 30:32] = -0.4
+    room.both[:] = ((far * BAND).round().long() * (1 << LOW) * COUNT + COUNT).to(DEV)
+    room.looked[:] = 5 * COUNT
+    floor = room.dim[0] * room.dim[1]
+    P = room.surface()[0]
+    assert (P[:, 2] < 0.2).sum() == floor and len(P) > floor + 20
+    n = room.tidy()
+    Q = room.surface()[0]
+    assert n == len(P) - floor and len(Q) == floor and Q[:, 2].max() < 0.2
+
+
 def test_what_is_told_is_drawn(walk):
     frames, lines, poses = walk
     room, early = Sums(*CORNERS, SIZE, DEV), []

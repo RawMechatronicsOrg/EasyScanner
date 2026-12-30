@@ -59,6 +59,7 @@ The gain is there up to 4 cm from where a line passed. Further off, in places th
 **Loud only where the place is known again** (`ties.py`). A loud laser at a wrong pose builds sheets that are not there, and the error at the held-back points does not show it. So a line is loud only
 if the kept pictures on both sides of it share matches with another visit's. With slips of 5 cm and 3 degrees left in, 49 % of the wrong points had a surface when all lines were loud, 10 % by this rule, 8 % today
 (12-29); on 12-27 57, 27 and 11 %: there it holds only by half. The laser's light also clears what stands before its points.
+For false sheets away from the laser 14 rules were asked for what counts as surface; none cleared them without losing more that is there. Specks, heaps of fewer than 50 points, are taken out of the finished room.
 
 **A little all the time, not all of it now and then** (`swap.py`, `steady.py`). The grid keeps whole-number sums, so a picture or a line can be taken out exactly and put in where it belongs now:
 500 pictures and 1,600 lines moved about, no cube of 8 million differs from a room made afresh. A loop does so with twelve pictures a second, those furthest from where they should be first, and rests when the
@@ -68,6 +69,19 @@ that is carried away during the walk stays in the room, where today's room lets 
 **The tracker heard all through the solve** (`places.py`, `--firm`). Where nothing old was seen again the mended way was worse than the tracker's, 155 mm against 85 at 90 %: in its first round the solve listened to
 sightings up to 30 px off, and at a blank wall wrong ones outshouted the tracker. And the whole way hung on the tracker's first map, even one that was lost at once: on 12-29 the room stood 20 mm off. Finished
 rooms are no nearer to the laser by this.
+
+**A way that strays is not believed** (`ties.py`, `--firm`). Two faults of the mended way were found by playing the builder again and again. A piece of 40 s that never comes back to a place was bent by up to 0.28 m, each time, by a few
+matches found by chance between pictures 8 s apart: worse than today's 0.11 and the tracker's own 0.05. And once, in one play of 12-29, a way jumped by 0.3 m after a blank wall and was put right 40 s later; 219 further solves at such places
+did not show it again, so its cause is not known. Now a part of a new way that is further from the tracker's motion than six times its doubt stays with the tracker, unless two places known again, sharing no picture, say otherwise. The
+first fault is then 53 mm. Of faults put in, four in five of 1 degree and 30 mm are caught and nearly all of twice that; half a degree and 15 mm passes. In 66 ways solved from pieces of both walks it held back two pictures, and none was worse for it.
+
+**When each stops, and what it does with a wrong pose**
+
+| Loop | Goes on | Stops | A wrong pose |
+|---|---|---|---|
+| The way (`--firm`) | when a place is known again | when nothing new is known | is not believed where it strays far from the tracker; a slip of 1.5 cm passes |
+| Pictures and lines put where they belong (`--steady`) | all through the walk, 30 s after it at most | when nothing lies more than 4 mm wrong; waits while the live path is behind | is built in like a right one, and leaves nothing once the way is mended |
+| How loud a line is | when pictures beside it are known again | with the way | stays quiet until another visit agrees; a slip nobody notices still leaves some twice the false sheets of today |
 
 ## Loops: what did not hold
 
@@ -109,6 +123,12 @@ denser room. To be tried in the live path first.
 3. **The laser and the lens calibrated over the whole picture**, and a warning after a walk when the laser no longer agrees with itself.
 4. **A slip that nobody notices**: the blank wall of 12-27 is 5 cm off still. No older picture and no other line saw it.
 5. **Cleaner outlines of things** where they touch, before anything else about boxes.
+
+## What is owed
+
+- A live walk with the phone: all of this was played from films. `--steady end` first, for it changes nothing while walking.
+- A third walk, another room, and a tape measure: two walks of one workshop chose the numbers and judged them.
+- `label.py` on a room that `--steady` built was tried only by the same calls, not on what a walk through the builder left.
 
 ## The files here
 

@@ -1,5 +1,6 @@
 """The builder with --steady, on the walks made up in test_places.py: no card but one, no film. python -m pytest scantool"""
 
+import gc
 import json
 import sys
 import tempfile
@@ -24,6 +25,7 @@ def walked(film, cards, of=None, **more):
     """(the builder, its room.json) after a walk."""
     import build
     import steady
+    gc.collect()  # the builder of the test before, with its room on the card, hangs in a circle with its film
     cards.film = film
     with tempfile.TemporaryDirectory() as out, mock.patch.multiple(build, Walk=lambda *_: film, Farm=lambda *_: cards, cards=lambda *_: [], AGAIN_S=0.5), mock.patch.multiple(steady, WAY_S=0.5, A_SECOND=400, EVERY_S=0.02, BEHIND_MS=1e9):
         a = Namespace(live=None, capture="", way="", walk="", farm="", out=out, rate=30, new=3, pace=1000.0, start=0, until=None, voxel=0.02, low=(-2, -2, -1.6), high=(2, 2, 1.6), pictures=150, no_board=False, firm=True, seen=False, steady="walk")
@@ -77,10 +79,11 @@ def bare():
         before()
         turned_to.append(room)
     b.skin, b.a = Namespace(turn_to=turn_to, pictures=Namespace(n=[], move=lambda *_: None)), Namespace(low=(-1.8, -1.8, -1.5), high=(1.8, 1.8, 1.5), voxel=0.03)
-    b.places = Namespace(keys=[], links={}, focal=214.0, wanted=False, known=0)
+    b.places = Namespace(keys=[], links={}, focal=214.0, wanted=False, known=0, firm=True)
     b.__dict__.update(alone=True, stats={"t": 0.0}, good={0: 6, 1: 6}, begins=[6], legs=[0, 1], inside=frozenset([0]), coming=None, next=None, past=Past(), loop=Swap(b.room), waits=([], []), taken=[0, 0], said=None, steps=[], arrived={}, done_with=12, was=0.0,
                       grid=threading.Lock(), spoiled=False, turned=None, beside=None, behind=deque(), may=0.0, held=[], turned_to=turned_to)
     b.mend = b.loop.mend = Mend(begins=b.begins, legs=b.legs)
+    b.tidy = lambda: None  # after that the room is not what the loop says is in it
     for n, P in enumerate(at):
         d = box.seen(P, 144, 108, K)[1]
         b.past.frames.append(Frame(n, n / 5, (d * 4000).round().astype(np.uint16), np.full(d.shape, 9, np.uint8), np.full((*d.shape, 3), 99, np.uint8), K, P, np.eye(4), np.zeros((0, 2)), 0))
@@ -177,7 +180,7 @@ def test_a_room_that_is_turned_at_the_end_is_not_lost(breaks_off):
     b = begun(judge=lambda *_: GOOD)
     b.inside = frozenset([0])
     got, was = solved(b, turned(3.0, by=(0.2, 0, 0))), b.room.both.clone()
-    b.places = Namespace(keys=[], links={}, focal=214.0, known=3, take=lambda wait: [], link=lambda *_: None, seek=lambda *_: None, solve=lambda *_: got)
+    b.places = Namespace(keys=[Namespace(n=i, t=float(i), leg=0, doubt=0.1 * i, q=None) for i in range(6)], links={}, focal=214.0, known=3, firm=True, take=lambda wait: [], link=lambda *_: None, seek=lambda *_: None, solve=lambda *_: got)
     b.unlinked, b.unseen, b.meets, b.gather = [], [], lambda *_: None, lambda *x: x
     turn, before = b.loop.turn, b.mend
 
@@ -302,6 +305,47 @@ def test_places_may_be_found_while_it_is_asked_what_is_tied():
         t.join()
 
 
+def test_a_way_that_strays_further_than_the_tracker_may_is_not_believed():
+    from test_places import turned
+    from ties import believed
+    X, told = np.random.default_rng(3).uniform(-1.2, 1.2, (300, 3)) + [0, 0, 3.0], np.array([turned(0.0, by=(0.02 * i, 0.01 * i, 0)) for i in range(30)])
+    seen = lambda P: ((Y := X @ P[:3, :3].T + P[:3, 3])[:, :2] / Y[:, 2:])  # noqa: E731
+    every, slip = (np.arange(300), np.arange(300)), turned(4.0, (0, 1, 0), (0.12, 0, 0))
+
+    def asked(new, true, again, leg=lambda i: 0):
+        keys = [Namespace(n=10 * i, t=2.0 * i, leg=leg(i), doubt=0.5 * i, q=seen(P)) for i, P in enumerate(true)]
+        links = {(10 * a, 10 * b): every for a, b in [*((i, i + 1) for i in range(29) if i != 19), *again]}
+        return believed(Namespace(keys=keys, links=links, focal=535.0), (10 * np.arange(30), told, np.array(new)))
+    strays = [P if i < 20 else P @ slip for i, P in enumerate(told)]
+    assert asked(told, told, []).all()
+    assert asked(strays, told, [(2, 22), (3, 23)]).tolist() == [True] * 20 + [False] * 10  # what is known again says otherwise
+    assert asked(strays, strays, []).tolist() == [True] * 20 + [False] * 10  # nobody says anything
+    assert asked(strays, strays, [(2, 22), (2, 23)]).tolist() == [True] * 20 + [False] * 10  # one picture alone may be of another place that looks like it
+    assert asked(strays, strays, [(2, 22), (3, 23)]).all()  # the tracker did slip there
+    back = [P if i < 12 or i >= 20 else P @ slip for i, P in enumerate(told)]
+    assert asked(back, told, [(2, 22), (3, 23)]).tolist() == [True] * 12 + [False] * 8 + [True] * 10  # a part between
+    bends = [P @ turned(0.4 * k, (0, 1, 0), (0.03 * k, 0, 0)) for i, P in enumerate(told) for k in [min(max(i - 19, 0), 6)]]
+    k = asked(bends, told, [])
+    assert k[:14].all() and not k[20:].any()
+    assert asked(strays, strays, [], leg=lambda i: i >= 20).all()  # a map begun anew at the board: what it is off the one before is no slip
+
+
+@pytest.mark.parametrize("firm", [False, True])
+def test_only_with_firm_a_way_is_held_back(firm):
+    import build
+    from test_places import turned
+    b = build.Build.__new__(build.Build)
+    told = np.array([turned(0.0, by=(0.02 * i, 0, 0)) for i in range(30)])
+    strays = np.array([P if i < 20 else P @ turned(4.0, (0, 1, 0), (0.12, 0, 0)) for i, P in enumerate(told)])
+    got = np.arange(30), told, strays
+    b.stats = {"t": 60.0}
+    b.places = Namespace(keys=[Namespace(n=i, t=2.0 * i, leg=0, doubt=0.5 * i, q=None) for i in range(30)], links={}, focal=535.0, firm=firm, solve=lambda *_: got)
+    n, _, new = b.solved(None, None)
+    assert len(n) == len(new) == (20 if firm else 30) and b.stats.get("refused") == ({"ways": 1, "pictures": 10} if firm else None)
+    b.places.solve = lambda *_: None
+    assert b.solved(None, None) is None
+
+
 def test_a_room_with_nothing_to_be_asked_is_no_better():
     from build import poorer
     assert poorer({}, GOOD) and poorer(None, GOOD) and poorer({}, GOOD, same=False) and not poorer(GOOD, GOOD) and not poorer({}, {}) and not poorer(GOOD, None)
@@ -326,7 +370,7 @@ def test_at_the_end_only_the_room_is_put_together_as_sums():
     from sums import Sums
     film = Film(LENS)
     b, s = walked(film, Cards(), steady="end", of=steady.AtTheEnd)
-    assert isinstance(b.room, Sums) and b.skin.room is b.room and s["known_again"] > 10 and not s.get("unsettled") and not s.get("fell_back") and off(b.room.surface()[0]) < 0.02, s
+    assert isinstance(b.room, Sums) and b.skin.room is b.room and s["specks"] is not None and s["known_again"] > 10 and not s.get("unsettled") and not s.get("fell_back") and off(b.room.surface()[0]) < 0.02, s
 
 
 @cuda
