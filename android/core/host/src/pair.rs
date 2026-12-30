@@ -272,6 +272,17 @@ pub struct Options {
     pub give_up: Duration,
 }
 
+/// The engines' configuration at `fps`: the gate's `recover_frames`, 5 at 30 frames a second, lasts as long at any rate, where
+/// `given` does not say it.
+fn paced(given: Option<&Value>, fps: u32) -> Value {
+    let mut cfg = given.filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
+    let gate = cfg.as_object_mut().expect("an object").entry("gate").or_insert_with(|| json!({}));
+    if let Some(g) = gate.as_object_mut() {
+        g.entry("recover_frames").or_insert(json!((5.0 * f64::from(fps) / 30.0).round().max(2.0) as u32));
+    }
+    cfg
+}
+
 /// What a pair's run came to.
 #[derive(Clone, Debug)]
 pub struct Summary {
@@ -378,7 +389,9 @@ impl Open {
 
     fn close(&mut self) -> Option<Result<Value, String>> {
         let id = self.stream_id.take()?;
-        Some(self.phone.stream_close(Some(&id)).map_err(|e| format!("/stream/close: {e}")))
+        // on a connection of its own: a phone that vanished costs seconds then, and not the two minutes the kept one waits for it
+        let closed = Phone::new(self.phone.address()).and_then(|mut p| Ok(p.stream_close(Some(&id))?));
+        Some(closed.map_err(|e| format!("/stream/close: {e}")))
     }
 }
 
@@ -622,13 +635,20 @@ pub fn run(phones: [&str; 2], o: &Options) -> Result<Summary, String> {
     let follow = [follow(&o.boardless, &own[A])?, follow(&o.boardless, &own[B])?];
     let longest = o.strobe.pulses.iter().map(|p| p.width_us).max().unwrap_or(0);
     let fps = o.fps.unwrap_or_else(|| {
-        for (e, r) in EYES.iter().zip(o.readout_ns) {
+        for ((e, r), flag) in EYES.iter().zip(o.readout_ns).zip(["--readout-ns", "--readout-ns-b"]) {
             if r.is_none() {
-                eprintln!("phone {e}: its readout is not given (--readout-ns): for the frame rate it is taken as {:.2} ms, for the flash as the phone reports it", READOUT_NS as f64 / 1e6);
+                eprintln!(
+                    "phone {e}: its readout is not given ({flag}): for the frame rate it is taken as {:.2} ms, for the flash as the phone reports it, which may be wrong: easyscanner-host readout measures it",
+                    READOUT_NS as f64 / 1e6
+                );
             }
         }
         fastest(o.readout_ns.map(|r| r.unwrap_or(READOUT_NS)), longest)
     });
+    let config = paced(o.config.as_ref(), fps);
+    if o.boardless.is_none() {
+        eprintln!("a pair is meant to run with --boardless: without it a frame counts only where its own phone sees the board, and at {fps} frames a second half as many do");
+    }
     let exposure = o.exposure_ns.unwrap_or(1_000_000_000 / i64::from(fps.max(1)) - GAP_NS);
 
     // dropped in the opposite order: the streams end, the board goes dark, the phones' streams are closed
@@ -665,7 +685,7 @@ pub fn run(phones: [&str; 2], o: &Options) -> Result<Summary, String> {
         let lo = LiveOptions {
             chunk_s: o.chunk_s,
             max_side: o.max_side,
-            config: o.config.clone(),
+            config: Some(config.clone()),
             script: Vec::new(),
             boardless: follow[e].clone(),
             readout_ns: o.readout_ns[e],
@@ -780,12 +800,12 @@ fn drive(run: &Run, o: &Options, addrs: [SocketAddr; 2], clock: &RefClock, start
         let mut said = Instant::now();
         while !run.streams.iter().all(|s| s.is_done()) {
             std::thread::sleep(Duration::from_millis(50));
-            let problem = o.print && said.elapsed() >= Duration::from_secs(5);
+            let problem = said.elapsed() >= Duration::from_secs(5);
             if problem {
                 said = Instant::now();
             }
-            run.tell(problem);
             let ending = run.ending.load(Ordering::SeqCst);
+            run.tell(problem && !ending);
             let typed = input.as_ref().is_some_and(|rx| rx.try_iter().any(|line| !ending && run.typed(&line)));
             if !ending && (typed || o.seconds.is_some_and(|sec| t0.elapsed().as_secs_f64() >= sec)) {
                 run.end("done");
@@ -804,8 +824,7 @@ fn write_json(to: &Path, v: &Value) -> Result<(), String> {
 
 // ── replayed ────────────────────────────────────────────────────────────────
 
-/// What `replay-pair` is asked for: with an engine's log in the captures each is replayed by it, else by the script, as
-/// [`replay::Options`] say.
+/// What `replay-pair` is asked for, as [`replay::Options`] say it of one.
 #[derive(Clone, Debug)]
 pub struct ReplayOptions {
     pub pair: PathBuf,
@@ -814,7 +833,8 @@ pub struct ReplayOptions {
     pub calibrations: Option<PathBuf>,
     pub source: Source,
     pub config: Option<Value>,
-    pub script: Vec<Step>,
+    /// The steps to run, whether there is an engine's log or not. `None`: by the logs, and all steps where there are none.
+    pub script: Option<Vec<Step>>,
     pub sidecar_meta: bool,
     pub force: bool,
     pub adjust: When,
@@ -961,13 +981,17 @@ impl Turns {
     }
 }
 
+/// Makes the joint for two engines, from their folders and what each was configured with; `None` without the pair's calibration.
+type Make = Arc<dyn Fn([PathBuf; 2], [&Value; 2]) -> Result<Option<Joint>, String> + Send + Sync>;
+
 /// One of the two replays' side.
 struct EyeTurn {
     tap: EyeTap,
     turns: Arc<Turns>,
     known: Arc<Known>,
+    by_script: bool,
     /// The joint made once both engines are there.
-    make: Arc<dyn Fn([PathBuf; 2], [&Value; 2]) -> Result<Option<Joint>, String> + Send + Sync>,
+    make: Make,
 }
 
 impl Tap for EyeTurn {
@@ -989,6 +1013,10 @@ impl Tap for EyeTurn {
 }
 
 impl InTurn for EyeTurn {
+    fn by_script(&self) -> bool {
+        self.by_script
+    }
+
     fn begin(&mut self, engine_dir: &Path, config: &Value) -> Result<(), String> {
         let eye = self.tap.eye;
         let mut t = lock(&self.turns.now);
@@ -1085,7 +1113,7 @@ pub fn replay(o: &ReplayOptions) -> Result<ReplaySummary, String> {
         fs::create_dir_all(&joint_dir).map_err(|e| format!("{}: {e}", joint_dir.display()))?;
         Joint::new(joint::Options { rig: rig.clone(), adjust, wait: true }, &joint_dir, engines, configs).map(Some)
     };
-    let make: Arc<dyn Fn([PathBuf; 2], [&Value; 2]) -> Result<Option<Joint>, String> + Send + Sync> = Arc::new(make);
+    let make: Make = Arc::new(make);
     let both = Arc::<Both>::default();
     let turns = Arc::new(Turns { now: Mutex::default(), changed: Condvar::new() });
     let mut own = Vec::new();
@@ -1096,7 +1124,7 @@ pub fn replay(o: &ReplayOptions) -> Result<ReplaySummary, String> {
             out: out.join(eye),
             source: o.source,
             config: o.config.clone(),
-            script: o.script.clone(),
+            script: o.script.clone().unwrap_or_else(|| vec![Step::Calib, Step::Plane, Step::Scan]),
             force: o.force,
             sidecar_meta: o.sidecar_meta,
             adjust: When::Off,
@@ -1110,7 +1138,7 @@ pub fn replay(o: &ReplayOptions) -> Result<ReplaySummary, String> {
             .iter()
             .enumerate()
             .map(|(e, ro)| {
-                let turn = EyeTurn { tap: EyeTap::new(e, &both), turns: turns.clone(), known: known.clone(), make: make.clone() };
+                let turn = EyeTurn { tap: EyeTap::new(e, &both), turns: turns.clone(), known: known.clone(), by_script: o.script.is_some(), make: make.clone() };
                 let (turns, both) = (&turns, &both);
                 s.spawn(move || {
                     let _go = LetsGo(turns, both, e);
@@ -1154,6 +1182,15 @@ mod tests {
         v["schema"] = json!("other");
         assert!(rig(&v, of).is_err());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_gate_recovers_in_the_same_time_at_any_rate_unless_the_configuration_says_other() {
+        let frames = |given: Option<Value>, fps| paced(given.as_ref(), fps)["gate"]["recover_frames"].clone();
+        assert_eq!([30, 15, 14, 18, 5].map(|fps| frames(None, fps)), [5, 3, 2, 3, 2].map(|n| json!(n)));
+        assert_eq!(frames(Some(json!({"gate": {"recover_frames": 7}})), 15), 7);
+        let kept = paced(Some(&json!({"gate": {"max_speed_mm_s": 200}, "volume": {"height_mm": 90}})), 15);
+        assert_eq!(kept, json!({"gate": {"max_speed_mm_s": 200, "recover_frames": 3}, "volume": {"height_mm": 90}}));
     }
 
     #[test]

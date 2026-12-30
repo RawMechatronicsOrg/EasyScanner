@@ -166,6 +166,33 @@ mod tests {
     }
 
     #[test]
+    fn two_phones_are_seen_on_one_port_and_the_cloud_is_the_one_that_joins_them() {
+        let views = [Arc::<View>::default(), Arc::<View>::default()];
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+        let joins = Arc::new(AtomicBool::new(true));
+        let j = joins.clone();
+        let _s = serve_two(port, views.clone(), move |have| j.load(Ordering::SeqCst).then(|| (have != 4).then(|| (4, vec![[1.0, 2.0, 3.0, 0.0]; 2])))).unwrap();
+        let mut c = crate::http::Client::new((Ipv4Addr::LOCALHOST, port).into(), format!("127.0.0.1:{port}"));
+        let mut get = |path: &str| {
+            let r = c.request("GET", path, None, std::time::Duration::from_secs(5)).unwrap();
+            let head = r.body.split(|b| *b == b'\n').next().map_or(json!(null), |h| serde_json::from_slice(h).unwrap_or(json!(null)));
+            (r.status, head, r.body.len())
+        };
+        assert_eq!((get("/frame").0, get("/frame?eye=b").0), (204, 204));
+        for (v, ts) in views.iter().zip([7, 9]) {
+            v.frame(ts, (2, 2), vec![5; 6], Colour::CAMERA, &[]);
+            v.cloud(vec![0.0; 4]);
+        }
+        assert_eq!((&get("/frame").1["ts_ns"], &get("/frame?eye=a").1["ts_ns"], &get("/frame?eye=b&full=1").1["ts_ns"]), (&json!(7), &json!(7), &json!(9)));
+        assert_eq!(get("/frame?eye=b&after=9").0, 204);
+        let (status, head, len) = get("/cloud?have=1");
+        assert_eq!((status, &head["cloud"], &head["dots"], len), (200, &json!(4), &json!(2), head.to_string().len() + 1 + 32));
+        assert_eq!(get("/cloud?have=4").0, 204);
+        joins.store(false, Ordering::SeqCst);
+        assert_eq!(get("/cloud?have=0").1["cloud"], 1, "a's own where nothing joins them");
+    }
+
+    #[test]
     fn only_a_program_of_this_pc_is_answered() {
         let v = View::default();
         let ask = |host: &str| {

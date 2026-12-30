@@ -224,6 +224,8 @@ fn two_phones_share_the_flashes_and_the_replay_gives_the_joint_the_same() {
     let (ok, text, log) = host.finish();
     assert!(ok && text.contains("phone a: stream") && text.contains("phone b: stream"), "{text}");
 
+    assert_eq!(log.matches("a pair is meant to run with --boardless").count(), 1);
+
     // both opened alike, each with its own ISO, and closed once
     let (oa, ob) = (a.opened()[0].clone(), b.opened()[0].clone());
     let clock = json!(format!("{}/clock", board.url));
@@ -249,6 +251,7 @@ fn two_phones_share_the_flashes_and_the_replay_gives_the_joint_the_same() {
         assert_eq!(film, p.got(|g| g.sent.clone()), "{e}: the frames sent");
         let session = pair.join(format!("{e}.engine")).join("sessions").join(about["pair_id"].as_str().unwrap());
         let log = lines(&pair.join(e).join("engine.jsonl"));
+        assert_eq!(log[0]["config"]["gate"]["recover_frames"], 3, "{e}: at half the rate");
         let arg = log.iter().find(|l| l["name"] == "PHOTOS_START").expect("a scan")["arg"].as_str().unwrap();
         assert!(arg.contains(&json!(session).to_string()), "{e}: the scan has the pair's name: {arg}");
         assert!(p.got(|g| g.results.iter().filter(|r| r.1[h::DETECTED] == 1.0).count()) > 40, "{e}: its results came back");
@@ -298,6 +301,29 @@ fn two_phones_share_the_flashes_and_the_replay_gives_the_joint_the_same() {
         .collect();
     assert!(numbered.len() > 50 && numbered.is_sorted(), "{numbered:?}");
     assert!(root.join("r1/joint").is_dir() && root.join("r1/a/results.jsonl").is_file() && root.join("r1/b/results.jsonl").is_file());
+
+    // by a script, as a rendered capture is run: every frame of the film, its flash from its record
+    let flashed: Vec<i64> = told.iter().filter(|l| l["k"] == "flash" && l["eye"] == "b").map(|l| l["ts_ns"].as_i64().unwrap()).collect();
+    let mut film = 0;
+    for c in Capture::open(&pair.join("b")).unwrap().film {
+        let side = pair.join("b").join(format!("video_{:04}.json", c.n));
+        let mut v: Value = serde_json::from_slice(&fs::read(&side).unwrap()).unwrap();
+        for f in v["frames"].as_array_mut().unwrap() {
+            film += 1;
+            if flashed.contains(&f["ts_ns"].as_i64().unwrap()) {
+                (f["flash_at_ns"], f["flash_ns"], f["laser"]) = (json!(31_000_000), json!(300_000), json!(true));
+            }
+        }
+        fs::write(&side, v.to_string()).unwrap();
+    }
+    let (ok, text, log) = Host::start(&["replay-pair", pair.to_str().unwrap(), "--out", root.join("s").to_str().unwrap(), "--script", "scan", "--sidecar-meta"]).finish();
+    assert!(ok && text.contains("scripted run (scan from frame 0)"), "{text}");
+    let calls = joint_calls(&log);
+    assert_eq!(calls.iter().filter(|l| l.starts_with("after ")).map(String::as_str).collect::<Vec<_>>(), ["after PHOTOS_START", "after SCAN_START", "after PHOTOS_STOP"]);
+    assert_eq!(calls.iter().filter(|l| l.starts_with("frame b ")).count(), film);
+    let given: Vec<Value> = lines(&root.join("s/b/engine.jsonl")).into_iter().filter(|l| l["k"] == "frame").collect();
+    let lit = given.iter().filter(|l| l["meta"]["flash_at_ns"] == 31_000_000 && l["meta"]["laser"] == true && l["meta"]["exposure_ns"] == 66_346_666).count();
+    assert_eq!((given.len(), lit), (film, flashed.len()));
 }
 
 #[test]
@@ -379,4 +405,23 @@ fn a_phone_that_does_not_open_leaves_the_other_closed_and_the_board_dark() {
     // a laser in every second flash could not be kept awake
     let (ok, _, log) = run(&b.url, &["--flash", "a=300", "--flash", "d=2500/2"]);
     assert!(!ok && log.contains("goes with every flash") && a.opened().len() == 1, "{log}");
+}
+
+/// The fake phone's pictures know nothing of the board: that is said, and nothing is left behind. What is measured where they do is
+/// the unit tests' part.
+#[test]
+fn a_readout_that_cannot_be_measured_is_said_and_everything_is_closed() {
+    if !ready() {
+        return;
+    }
+    let (board, a) = (Strobe::start(true), Streamer::start(Camera::new(3)));
+    let host = Host::start(&["readout", &a.url, "--strobe", &board.url, "--lock", "--iso", "400"]);
+    let folder = format!("easyscanner-readout-{}-", host.child.id());
+    let (ok, _, log) = host.finish();
+    assert!(!ok && log.contains("easyscanner-host readout: the flash ends nowhere in the picture"), "{log}");
+    let asked = a.opened()[0].clone();
+    assert_eq!((&asked["fps"], &asked["exposure_ns"], &asked["iso"]), (&json!(15), &json!(66_346_666), &json!(400)));
+    assert_eq!((a.closes(), board.asked().last().unwrap().1.as_str()), (1, "/stop?"));
+    assert!(board.asked().iter().any(|a| a.1.contains("&a=500,") && !a.1.contains("&d=")), "the LEDs alone");
+    assert!(!fs::read_dir(std::env::temp_dir()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(&folder)));
 }

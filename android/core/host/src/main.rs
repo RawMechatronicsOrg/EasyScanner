@@ -227,14 +227,15 @@ and <dir>/b, each as replay writes one, and <dir>/joint.
                      capture
   --boardless, --adjust <when> (default end)
                      as pair's
-  --source, --config, --script, --sidecar-meta, --force, --board-s, --room
+  --script <steps>   as replay's, though the captures have an engine's log
+  --source, --config, --sidecar-meta, --force, --board-s, --room
                      as replay's, for both phones; without a log a frame's flash
                      is what pair.jsonl and its sidecar record say
 
 readout: how long the phone's camera takes from its first row to its last,
 by the board's flashes: a minute or less, nothing is kept. Phones report it
 wrong. Hold the phone still before something plain that the LEDs light, in a
-dark room. What it prints goes to live, pair and serve as --readout-ns.
+dark room. What it prints goes to live and pair as --readout-ns.
 
   --strobe <board>, --lock, --lock-iso <n>, --lock-exposure-ns <n>, --iso <n>
                      as live's";
@@ -798,7 +799,7 @@ fn replay_pair_options(args: &[String]) -> Result<pair::ReplayOptions, String> {
         calibrations: None,
         source: Source::Auto,
         config: None,
-        script: vec![Step::Calib, Step::Plane, Step::Scan],
+        script: None,
         sidecar_meta: false,
         force: false,
         adjust: When::End,
@@ -819,7 +820,7 @@ fn replay_pair_options(args: &[String]) -> Result<pair::ReplayOptions, String> {
                 }
             }
             "--config" => o.config = Some(json_file(&value("--config")?)?),
-            "--script" => o.script = value("--script")?.split(',').map(|s| Step::named(s.trim()).ok_or_else(|| format!("--script: no step {s:?}"))).collect::<Result<_, _>>()?,
+            "--script" => o.script = Some(value("--script")?.split(',').map(|s| Step::named(s.trim()).ok_or_else(|| format!("--script: no step {s:?}"))).collect::<Result<_, _>>()?),
             "--sidecar-meta" => o.sidecar_meta = true,
             "--force" => o.force = true,
             "--adjust" => o.adjust = when(value("--adjust")?)?,

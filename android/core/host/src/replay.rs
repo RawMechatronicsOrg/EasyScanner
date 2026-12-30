@@ -385,6 +385,8 @@ fn unused_by(p: PathBuf, taken: impl Fn(&Path) -> bool) -> PathBuf {
 
 /// One of two replays that run in turns, and what is known of its frames ([`crate::pair`]).
 pub(crate) trait InTurn: Tap {
+    /// By the script, though the capture has an engine's log.
+    fn by_script(&self) -> bool;
     /// The engine, in this folder, is configured with this; before anything else is given to it.
     fn begin(&mut self, engine_dir: &Path, config: &Value) -> Result<(), String>;
     /// Before anything that comes with the frame at `ts_ns`.
@@ -443,7 +445,10 @@ pub fn run(o: &Options) -> Result<Summary, String> {
 
 /// [`run`], as one of two.
 pub(crate) fn run_in_turn(o: &Options, mut pair: Option<Box<dyn InTurn>>) -> Result<Summary, String> {
-    let cap = Capture::open(&o.capture)?;
+    let mut cap = Capture::open(&o.capture)?;
+    if pair.as_ref().is_some_and(|p| p.by_script()) {
+        cap.engine_log = None;
+    }
     let adjust = match o.adjust {
         _ if pair.is_some() => When::Off,
         When::Off if o.boardless.is_some() => if o.pace { When::Live } else { When::End },
