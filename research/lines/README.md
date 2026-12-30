@@ -101,7 +101,9 @@ as they are.** Where the host finds during a scan that they moved, a line on eve
 
 **The scan** is that of one phone. The mount is steady when one of the two holds it: a phone that lost its way while the other holds is marked and that is
 all. The sides and what is still missing are counted by the lines of both. A phone that drops out is said once, the scan goes on with the other, and its
-coming back is said. The gaps and the model are worked out from what both filmed; in the list of scans it is one row, "two phones".
+coming back is said. While the two contradict each other about where they are, nothing is scanned and nothing counts: it asks to show both the board.
+The cloud that is shown and measured is `scan_adjusted_laser.ply` ([why](../../docs/TWO_PHONES.md#the-plane-of-light)). The gaps and the model are worked
+out from what both filmed, also where the host could not join them; in the list of scans it is one row, "two phones".
 
 `twophones.py` is the part for two: what of the guide there is two of, and how what two say is made one word.
 **No two phones have been led by it yet**: it was tried with phones, a flash controller and a host that were made up.
