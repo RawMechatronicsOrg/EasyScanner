@@ -22,6 +22,7 @@ from turns import off, turns
 T = torch.float64
 SURE = 0.012      # of a range: the plane's own error, and that the point lies beside the line, not on it
 PX, RANGES = 1.5, 2.0      # where Cauchy's loss begins to let go
+AT_ONCE = 50_000  # pairs of sightings: the card does nothing else until it is through with a piece
 
 
 def scale(work, images, points):
@@ -72,12 +73,14 @@ def unturn(E):
     return v / s * torch.atan2(s[:, 0], (E.diagonal(dim1=1, dim2=2).sum(1) - 1) / 2)[:, None]
 
 
-def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80, px=PX, loose=None, say=True):
+def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80, px=PX, loose=None, say=True, rest=0.0):
     """Bundle adjustment, the points taken out of the equations. `uv` on the plane z = 1, `z` the laser's range or NaN,
     `tied` what else tells how one camera stands to another: (one, two, the turns from one to two, how sure, rad), as the gyroscope does,
     and where it is known also (the moves, m, how sure, m): x_two = turn x_one + move.
     `px`: where the loss of a sighting begins to let go; `loose`: so many times its sureness a tie may be off before it is let go
     too (None: it never is).
+
+    `rest`: between its rounds it rests for so many times as long as the last took: others have work for the card that cannot wait.
 
     Returns R, t, X and each sighting's error in pixels. The first camera stays."""
     o = np.lexsort((cam, pt))
@@ -121,7 +124,11 @@ def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80, px=PX, loos
         return float(holds(slip(R, t)[0])[1].sum() + (px**2 * torch.log1p((e**2).sum(1) / px**2)).sum() + (RANGES**2 * torch.log1p(d[has] ** 2 / RANGES**2)).sum())
 
     damp, now, t0 = 1e-4, cost(R, t, X), time.time()
+    begun = time.monotonic()
     for turn_no in range(rounds):
+        if rest:
+            time.sleep(rest * (time.monotonic() - begun))
+            begun = time.monotonic()
         x, e, d = errors(R, t, X)
         w = 1 / (1 + (e**2).sum(1) / px**2)
         w = torch.stack([w, w, torch.where(has, 1 / (1 + d**2 / RANGES**2), torch.zeros_like(d))], 1)
@@ -148,8 +155,8 @@ def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80, px=PX, loos
             Vi = torch.linalg.inv(V + torch.diag_embed(damp * torch.diagonal(V, dim1=1, dim2=2) + 1e-6))
             Y = W @ Vi[pt]
             S = torch.zeros(cams * cams, 36, dtype=T, device=dev)
-            for k in range(0, len(a), 1_500_000):
-                i, j = a[k:k + 1_500_000], b[k:k + 1_500_000]
+            for k in range(0, len(a), AT_ONCE):
+                i, j = a[k:k + AT_ONCE], b[k:k + AT_ONCE]
                 S.index_add_(0, cam[i] * cams + cam[j], -(Y[i] @ W[j].transpose(1, 2)).reshape(-1, 36))
             S = S.reshape(cams, cams, 6, 6)
             S[two, one] += tie

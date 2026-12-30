@@ -20,13 +20,13 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from fuse import FAR, NEAR, plain
 from names import NAMES
 from scipy import ndimage
 from scipy.sparse import csr_matrix
 from scipy.spatial import cKDTree
 
 CUBE, FINE = 0.025, 0.015  # m: a thing's cubes, and those that the room's points are gathered in
-NEAR, FAR = 0.25, 3.0  # m, of a picture's depth that is used
 CELL = 2  # pixels of the depth: a piece and a thing are held against each other so fine
 OTHER = len(NAMES) - 1
 ROOM = NAMES[:3]  # wall, floor, ceiling
@@ -224,10 +224,7 @@ class Things:
     def _see(self, pic, M, p, trust):
         """-> what each piece became. What of the room's own planes is in a piece goes out of it (M is changed)."""
         D, K = pic.depth, pic.K
-        g = np.zeros_like(D)  # the edge of a thing is smeared between it and what is behind it
-        g[1:-1, 1:-1] = np.maximum(np.abs(D[2:, 1:-1] - D[:-2, 1:-1]), np.abs(D[1:-1, 2:] - D[1:-1, :-2]))
-        good = (D > NEAR) & (D < FAR) & (g < 0.06 * D)
-        good[:2] = good[-2:] = good[:, :2] = good[:, -2:] = False
+        good = plain(D)
         v, u = np.nonzero(good)
         z = D[v, u]
         cube = np.full(D.shape, -1, np.int64)

@@ -11,6 +11,15 @@ BLOCK = 16  # cubes along a side of the pieces the room is drawn in
 SLAB = 64  # cubes along x that are looked through at once for the surface: of the whole grid it would take as much memory again
 
 
+def plain(d):
+    """Which of the depths `d` (.., h, w), m, numpy's or torch's, are to be believed: neither too near nor too far, not at the picture's rim, and not where a
+    thing ends, for its edge is smeared between it and what is behind it."""
+    good, most = (d > NEAR) & (d < FAR), torch.maximum if torch.is_tensor(d) else np.maximum
+    good[..., 1:-1, 1:-1] &= most(abs(d[..., 2:, 1:-1] - d[..., :-2, 1:-1]), abs(d[..., 1:-1, 2:] - d[..., 1:-1, :-2])) < 0.06 * d[..., 1:-1, 1:-1]
+    good[..., :2, :] = good[..., -2:, :] = good[..., :2] = good[..., -2:] = False
+    return good
+
+
 class Room:
     """`low`, `high`: the corners of the room, m; `size`: a cube's side; `kind`: of the numbers kept of each cube. It takes 15 bytes as they are
     and 11 as torch.float16, which has the surface to a hundredth of a mm all the same."""
@@ -50,11 +59,7 @@ class Room:
         The card is shared with a net: each time something is asked back of it, the net's work is waited for. So what can be
         known here is worked out here, and the card is asked once."""
         depth, K, P, (h, w) = np.asarray(depth, np.float32), np.asarray(K, float), np.asarray(pose, float), np.shape(depth)
-        # the edge of a thing is smeared between it and what is behind it
-        g = np.zeros_like(depth)
-        g[1:-1, 1:-1] = np.maximum(np.abs(depth[2:, 1:-1] - depth[:-2, 1:-1]), np.abs(depth[1:-1, 2:] - depth[1:-1, :-2]))
-        good = (depth > NEAR) & (depth < FAR) & (g < 0.06 * depth) & (sure >= np.quantile(sure[::4, ::4], 0.1))
-        good[:2] = good[-2:] = good[:, :2] = good[:, -2:] = False
+        good = plain(depth) & (sure >= np.quantile(sure[::4, ::4], 0.1))
         if not good.any():
             return 0
         far = float(np.quantile(depth[good][::7], 0.99)) + self.band

@@ -114,6 +114,7 @@ class Places:
 
     def __init__(self, K, device="cuda:0", alone=False, firm=False):
         self.K, self.focal, self.device, self.alone, self.firm = K, float(K[0, 0]), device, alone, firm
+        self.rest = 0.0  # while others have work for the card that cannot wait: bundle.solve
         self.keys, self.links, self.known, self.wanted = [], {}, 0, False
         self.pool, self.lock, self.going = ThreadPoolExecutor(3 if alone else 2), threading.Lock(), []
         self.many = ThreadPoolExecutor(3) if alone else self.pool  # who measures what was found does not wait for features
@@ -500,7 +501,7 @@ class Places:
             as_sure = px / ROUNDS[-1][0] if self.firm else 1.0
             tied = (no[a[s]], no[b[s]], ties[0][s], ties[1][s] / as_sure, ties[2][s], ties[3][s] / as_sure) if s.any() else None
             loose = as_sure * (torch.tensor(ties[4][s], dtype=torch.float64, device=self.device) if self.alone and s.any() else SLIPS)
-            r, v, _, _ = solve(R[who], t[who], X[ids], no[of[k]], j, q[k], z[k], self.focal, self.device, tied, rounds=steps, px=px, loose=loose, say=False)
+            r, v, _, _ = solve(R[who], t[who], X[ids], no[of[k]], j, q[k], z[k], self.focal, self.device, tied, rounds=steps, px=px, loose=loose, say=False, rest=self.rest)
             R, t = carried(R0, t0, when, there, r[no[there]], v[no[there]])
         self.wanted = False
         new = np.tile(np.eye(4), (len(keys), 1, 1))

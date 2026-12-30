@@ -210,7 +210,7 @@ def _whole(d, uv, z, there):
     hold = torch.diag(torch.tensor([1e-3, 1, 1, 1, 1, 1, 1], device=d.device)) * (1e-3 * n.clamp(min=1))[:, None, None]
     for _ in range(8):
         A = (M * weight[..., None]).transpose(1, 2)
-        k = torch.linalg.solve(A @ M + hold, A @ y[..., None])[..., 0]
+        k = torch.linalg.solve_ex(A @ M + hold, A @ y[..., None])[0][..., 0]  # without the check: it would be a question to the card, and `hold` keeps it from failing
         e = y - (M @ k[..., None])[..., 0]
         s = 1.4826 * _middle(e.abs(), there)[:, None] + 1e-3
         weight = there / (1 + (e / (2 * s)) ** 2) ** 2
