@@ -363,7 +363,7 @@ What each part is worth:
 | A lost way gets the other's | back with the next picture, where the gyroscope alone needed longer (made-up, one test) |
 | The plane of light fitted from both | [0.25 mm instead of 1.9](#the-plane-of-light) where the calibration's was 0.08 deg off |
 | Stereo of one flash's two pictures | nothing for the model: as much reached, the same error, for the poses are good to 0.02 mm there already. **Left out.** A search over many views where the laser missed did help, with one phone too (`--fill`): 19 to 16 % of a toy car's surface guessed |
-| The size by the distance between the cameras, without a board | **Not built.** By calculation, from a calibration 0.024 deg and 0.05 mm off, as one was on a rendered film: 0.1 % at 350 mm, but 0.5 % at 2 m, no better than the laser's plane gives a room today (0.2 to 0.6 % on a recorded walk). It is worth having at a table; a room needs phones farther apart |
+| The size by the distance between the cameras, without a board | **Not built.** By calculation, from a calibration 0.024 deg and 0.05 mm off, as one was on a rendered film: 0.1 % at 350 mm, but 0.5 % at 2 m, about what the laser's plane gives a room today (of 23 recorded walks without a board half within 0.7 %, all but one within 2 %). It is worth having at a table; a room needs phones farther apart |
 | Colour from both | one phone's white is brought to the other's within 1.3 % |
 
 **Does the PC keep up?** Both streams of the rendered pair played at the camera's
