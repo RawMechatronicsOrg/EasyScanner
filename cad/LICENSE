@@ -4,8 +4,9 @@ The hardware designs, CAD files, schematics, mechanical drawings and other
 physical-product sources in this directory are licensed under the
 CERN Open Hardware Licence Version 2 - Strongly Reciprocal (CERN-OHL-S-2.0).
 
-The phone clamp in phone-clamp/ is a remix of a third-party model and is
-NOT covered by this licence: see phone-clamp/LICENSE (CC BY-NC-SA 4.0).
+The phone clamp in phone-clamp/ and the phone mount in two-phones/phone-mount/
+are remixes of a third-party model and are NOT covered by this licence: see
+phone-clamp/LICENSE and two-phones/phone-mount/LICENSE (CC BY-NC-SA 4.0).
 
 SPDX-License-Identifier: CERN-OHL-S-2.0
 
