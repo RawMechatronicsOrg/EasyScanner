@@ -633,7 +633,7 @@ pub fn run(phones: [&str; 2], o: &Options) -> Result<Summary, String> {
     let two = o.calibrations.join(TWO);
     let own = EYES.map(|e| two.join(e));
     let follow = [follow(&o.boardless, &own[A])?, follow(&o.boardless, &own[B])?];
-    let longest = o.strobe.pulses.iter().map(|p| p.width_us).max().unwrap_or(0);
+    let longest = o.strobe.pulses.iter().map(strobe::Pulse::longest).max().unwrap_or(0);
     let fps = o.fps.unwrap_or_else(|| {
         for ((e, r), flag) in EYES.iter().zip(o.readout_ns).zip(["--readout-ns", "--readout-ns-b"]) {
             if r.is_none() {

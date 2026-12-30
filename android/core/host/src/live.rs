@@ -58,6 +58,7 @@ use crate::annexb::{self, Codec, ParamSets, Picture};
 use crate::boardless::{self, Boardless, Parts};
 use crate::capture::{CalibrationInfo, Clocks, Device, ImuInfo, RecordInfo, Writer as CaptureApp};
 use crate::decode::{self, Decoded, Feed, LiveDecoder};
+use crate::flash::Luma;
 use crate::hosted::Phone;
 use crate::refine::{Refiner, When};
 use crate::replay::{Step, base_name, object, unused, unused_export};
@@ -542,8 +543,8 @@ impl Shared {
                     self.ask_key_frame("a frame did not decode");
                 }
                 let Some(mut fed) = fed else { return };
-                let rows = || strobe::brightness(d.w, d.h, &d.planes, d.colour.range == Range::Limited);
-                let flash = self.strobe.get().and_then(|s| s.decoded(fed.ts_ns, &rows, &mut fed.meta));
+                let luma = Luma { w: d.w, h: d.h, y: &d.planes, limited: d.colour.range == Range::Limited };
+                let flash = self.strobe.get().and_then(|s| s.decoded(fed.ts_ns, luma, &mut fed.meta));
                 let now_us = self.clock.now_us();
                 {
                     let mut st = lock(&self.stats);
@@ -1663,7 +1664,9 @@ impl Ingest {
             s.said()
         });
         for (text, line) in said.into_iter().flatten() {
-            eprintln!("strobe: {text}");
+            if !text.is_empty() {
+                eprintln!("strobe: {text}");
+            }
             self.log("strobe", line);
         }
         if let Some(p) = seen["strobe"]["problem"].as_str().filter(|_| self.print && self.ticks.is_multiple_of(5)) {
@@ -1963,6 +1966,13 @@ impl Driver<'_> {
         self.e.clear_events();
         self.r.processed += 1;
         self.followed(&f.frame(), &r, &mut out);
+        if let Some(s) = self.sh.strobe.get() {
+            let known = |i: usize| Some(out[i] as f64).filter(|v| v.is_finite());
+            // what the tracker sees; without it the board
+            let far = self.follow.as_ref().and_then(Boardless::far_mm).or(known(h::DISTANCE).filter(|_| out[h::DETECTED] == 1.0));
+            let px_s = far.zip(known(h::CAM_SPEED)).zip(known(h::CAM_TURN)).map(|((mm, v), deg)| out[h::FX] as f64 * (v / mm + deg.to_radians()));
+            s.seen(r.ts_ns, far, px_s, r.f.w);
+        }
         lock(&self.sh.seen).header = out[..h::LEN].to_vec();
         if self.sh.view.asked() {
             self.sh.view.frame(r.ts_ns, (r.f.w, r.f.h), r.f.planes.clone(), r.f.colour, &out);

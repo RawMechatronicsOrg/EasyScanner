@@ -23,7 +23,8 @@ use serde_json::{Value, json};
 use crate::live::{LiveOptions, Opening, Role, Stream};
 use crate::pair::Open;
 use crate::pair_strobe::GAP_NS;
-use crate::strobe::{Board, Conductor, Core, Flash, Light, Pulse, Reply, Rows, Runner, Train, edge, held};
+use crate::flash::Luma;
+use crate::strobe::{Board, Conductor, Core, Flash, Light, Pulse, Reply, Rows, Runner, Train, Widths, brightness, edge, held};
 
 /// Slow enough for every row to be open at once for a long time, whatever the readout.
 const FPS: i64 = 15;
@@ -87,7 +88,7 @@ pub struct Measure {
 
 impl Measure {
     pub fn new() -> Measure {
-        let pulses: Vec<Pulse> = ['a', 'b', 'c'].into_iter().map(|output| Pulse { output, width_us: PULSE_US, every: 2, phase: 0 }).collect();
+        let pulses: Vec<Pulse> = ['a', 'b', 'c'].into_iter().map(|output| Pulse { output, widths: Widths::one(PULSE_US), every: 2, phase: 0 }).collect();
         // the core flashes where it is told to, and measures nothing itself
         Measure { core: Core::new(&pulses, false), all: None, rows: Rows::default(), ends: Vec::new(), each_ns: Vec::new(), done: None }
     }
@@ -179,8 +180,8 @@ impl Light for Lamp {
         held(&self.m).core.status(s);
     }
 
-    fn decoded(&self, ts_ns: i64, rows: &dyn Fn() -> Vec<f32>, _meta: &mut FrameMeta) -> Option<Flash> {
-        held(&self.m).picture(ts_ns, &rows());
+    fn decoded(&self, ts_ns: i64, luma: Luma, _meta: &mut FrameMeta) -> Option<Flash> {
+        held(&self.m).picture(ts_ns, &brightness(luma));
         None
     }
 
@@ -292,7 +293,7 @@ mod tests {
                         .filter(move |&k| p.fires(k))
                         .map(move |k| t.t0_us + k * t.period_ns as i64 / 1000 + delay as i64)
                         .filter(move |s| (*since..until).contains(s))
-                        .map(move |s| s * 1000 - 7_000_000_000_000 + p.width_us as i64 * 500 + 150_000)
+                        .map(move |s| s * 1000 - 7_000_000_000_000 + p.longest() as i64 * 500 + 150_000)
                 })
                 .collect();
             let rows: Vec<f32> = (0..ROWS)
