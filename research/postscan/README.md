@@ -79,7 +79,7 @@ is black and far. The log has `flash_ns` for every frame, and the colour step (`
   never more than 235, and black is not 0. `exposure.ends` sees it by where the numbers pile up. Read as if black were 0, printed ink
   came out at 10 to 15 % of the paper, read right at 6 to 7 % (a real film, 2026-12-29).
 
-A film with one length comes out as before, its black taken for 0 too: dark things are then too bright by about twice. `--by-exposure` asks for the same weighing there; it is taken only if it tells frames
+A film with one length comes out as before, its black taken for 0 too: what is dark comes out too bright then, a blue case by a third to three quarters, printed ink by twice. `--by-exposure` asks for the same weighing there; it is taken only if it tells frames
 kept back better.
 
 **The camera's curve.** A phone does not draw as a screen asks for: it lifts the middle and softens both ends. `curve.py` finds
@@ -160,6 +160,27 @@ how true another is, only how far they agree.
 | the chassis alone, and the car turned over | `--whole --best`, for it fits both ways round | right way round; the wheels are not whole |
 
 Eight pairs that do not belong together were refused.
+
+Colours under several lengths of flash (`synth_flash.py`: a box of six known colours, white beside black, 60 views from 220 to
+400 mm, a phone's curve, noise and compression; 2026-12-30). The error is CIEDE2000, half of the places are within it; in brackets
+the brightness of white and of black against the truth:
+
+| Flash | As if it were constant | By its length and by exposure, a screen's curve | The same with the camera's own curve |
+|---|---|---|---|
+| 0.15 ms | 1.7 (1.00, 0.81) | 1.7 (1.00, 0.81) | 0.5 (1.01, 1.01) |
+| 0.3 ms, burnt in 43 % of the views | 1.8 (0.93, 0.84) | 1.7 (0.99, 0.88) | 0.6 (1.01, 1.02) |
+| 0.6 ms, burnt in all | 2.8 (0.67, 0.94) | 2.0 (1.04, 1.10) | 0.9 (1.01, 1.08) |
+| regulated | 8.7 (0.58, 0.49) | 1.7 (1.03, 0.85) | 0.5 (1.01, 1.01) |
+| 0.15 and 0.6 ms in turn | 13.9 (1.18, 1.98) | 1.4 (1.01, 0.85) | 0.5 (1.00, 1.00) |
+| regulated, half and double in turn | 7.1 (1.11, 1.15) | 1.4 (1.06, 0.89) | 0.6 (1.01, 1.03) |
+
+Only the row "in turn" was measured again after the smooth gain had stopped asking burnt places, which had cost it 0.2; the others with
+burnt views should gain too. The camera's curve does more than the way to flash: with sixty views the noise in the dark averages out,
+and one flash short enough to burn nothing does as well as two. What two are worth on a real thing is not measured: **there is no
+film with two lengths yet.**
+
+Real films with one length, frames kept back told by the rest, in levels of 255: the pencil case (1.5 ms, 32 % of the views burnt, but on
+the paper, not on the case) 4.86 as it was, 4.62 with black at 16 and white at 235, 4.73 by exposure too, which is therefore not taken.
 
 The fuller of the two with the board taken away for 12 s of every 20 (its corners not looked at; a tenth of the frames,
 the quick cloud; against the full one made with the board, 2026-12-29):
