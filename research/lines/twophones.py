@@ -725,8 +725,8 @@ class Pair(st.Guide):
             self.voice.say(hint, every=14)
             num = lambda k, f=min: f((float(x[k]) if x is not None and np.isfinite(x[k]) else 0.0) for x in last)  # noqa: E731
             two = lambda k, d=0: " / ".join(number(x[k] if x is not None else None, d) for x in last)  # noqa: E731
-            self.show(title=hint, text="", nums=[["lines", two(H["plane_lines"])], ["last error, mm", two(H["plane_rms"], 2)], ["line and board seen, s", " / ".join(str(k // 15) for k in lines)], ["line, px", two(H["laser"])], ["corners", two(H["corners"])], ["speed, mm/s", number(h[H["speed"]])]],
-                      laser={"depth": num(H["depth"]), "depth_need": 40, "spread": num(H["plane_spread"]), "spread_need": 0.2, "lines": num(H["plane_lines"]), "lines_need": 10}, progress=min(1, min(lines) / LINES))
+            self.show(title=hint, text="", nums=[["lines", two(H["plane_lines"])], ["last error, mm", two(H["plane_rms"], 2)], [f"line and board, s of {LINES // 15}", " / ".join(str(min(k, LINES) // 15) for k in lines)], ["line, px", two(H["laser"])], ["corners", two(H["corners"])], ["speed, mm/s", number(h[H["speed"]])]],
+                      laser={"depth": num(H["depth"]), "depth_need": 40, "spread": num(H["plane_spread"]), "spread_need": 0.2, "lines": num(H["plane_lines"]), "lines_need": 10})
         raise Trouble("The laser’s plane did not come out", "Six minutes were not enough.", ["Does the laser sit firmly on the mount?", "Is the line sharp and bright on the board, in both pictures?"], " | ".join(line))
 
     def mount(self):
@@ -754,8 +754,8 @@ class Pair(st.Guide):
         self.kept(watch=None, made=self.urls, films=None)
         p, lenses, _ = self.made()
         self.show(title="The two phones are calibrated", small="", text="It holds as long as both stay in the mount as they are. Calibrate again if a phone was taken out of it.", progress=None,
-                  nums=[["camera errors, px", f"{lenses[0]['rms_px']:.2f} / {lenses[1]['rms_px']:.2f}"], ["between the cameras, mm", f"{p['baseline_mm']:.1f}"], ["known to, mm", f"{p['sure']['shift_mm']:.2f}"], ["known to, deg", f"{p['sure']['turn_deg']:.3f}"],
-                        ["laser planes apart, mm", f"{p['laser']['apart_mm']:.2f}"], ["laser planes apart, deg", f"{p['laser']['apart_deg']:.3f}"], ["flashes seen by both", number(p["views"])], ["error on views kept back, px", f"{p['held_out_px']:.2f}"]],
+                  nums=[["camera errors, px", f"{lenses[0]['rms_px']:.2f} / {lenses[1]['rms_px']:.2f}"], ["cameras apart, mm", f"{p['baseline_mm']:.1f}"], ["known to, mm", f"{p['sure']['shift_mm']:.2f}"], ["known to, deg", f"{p['sure']['turn_deg']:.3f}"],
+                        ["planes apart, mm", f"{p['laser']['apart_mm']:.2f}"], ["planes apart, deg", f"{p['laser']['apart_deg']:.3f}"], ["flashes seen by both", number(p["views"])], ["on views kept back, px", f"{p['held_out_px']:.2f}"]],
                   buttons=[["next", "Go on to the scan"], ["home", "Back to the start"]], say="The two phones are calibrated.")
         while True:
             self.pause(1)
@@ -766,7 +766,7 @@ class Pair(st.Guide):
             self.show(buttons=[["calibrate", "Calibrate from the start"], ["home", "Back to the start"]])
         elif self.now == "mount" and isinstance(e, Trouble):          # the same films give the same answer
             again = [["laser", "Film the laser again"], ["calibrate", "Film all of it again"]]
-            self.show(buttons=[*(again if "laser" in e.text else again[::-1]), ["home", "Back to the start"]])
+            self.show(error="", buttons=[*(again if "laser" in e.text else again[::-1]), ["home", "Back to the start"]])
 
     # ── the scan: one word of two ──
 
@@ -804,8 +804,8 @@ class Pair(st.Guide):
     def numbers(self, h, s, b):
         now, rows = time.monotonic(), super().numbers(h, s, b)
         last = [x[1] if x and now - x[0] < 1 else None for x in self.saw]
-        eyes = [((s.get("eyes") or {}).get(e) or {}).get("boardless") or {} for e in EYES]
+        eyes = [{} if e in s.get("gone", ()) else ((s.get("eyes") or {}).get(e) or {}).get("boardless") or {} for e in EYES]
         two = lambda k, d=0: " / ".join(number(x[H[k]] if x is not None else None, d) for x in last)  # noqa: E731
-        each = {"frames accepted": f"{two('accept')}%", "distance, mm": two("distance"), "corners": two("corners"), "corner error, px": two("rms", 2), "line, px": two("laser"), "points held": " / ".join(str(e.get("points") or 0) for e in eyes), "tracker, ms": " / ".join(number(e.get("ms"), 1) for e in eyes)}
+        each = {"frames accepted": re.sub(r"(\d+)", r"\1%", two("accept")), "distance, mm": two("distance"), "corners": two("corners"), "corner error, px": two("rms", 2), "line, px": two("laser"), "points held": " / ".join(str(e.get("points", "-")) for e in eyes), "tracker, ms": " / ".join(number(e.get("ms"), 1) for e in eyes)}
         lit = s.get("strobe") or {}
         return [[k, each.get(k, v)] for k, v in rows] + ([["both open, ms", number(lit["overlap_ms"], 1)]] if lit.get("overlap_ms") is not None else [])

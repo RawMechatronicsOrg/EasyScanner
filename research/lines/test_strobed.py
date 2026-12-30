@@ -1020,7 +1020,9 @@ class Twofold(Pairs):
         self.assertEqual((s["numbers"]["cloud_raw"], s["last_second"]["frames"], s["adjust"]["confirmed"], s["engine_dir"], s["gone"]), (1600, 30, 700, "/mnt/c/x/p/joint", {}))
         g.saw = [(st.time.monotonic(), result(), 0), None]
         nums = dict(g.numbers(result(), s, s["boardless"]))
-        self.assertEqual((nums["points"], nums["confirmed twice"], nums["corners"], nums["points held"], nums["engine, ms"], nums["both open, ms"]), ("1,600", "700", "30 / -", "400 / 400", "12", "4.1"))
+        self.assertEqual((nums["points"], nums["confirmed twice"], nums["corners"], nums["frames accepted"], nums["points held"], nums["engine, ms"], nums["both open, ms"]), ("1,600", "700", "30 / -", "90% / -", "400 / 400", "12", "4.1"))
+        s = self.live(g, lambda line: self.host(gone="b")).status()
+        self.assertEqual(dict(g.numbers(result(), s, s["boardless"]))["points held"], "400 / -")
 
     def test_a_phone_that_drops_out_is_said_once_and_its_coming_back(self):
         g, now = self.pair(), {"gone": ()}
@@ -1300,7 +1302,7 @@ class CalibrationOfTwo(Pairs):
             self.assertRaises(st.Stop, g.mount)
         self.assertEqual((self.command[3:5], [u["progress"] for u in shown if u["small"].startswith("step")]), ([str(self.at / "one"), str(self.at / "two")], [0.02, 0.6]))
         nums = dict(g.ui["nums"])
-        self.assertEqual((nums["camera errors, px"], nums["between the cameras, mm"], nums["laser planes apart, mm"], g.ui["buttons"][0][0]), ("0.25 / 0.25", "150.0", "0.05", "next"))
+        self.assertEqual((nums["camera errors, px"], nums["cameras apart, mm"], nums["planes apart, mm"], g.ui["buttons"][0][0]), ("0.25 / 0.25", "150.0", "0.05", "next"))
         self.assertTrue(g.calibrated()[0])
         self.assertEqual((g.watch, g.kept()["watch"], g.kept()["films"], g.new.exists()), (None, None, None, False))
 
@@ -1313,7 +1315,7 @@ class CalibrationOfTwo(Pairs):
         with self.program(g, "step 4 of 5: the laser's plane", "Phone b hardly saw the laser's line on the board.", fails=True), self.assertRaises(st.Trouble) as e:
             g.mount()
         g.trouble(e.exception)
-        self.assertEqual((g.ui["text"], [b[0] for b in g.ui["buttons"]]), ("The right phone (2) hardly saw the laser's line on the board.", ["laser", "calibrate", "home"]))
+        self.assertEqual((g.ui["text"], g.ui["error"], "step 4" in g.ui["details"], [b[0] for b in g.ui["buttons"]]), ("The right phone (2) hardly saw the laser's line on the board.", "", True, ["laser", "calibrate", "home"]))
         self.assertIn("151.0 mm", g.calibrated()[1])
 
     def test_a_step_without_what_comes_before_it(self):
