@@ -49,7 +49,7 @@ use crate::capture::{CAPTURE_JSON, Capture, LogCmd, LogFrame, LogLine, RUN_JSON}
 use crate::film::Film;
 use crate::live::{Tap, Tapped, empties};
 use crate::refine::{Refiner, When};
-use crate::strobe::Flash;
+use crate::strobe::Moment;
 use crate::view::View;
 use crate::yuv::{Clips, Colour, I420, MAX_SIDE};
 
@@ -393,7 +393,7 @@ pub(crate) trait InTurn: Tap {
     fn wait(&mut self, ts_ns: i64);
     /// Without a log: what lit the frame.
     fn lit(&self, ts_ns: i64, meta: &mut FrameMeta);
-    fn flash(&self, ts_ns: i64) -> Option<Flash>;
+    fn flash(&self, ts_ns: i64) -> Option<Moment>;
 }
 
 struct Replay<'a> {

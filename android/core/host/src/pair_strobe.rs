@@ -25,7 +25,7 @@ use easyscanner_stream::message::Json;
 use serde_json::{Value, json};
 
 use crate::rig::{A, B, EYES};
-use crate::strobe::{AGAIN_NS, Board, Conductor, Core, DOUBT_NS, Flash, LASER, Light, Line, Options, Pulse, Reply, Runner, SPARE_NS, Shutter, Train, held};
+use crate::strobe::{AGAIN_NS, Board, Conductor, Core, DOUBT_NS, LASER, Light, Line, Moment, Options, Pulse, Reply, Runner, SPARE_NS, Shutter, Train, held};
 
 /// A row is closed for so long between two frames: 33.0 of 33.32 ms are open on the A23.
 pub const GAP_NS: i64 = 320_000;
@@ -88,6 +88,8 @@ struct Ran {
     /// The board took it then, and goes dark at `until`.
     at: f64,
     until: f64,
+    /// Which run of the board's clock all that is on.
+    boot: Option<i64>,
 }
 
 impl Ran {
@@ -137,8 +139,11 @@ pub struct Pair {
     apart: Option<([u64; 2], i64)>,
     overlap_ns: Option<f64>,
     ran: VecDeque<Ran>,
-    /// The last train of all, for the flashes' numbers to go on from.
+    /// The last train of all, for the flashes' numbers to go on from, and the highest number one of any train may have had.
     last: Option<Ran>,
+    highest: i64,
+    /// The run of the board's clock before the one it is in, once that is known to be over: a phone may go by it for a while.
+    over: Option<i64>,
     sent: Option<Sent>,
     running: Option<Sent>,
     /// What was last said to run.
@@ -163,6 +168,8 @@ impl Pair {
             overlap_ns: None,
             ran: VecDeque::new(),
             last: None,
+            highest: 0,
+            over: None,
             sent: None,
             running: None,
             told: None,
@@ -196,8 +203,13 @@ impl Pair {
     /// When a phone's newest frame was read out: the board's clock has passed that by now.
     fn newest(&self, eye: usize) -> Option<f64> {
         let c = &self.eyes[eye];
-        let (ts, s, fit) = (c.frames.seen.back()?.1, c.shutter?, c.fit()?);
+        let (ts, s, fit) = (c.frames.seen.back()?.1, c.shutter?, c.fit().filter(|f| !self.stopped(f))?);
         Some(fit.to_ref_ns(ts + s.skew_ns + s.exposure_ns) + c.trim_ns as f64)
+    }
+
+    /// Whether a phone still goes by a clock of the board's that is no more.
+    fn stopped(&self, fit: &Fit) -> bool {
+        self.over.is_some() && fit.boot == self.over
     }
 
     fn now(&self) -> Option<f64> {
@@ -211,7 +223,9 @@ impl Pair {
             if !self.there[e] {
                 return Err("it is not there".to_string());
             }
-            self.eyes[e].ready()?;
+            if self.stopped(&self.eyes[e].ready()?.2) {
+                return Err("the board started anew: reading its clock".into());
+            }
             match self.newest(e).zip(now) {
                 Some((own, now)) if now - own > STALE_NS => Err(format!("no frame for {:.0} s", (now - own) / 1e9)),
                 _ => Ok(()),
@@ -230,7 +244,14 @@ impl Pair {
             [e, ..] if !self.eyes[e].measured() => Ok(Who::Measure(e)),
             [_, e] if !self.eyes[e].measured() => Ok(Who::Measure(e)),
             [e] => Ok(Who::Alone(e)),
-            _ => Ok(Who::Both),
+            _ => {
+                let [a, b] = [A, B].map(|e| self.eyes[e].fit().and_then(|f| f.boot));
+                match &self.last {
+                    // the board started anew, and one of them has not heard of it yet
+                    Some(l) if a != b => Ok(Who::Alone(if a == l.boot { B } else { A })),
+                    _ => Ok(Who::Both),
+                }
+            }
         }
     }
 
@@ -241,6 +262,11 @@ impl Pair {
     /// The flashes are numbered on from those of the last train: whosever frames it counted, and wherever in them the flash was.
     fn count(&mut self, eye: usize, line: &Line, fit: &Fit, aim_ns: i64) {
         let Some(last) = &self.last else { return };
+        if last.boot != fit.boot {
+            // between two runs of the board's clock nothing tells how many flashes would have come
+            self.eyes[eye].offset = self.highest + 1 - line.n0;
+            return;
+        }
         // the board lets half a period pass between two trains' flashes: two that are nearer than that are never both there, so
         // the nearest number is right for either
         let at = fit.to_ref_ns(line.time_ns(line.n0) + aim_ns) + self.eyes[eye].trim_ns as f64;
@@ -325,6 +351,10 @@ impl Pair {
     fn saw(&self, eye: usize, ts_ns: i64) -> Seen {
         let doubt = DOUBT_NS as f64;
         let (Some([opens, all, closes, over]), Some(first)) = (self.rows(eye, ts_ns), self.ran.front()) else { return Seen::Doubt };
+        // its own clock may still be the board's from before it started anew
+        if self.eyes[eye].fit().is_none_or(|f| f.boot != first.boot) {
+            return Seen::Doubt;
+        }
         // what ran before the first train is not known, nor what one on its way does
         if opens < first.at + doubt || self.sent.is_some_and(|s| over > s.since) {
             return Seen::Doubt;
@@ -361,12 +391,24 @@ impl Pair {
         seen
     }
 
-    /// What the flash did in the frame at `ts_ns`, added to `meta`, and which it was.
-    pub fn light(&mut self, eye: usize, ts_ns: i64, meta: &mut FrameMeta) -> Option<Flash> {
+    /// What the flash did in the frame at `ts_ns`, added to `meta`, and when the frame was.
+    pub fn light(&mut self, eye: usize, ts_ns: i64, meta: &mut FrameMeta) -> Moment {
         if self.who == Some(Who::Measure(eye)) {
             self.eyes[eye].light(ts_ns, meta);
-            return None;
+        } else if let Some((n, at)) = self.lit(eye, ts_ns, meta) {
+            return Moment { n: Some(n), t_ns: self.moment(n, at) };
         }
+        Moment { n: None, t_ns: self.middle(eye, ts_ns) }
+    }
+
+    /// The flash that exposed the frame, and when it was asked for; what it did is added to `meta`.
+    ///
+    /// A frame the room exposes has none, though the flash is known that fell into it: each of its rows was open for nearly the whole
+    /// frame, the other phone's up to half a frame earlier or later, 33 ms at 15 a second, and the camera moves meanwhile. The poses
+    /// told by two such pictures are not of one moment, and one number for both would say they are. The laser's line is of the
+    /// flash all the same, but where the camera was then neither picture tells. So each goes by itself, and [`Pair::unjoined`] says
+    /// why.
+    fn lit(&mut self, eye: usize, ts_ns: i64, meta: &mut FrameMeta) -> Option<(i64, f64)> {
         let laser = self.pulses.iter().find(|p| !p.is_led()).copied();
         let (n, at) = match self.saw(eye, ts_ns) {
             Seen::Doubt => return None,
@@ -381,15 +423,48 @@ impl Pair {
         let long = self.pulses.iter().filter(|p| p.is_led() && p.fires(n)).map(|p| p.width_us).max().filter(|_| c.lit)?;
         meta.flash_at_ns = Some(c.fit()?.to_camera_ns(at - c.trim_ns as f64).round() as i64 - ts_ns);
         meta.flash_ns = Some(long as i64 * 1000);
-        if !self.moments.contains_key(&n)
-            && let Some(fit) = self.eyes[A].fit()
-        {
-            self.moments.insert(n, fit.to_camera_ns(at - self.eyes[A].trim_ns as f64).round() as i64);
+        Some((n, at))
+    }
+
+    /// The moment of flash `n` on a's camera clock, the same whoever asks.
+    fn moment(&mut self, n: i64, at: f64) -> Option<i64> {
+        if !self.moments.contains_key(&n) {
+            let c = &self.eyes[A];
+            let fit = c.fit().filter(|f| self.ran.front().is_some_and(|r| r.boot == f.boot))?;
+            self.moments.insert(n, fit.to_camera_ns(at - c.trim_ns as f64).round() as i64);
             if self.moments.len() > 256 {
                 self.moments.pop_first();
             }
         }
-        Some(Flash { n, t_ns: self.moments.get(&n).copied() })
+        self.moments.get(&n).copied()
+    }
+
+    /// The middle of a frame's own exposure on a's camera clock.
+    fn middle(&self, eye: usize, ts_ns: i64) -> Option<i64> {
+        let t = ts_ns + self.eyes[eye].shutter?.middle_ns();
+        if eye == A {
+            return Some(t);
+        }
+        let (a, b) = (self.eyes[A].fit()?, self.eyes[B].fit()?);
+        let trims = (self.eyes[B].trim_ns - self.eyes[A].trim_ns) as f64;
+        (a.boot == b.boot).then(|| a.to_camera_ns(b.to_ref_ns(t) + trims).round() as i64)
+    }
+
+    /// Why no frame of the one phone is of the same moment as one of the other's, though one flash serves both.
+    fn unjoined(&self) -> Option<String> {
+        if self.who != Some(Who::Both) {
+            return None;
+        }
+        let why = if self.pulses.iter().any(Pulse::is_led) {
+            let dim: Vec<&str> = [A, B].into_iter().filter(|&e| !self.eyes[e].lit).map(|e| EYES[e]).collect();
+            if dim.is_empty() {
+                return None;
+            }
+            format!("the room outshines the flash in the pictures of phone {}: darken it, or give the LEDs longer pulses (--flash)", dim.join(" and "))
+        } else {
+            "no LED flashes, the room exposes the pictures: give one a pulse (--flash a=300)".into()
+        };
+        Some(format!("the two phones are not joined, each goes by itself: {why}"))
     }
 
     /// Whether [`Pair::picture`] has a use for the frame.
@@ -419,7 +494,7 @@ impl Pair {
             _ => "waiting",
         };
         json!({
-            "state": state, "problem": self.problem, "by": self.who.map(Who::name), "overlap_ms": self.overlap_ns.map(|o| round2(o / 1e6)),
+            "state": state, "problem": self.problem.clone().or_else(|| self.unjoined()), "by": self.who.map(Who::name), "overlap_ms": self.overlap_ns.map(|o| round2(o / 1e6)),
             "a": self.eyes[A].describe(), "b": self.eyes[B].describe(),
         })
     }
@@ -442,15 +517,19 @@ impl Pair {
         };
         let of = if s.who == Who::Both { vec![A, B] } else { vec![s.who.leads()] };
         let laser = self.pulses.iter().find(|p| !p.is_led());
-        let dim: Vec<&str> = of.iter().filter(|&&e| !self.eyes[e].lit).map(|&e| EYES[e]).collect();
+        let dim: Vec<&str> = of.iter().filter(|&&e| !self.eyes[e].lit || !self.pulses.iter().any(Pulse::is_led)).map(|&e| EYES[e]).collect();
         if laser.is_some() && !dim.is_empty() {
             text += &format!("; no LED lights the frames of phone {}, so its line is placed by the shutter: hold still", dim.join(" and "));
+        }
+        let unjoined = self.unjoined();
+        if let Some(why) = &unjoined {
+            text += &format!("; {why}");
         }
         let each = |f: &dyn Fn(&Core) -> Value| json!({"a": f(&self.eyes[A]), "b": f(&self.eyes[B])});
         let line = json!({
             "what": "running", "by": s.who.name(), "period_ns": t.period_ns, "overlap_ms": self.overlap_ns.map(|o| round2(o / 1e6)),
             "trim_us": each(&|c| json!(c.trim_ns / 1000)), "lit": each(&|c| json!(c.lit)),
-            "laser": laser.map(|p| json!({"every": p.every, "phase": p.phase})),
+            "laser": laser.map(|p| json!({"every": p.every, "phase": p.phase})), "not_joined": unjoined,
         });
         self.said.push(((s.who != Who::Both).then(|| s.who.leads()), Some(text), line));
     }
@@ -537,11 +616,15 @@ impl Conductor for Pair {
         let Some(s) = self.sent.take() else { return };
         if let Who::Measure(e) = s.who {
             self.eyes[e].posted(t, r);
+            if t.boot != Some(r.boot) {
+                self.over = t.boot;
+            }
             return;
         }
         if t.boot != Some(r.boot) {
             // another clock than the one the train was made for
             self.failed("the board started anew".into());
+            self.over = t.boot;
             return;
         }
         let Some((p, delay)) = t.pulses.first() else { return };
@@ -551,7 +634,13 @@ impl Conductor for Pair {
             period: t.period_ns as f64,
             at: r.now_us as f64 * 1000.0,
             until: r.until_us as f64 * 1000.0,
+            boot: t.boot,
         };
+        if let Some(l) = self.last.filter(|l| l.boot != t.boot) {
+            self.over = l.boot;
+            self.ran.clear();
+        }
+        self.highest = self.highest.max(ran.number(ran.until).ceil() as i64);
         self.ran.push_back(ran);
         if self.ran.len() > TRAINS {
             self.ran.pop_front();
@@ -613,8 +702,8 @@ impl PairStrobe {
     }
 }
 
-/// What a flash is written down with: whose frame it lit, that one's time, and which it was.
-pub type Heard = Box<dyn Fn(usize, i64, Flash) + Send + Sync>;
+/// What a frame is written down with: whose it is, its own time, and when it was.
+pub type Heard = Box<dyn Fn(usize, i64, Moment) + Send + Sync>;
 
 /// One of the two streams' side of a [`PairStrobe`].
 pub struct Side {
@@ -632,7 +721,7 @@ impl Light for Side {
         held(&self.strobe.core).status(self.eye, s);
     }
 
-    fn decoded(&self, ts_ns: i64, rows: &dyn Fn() -> Vec<f32>, meta: &mut FrameMeta) -> Option<Flash> {
+    fn decoded(&self, ts_ns: i64, rows: &dyn Fn() -> Vec<f32>, meta: &mut FrameMeta) -> Option<Moment> {
         let t = std::time::Instant::now();
         while held(&self.strobe.core).waits(self.eye, ts_ns) && t.elapsed() < ANSWER {
             std::thread::sleep(Duration::from_millis(2));
@@ -641,12 +730,10 @@ impl Light for Side {
         if core.wants(self.eye, ts_ns) {
             core.picture(self.eye, ts_ns, &rows());
         }
-        let flash = core.light(self.eye, ts_ns, meta);
+        let m = core.light(self.eye, ts_ns, meta);
         drop(core);
-        if let Some(f) = flash {
-            (self.heard)(self.eye, ts_ns, f);
-        }
-        flash
+        (self.heard)(self.eye, ts_ns, m);
+        Some(m)
     }
 
     fn describe(&self) -> Value {
@@ -726,6 +813,8 @@ mod tests {
         loses: i64,
         /// It gives no frames between these times of the board, s.
         away: (f64, f64),
+        /// From then on it cannot ask for the board's clock, s.
+        deaf: f64,
     }
 
     const LED_LATE_NS: i64 = 150_000;
@@ -753,22 +842,27 @@ mod tests {
         Answered(Train, Reply),
         Gone(usize),
         Back(usize),
+        Restarts,
     }
 
     struct World {
         phones: [Phone; 2],
         board: TheBoard,
         random: u64,
-        told: Vec<(usize, i64, FrameMeta, Option<Flash>)>,
+        told: Vec<(usize, i64, FrameMeta, Moment)>,
         said: Vec<(Option<usize>, Option<String>, Value)>,
         problems: Vec<String>,
         /// A laser's pulse that is not whole is counted, not refused.
         may_cut: bool,
+        /// The room's light, levels.
+        room: f64,
+        /// The board starts anew at this time, s, its clock with it.
+        restarts: Option<f64>,
     }
 
     impl World {
         fn new(phones: [Phone; 2], seed: u64) -> World {
-            World { phones, board: TheBoard::default(), random: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, told: Vec::new(), said: Vec::new(), problems: Vec::new(), may_cut: false }
+            World { phones, board: TheBoard::default(), random: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, told: Vec::new(), said: Vec::new(), problems: Vec::new(), may_cut: false, room: 12.0, restarts: None }
         }
 
         fn uniform(&mut self) -> f64 {
@@ -778,14 +872,22 @@ mod tests {
             (self.random >> 11) as f64 / (1u64 << 53) as f64
         }
 
+        /// What the board's own clock shows at `us` of the world's, and which run of it that is.
+        fn shows(&self, us: i64) -> (i64, i64) {
+            match self.restarts.map(|s| 1_000_000 + (s * 1e6) as i64) {
+                Some(at) if us >= at => (us - at + 200_000, 6),
+                _ => (us, 5),
+            }
+        }
+
         fn exchange(&mut self, eye: usize, board_ns: f64) -> Exchange {
             let wait = |r: f64| (900_000.0 + if r > 0.8 { 9e6 * r } else { 1.5e6 * r }) as i64;
             let (r1, r2) = (self.uniform(), self.uniform());
             let p = &self.phones[eye];
             let t = p.camera_ns(board_ns) as i64;
             let (out, back) = (wait(r1) + p.lopsided_ns, wait(r2));
-            let t2 = (p.board_ns((t + out) as f64) / 1000.0).floor() as i64;
-            Exchange { t1_ns: t, t2_us: t2, t3_us: t2 + 200, t4_ns: t + out + 200_000 + back, boot: Some(5) }
+            let (t2, boot) = self.shows((p.board_ns((t + out) as f64) / 1000.0).floor() as i64);
+            Exchange { t1_ns: t, t2_us: t2, t3_us: t2 + 200, t4_ns: t + out + 200_000 + back, boot: Some(boot) }
         }
 
         /// The rows' mean brightness: a dim room, and the LEDs of `a`.
@@ -799,7 +901,7 @@ mod tests {
                     let lit: f64 = near.iter().map(|(a, b)| (b.min(close) - a.max(open)).max(0.0) / 1e6).sum();
                     let albedo = 0.5 + 0.4 * (y as f64 / 23.0).sin();
                     let noise = self.uniform() + self.uniform() - 1.0;
-                    (albedo * (12.0 + 200.0 * lit) + noise).round().clamp(0.0, 255.0) as f32
+                    (albedo * (self.room + 200.0 * lit) + noise).round().clamp(0.0, 255.0) as f32
                 })
                 .collect()
         }
@@ -837,11 +939,14 @@ mod tests {
                 }
                 let mut t = begin + 0.9e9;
                 while t < end {
-                    if !gone(t) {
+                    if !gone(t) && t < begin + p.deaf * 1e9 {
                         push(&mut events, &mut store, t, Event::Exchanges(eye));
                     }
                     t += 1e9;
                 }
+            }
+            if let Some(s) = self.restarts {
+                push(&mut events, &mut store, begin + s * 1e9, Event::Restarts);
             }
             push(&mut events, &mut store, begin, Event::Poll);
             while let Some(Reverse((now, i))) = events.pop() {
@@ -866,8 +971,8 @@ mod tests {
                             c.picture(eye, ts, &p);
                         }
                         let mut m = self.meta(eye);
-                        let flash = c.light(eye, ts, &mut m);
-                        self.told.push((eye, ts, m, flash));
+                        let when = c.light(eye, ts, &mut m);
+                        self.told.push((eye, ts, m, when));
                     }
                     Event::Exchanges(eye) => {
                         let xs: Vec<Exchange> = (0..10).map(|k| self.exchange(eye, now_ns - 0.95e9 + 0.09e9 * k as f64)).collect();
@@ -889,7 +994,13 @@ mod tests {
                         }
                     }
                     Event::Taken(t) => {
-                        let r = self.board.take(t.clone(), now / 1000);
+                        // the board takes a train of its clock from before as well, and flashes somewhere
+                        let (now_us, boot) = self.shows(now / 1000);
+                        let ahead = now / 1000 - now_us;
+                        let mut taken = t.clone();
+                        taken.t0_us += ahead;
+                        let r = self.board.take(taken, now / 1000);
+                        let r = Reply { boot, now_us: r.now_us - ahead, until_us: r.until_us - ahead };
                         // now and then the answer takes its time
                         let back = if self.uniform() > 0.95 { 120e6 } else { 1e6 + 12e6 * self.uniform() };
                         push(&mut events, &mut store, now_ns + back, Event::Answered(t, r));
@@ -897,6 +1008,10 @@ mod tests {
                     Event::Answered(t, r) => {
                         c.posted(&t, &r);
                         push(&mut events, &mut store, now_ns + 30e6, Event::Poll);
+                    }
+                    Event::Restarts => {
+                        self.board.run_to(now / 1000);
+                        self.board.train = None;
                     }
                     Event::Gone(eye) => c.gone(eye),
                     Event::Back(eye) => c.back(eye),
@@ -918,12 +1033,20 @@ mod tests {
             let mut t = Told { least_ns: f64::INFINITY, ..Told::default() };
             // number -> the pulse, by when it began
             let mut flashes: BTreeMap<i64, i64> = BTreeMap::new();
-            let first = [A, B].map(|e| self.told.iter().position(|x| x.0 == e && x.3.is_some()).unwrap_or(usize::MAX));
+            let first = [A, B].map(|e| self.told.iter().position(|x| x.0 == e && x.3.n.is_some()).unwrap_or(usize::MAX));
             let mut last = [i64::MIN; 2];
-            for (i, (eye, ts, m, flash)) in self.told.iter().enumerate() {
+            for (i, (eye, ts, m, when)) in self.told.iter().enumerate() {
                 let p = &self.phones[*eye];
                 let s = p.shutter;
                 let on_board = |ns: i64| p.board_ns((ts + ns) as f64) / 1000.0;
+                // a board that has stopped is found out when it is told again, twice a second: until then it is believed to flash
+                if self.restarts.is_some_and(|at| (at - 0.1..at + 0.7).contains(&(on_board(0) / 1e6 - 1.0))) {
+                    if let Some(n) = when.n {
+                        assert!(n > last[*eye], "the numbers grow");
+                        last[*eye] = n;
+                    }
+                    continue;
+                }
                 let (opens, over) = (on_board(0), on_board(s.skew_ns + s.exposure_ns));
                 let from = self.board.pulses.partition_point(|x| (x.1 as f64) < opens - 20_000.0);
                 let touch: Vec<&(char, i64, i64)> =
@@ -935,9 +1058,16 @@ mod tests {
                 if i > first[A].max(first[B]) {
                     t.frames[*eye] += 1;
                 }
-                let Some(f) = flash else { continue };
+                let Some(n) = when.n else {
+                    // it is in its place among a's frames all the same, but for what the clocks cannot know before they are measured
+                    if let Some(t) = when.t_ns {
+                        let own = self.phones[A].camera_ns(p.board_ns((ts + s.middle_ns()) as f64));
+                        assert!((t as f64 - own).abs() < 2.5e6, "{}'s frame at {ts} is {} ms off", EYES[*eye], (t as f64 - own) / 1e6);
+                    }
+                    continue;
+                };
                 let lit = of('a');
-                assert_eq!(lit.len(), 1, "{}'s frame at {ts} was told of flash {} and saw {touch:?}", EYES[*eye], f.n);
+                assert_eq!(lit.len(), 1, "{}'s frame at {ts} was told of flash {n} and saw {touch:?}", EYES[*eye]);
                 let &(_, a, b) = lit[0];
                 let late = LED_LATE_NS as f64 / 1000.0;
                 let (from, to) = (a as f64 + late - on_board(s.skew_ns), on_board(s.exposure_ns) - (b as f64 + late));
@@ -950,16 +1080,16 @@ mod tests {
                 t.least_ns = t.least_ns.min(edge * 1000.0);
                 let at = p.camera_ns((a + b) as f64 * 500.0) + LED_LATE_NS as f64 - *ts as f64;
                 t.worst_ns = t.worst_ns.max((at - m.flash_at_ns.unwrap() as f64).abs());
-                assert!(*flashes.entry(f.n).or_insert(a) == a, "flash {} is two", f.n);
-                assert!(f.n > last[*eye], "the numbers grow");
-                last[*eye] = f.n;
+                assert!(*flashes.entry(n).or_insert(a) == a, "flash {n} is two");
+                assert!(n > last[*eye], "the numbers grow");
+                last[*eye] = n;
                 if i > first[A].max(first[B]) {
                     t.lit[*eye] += 1;
                 }
             }
             let times: Vec<i64> = flashes.values().copied().collect();
             assert!(times.is_sorted(), "and the flashes with them");
-            t.shared = flashes.keys().filter(|n| [A, B].iter().all(|e| self.told.iter().any(|x| x.0 == *e && x.3.is_some_and(|f| f.n == **n)))).count();
+            t.shared = flashes.keys().filter(|n| [A, B].iter().all(|e| self.told.iter().any(|x| x.0 == *e && x.3.n == Some(**n)))).count();
             t.flashes = flashes.len();
             t
         }
@@ -992,6 +1122,7 @@ mod tests {
                 shutter: Shutter { exposure_ns: (period - GAP_NS as f64) as i64, skew_ns: (readouts[e] * 1e6) as i64 },
                 loses: [7, 11][e],
                 away: (0.0, 0.0),
+                deaf: f64::INFINITY,
             };
             p.first_ns = p.camera_ns(1e9 + shift) as i64;
             p
@@ -1106,7 +1237,7 @@ mod tests {
             assert_eq!(by[0], "ab");
             assert!(by.contains(&EYES[1 - eye]) && by.last() == Some(&"ab"), "{by:?}");
             // the other one went on without a hole
-            let other: Vec<i64> = w.told.iter().filter(|x| x.0 == 1 - eye && x.3.is_some()).map(|x| x.1).collect();
+            let other: Vec<i64> = w.told.iter().filter(|x| x.0 == 1 - eye && x.3.n.is_some()).map(|x| x.1).collect();
             let hole = other.windows(2).map(|p| p[1] - p[0]).max().unwrap();
             assert!(hole < 1_000_000_000, "{} ms", hole / 1_000_000);
             eprintln!("{} away: {by:?}, {t:?}, the longest hole {} ms", EYES[eye], hole / 1_000_000);
@@ -1121,7 +1252,7 @@ mod tests {
         let why = w.problems.last().unwrap();
         assert!(why.contains("0.0 ms at most") && why.contains("at 15 frames a second"), "{why}");
         assert_eq!((c.describe()["state"].as_str(), w.board.trains), (Some("waiting"), 0));
-        assert!(w.told.iter().all(|t| t.3.is_none()));
+        assert!(w.told.iter().all(|t| t.3.n.is_none()));
     }
 
     #[test]
@@ -1168,10 +1299,10 @@ mod tests {
         let mut w = World::new(phones(15.0, [29.65, 15.0], 0.2, 0.0, [0.0; 2]), 9);
         let mut c = Pair::new(&pulses(&["a=300", "d=1500"]), false, true);
         w.play(&mut c, 20.0);
-        let (eye, ts, ..) = *w.told.iter().rev().find(|t| t.3.is_some()).unwrap();
+        let (eye, ts, ..) = *w.told.iter().rev().find(|t| t.3.n.is_some()).unwrap();
         let told = |c: &mut Pair| {
             let mut m = w.meta(eye);
-            (c.light(eye, ts, &mut m), m)
+            (c.light(eye, ts, &mut m).n, m)
         };
         assert!(told(&mut c).0.is_some());
         c.failed("no answer".into());
@@ -1180,5 +1311,58 @@ mod tests {
         c.posted(&t, &Reply { boot: 6, now_us: 5, until_us: 2_000_005 });
         assert_eq!(told(&mut c), (None, w.meta(eye)));
         assert_eq!(c.describe()["problem"], "the board started anew");
+    }
+
+    /// A brown-out: the board's clock begins at nothing, and what was told goes on where it was.
+    #[test]
+    fn a_board_that_starts_anew_is_followed_and_the_numbers_go_on() {
+        for (deaf, restarts) in [(None, 50.0), (Some(A), 50.0), (Some(B), 50.0)] {
+            let mut ph = phones(15.0, [29.65, 15.0], 0.3, 40.0, [30e-6, -20e-6]);
+            if let Some(e) = deaf {
+                ph[e].deaf = restarts;
+            }
+            let mut w = World::new(ph, 21);
+            w.restarts = Some(restarts);
+            let mut c = Pair::new(&pulses(&["a=300", "d=2500"]), true, true);
+            w.play(&mut c, 100.0);
+            // that the numbers grow, each of one flash, is asserted there
+            w.check();
+            let anew = |x: &&(usize, i64, FrameMeta, Moment)| w.phones[x.0].board_ns(x.1 as f64) > 1e9 + (restarts + 9.0) * 1e9;
+            for e in [A, B] {
+                let after: Vec<_> = w.told.iter().filter(|x| x.0 == e).filter(anew).collect();
+                let lit = after.iter().filter(|x| x.3.n.is_some()).count();
+                if deaf == Some(e) {
+                    assert_eq!(lit, 0, "nobody knows when {}'s frames are", EYES[e]);
+                } else {
+                    assert!(lit * 100 > after.len() * 90, "{deaf:?}: {lit} of {} of {}'s", after.len(), EYES[e]);
+                }
+            }
+            if deaf != Some(A) {
+                // and each has its moment, later than the one before
+                let mut of_a: Vec<(i64, Option<i64>)> = w.told.iter().filter_map(|x| Some((x.3.n?, x.3.t_ns))).collect();
+                of_a.sort_unstable();
+                assert!(of_a.iter().all(|x| x.1.is_some()) && of_a.is_sorted_by_key(|x| x.1), "{deaf:?}");
+            }
+            assert!(w.problems.iter().any(|p| p.contains("started anew")), "{:?}", w.problems);
+        }
+    }
+
+    /// The room exposes the pictures: the flashes are known and the laser told, but no two frames are of one moment, and that is said.
+    #[test]
+    fn frames_the_room_exposes_are_not_joined_and_that_is_said() {
+        for (room, flash, why) in [(170.0, &["a=300", "d=1500"][..], "the room outshines the flash in the pictures of phone a and b"), (12.0, &["d=2500"][..], "no LED flashes")] {
+            let mut w = World::new(phones(15.0, [29.65, 15.0], 0.4, 0.0, [0.0; 2]), 4);
+            w.room = room;
+            let mut c = Pair::new(&pulses(flash), true, true);
+            w.play(&mut c, 60.0);
+            let after = &w.told[w.told.len() - 200..];
+            assert!(after.iter().all(|t| t.3.n.is_none() && t.3.t_ns.is_some() && t.2.flash_at_ns.is_none()), "{why}");
+            assert!(after.iter().filter(|t| t.2.laser == Some(true)).count() > 180, "the laser is told of");
+            let (d, said) = (c.describe(), w.said.iter().find(|s| s.2["what"] == "running").unwrap());
+            assert_eq!((d["state"].as_str(), d["by"].as_str()), (Some("running"), Some("ab")), "{d}");
+            let problem = d["problem"].as_str().unwrap();
+            assert!(problem.starts_with("the two phones are not joined") && problem.contains(why), "{problem}");
+            assert!(said.1.as_ref().unwrap().contains(problem) && said.2["not_joined"] == problem, "{said:?}");
+        }
     }
 }

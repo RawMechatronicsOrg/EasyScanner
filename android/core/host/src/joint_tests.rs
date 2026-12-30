@@ -45,6 +45,8 @@ struct Run {
     parts: Pose,
     /// How large the pictures come, of those the lenses were calibrated on.
     size: f64,
+    /// The frames given have no number and no moment on a's clock.
+    unknown: bool,
 }
 
 /// The two engines' folders of a pair with their calibrations, and what they were configured with.
@@ -74,7 +76,7 @@ fn start(name: &str, bench: Bench, there: Option<Bench>, adjust: When) -> Run {
     // both are there from the start
     joint.back(A);
     joint.back(B);
-    Run { joint, dir, bench: there.unwrap_or(bench), r: Rand::new(11), gyro: [0; 2], y: vec![90; 1440 * 1080], c: vec![128; 720 * 540], parts, size: 1.0 }
+    Run { joint, dir, bench: there.unwrap_or(bench), r: Rand::new(11), gyro: [0; 2], y: vec![90; 1440 * 1080], c: vec![128; 720 * 540], parts, size: 1.0, unknown: false }
 }
 
 /// The time of a phone's frame of flash `n` on its own clock.
@@ -134,7 +136,7 @@ impl Run {
 
     #[allow(clippy::too_many_arguments)]
     fn give(&mut self, eye: usize, n: i64, rig: &Pose, sees: &Sees, says: Says, parts: Parts, doubt: Option<i64>) {
-        self.give_as(Some(n), eye, n, rig, sees, says, parts, doubt);
+        self.give_as((!self.unknown).then_some(n), eye, n, rig, sees, says, parts, doubt);
     }
 
     /// `n`: when it was. `known`: the flash's number, as far as that is known.
@@ -452,6 +454,41 @@ fn a_lost_frame_does_not_hand_the_rig_to_the_phone_that_is_wrong() {
     let was = by(&r);
     run(&mut r, 138..140, [Says::Nothing, GOOD]);
     assert_eq!(by(&r)[2], was[2] + 2, "{}", r.joint.status());
+    let (_, dir) = r.end();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Before the clocks are known b's frames have a place on none but its own: the way that begins after them is followed all the same.
+#[test]
+fn frames_from_before_the_clocks_are_known_do_not_lead_the_way_astray() {
+    let bench = Bench::new(Layout::Upright, Part::Mixed);
+    let mut r = start("early", bench.clone(), None, When::Off);
+    let sweep = Sweep::new(&bench, &mut Rand::new(9), 30.0, 40.0);
+    let way = |t: i64| sweep.pose(t as f64 * 1e-9 - 3.0);
+    let bad = Says::Pose(How::Map, [0.012, 0.0, 0.01], [3.0, -4.0, 5.0]);
+    // no line is seen: of two poses apart only the way so far can tell which is right
+    let flash = |r: &mut Run, n: i64, known: bool, says: [Says; 2]| {
+        let rig = way(n * FLASH_NS);
+        r.feel(n * FLASH_NS, &way);
+        let mut sees = r.bench.flash(&rig, &mut r.r);
+        for eye in [A, B] {
+            sees[eye].line.clear();
+            r.unknown = !known;
+            r.give(eye, n, &rig, &sees[eye], says[eye], Parts::default(), None);
+        }
+        r.unknown = false;
+    };
+    for n in 1..10 {
+        flash(&mut r, n, false, [GOOD, GOOD]);
+    }
+    for n in 10..30 {
+        flash(&mut r, n, true, [GOOD, GOOD]);
+    }
+    for n in 30..40 {
+        flash(&mut r, n, true, [GOOD, bad]);
+    }
+    r.flush();
+    assert_eq!((r.by("ab"), r.by("a"), r.by("none")), (20, 10, 0), "{}", r.joint.status());
     let (_, dir) = r.end();
     let _ = fs::remove_dir_all(&dir);
 }

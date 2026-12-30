@@ -63,7 +63,7 @@ use crate::hosted::Phone;
 use crate::refine::{Refiner, When};
 use crate::replay::{Step, base_name, object, unused, unused_export};
 use crate::stream_capture::{Filed, Notes, StreamCapture};
-use crate::strobe::{self, Flash, Light, Strobe};
+use crate::strobe::{self, Light, Moment, Strobe};
 use crate::view::View;
 use crate::writer::{CaptureWriter, NewCapture, utc};
 use crate::yuv::{Colour, Range};
@@ -169,7 +169,7 @@ pub trait Tap: Send {
 pub struct Tapped<'a> {
     pub ts_ns: i64,
     pub meta: FrameMeta,
-    pub flash: Option<Flash>,
+    pub flash: Option<Moment>,
     /// The whole result, as [`crate::boardless`] left it.
     pub out: &'a [f32],
     pub frame: &'a YuvFrame<'a>,
@@ -401,7 +401,7 @@ struct Ready {
     f: Decoded,
     ts_ns: i64,
     meta: FrameMeta,
-    flash: Option<Flash>,
+    flash: Option<Moment>,
 }
 
 enum Control {

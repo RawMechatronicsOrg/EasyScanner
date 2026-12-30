@@ -112,7 +112,7 @@ pub struct Seen<'a> {
     pub eye: usize,
     /// The number of the flash that lit it: the other phone's frame of this moment has the same. `None`: not known, or none did.
     pub n: Option<i64>,
-    /// The flash's moment on a's camera clock.
+    /// On a's camera clock: the flash's moment, or that of a frame without one. `None` until the clocks are known.
     pub t_ns: Option<i64>,
     /// The frame's own time on its own camera's clock.
     pub ts_ns: i64,
@@ -388,7 +388,7 @@ struct Worker {
     last: [Option<i64>; 2],
     there: [bool; 2],
     joined: Option<i64>,
-    /// How far each phone's clock is ahead of a's: known from its first flash on.
+    /// How far each phone's clock is ahead of a's, once a frame told: b's frames before that have no moment.
     ahead: [Option<i64>; 2],
     /// What the other has seen of the board moved, this one has not yet: its map is of before.
     stale: [bool; 2],
@@ -583,7 +583,8 @@ impl Worker {
         }
         // both moments are the middle of the exposure
         let Some(t_ns) = g.t_ns.or(self.ahead[eye].map(|a| taken.t - a)) else {
-            // before b's first flash nothing says when that was by a's clock: it has no place on the way, nor in the scan
+            // before the clocks are known b's frame is of no moment on a's: by its own time the way would seem to have been far ahead,
+            // or long ago, and nothing after it would follow
             return self.heed(eye, &g.parts, g.doubt);
         };
         let half = Half {
