@@ -204,8 +204,13 @@ Measured on the A23 on 2026-12-27: a 0.5 ms flash with a period 0.1 ms longer
 than the frame's creeps down the picture, and the speed of its edge over the
 rows is the readout. 1080 rows took 29.72, 29.61 and 29.64 ms (exposures of 10
 and 28 ms), top row first; `SENSOR_ROLLING_SHUTTER_SKEW` says 20.09 at the same
-time. To repeat it on another phone: a stream without `--strobe`, meanwhile
-`strobe.py … run --a 500 --period-ns 33421484`.
+time. On another phone, held still before something plain in a dark room:
+
+    easyscanner-host readout http://PHONE:8080 --strobe http://192.168.0.50 --lock
+
+It flashes at two moments of the readout and measures the rows at which the light
+ends (simulated to 0.07 ms, not run on a phone yet). By hand, as it was done here:
+a stream without `--strobe`, meanwhile `strobe.py … run --a 500 --period-ns 33421484`.
 
 The engine places every row of an unflashed frame by this number too, so
 `--readout-ns` is for runs without a strobe as well. The phone's own engine

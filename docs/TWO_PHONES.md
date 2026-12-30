@@ -195,13 +195,13 @@ two/b/  live_intrinsics.json  laser_plane.json  boardless.json
  "rig": {"…": "the calibration above, or null"}}
 ```
 
-`pair.jsonl`, a JSON object a line:
+`pair.jsonl`, a JSON object a line, each with `t_host_us`, this PC's clock:
 
 | `k` | |
 |---|---|
 | `flash` | `eye`, `ts_ns` (its camera's clock), `n`: the number of the flash that lit it, the same for both phones' frames of one moment; `t_ns`: that moment on a's camera clock. Only frames whose flash is known |
-| `strobe` | What the strobe did, as in `stream.jsonl`, with `eye` where it is of one; `overlap_ms` once both are lit together |
-| `gone`, `back` | `eye`, `why`: a phone dropped out, or is there again |
+| `strobe` | `what` it did: `measured` or `not measured` (of one `eye`); `running` with `by` (`"ab"`, `"a"`, `"b"`), `period_ns`, `overlap_ms`, `trim_us` and `lit` of a and of b, and the `laser` (`every`, `phase`, counted by `n`); `moved`: the flash went to the shutters' other overlap; `no keep`: the board cannot keep the laser's driver awake |
+| `gone`, `back` | `eye`, `why`: a phone dropped out, or is there again; `t_ns`: the latest flash before it |
 | `cmd` | `name`, `arg`: a command given to both engines |
 
 `joint/joint.jsonl`, a line for each flash of the scan: `n`, `t_ns`, `by` (`"ab"`, `"a"`, `"b"` or `null`: whose
@@ -209,6 +209,10 @@ pose it is), `r`, `t` (the rig's pose, board to a's camera, in the engine's boar
 (how far b's pose carried over is from a's), `points` (`[a, b]`), `line` (what the line seen by both says of the laser's
 plane: `points`, `off_mm`), `depths` (points found by stereo). `joint/sessions/<id>/` holds `scan_adjusted.ply`,
 `scan_adjusted_laser.ply` and `adjust.json` as one phone's scan has them ([CAPTURE.md](CAPTURE.md)).
+
+`a.engine/` and `b.engine/` hold a copy of each phone's `boardless.json` where the run had `--boardless`, so that a capture
+replays without the calibrations' folder. `joint/` is there only when `two/pair.json` was. `n` can jump after a pause of the
+flashes; it never goes back.
 
 The rest of the tools read `a` and `b` as the captures they are.
 
@@ -224,6 +228,8 @@ The rest of the tools read `a` and `b` as the captures they are.
 | `core/host/src/rig.rs` | The fixed pose between the cameras; one pose from two; when they disagree |
 | `core/host/src/joint.rs` | What both saw of one flash joined, and given to the fit |
 | `core/host/src/stereo.rs` | The line and the texture found in both pictures |
+| `core/host/src/watch.rs` | Whether the laser's plane and the mount are still where the calibration has them |
+| `core/host/src/readout.rs` | A camera's readout measured with the board, `easyscanner-host readout` |
 
 Each phone's stream stays what it is with one phone: its own capture, engine and tracker. That is on purpose. Either can
 go on alone, each capture is whole, and nothing of the one-phone path is another when there is no pair. What joins them
