@@ -140,9 +140,9 @@ two/b/  live_intrinsics.json  laser_plane.json  boardless.json
 
 ```json
 {"schema": "easyscanner.pair.v1", "made_utc": "2026-12-30T12:00:00Z",
- "b_in_a": {"r": [[1, 0, 0], [0, 0.9, 0.436], [0, -0.436, 0.9]], "t_mm": [0, -156.1, 35.0]},
- "sure": {"turn_deg": 0.01, "shift_mm": 0.05}, "baseline_mm": 160.0,
- "laser": {"n": [0, -0.976, -0.219], "d": 0.0, "rms_mm": 0.1, "apart_deg": 0.02, "apart_mm": 0.05},
+ "b_in_a": {"r": [[1, 0, 0], [0, 0.9135, 0.4067], [0, -0.4067, 0.9135]], "t_mm": [0.0, -176.1, 37.4]},
+ "sure": {"turn_deg": 0.01, "shift_mm": 0.05}, "baseline_mm": 180.0,
+ "laser": {"n": [0, -0.9781, -0.2079], "d": 78.3, "rms_mm": 0.1, "apart_deg": 0.02, "apart_mm": 0.05},
  "views": 120, "held_out_px": 0.3,
  "a": {"width": 1440, "height": 1080, "fx": 1094.0, "phone_number": 1},
  "b": {"width": 1440, "height": 1080, "fx": 1101.0, "phone_number": 2}}
