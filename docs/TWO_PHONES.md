@@ -322,6 +322,11 @@ host as a live scan goes (`replay-pair`, `replay`):
 With the calibration as `calibrate.py` found it from a film of its own, in place
 of the true one, the first column is the same: 0.17 / 0.53 mm, 48.9 / 59.8 %.
 
+The model of that scan ([research/postscan](../research/postscan/README.md#two-phones), 10 minutes): all 737 flashes placed,
+the mount found 0.025 deg and 0.05 mm from its calibration, the two phones' surfaces 0.005 mm apart, the colours of the two
+matched. The laser had left 55 % of the surface to be guessed; the search by many views, where it did not reach, brought
+that down to 27 %.
+
 **The last column is what the way to [30 frames a second](#one-flash-two-shutters) is
 worth**: two phones whose readouts are short enough (it was rendered with 10 ms
 each), or two like the A23 with one camera's phase shifted, which needs a change
