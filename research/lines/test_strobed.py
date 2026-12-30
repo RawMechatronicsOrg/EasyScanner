@@ -273,7 +273,7 @@ class ByItsCode(Made):
     def test_another_guide_has_read_it(self):
         g = self.guide()
         self.see(self.guide(), self.NEW)
-        g.wish = "scan"
+        g.wish, g.shelf.look = "scan", lambda: None  # the list of scans is looked through beside, and writes into the folder that goes when this is over
         with self.assertRaises(st.Stop):
             g.home()
         self.assertEqual(g.board, self.NEW)
