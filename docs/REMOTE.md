@@ -152,7 +152,7 @@ frame without a pose too. A board that is in sight all the same is told of nowhe
 | `ready` | The laser's plane is known and the sensors tell: the walk can begin. Else `why` says what is missing |
 | `pose` | `map`: in the first map; `apart`: in a later part; `lost` |
 | `part` | As above |
-| `growing` | What the map in hand has and what it needs before it tells poses, `null` once it does: `points`, `points_needed`; `depths` told by the laser, `depths_needed`; how far the camera went aside, `aside_mm`, `aside_needed_mm` (`null` until it is known how far off the scene is) |
+| `growing` | What the map in hand has and what it needs before it tells poses, `null` once it does: `points`, `points_needed`; `depths` told by the laser, `depths_needed`; how far the camera went aside, `aside_mm`, and about how far it must, `aside_needed_mm` (`null` until it is known how far off the scene is); in how many kept pictures in a row its size was right by the laser, `fits`, `fits_needed` |
 | `line` | How many points of the laser's line the last lit frame had, without the green specks that are none of it |
 
 ## Over adb, not over the network

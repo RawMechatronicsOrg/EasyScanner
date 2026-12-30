@@ -75,9 +75,10 @@ const SAYS: (usize, f64) = (20, 1.1);
 /// A young map tells poses once its size was right to this share in so many kept pictures in a row; where it is off by more it is put right.
 const RIGHT: f64 = 0.03;
 const FITS: usize = 3;
-/// Of a grown one the last so many kept pictures are asked. Is it off by more than this in so many of them in a row, no pose is told, and in so
-/// many that all the pictures asked are others, the way goes on in a new part: it is not as large as what it shows, and grows on like that. By
-/// the edge of a shelf a map that is right was said to be 19 % off in 12 pictures in a row, and 47 % in 13.
+/// Of a grown one the last so many kept pictures are asked. Said to be off by more than this in so many and never right between, it is in doubt
+/// and tells no pose. If nothing says that it is right until all the pictures asked are others, the way goes on in a new part: the map is not as
+/// large as what it shows, and grows on like that. By the edge of a shelf a map that is right was said to be 19 % off in 12 pictures in a
+/// row, and 47 % in 13.
 const ASKED: usize = 30;
 const WRONG: f64 = 0.06;
 const DOUBTED: usize = 15;
@@ -304,7 +305,8 @@ pub struct Out {
     pub joined: Vec<Joined>,
 }
 
-/// A map that is too young to tell poses: its known points, its depths by the laser and how far the camera went, and what is needed of each.
+/// A map that is too young to tell poses: its known points, its depths by the laser and how far the camera went, and what is needed of each; of
+/// the way aside about what is needed, for with no board it is the size that must be known.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Growing {
     pub points: usize,
@@ -313,6 +315,9 @@ pub struct Growing {
     pub depths_needed: usize,
     pub aside_mm: f64,
     pub aside_needed_mm: f64,
+    /// In how many kept pictures in a row its size was right by the laser.
+    pub fits: usize,
+    pub fits_needed: usize,
 }
 
 /// A picture to find the pose of.
@@ -502,8 +507,8 @@ pub struct Tracker {
     denied: usize,
     /// How many more poor poses there were of late than good ones.
     worn: usize,
-    /// In how many kept pictures in a row a young map was as large as the laser says.
-    fits: usize,
+    /// In how many kept pictures in a row a young map was as large as the laser says; `None` until the camera's shift has told its size once.
+    fits: Option<usize>,
     /// Kept pictures it had when its points were last compared with those of another part.
     compared: usize,
     /// How much deeper the laser shows known points of the board's map, shares; and the scene than the board's face, about.
@@ -575,7 +580,7 @@ impl Tracker {
             mute: 0,
             denied: 0,
             worn: 0,
-            fits: 0,
+            fits: None,
             compared: 0,
             deeper: Default::default(),
             scene: 1.0,
@@ -1424,7 +1429,8 @@ impl Tracker {
                 line[y * across + x].push(i);
             }
         }
-        if self.opt.alone && self.young {
+        if self.opt.alone && self.young && self.fits.is_none() {
+            // once the camera's shift has told the size it is that which counts: the points lit are drawn to the line in a map of any size
             self.resize(laser, pose, motion);
         }
         let off = 1.0 + if self.deeper.len() >= 100 { median(&mut self.deeper.iter().copied().collect::<Vec<_>>()) } else { 0.0 };
@@ -1593,7 +1599,7 @@ impl Tracker {
     /// While the map in hand tells no poses yet: what it has and what it lacks.
     pub fn growing(&self) -> Option<Growing> {
         let (aside_mm, aside_needed_mm) = self.aside_mm();
-        (self.young || self.opt.alone && self.pose.is_none()).then(|| Growing { points: self.size().1, points_needed: GROWN, depths: self.keyframes.iter().map(|k| k.deep.len()).sum(), depths_needed: DEPTHS, aside_mm, aside_needed_mm })
+        (self.young || self.opt.alone && self.pose.is_none()).then(|| Growing { points: self.size().1, points_needed: GROWN, depths: self.keyframes.iter().map(|k| k.deep.len()).sum(), depths_needed: DEPTHS, aside_mm, aside_needed_mm, fits: self.fits.unwrap_or(0), fits_needed: if self.opt.alone { FITS } else { 0 } })
     }
 
     /// How deep the scene is against the board's face, for a new part's first points.
@@ -1658,7 +1664,7 @@ impl Tracker {
         self.met.clear();
         (self.hint, self.left) = (None, None);
         (self.compared, self.mute, self.denied, self.worn) = (0, 0, 0, 0);
-        (self.farthest, self.fits) = (0.0, 0);
+        (self.farthest, self.fits) = (0.0, None);
         self.speed = hands(self.speed);
         if let Some(i) = &mut self.inertia {
             // its frame is told by where the camera is believed to be: that is no guess in it
@@ -1677,7 +1683,7 @@ impl Tracker {
         }
         let Some(r) = self.inertia.as_ref().and_then(|i| i.level(s.t)).filter(|_| !laser.is_empty()) else { return };
         let pose = Pose { r, t: [0.0; 3] };
-        (self.pose, self.t, self.young, self.before, self.farthest, self.fits) = (Some(pose), s.t, true, None, 0.0, 0);
+        (self.pose, self.t, self.young, self.before, self.farthest, self.fits) = (Some(pose), s.t, true, None, 0.0, None);
         if let Some(i) = &mut self.inertia {
             i.again(&pose, s.t, &doubt(0.01, 0.01), None);
         }
@@ -2075,7 +2081,7 @@ impl Tracker {
             };
             self.mute = if self.told(out) { 0 } else { self.mute + 1 };
             let poor = self.poor(out);
-            let doubted = poor || self.denied > DOUBTED;
+            let doubted = poor || self.denied >= DOUBTED;
             self.worn = if poor { self.worn + 1 } else { self.worn.saturating_sub(1) };
             if self.opt.anew > 0 && self.worn >= POOR_LONG {
                 return self.anew(&s, &laser, out);
@@ -2122,23 +2128,34 @@ impl Tracker {
         }
         if self.opt.alone && out.kept {
             out.size = self.size_told(if self.young { YOUNG_KEPT } else { ASKED });
-            match out.size {
-                Some(k) if self.young && (k - 1.0).abs() > RIGHT => {
-                    self.enlarge(1.0 / k);
-                    self.fits = 0;
-                }
-                Some(_) if self.young => self.fits += 1,
-                Some(k) => self.denied = if (k - 1.0).abs() > WRONG { self.denied + 1 } else { 0 },
-                None => (self.fits, self.denied) = (0, self.denied.saturating_sub(1)),
+            let lit = s.t - self.lit < 0.5;
+            if self.young {
+                self.fits = match out.size {
+                    Some(k) if (k - 1.0).abs() > RIGHT => {
+                        self.enlarge(1.0 / k);
+                        Some(0)
+                    }
+                    Some(_) => Some(self.fits.unwrap_or(0) + 1),
+                    None => self.fits.map(|_| 0),
+                };
+            } else {
+                self.denied = match out.size {
+                    Some(k) if (k - 1.0).abs() > WRONG => self.denied + 1,
+                    Some(_) => 0,
+                    // a doubt ends one way or the other
+                    None if lit && self.denied >= DOUBTED => self.denied + 1,
+                    None => self.denied.saturating_sub(1),
+                };
             }
-            if self.opt.anew > 0 && self.denied >= DENIED {
-                (out.pose, out.how) = (None, How::Lost);
+            // with no line a new one would not grow
+            if self.opt.anew > 0 && self.denied >= DENIED && lit {
+                (out.pose, out.how, out.size) = (None, How::Lost, None);
                 return self.anew(&s, &laser, out);
             }
         }
         if self.young {
             let few = self.size().1 < GROWN || self.keyframes.iter().map(|k| k.deep.len()).sum::<usize>() < DEPTHS;
-            self.young = few || self.opt.alone && self.fits < FITS;
+            self.young = few || self.opt.alone && self.fits < Some(FITS);
         }
         if self.young && self.keyframes.len() > YOUNG_KEPT {
             self.anew(&s, &laser, out);
@@ -2741,10 +2758,19 @@ mod tests {
         }
         let wrong = k.size_told(ASKED).unwrap();
         assert!((wrong / 1.3 - 1.0).abs() < 0.03, "{wrong:.3}");
-        // put right by that word, all of it is as it was
+        // put right by that word the camera's way is as it was
         k.enlarge(1.0 / wrong);
         let mended = k.size_told(ASKED).unwrap();
         assert!((mended - 1.0).abs() < 0.01, "{mended:.3}");
+        // and stays so: the points are now nearer than the line, and what took a young map's size from them has no more say
+        let far = |k: &Tracker| norm(sub(k.keyframes[k.keyframes.len() - 1].pose.camera_position(), k.keyframes[0].pose.camera_position()));
+        let (went, last) = (far(&k), &k.keyframes[k.keyframes.len() - 1]);
+        let (pose, t) = (last.pose, last.t);
+        for (fits, by) in [(Some(0), 1.0), (None, 1.3)] {
+            (k.young, k.fits) = (true, fits);
+            k.light(&line(t, 0.0), &pose, &STILL);
+            assert!((far(&k) / went / by - 1.0).abs() < 0.05, "{fits:?}: {:.3}", far(&k) / went);
+        }
         // and a few points are no word
         k.keyframes.iter_mut().for_each(|q| q.lit.truncate(1));
         assert!(k.size_told(6).is_none());
