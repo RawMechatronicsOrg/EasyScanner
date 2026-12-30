@@ -21,7 +21,8 @@ What is measured, and what it cannot see:
   part of `held` is the laser's.
 - laser: the held points from the laser's own of another time (20 s and more before or after), across the surface they lie on, both from less
   than 1.3 m. No depth of the net is in it: it is the way alone.
-- cameras: from the reference's (reference.npz beside the tape: n, P world to camera), where there is one.
+- cameras: from the reference's (reference.npz beside the tape: n, P world to camera), where there is one. shape: the same with the way laid upon the
+  reference as a whole.
 - flat: near, but measured across the surface: its points lie 15 mm apart, so the distance to the nearest is some 5 mm even from one without fault.
 - pierced: the share of the near held points whose light would have had to come through a surface 3 to 30 cm before them: a sheet that is not there.
 - twice: the share of the surface with another sheet 3 to 13 cm before or behind it that faces the same way. Thin things do so by
@@ -348,6 +349,12 @@ def judge(tape, room, mend, held, lines=None, name=None):
         d = np.linalg.norm(centres(P) - centres(r["P"][k]), axis=1)
         turn = np.degrees(np.arccos(((np.einsum("nij,nij->n", P[:, :3, :3], r["P"][k][:, :3, :3]) - 1) / 2).clip(-1, 1)))
         s |= {"cameras_median_mm": _mm(np.median(d)), "cameras_p90_mm": _mm(np.quantile(d, 0.9)), "cameras_worst_mm": _mm(d.max()), "cameras_turn_p90_deg": round(float(np.quantile(turn, 0.9)), 2)}
+        c, e = centres(P), centres(r["P"][k])  # the same with the way laid upon the reference as a whole: its shape, wherever it stands
+        near = d <= np.quantile(d, 0.9)
+        u, _, v = np.linalg.svd((c[near] - c[near].mean(0)).T @ (e[near] - e[near].mean(0)))
+        turn_all = (u @ np.diag([1, 1, np.linalg.det(u @ v)]) @ v).T
+        shape = np.linalg.norm((c - c[near].mean(0)) @ turn_all.T + e[near].mean(0) - e, axis=1)
+        s |= {"shape_median_mm": _mm(np.median(shape)), "shape_p90_mm": _mm(np.quantile(shape, 0.9)), "shape_worst_mm": _mm(shape.max())}
         when = {f[0]: f[1] for f in tape.lines}
         more["cameras"] = np.array([when.get(n, 0.0) for n in r["n"][k]]), d
     s["judged_in_s"] = round(time.time() - began, 1)
