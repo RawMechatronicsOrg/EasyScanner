@@ -22,6 +22,9 @@ use crate::words::{self, Own};
 
 /// The cards' colours, as the guide's page has them.
 const HUES: [[u8; 3]; 6] = [[0x4c, 0x9b, 0xe8], [0xf2, 0xa5, 0x41], [0x5f, 0xc2, 0x7e], [0xe0, 0x65, 0x7a], [0xa9, 0x8b, 0xe0], [0x58, 0xc4, 0xc4]];
+/// A dot's tag: the card's number, or nobody's, and whether it was seen little.
+const NOBODY: u8 = 127;
+const SELDOM: u8 = 128;
 /// Of the height so much goes with the ceiling.
 const CEILING: f32 = 0.28;
 /// What changed longer ago than this is no news, s.
@@ -37,6 +40,8 @@ pub enum Paint {
     Height,
     Age,
     Card,
+    /// What is worth another visit.
+    Seldom,
 }
 
 /// What the person has set.
@@ -158,8 +163,9 @@ impl Scan {
 struct ToCard(CloudFeed);
 
 impl Draws for ToCard {
-    fn put(&self, number: u64, low: Vec3, span: f32, dots: &[Dot]) {
-        self.0.put(number, faf_cloud::Piece { low, span, dots: bytemuck::cast_slice(dots).to_vec() });
+    fn put(&self, number: u64, low: Vec3, span: f32, dots: &[Dot], seldom: bool) {
+        let tag = |who: u8| who.min(NOBODY) | if seldom { SELDOM } else { 0 };
+        self.0.put(number, faf_cloud::Piece { low, span, dots: dots.iter().map(|d| faf_cloud::Dot { at: d.at, normal: d.normal, colour: d.colour, tag: tag(d.who) }).collect() });
     }
     fn clear(&self) {
         self.0.clear();
@@ -198,6 +204,8 @@ pub fn run(asked: Asked) -> Result<(), String> {
         title,
         // it opens beside the page, and the keys stay where they were
         focused: false,
+        // a white bar above it would light the room
+        window_theme: Some(bevy::window::WindowTheme::Dark),
         resolution: WindowResolution::new(place.map_or(1180, |p| p.size[0]), place.map_or(940, |p| p.size[1])),
         ..default()
     };
@@ -369,12 +377,21 @@ fn look(time: Res<Time<Real>>, scan: Res<Scan>, mut desk: ResMut<Desk>, eye: Sin
         Paint::Picture => ColourBy::Own,
         Paint::Height => ColourBy::Height { low, high },
         Paint::Age => ColourBy::Age { over_s: NEWS_S },
-        Paint::Card => ColourBy::Tag,
+        Paint::Card | Paint::Seldom => ColourBy::Tag,
     };
     let cut = if desk.cut() > 0.0 { Cut::Plane { normal: Vec3::NEG_Z, at: Vec3::Z * (high - (high - low) * desk.cut()) } } else { Cut::None };
+    let tag = |i: u8| match (desk.paint, i & SELDOM != 0, i & NOBODY) {
+        (Paint::Seldom, true, _) => [255, 140, 40, 235],
+        (Paint::Seldom, false, _) => [96, 104, 112, 200],
+        (_, _, NOBODY) => [110, 110, 110, 230],
+        (_, _, who) => {
+            let [r, g, b] = HUES[usize::from(who) % HUES.len()];
+            [r, g, b, 230]
+        }
+    };
     for mut l in &mut looks {
         // the flash has to outshine it while the room is walked
-        let to = CloudLook { colour, cut, light: if scan.dark { 0.8 } else { 1.0 }, hide_backs: true, tags: (0..=255).map(|i: usize| if i == 255 { [110, 110, 110, 230] } else { let [r, g, b] = HUES[i % 6]; [r, g, b, 230] }).collect(), glow_s: if scan.told.state.done { 0.0 } else { 1.8 }, ..default() };
+        let to = CloudLook { colour, cut, light: if scan.dark { 0.8 } else { 1.0 }, hide_backs: true, tags: (0..=255).map(tag).collect(), glow_s: if scan.told.state.done { 0.0 } else { 1.8 }, ..default() };
         l.set_if_neq(to);
     }
 }

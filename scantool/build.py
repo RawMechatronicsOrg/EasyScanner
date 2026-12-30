@@ -677,6 +677,8 @@ class Build:
         s = dict(self.stats, out=str(Path(self.a.out).resolve()), workers=[w.told() for w in self.farm.workers], points=self.skin.points, pictures=self.skin.pictures.count, version=self.skin.version, over=self.over and not self.farm.left(), waiting=len(self.farm.waiting), dropped=self.farm.dropped,
                  behind_ms=round(float(np.median(list(self.behind)))) if self.behind else None)
         s |= {"feed": FEED, "lens": {k: self.walk.told["lens"][k] for k in ("width", "height", "fx", "fy", "cx", "cy", "dist")}, "card": self.card()}
+        if (seldom := self.skin.seldom()) is not None:
+            s["seldom"] = seldom
         if self.drawn is not None and not self.over:
             s["drawn_ms"] = round(1000 * (time.monotonic() - self.drawn))
         s["grid"] = {"low": list(self.a.low), "pieces": self.room.blocks, "side": BLOCK * self.a.voxel, "cube": self.a.voxel, "span": self.skin.span, "step": self.a.voxel / FINE}

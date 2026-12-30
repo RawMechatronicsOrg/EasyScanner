@@ -32,7 +32,7 @@ Some seven minutes the first time. The program is `target/release/easyscanner-vi
 | `2` Behind it | Over the shoulder. This is what it begins with |
 | `3` Free | Drag to turn it, the right button to move it, the wheel to come nearer; `W` `A` `S` `D` on foot, `Q` `E` down and up. **A double click** turns to a place and goes there. `Home`: all of the room. Whoever drags in another view is in this one from there |
 | `4` From above | A plan, without the ceiling |
-| `5` Picture, `6` Height, `7` Newest, `8` By card | What the colours say. Newest: what changed in the last half a minute is warm. By card: which graphics card worked it out |
+| `5` Picture, `6` Height, `7` Newest, `8` By card, `9` Seen little | What the colours say. Newest: what changed in the last half a minute is warm. By card: which graphics card worked it out. **Seen little: what is amber is worth another visit**, [below](#what-the-numbers-mean); not with `--steady`, which does not tell it |
 | `C` No ceiling | The upper 28 % of the height are left out. Walls that turn their back are never drawn, so a room is open from outside anyway |
 | `M` Measure | Click two places: how far they are apart. `Esc` ends it |
 | `N` Numbers | All of them, at the side |
@@ -53,6 +53,7 @@ laser's line, and no surface: the preview tells neither.
 | Surface, m² | The scan leaves one point in each column of 5 x 5 mm that the surface crosses, along the axis it faces most. So each point stands for 25 mm² over the largest part of its normal | Within 1 % on the made-up room, however it stands. A wall that stands twice counts twice |
 | Points | Those that are there | Exact |
 | Walk, walked | The builder's: seconds since the first pose, and metres, the hand's tremble left out | |
+| Seen little | The share of the surface in pieces of 24 cm that were seen less than by six pictures from a metre away | With the laser's lines of whole visits held back on the two workshop walks, of its points in such pieces 35 to 87 % lay over 30 mm from the surface, of those in well seen ones 6 to 9 % |
 | Into the room, pictures/s | How many more `used` counts than 8 s ago | |
 | From the camera to the room | `behind_ms`: from a frame's coming to this PC to its being in the grid, the median of the last sixty | The way from the phone to the PC is not in it |
 | From the camera to here | How old the newest picture was in the points that came last, when they were here | As above; and not the picture that is drawn of them, a sixtieth of a second later |

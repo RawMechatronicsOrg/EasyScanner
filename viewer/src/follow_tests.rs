@@ -10,12 +10,18 @@ use serde_json::json;
 #[derive(Default)]
 struct Drawn {
     pieces: Mutex<BTreeMap<u64, usize>>,
+    seldom: Mutex<std::collections::BTreeSet<u64>>,
     puts: AtomicU64,
     clears: AtomicU64,
 }
 
 impl Draws for Drawn {
-    fn put(&self, number: u64, _: Vec3, _: f32, dots: &[Dot]) {
+    fn put(&self, number: u64, _: Vec3, _: f32, dots: &[Dot], seldom: bool) {
+        if seldom {
+            held(&self.seldom).insert(number);
+        } else {
+            held(&self.seldom).remove(&number);
+        }
         self.puts.fetch_add(1, Ordering::Relaxed);
         held(&self.pieces).insert(number, dots.len());
     }
@@ -130,6 +136,22 @@ fn a_room_grows_as_it_is_told_and_what_is_known_goes_with_it() {
     let puts = drawn.puts.load(Ordering::Relaxed);
     thread::sleep(Duration::from_millis(900));
     assert_eq!(drawn.puts.load(Ordering::Relaxed), puts);
+}
+
+#[test]
+fn what_was_seen_little_is_told_to_who_draws_and_forgotten_again() {
+    let all: Vec<i32> = made::room(&made::grid(0.02), 0.0).keys().copied().collect();
+    let seldom = Arc::new(Mutex::new(all[..4].to_vec()));
+    let s = seldom.clone();
+    let feed = Fed::new(0, Arc::new(Mutex::new(Box::new(move |p: &str| halves(p, 2, json!({"seldom": *held(&s)}))))));
+    let drawn = Arc::<Drawn>::default();
+    let f = Follow::live(&format!("http://127.0.0.1:{}/room", feed.port), None, drawn.clone()).unwrap();
+    let are = |n: &[i32]| held(&drawn.seldom).iter().copied().eq(n.iter().map(|n| *n as u64));
+    until("four are marked", || are(&all[..4]) && f.told().seldom > 0.0);
+    *held(&seldom) = all[2..3].to_vec();
+    until("one is left", || are(&all[2..3]));
+    seldom.lock().unwrap().clear();
+    until("none is", || are(&[]) && f.told().seldom == 0.0);
 }
 
 #[test]

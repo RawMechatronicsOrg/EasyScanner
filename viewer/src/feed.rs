@@ -103,6 +103,8 @@ pub struct State {
     pub full: u64,
     pub outside: u64,
     pub known_again: Option<u64>,
+    /// The pieces that were seen little and are worth another visit; `None`: nobody says.
+    pub seldom: Option<Vec<i32>>,
     /// How far the laser's points that had no say are from the finished room, mm.
     pub off_mm: Option<f32>,
 }
@@ -177,6 +179,7 @@ impl State {
             full: v["room"]["full"].as_u64().unwrap_or(0) + u("no_room").unwrap_or(0),
             outside: v["room"]["outside"].as_u64().unwrap_or(0),
             known_again: u("known_again"),
+            seldom: v["seldom"].as_array().map(|a| a.iter().filter_map(|n| n.as_i64()?.try_into().ok()).collect()),
             off_mm: number(&v["judged"]["median_mm"]),
         })
     }

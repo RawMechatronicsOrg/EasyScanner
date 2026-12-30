@@ -84,6 +84,7 @@ def test_two_programs_that_ask_at_once_both_get_all_of_it():
             feeds[0].ask("/nowhere")
     s = next(s for s in states if s.get("camera") and s["points"] and "drawn_ms" in s)
     assert s["feed"] == build.FEED == ended["feed"] and s["lens"] == LENS and 0 <= s["drawn_ms"] < 60_000
+    assert ended["seldom"] == b.skin.seldom() and 0 < len(ended["seldom"]) < 0.3 * len(b.skin.pieces) and set(ended["seldom"]) <= set(b.skin.pieces)
     c = s["card"]
     assert c["own_mb"] > 50 and 0 < c["free_mb"] < c["mb"] and c["own_mb"] + c["free_mb"] <= c["mb"]
     # where the phone was in the room, in the frame of the points, and what the laser's line lay on: the walls. Before the tracker slips it is as true as can be
@@ -104,3 +105,28 @@ def test_a_frame_without_a_pose_says_so_and_no_more():
     # on a walk with no board: of a part that has only just begun nobody knows yet where it lies
     b.alone, b.leg, b.seen = True, 0, (time.monotonic(), Namespace(n=8, t=1.1, sure=True, part=1))
     assert b.now(7)["sure"] is False
+
+
+@cuda
+def test_what_was_seen_little_is_told():
+    from fuse import Room
+    from skin import Pictures, Skin
+    room = Room((-1, 0, -1), (1, 2.5, 1), 0.02)
+    skin = Skin(room, Pictures((64, 48), (4, 4), 2, room.device))
+    K, sure = np.array([[190.0, 0, 94], [0, 190, 126], [0, 0, 1]]), np.full((252, 189), 9)
+
+    def look(times, x):
+        pose = np.eye(4)
+        pose[:3, :3] = np.diag([-1, 1, -1]) @ [[1, 0, 0], [0, 0, 1], [0, -1, 0]]
+        pose[:3, 3] = -pose[:3, :3] @ [x, 0.5, 0]
+        for _ in range(times):
+            room.add(np.full((252, 189), 1.0), sure, np.full((252, 189, 3), 200, np.uint8), K, pose)
+    look(3, 0.45)  # three from a metre away on the one side, twenty on the other
+    look(20, -0.45)
+    skin.finish()
+    low, side = np.array(room.corner), 16 * room.size
+    x = lambda i: low[0] + (i // (skin.dim[1] * skin.dim[2]) + 0.5) * side  # noqa: E731
+    little, all_ = skin.seldom(), [i for i, (_, b) in skin.pieces.items() if b]
+    assert little and all(x(i) > 0 for i in little) and {i for i in all_ if x(i) > 0.35} <= set(little) < set(all_)
+    room.little = None
+    assert skin.seldom() is None

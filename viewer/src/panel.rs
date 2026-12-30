@@ -89,7 +89,7 @@ pub enum Does {
     Numbers,
 }
 
-pub const KEYS: [(Does, KeyCode, &str, &str); 11] = [
+pub const KEYS: [(Does, KeyCode, &str, &str); 12] = [
     (Does::Look(View::Phone), KeyCode::Digit1, "1", "With the phone"),
     (Does::Look(View::Behind), KeyCode::Digit2, "2", "Behind it"),
     (Does::Look(View::Free), KeyCode::Digit3, "3", "Free"),
@@ -98,6 +98,7 @@ pub const KEYS: [(Does, KeyCode, &str, &str); 11] = [
     (Does::Paint(Paint::Height), KeyCode::Digit6, "6", "Height"),
     (Does::Paint(Paint::Age), KeyCode::Digit7, "7", "Newest"),
     (Does::Paint(Paint::Card), KeyCode::Digit8, "8", "By card"),
+    (Does::Paint(Paint::Seldom), KeyCode::Digit9, "9", "Seen little"),
     (Does::Ceiling, KeyCode::KeyC, "C", "No ceiling"),
     (Does::Measure, KeyCode::KeyM, "M", "Measure"),
     (Does::Numbers, KeyCode::KeyN, "N", "Numbers"),
@@ -152,7 +153,7 @@ fn lay_out(mut commands: Commands, mut fonts: ResMut<Assets<Font>>, eye: Single<
                 }
             });
             b.spawn((row(12.0), Buttons)).with_children(|b| {
-                for group in [0..4, 4..8, 8..11] {
+                for group in [0..4, 4..9, 9..12] {
                     b.spawn((Node { border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(6)), overflow: Overflow::clip(), ..default() }, BorderColor::all(Ink::Quiet.of(false)))).with_children(|b| {
                         for (does, _, key, name) in &KEYS[group] {
                             b.spawn((Button, *does, Node { padding: UiRect::axes(px(12), px(9)), column_gap: px(7), align_items: AlignItems::Baseline, ..default() }, BackgroundColor(Color::NONE))).with_children(|b| {
@@ -194,7 +195,7 @@ fn press(buttons: Query<(&Interaction, &Does), Changed<Interaction>>, keys: Opti
 fn fold(strip: Single<(&mut Node, &ComputedNode), With<Strip>>, mut buttons: Single<&mut Node, (With<Buttons>, Without<Strip>)>, scale: Res<UiScale>) {
     let (mut node, laid) = strip.into_inner();
     let wide = laid.size.x * laid.inverse_scale_factor / scale.0;
-    let (to, items) = if wide > 1900.0 { (FlexDirection::Row, AlignItems::Center) } else { (FlexDirection::Column, AlignItems::Stretch) };
+    let (to, items) = if wide > 2050.0 { (FlexDirection::Row, AlignItems::Center) } else { (FlexDirection::Column, AlignItems::Stretch) };
     if node.flex_direction != to {
         (node.flex_direction, node.align_items) = (to, items);
         (buttons.flex_wrap, buttons.flex_shrink) = if to == FlexDirection::Row { (FlexWrap::NoWrap, 0.0) } else { (FlexWrap::Wrap, 1.0) };

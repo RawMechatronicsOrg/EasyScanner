@@ -36,7 +36,7 @@ table may change at any time.
 
 | Field | |
 |---|---|
-| `feed` | The version of this page. Missing: a builder from before it (no `/now`, `lens`, `card`, `drawn_ms`) |
+| `feed` | The version of this page. Missing: a builder from before it (no `/now`, `lens`, `card`, `drawn_ms`, `seldom`) |
 | `out` | The folder the room will be in: its name. **When it changes, forget all you have**, it is another room |
 | `version` | Of the cloud. When it is lower than yours the same room was begun anew: forget all |
 | `grid` | Where the pieces of the cloud lie: `low` [x, y, z], `pieces` [nx, ny, nz], `side`, `cube`, `span`, all m; `step`, how far apart the points are, m |
@@ -47,6 +47,7 @@ table may change at any time.
 | `frames`, `used`, `poor` | Frames that came; pictures in the room; pictures left out, for the laser told too little of them |
 | `behind_ms` | From a frame's coming to its being in the room, the median of the last sixty |
 | `drawn_ms` | How long ago the newest picture came that is in the points of `/cloud`. During the walk only |
+| `seldom` | The numbers of the pieces of the cloud whose surface was seen little, less than by six pictures from a metre away: they are worth another visit. On two walks a third to nine tenths of the laser's points in such pieces lay over 30 mm from the surface, elsewhere less than a tenth. Not with `--steady` |
 | `workers` | The cards that work out the depth: `name`, `card`, `state` (`starting`, `ready`, `no room on the card`, `gone`, `ended`), `pictures`, `a_second`, `ms` |
 | `card` | The memory of the card that has the room, MB (a million bytes): `name`, `mb`, all of it; `own_mb`, what the builder uses; `free_mb`, what it could still take |
 | `lens` | Of the phone's camera, px: `width`, `height`, `fx`, `fy`, `cx`, `cy`, and `dist`, OpenCV's five |
@@ -175,7 +176,7 @@ It answers as the guide does, `/frame` of the host on another port. A tape of a 
 
 ## What changes
 
-- **1** (2026-12-31): the first. `/state` and `/cloud` are as they had been since the Scan Tool began; new are `/now`, and in the state `feed`, `lens`, `card` and `drawn_ms`.
+- **1** (2026-12-31): the first. `/state` and `/cloud` are as they had been since the Scan Tool began; new are `/now`, and in the state `feed`, `lens`, `card`, `drawn_ms` and `seldom`.
 
 New fields may come at any time without a new number: leave alone what you do not know. The number goes up when something in here goes away or means something else, or
 when the bytes of the cloud change. A program should say so and stop where it finds a `feed` that is higher than it knows.

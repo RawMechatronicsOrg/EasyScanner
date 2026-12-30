@@ -8,7 +8,7 @@
 //! difference, and then within a degree by which way what is there takes the least floor. Along each of the three ways the half per cent of the points that lie furthest out on either side is left out, for a few are always seen through a
 //! door or in a mirror. It is the size of what was scanned, not of the room: a wall nobody walked along is not in it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::math::{Vec2, Vec3};
 
@@ -73,6 +73,8 @@ fn straightened(places: &[Vec3], turn: f32) -> f32 {
 pub struct Room {
     grid: Option<Grid>,
     pieces: BTreeMap<i32, Piece>,
+    /// Of these the scan says that they were seen little.
+    seldom: BTreeSet<i32>,
     dots: usize,
     area: f64,
 }
@@ -141,6 +143,23 @@ impl Room {
         self.area += area;
         self.pieces.insert(number, Piece { dots, corner, area, walls, upright, some });
         true
+    }
+
+    pub fn seldom(&self, number: i32) -> bool {
+        self.seldom.contains(&number)
+    }
+
+    /// Which pieces were seen little from now on. -> those of which that is new, or no more so: where each lies, and its points
+    pub fn mark(&mut self, seldom: &[i32]) -> Vec<(i32, Vec3, Vec<Dot>)> {
+        let now: BTreeSet<i32> = seldom.iter().copied().collect();
+        let other = self.seldom.symmetric_difference(&now).filter_map(|n| self.pieces.get(n).map(|p| (*n, p.corner, p.dots.clone()))).collect();
+        self.seldom = now;
+        other
+    }
+
+    /// What share of the surface was seen little.
+    pub fn share_seldom(&self) -> f64 {
+        self.seldom.iter().filter_map(|n| self.pieces.get(n)).map(|p| p.area).sum::<f64>() / self.area.max(1e-9)
     }
 
     /// The size of what is there; `None` where that is next to nothing.
@@ -245,6 +264,19 @@ mod tests {
             assert!(r.put(*number, Vec::new()));
         }
         assert!(r.dots() == 0 && r.area().abs() < 1e-6 && r.size().is_none() && !r.put(5, Vec::new()));
+    }
+
+    #[test]
+    fn what_was_seen_little_is_marked_and_only_what_is_new_of_it_is_told() {
+        let mut r = of(0.0, 0.02);
+        let all: Vec<i32> = r.pieces.keys().copied().collect();
+        assert_eq!(r.mark(&all[..3]).iter().map(|p| p.0).collect::<Vec<_>>(), all[..3]);
+        assert!(r.mark(&all[..3]).is_empty() && r.seldom(all[2]) && !r.seldom(all[3]));
+        let other = r.mark(&[all[1], all[2], all[4], -7]);
+        assert_eq!(other.iter().map(|p| p.0).collect::<Vec<_>>(), [all[0], all[4]]);
+        assert!(!other[0].2.is_empty() && r.share_seldom() > 0.0 && r.share_seldom() < 0.2);
+        r.mark(&all);
+        assert!((r.share_seldom() - 1.0).abs() < 1e-6);
     }
 
     #[test]

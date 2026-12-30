@@ -15,8 +15,8 @@ use crate::room::{Room, Size};
 
 /// Whoever draws the pieces.
 pub trait Draws: Send + Sync + 'static {
-    /// `low`, `span`: where the places of the dots are counted from, and over how much, m, z down. Without dots it is empty.
-    fn put(&self, number: u64, low: Vec3, span: f32, dots: &[Dot]);
+    /// `low`, `span`: where the places of the dots are counted from, and over how much, m, z down. Without dots it is empty. `seldom`: it was seen little.
+    fn put(&self, number: u64, low: Vec3, span: f32, dots: &[Dot], seldom: bool);
     fn clear(&self);
 }
 
@@ -50,6 +50,8 @@ pub struct Told {
     pub area: f64,
     pub size: Option<Size>,
     pub bytes: usize,
+    /// The share of the surface that was seen little, where the state tells it.
+    pub seldom: f64,
     /// How old the newest picture was that is in the points when these came, ms: from the camera to here.
     pub here_ms: Option<f32>,
     /// `used` as it was told, to tell the pace by: (when, how many).
@@ -114,6 +116,7 @@ impl Follow {
         let both = Both::default();
         held(&both.room).on(&grid);
         both.take(&grid, pieces, draws);
+        both.mark(&state, &grid, draws);
         both.measure();
         let mut t = held(&both.told);
         (t.link, t.state) = (Link::Folder, State { done: true, over: true, ..state });
@@ -154,20 +157,34 @@ impl Both {
             let corner = grid.corner(number);
             let for_draws = dots.clone();
             if room.put(number, dots) {
+                let seldom = room.seldom(number);
                 drop(room);
-                draws.put(u64::from(number.unsigned_abs()), corner, grid.span, &for_draws);
+                draws.put(u64::from(number.unsigned_abs()), corner, grid.span, &for_draws, seldom);
                 new = true;
             }
         }
         new
     }
 
+    /// Which pieces were seen little: they get another tag.
+    fn mark(&self, state: &State, grid: &Grid, draws: &dyn Draws) {
+        let Some(seldom) = &state.seldom else { return };
+        let other = held(&self.room).mark(seldom);
+        for (number, corner, dots) in &other {
+            draws.put(u64::from(number.unsigned_abs()), *corner, grid.span, dots, seldom.contains(number));
+        }
+        if !other.is_empty() {
+            let share = held(&self.room).share_seldom();
+            held(&self.told).seldom = share;
+        }
+    }
+
     fn measure(&self) {
         let r = held(&self.room);
-        let (dots, area, size, bytes) = (r.dots(), r.area(), r.size(), r.bytes());
+        let (dots, area, size, bytes, seldom) = (r.dots(), r.area(), r.size(), r.bytes(), r.share_seldom());
         drop(r);
         let mut t = held(&self.told);
-        (t.dots, t.area, t.size, t.bytes) = (dots, area, size, bytes);
+        (t.dots, t.area, t.size, t.bytes, t.seldom) = (dots, area, size, bytes, seldom);
     }
 
     fn begin_anew(&self, draws: &dyn Draws) {
@@ -238,6 +255,9 @@ impl Both {
                         self.measure(); // the first of a large room is shown before the rest has come
                     }
                 }
+            }
+            if let Some(grid) = &state.grid {
+                self.mark(&state, grid, draws);
             }
             if new {
                 self.measure();

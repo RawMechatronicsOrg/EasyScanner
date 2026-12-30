@@ -40,6 +40,7 @@ pub fn paint(name: &str) -> Option<Paint> {
         "height" => Paint::Height,
         "newest" => Paint::Age,
         "card" => Paint::Card,
+        "seldom" => Paint::Seldom,
         _ => return None,
     })
 }

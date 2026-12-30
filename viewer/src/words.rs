@@ -109,6 +109,9 @@ pub fn small(t: &Told, own: &Own) -> Vec<(String, String, bool)> {
             add("from the camera to the room", seconds(s.behind_ms), s.behind_ms.is_some_and(|m| m > 2500.0));
             add("from the camera to here", seconds(t.here_ms), false);
         }
+        if s.seldom.is_some() && t.dots > 0 {
+            add("seen little", format!("{:.0}% of the surface", 100.0 * t.seldom), false);
+        }
         add("pictures in the room", or_dash(s.used.map(thousands)), false);
         if let Some(n) = s.held_back.filter(|n| *n > 0) {
             add("held back, not placed yet", thousands(n), false);
