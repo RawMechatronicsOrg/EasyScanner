@@ -24,8 +24,8 @@ The program ships neither the model nor anything that runs on your graphics card
 - What the PC's guided scan needs, working: the phone with the app, the line laser, the flash controller, a printed ChArUco board
   (for a walk without one too: the camera and the laser are calibrated on it, once), and `easyscanner-host` built in WSL ([android/README.md](../android/README.md#the-host-on-a-pc)). Scan a small thing with
   `research/lines/strobed.py` first. If that does not work, this will not.
-- An NVIDIA card in this PC with 8 GB free: about 4 for the model, the rest for the room. More cards, here or in other machines on
-  the network, make it denser and need some 4 GB each. RTX 2060 SUPER and RTX 5060 Ti have been tried.
+- An NVIDIA card in this PC with 8 GB, free: 1.3 for the model, the rest for the room. One RTX 2060 SUPER does it all by itself. More cards, here or
+  in other machines on the network, take the model off it and need 1.5 GB each. RTX 2060 SUPER and RTX 5060 Ti have been tried.
 - Python 3.10 or newer with PyTorch for your CUDA, and `numpy`, `scipy`, `opencv-python`, `pyyaml`. Every command below is for
   this Python.
 - A processor that is not busy with something else. The tracker needs its 30 frames a second: on a PC at full load it got six
@@ -33,22 +33,23 @@ The program ships neither the model nor anything that runs on your graphics card
 
 ## Set it up
 
-**1. The model.** [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3), BASE; its code and these weights are
-Apache 2.0 (the larger ones are not: read their licence before you take one). Into any folder, here `D:\models\da3`:
+**1. The model.** [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3), METRIC-LARGE; its code and these weights are
+Apache 2.0 (that of others among its models is not: read their licence before you take one). Into any folder, here `D:\models\da3`:
 
 ```
 git clone --depth 1 https://github.com/ByteDance-Seed/Depth-Anything-3 D:/models/da3/code
 python -m pip install --no-deps --target D:/models/da3/deps einops addict omegaconf==2.3.0 antlr4-python3-runtime==4.9.3
-curl.exe -L --create-dirs -o D:/models/da3/DA3-BASE/config.json https://huggingface.co/depth-anything/DA3-BASE/resolve/main/config.json
-curl.exe -L -o D:/models/da3/DA3-BASE/model.safetensors https://huggingface.co/depth-anything/DA3-BASE/resolve/main/model.safetensors
+curl.exe -L --create-dirs -o D:/models/da3/DA3METRIC-LARGE/config.json https://huggingface.co/depth-anything/DA3METRIC-LARGE/resolve/main/config.json
+curl.exe -L -o D:/models/da3/DA3METRIC-LARGE/model.safetensors https://huggingface.co/depth-anything/DA3METRIC-LARGE/resolve/main/model.safetensors
 ```
 
-540 MB. (`curl.exe` is `curl` anywhere but in PowerShell.) Nothing else of its requirements is needed, and your PyTorch stays as
-it is.
+1.34 GB. (`curl.exe` is `curl` anywhere but in PowerShell.) Nothing else of its requirements is needed, and your PyTorch stays as
+it is. DA3-BASE, 540 MB, from the same place works too, and did until December 2026: [which of the two](#which-model).
 
 **2. The cards.** Copy [`farm.example.json`](farm.example.json) to a `farm.json` of your own and leave in it what you have. Each
 entry is one card: a name, and the command that starts its worker. `python` is the Python that runs the Scan Tool, `{here}` this
-folder.
+folder, `--model` the folder of the model in the one before it; without it it is `DA3-BASE`. Cards with one model and cards with the other may work side by side. A card that has nothing else to do
+may be given `--side 672`: [a larger picture](#which-model).
 
 For a card in another machine, put `worker.py`, `net.py`, `wire.py` and the model's folder there, the latter as `home`:
 
@@ -58,7 +59,7 @@ scp scantool/worker.py scantool/net.py scantool/wire.py USER@HOST:easyscanner-de
 scp -r D:/models/da3 USER@HOST:easyscanner-depth/home
 ```
 
-It needs PyTorch, numpy, OpenCV and PyYAML there, or a container that has them, and a login by key (`ssh -o BatchMode=yes
+Copy the three files again when they have changed here. It needs PyTorch, numpy, OpenCV and PyYAML there, or a container that has them, and a login by key (`ssh -o BatchMode=yes
 USER@HOST true` must pass without a question). No port is opened and nothing runs between walks: the pictures go through ssh, and
 the worker ends with it (where the network broke off, once that machine notices). The `ServerAlive` options tell a machine that went off the network from one that thinks. `--most-gb`
 keeps a worker from taking more of a card that others use too; while that card is full, its work goes to the rest. `--device
@@ -73,13 +74,11 @@ python scantool/scantool.py check --farm farm.json
 It wakes every card, gives each the work of a walk and says how fast it is, or why it does not work:
 
 ```
-This PC: RTX 5060 Ti, 208 ms for three pictures, 14 a second
-Second PC, card 0: RTX 2060 SUPER, 299 ms for three pictures, 10 a second
-together 24 pictures a second; the guide asks for no more than two thirds of it, 16
+This PC: RTX 2060 SUPER, 90 ms for three pictures, 33 a second
+together 33 pictures a second; the guide asks for no more than two thirds of it, 22
 ```
 
-One card is enough to begin with: fewer pictures a second make the room thinner where you walk fast. With several, all share the
-work.
+One card is enough. The rest of its time is for the room. As the film has 30 pictures a second, 22 come to every other one, 15. With several cards all share the work.
 
 ## Walk
 
@@ -256,10 +255,12 @@ Three switches of `build.py`, all off by default. Without them everything is as 
   were 21 mm off the reference on the mean, 71 at worst, without it 39 and 153; of the second, where the tracker hardly drifts, 5 either way. Finished rooms are no nearer to the laser by it.
 - **`--steady end`**: while you walk nothing is different. When the walk is over the room is put together once more, as ever, but each pixel of a depth, each point of the laser
   and each of its lines counts by how sure it is. It takes `--firm` with it.
+  The laser's line is taken from every frame of the film, also from those that the net is not asked for.
 - **`--steady`**: the same room from the first picture on. Without it the room is put together anew, all of it, when the way has moved by 2 cm: 12 to 27 s each time, on a card
   that must hold two of them. With it every picture and every line of the laser that lies otherwise than is known by now is taken out, exactly as it went in, and put in again as
   it should lie, the worst first, up to 12 depths a second. A new picture is in the room at once, and the loop rests while the live path is more than 0.6 s behind. After the
-  walk it goes on for 30 s; what is left then lies a few millimetres off.
+  walk it goes on for 30 s; what is left then lies a few millimetres off. Every frame gives its laser line, and the net is asked for every third frame at most, whatever `--rate` says: it is the lines
+  that make a room better, not more pictures ([below](#which-model)). To have them every frame is taken from the host, 8 ms of one of this PC's processors each.
 
 Where a picture belongs follows from the way and the laser alone, never from the room. So the loop has nothing to confirm itself by: when nothing new is learnt it comes to rest,
 and a place that was taken for another and given up again leaves nothing behind.
@@ -316,14 +317,67 @@ after that run was only played on a card of the lab, with the depths of a record
   66 ways solved from pieces of both it held back 2 pictures of one, and no way was worse for it.
 - With no board it was tried on made-up walks only.
 
+## Which model
+
+**DA3METRIC-LARGE**, for everybody: `--model DA3METRIC-LARGE` in `farm.json`. It looks at each picture by itself, at 392 x 294, where DA3-BASE wants three kept pictures and all poses beside three new ones, at 504 x 378.
+So it costs a third, needs less of the card, and with one card for the model and the room that is the difference between a room that keeps up and one that does not.
+
+The two walks of the workshop, everything on **one RTX 2060 SUPER** (8 GB), the films played at the camera's pace through the builder and the model, one play each on 2026-12-30:
+
+| First walk; second walk | BASE | METRIC-LARGE |
+|---|---|---|
+| Pictures a second, by two thirds of what the check finds | 7 | 15, with `--steady` 10 |
+| **With `--steady`**: from the film to the room, median / 90 %, s | 0.53 / 0.70; 0.52 / 0.68 | 0.25 / 0.36; 0.24 / 0.40 |
+| The card is at work, % of the time | 80; 79 | 49; 46 |
+| Mends of the walk lost for want of memory, and pictures left out | 8, 27; 3, 25 | none |
+| While you walk: held-back points of the laser over 5 cm from the room, % | 20; 10 | 9; 8 |
+| **Without**: from the film to the room, s | 0.47 / 0.70; 0.53 / 0.69 | 0.22 / 0.32; 0.24 / 0.39 |
+| How often the walk is mended while you walk | never: a second room does not fit | 4 times; once |
+| Most of the card's 7.6 GB in use, 0.45 of them by others | 7.6: full | 7.3; 7.1 |
+
+BASE fits beside the room too if it is held to 2.4 GB (`--most-gb 2.4`) and `build.py` to 150 full pictures (`--pictures 150`). Then no mend is lost, a picture is 0.6 / 1.0 and 0.5 / 0.7 s on its way, and 13 and 10 % of the points are over 5 cm off. Asked for more than
+the guide does it falls behind: with 10 pictures a second and `--steady` 1.3 / 2.7 and 0.9 / 2.3 s, with 15 and without 14 s, and one job in five or so is thrown away.
+
+The finished rooms are equal within chance; it is the room on the way there that is not. Nobody has tried it with a live phone yet, nor on an RTX 5060 Ti.
+
+**The finished room is as good, and with a larger picture better.** `--side 672` in a worker's command makes a picture of 672 x 504 for the model of the one it is sent. Nothing else changes, but it takes 80 to 95 ms on an
+RTX 2060 SUPER instead of 31: for a card that has nothing else to do. The one card of the table above fell behind with it, 0.7 s at the median and 2.1 at 90 %.
+`--side 504` lies between: 48 ms, that card kept up (0.33 / 0.45 s), and what it gains is hardly beyond chance.
+
+Rooms put together with `--steady` along the same finished way from the same pictures, with laser lines held back that none of them had, less that of BASE, 95 % ranges; in bold what chance does not explain:
+
+| Held back | | METRIC-LARGE | with `--side 672` |
+|---|---|---|---|
+| First surface along the light over 30 mm off, or none, % | First walk, cells of 40 cm | -3.1 [-6.4, +0.4] | **-4.6 [-8.5, -1.2]** |
+| | visits of 20 s | +0.3 [-1.4, +2.6] | -0.8 [-2.2, +0.9] |
+| | Second walk, cells | **-5.7 [-11.4, -0.9]** | **-7.2 [-13.7, -2.2]** |
+| | visits | -0.2 [-1.8, +1.7] | -0.6 [-2.3, +1.2] |
+| From the surface, 90 %, mm | First walk, cells | -4.8 [-16.5, +3.3] | -7.2 [-19.8, +1.1] |
+| | visits | +4.2 [-4.1, +13.1] | -0.9 [-8.4, +7.6] |
+| | Second walk, cells | **-9.5 [-50.6, -0.2]** | **-15.8 [-52.5, -2.6]** |
+| | visits | -0.6 [-2.9, +6.2] | -0.2 [-3.0, +5.3] |
+| A surface 3 to 30 cm before the point, where there is nothing, % | First walk, cells | -0.7 [-2.4, +0.7] | -0.4 [-1.9, +1.1] |
+| | visits | -0.7 [-2.1, +0.3] | -0.7 [-2.4, +0.7] |
+| | Second walk, cells | -1.6 [-5.1, +1.4] | -1.4 [-4.8, +1.4] |
+| | visits | +1.1 [-0.6, +3.8] | +1.1 [-0.4, +2.8] |
+
+Without `--steady` it is much the same. Walls, floor and table tops are no rougher by it: with `--steady` the same within chance, without it flatter, 0.8 to 0.9 mm from the nearest tenth of the points to the farthest instead of 1.0 to 1.1.
+
+- **Where no laser comes near, no model is to be trusted.** With a whole visit held back and no line within 8 cm, METRIC-LARGE was 41 mm off at the median on the first walk, BASE 33 (with `--side 672` 37). It sees one picture at a time, so it takes what is
+  shown on a lit screen for things: of the points of two monitors a quarter had a sheet before them, with BASE one in sixteen. With the laser over them the difference was gone. Turn monitors off all the same.
+- **It gives metres by itself, but they are not used.** They are 7 to 11 % off at the median, and the error changes by 5 to 8 % within a second. So a picture that the laser tells too little of is left out, as before: 3 in 100.
+- **It does not say how sure it is.** BASE does; leaving out what BASE is least sure of made no room better, so nothing stands in for it.
+- **More pictures do not help, more lines do.** With whole visits held back, 30 pictures a second instead of 10 made the room denser by a sixth and a little worse: +4.2 mm [+2.4, +10.3] and +1.1 mm [+0.3, +2.8] at 90 % on the two walks. The laser's lines of 15
+  frames a second instead of 30 cost +4.7 mm [+0.9, +15.7] and +0.8 mm [+0.2, +2.7]. (In cells that every line was kept out of it was no help to have more of them beside; on one walk fewer were a hair better.) Hence with `--steady` every line and a third of the pictures.
+
 ## How it works
 
 | | | Where |
 |---|---|---|
 | `easyscanner-host --boardless … --room` | The film, the engine, the tracker that finds the camera's place without the board, the laser's line | this PC |
 | `live.py` | Takes each frame, its pose and its line from the host; `walk.py` does the same for a recorded walk whose way was found before | this PC |
-| `farm.py`, `wire.py` | Three new frames and three kept before them make a job; each goes to the card that has been idle longest. What a machine that goes away had in hand goes to the others | this PC |
-| `worker.py`, `net.py` | Depth of these frames by the net, told where each was taken from | every card |
+| `farm.py`, `wire.py` | Three new frames make a job, for BASE with three kept before them; each goes to the card that has been idle longest. What a machine that goes away had in hand goes to the others | this PC |
+| `worker.py`, `net.py` | Depth of these frames by the net; BASE is told where each was taken from | every card |
 | `lines.py` | The laser puts the depth right: the lines of the last six seconds, brought into the new picture, say all over it how far off it is | this PC |
 | `fuse.py` | All of it averaged in a grid of cubes of 15 mm; the surface is where it passes between two | this PC's card |
 | `skin.py` | Points 5 mm apart on that surface, each coloured from the full picture that shows it best | this PC's card |
@@ -394,7 +448,8 @@ The same walk on 2026-12-30, without a switch and with [`--steady`](#a-room-that
 | From a frame's coming to its being in the room, median and 90 % | 0.46, 2.3 s | 0.44, 0.54 s |
 
 
-What a card does, BASE, 504 x 378: RTX 5060 Ti 30 ms a picture with the card to itself, RTX 2060 SUPER 47 ms, about 4 GB.
+All of this was with BASE. What a card does with it, 504 x 378: RTX 5060 Ti 30 ms a picture with the card to itself, RTX 2060 SUPER 47 ms, and each new picture takes two; about 4 GB. With METRIC-LARGE,
+392 x 294: RTX 2060 SUPER 31 ms, and one for each; 1.3 GB.
 
 Tried and left out: stereo between the frames with the tracker's poses, to sharpen the net's depth. It made it worse, 29 mm
 off instead of 15: the poses of frames a second apart are not good to a pixel.

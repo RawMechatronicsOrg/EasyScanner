@@ -1,15 +1,17 @@
 """The parts on exactly known data: python -m pytest scantool"""
 
+import json
 import sys
 import time
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from farm import Farm, Job  # noqa: E402
+from farm import EVEN, Farm, Job  # noqa: E402
 from fuse import Room  # noqa: E402
 from lines import Lines, put_right  # noqa: E402
 from walk import TURNS, Rays, quarters, turned  # noqa: E402
@@ -115,7 +117,7 @@ if os.name == "nt":
 from wire import receive, send
 import numpy as np
 out, n = sys.stdout.buffer, 0
-send(out, {{"ready": "a card"}})
+send(out, {{"ready": "a card", "single": {single}}})
 while (got := receive(sys.stdin.buffer)) is not None:
     head, body = got
     n += 1
@@ -123,13 +125,13 @@ while (got := receive(sys.stdin.buffer)) is not None:
     if n == {full}: send(out, {{"id": head["id"], "failed": "no room"}}); continue
     time.sleep({s})
     d = np.full((head["new"], 4, 3), len(body), np.uint16)
-    send(out, {{"id": head["id"], "shape": d.shape, "ms": 1.0}}, d.tobytes() + bytes(d.size))
+    send(out, {{"id": head["id"], "shape": d.shape, "ms": 1.0}}, d.tobytes() + (b"" if {single} else bytes(d.size)))
 """
 
 
-def farm(*kinds, **k):
+def farm(*kinds, single=(), **k):
     here = str(Path(__file__).resolve().parent)
-    return Farm([(f"w{i}", [sys.executable, "-c", FAKE.format(here=here, dies=d, full=f, s=s)]) for i, (d, f, s) in enumerate(kinds)], **k)
+    return Farm([(f"w{i}", [sys.executable, "-c", FAKE.format(here=here, dies=d, full=f, s=s, single=i in single)]) for i, (d, f, s) in enumerate(kinds)], **k)
 
 
 def answers(f, n, limit=20):
@@ -148,6 +150,22 @@ def test_every_job_comes_back_once_though_a_machine_goes_away():
     assert f.workers[0].state == "gone" and f.workers[2].state == "no room on the card" and f.left() == 0
     f.end()
     assert all(w.p.poll() is not None for w in f.workers)
+
+
+def test_a_net_for_single_pictures_is_sent_the_new_ones_only_and_works_beside_the_other():
+    f = farm((0, 0, 0.02), (0, 0, 0.02), single={1})
+    while any(w.state == "starting" for w in f.workers):
+        time.sleep(0.02)
+    views = [(b"x" * n, np.eye(3) * n, np.eye(4)) for n in (1000, 100, 10, 1)]
+    for i in range(10):
+        f.put(Job(views, 2, i))
+    got = answers(f, 10)
+    assert sorted(job.about for job, *_ in got) == list(range(10)) and all(w.done for w in f.workers)
+    for job, w, depth, sure in got:
+        assert depth.shape == sure.shape == (2, 4, 3) and (depth == (11 if w.number else 1111)).all() and (sure == (EVEN if w.number else 0)).all()
+    head, body = Job(views, 2).told(True)
+    assert head["new"] == 2 and head["bytes"] == [10, 1] and [k[0][0] for k in head["K"]] == [10, 1] and len(head["poses"]) == 2 and len(body) == 11
+    f.end()
 
 
 def test_the_oldest_are_let_go_where_the_cards_do_not_keep_up():
@@ -169,6 +187,53 @@ def test_a_command_that_is_not_there_is_said_and_the_others_work(tmp_path):
     assert answers(g, 1)[0][0].about == 7
     g.end()
     f.end()
+
+
+# a model that says 1 m where its picture is black and 2 m where it is white, by a lens of 300 px, and of several pictures how sure it is
+MODEL = """
+import torch
+from types import SimpleNamespace
+class Fake(torch.nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.a, self.several, self.head = torch.nn.Parameter(torch.zeros(1)), "cam_enc" in config, SimpleNamespace()
+    def forward(self, x, P=None, K=None):
+        assert tuple(x.shape[3:]) in (((504, 378),) if self.several else ((392, 294), (672, 504))) and x.shape[1] == (6 if self.several else 1), x.shape
+        d = self.a + (x[:, :, 0].float() * 0.229 + 0.485)
+        if self.several:
+            P = P.clone()
+            P[..., :3, 3] *= 0.2  # it saw the world as large as it is: the cameras come as multiples of their median way
+        return SimpleNamespace(depth=d, depth_conf=2 * d, extrinsics=P)
+create_object = Fake
+"""
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a graphics card")
+def test_a_worker_gives_the_depth_of_the_new_pictures_whichever_way_its_net_looks_at_them(tmp_path):
+    for name, text in (("code/src/depth_anything_3/cfg.py", MODEL), ("deps/omegaconf.py", "class OmegaConf:\n    create = staticmethod(lambda x: x)\n"), ("several/config.json", '{"config": {"cam_enc": 1}}'), ("single/config.json", '{"config": {}}')):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    head = json.dumps({"model.a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}).encode()
+    for name in ("several", "single"):
+        (tmp_path / name / "model.safetensors").write_bytes(len(head).to_bytes(8, "little") + head + np.float32(1).tobytes())
+    picture = np.zeros((504, 378, 3), np.uint8)
+    picture[:, 189:] = 255
+    jpg, views = cv2.imencode(".jpg", picture)[1].tobytes(), []
+    for i in range(6):
+        pose = np.eye(4)
+        pose[0, 3] = 0.1 * i
+        focal = 504 / 392 * (600 if i > 3 else 300)
+        views.append((jpg, np.array([[focal, 0, 189], [0, focal, 252], [0, 0, 1]]), pose))
+    with open(tmp_path / "log", "w+") as log:
+        for name, side in (("several", None), ("single", None), ("single", 672)):
+            f = Farm([(name, [sys.executable, str(Path(__file__).with_name("worker.py")), str(tmp_path), "--model", name, *(["--side", str(side)] if side else [])])], log)
+            f.put(Job(views, 3))
+            depth, sure = f.answers.get(timeout=120)[2:]
+            f.end()
+            assert depth.shape == sure.shape == (3, 252, 189)
+            metres = np.array([1, 1, 1] if name == "several" else [1, 2, 2]) * (side or 392) / 392  # the longer the lens, in the net's pixels, the farther is what looks as large
+            assert np.abs(depth[:, :, 5:85] - 4000 * metres[:, None, None]).max() < 60 and np.abs(depth[:, :, 105:180] - 8000 * metres[:, None, None]).max() < 60
+            assert (sure == EVEN).all() if name == "single" else np.abs(sure[:, :, 5:85].astype(int) - 32).max() <= 1
 
 
 def test_all_cards_share_the_work_though_one_is_faster():

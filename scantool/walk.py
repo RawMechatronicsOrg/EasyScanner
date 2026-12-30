@@ -41,6 +41,7 @@ class Shot:
     laid: tuple = ()  # with no board: the parts that the tracker itself has laid on its first map till then: (part, (4, 4): x_first of x_part, m)
     down: object = None  # with no board: which way is down in that map's world by the sensors till then, (3,)
     lasts: float = 0.0  # s since the frame before it in the same map
+    beside: bool = False  # it lies between those that the net is asked for: only its line is taken
 
     def given(self, K, k):
         """As a net is given it, turned by `k` quarters: (picture, K, pose, line, the picture as .jpg)."""
