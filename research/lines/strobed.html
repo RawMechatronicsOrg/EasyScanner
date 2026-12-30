@@ -276,7 +276,7 @@ const ROOM = program(`layout(location=0) in vec3 p; layout(location=1) in vec2 n
   if (q.z > top || dot(d * vec3(1., -1., -1.), from - q) < 0.) { gl_Position = vec4(9., 9., 9., 1.); gl_PointSize = 1.; c = vec3(0.); return; }
   gl_Position = m * vec4(q, 1.); gl_PointSize = clamp(size / gl_Position.w, 1., 24.); float lit = .35 + .8 * dot(k.rgb, vec3(.33)); c = dim * mix(mix(k.rgb, hues[int(k.w * 255. + .5) % 6] * lit, card), t.rgb * lit, thing); }`, `in vec3 c; out vec4 o; void main() { o = vec4(c, 1.); }`);
 const A = { pieces: new Map(), version: 0, out: null, state: null, low: 0, high: 3000, middle: null };
-/* what the things of a finished room are (scantool/THINGS.md): `of` has each point's, in the order the points come in when all come at once; `pick`: the one name that is shown */
+/* what the things of a finished room are (research/room/THINGS.md): `of` has each point's, in the order the points come in when all come at once; `pick`: the one name that is shown */
 const T = { list: null, of: null, order: [], pick: null };
 const shade = t => { if (!t || T.pick && t.name !== T.pick) return [38, 38, 38, 255]; if (t.group === "fixed") return [150, 150, 158, 255]; const h = t.id * 137.508 % 360, f = n => { const k = (n + h / 60) % 6; return Math.round(255 * (.92 - .62 * Math.max(0, Math.min(k, 4 - k, 1)))); }; return [f(5), f(3), f(1), 255]; };      // neighbours in number are far apart in hue
 async function loadThings() {
@@ -287,7 +287,7 @@ function paint() {
   if (!T.of) return; const by = new Map(T.list.map(t => [t.id, shade(t)])), none = shade(null); let i = 0;
   for (const [id, n] of T.order) { const q = A.pieces.get(id), c = new Uint8Array(4 * n); for (let k = 0; k < n; k++) c.set(by.get(T.of[i + k]) || none, 4 * k); i += n; q.things ||= gl.createBuffer(); gl.bindVertexArray(q.vao); gl.bindBuffer(gl.ARRAY_BUFFER, q.things); gl.bufferData(gl.ARRAY_BUFFER, c, gl.STATIC_DRAW); attr(3, 4, gl.UNSIGNED_BYTE, true); }
   gl.bindVertexArray(null);
-  const names = new Map(); for (const t of T.list) { const n = names.get(t.name) || { many: 0, size: 0 }; n.many++; n.size += t.count; names.set(t.name, n); }
+  const names = new Map(); for (const t of T.list) if (t.count) { const n = names.get(t.name) || { many: 0, size: 0 }; n.many++; n.size += t.count; names.set(t.name, n); }
   put($("things"), [...names].sort((a, b) => b[1].size - a[1].size).map(([n, v]) => `<li><button data-thing="${safe(n)}" aria-pressed="${T.pick === n}">${safe(n)}${v.many > 1 ? ` <small>${v.many}</small>` : ""}</button></li>`).join(""));
 }
 $("things").addEventListener("click", e => { const b = e.target.closest("[data-thing]"); if (b) { T.pick = T.pick === b.dataset.thing ? null : b.dataset.thing; paint(); } });

@@ -132,8 +132,8 @@ def main():
     p.add_argument("--only-part", type=float, nargs=2, default=(0.0, None), metavar="S")
     a = p.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
-    given = argparse.Namespace(capture=a.capture, way=a.way, walk=a.walk, live=None, calibrations=None, farm=a.farm, out=a.out, rate=30, new=3, pace=1e6,
-                               start=a.only_part[0], until=a.only_part[1], voxel=0.015, low=(-4, -4, -2.4), high=(4, 4, 1.2), pictures=420)
+    given = build.parser().parse_args([a.capture, "--way", a.way, "--walk", a.walk, "--farm", a.farm, "--out", a.out, "--rate", "30", "--pace", "1e6", "--start", str(a.only_part[0])])
+    given.until, (given.low, given.high) = a.only_part[1], build.LIMITS[False]
     Path(a.out).mkdir(parents=True, exist_ok=True)
     b = Tape(given)
     try:

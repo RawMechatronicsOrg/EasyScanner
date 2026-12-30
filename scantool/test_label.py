@@ -72,7 +72,7 @@ class Nets:
     """Sees what is there."""
     certain = (5.0, -2.0)
 
-    def __init__(self, home, live):
+    def __init__(self, home, live, device):
         self.at = iter(way())
 
     def __call__(self, rgb):

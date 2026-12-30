@@ -24,7 +24,8 @@ from scipy.spatial import cKDTree
 
 from fuse import Room
 from names import sharpness
-from planes import Scene, planes, shape_of, shapes
+from bodies import shape_of
+from planes import Scene, planes, shapes
 from settle import Ruler, _alike
 from skin import KIND
 from things import Picture, Things, bounds, write
@@ -43,11 +44,11 @@ class Album:
     """Of the pictures of a walk the sharpest of every 0.4 s, as .jpg."""
 
     def __init__(self):
-        self.best, self.pool = {}, ThreadPoolExecutor(1)  # beside the walk, which waits for nobody
+        self.best, self.pool, self.going = {}, ThreadPoolExecutor(1), []  # beside the walk, which waits for nobody
 
     def put(self, n, t, filmed):
         """`filmed`: the picture as it came, .jpg or BGR."""
-        self.pool.submit(self._put, n, int(t / EACH_S), filmed)
+        self.going.append(self.pool.submit(self._put, n, int(t / EACH_S), filmed))
 
     def _put(self, n, k, filmed):
         s = sharpness(filmed)
@@ -57,6 +58,8 @@ class Album:
     def all(self):
         """{frame's number: .jpg}"""
         self.pool.shutdown()
+        if bad := [e for f in self.going if (e := f.exception())]:
+            print(f"! {len(bad)} pictures could not be kept for label.py: {bad[0]!r}", flush=True)
         return {n: jpg for _, n, jpg in self.best.values()}
 
 
@@ -107,11 +110,11 @@ def grid(z, device):
     return r
 
 
-def named(z, P, eyes, nets, live, say):
+def named(z, P, eyes, nets, live, device, say):
     """(of each point its thing's number, the things) by the nets."""
     from names import Names
 
-    names, lens = Names(nets, live), Lens(told := json.loads(str(z["lens"])), (told["width"], told["height"]))
+    names, lens = Names(nets, live, device), Lens(told := json.loads(str(z["lens"])), (told["width"], told["height"]))
     things, at, end, t = Things(P, eyes, names.certain), 0, 0, time.monotonic()
     jpg, ends, depth = z["jpg"], z["ends"], z["depth"]
     for i in range(len(ends)):
@@ -157,7 +160,7 @@ def label(folder, nets=None, live=False, device="cuda:0", say=lambda share, left
     z = {k: z[k] for k in z.files}  # each once
     P, pose = points(folder), z["pose"].reshape(-1, 4, 4)
     eyes = -np.einsum("nji,nj->ni", pose[:, :3, :3], pose[:, :3, 3])
-    of, things = named(z, P, eyes, nets, live, say) if nets else (np.full(len(P), -1), [])
+    of, things = named(z, P, eyes, nets, live, device, say) if nets else (np.full(len(P), -1), [])
     torch.cuda.empty_cache()
     told = lambda a: (a[:, :3], a[:, 3], a[:, 4])  # noqa: E731
     n = write(folder, of, shaped(things, P, of, Scene(grid(z, device), told(z["laser"]), told(z["held"]), eyes)))

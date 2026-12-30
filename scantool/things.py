@@ -13,6 +13,7 @@ the wall in it that is seen through. World: the builder's, metres, z down.
 """
 
 import json
+import os
 from collections import namedtuple
 from dataclasses import dataclass
 from pathlib import Path
@@ -502,10 +503,12 @@ def write(folder, label, things):
         if t["bounds"]:
             a = -t["bounds"].pop("angle") / 2
             t["bounds"] = {"centre": [round(float(x), 3) for x in t["bounds"]["centre"] * up], "size": [round(float(x), 3) for x in t["bounds"]["size"]], "turn": [0.0, 0.0, round(float(np.sin(a)), 5), round(float(np.cos(a)), 5)]}
-    folder = Path(folder)
-    np.where(label < 0, 65535, label).astype("<u2").tofile(folder / "things.bin")
     told = {"version": 1, "room": "room.ply", "points": len(label), "things": [{k: t[k] for k in order} for t in things]}
-    (folder / "things.json").write_text(json.dumps(told, ensure_ascii=False, indent=1), encoding="utf8")
+    files = {"things.bin": np.where(label < 0, 65535, label).astype("<u2").tobytes(), "things.json": json.dumps(told, ensure_ascii=False, indent=1, allow_nan=False).encode()}
+    for name, b in files.items():
+        (Path(folder) / f"{name}.new").write_bytes(b)
+    for name in files:  # whole, or as they were before
+        os.replace(Path(folder) / f"{name}.new", Path(folder) / name)
     return len(things)
 
 

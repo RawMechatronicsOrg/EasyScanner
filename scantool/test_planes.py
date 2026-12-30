@@ -8,8 +8,9 @@ import pytest
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bodies import shape_of  # noqa: E402
 from fuse import Room  # noqa: E402
-from planes import Scene, planes, shape_of, shapes  # noqa: E402
+from planes import Scene, planes, shapes  # noqa: E402
 
 LOW, HIGH = np.array([-1.0, -0.8, -1.2]), np.array([1.0, 0.8, 0.5])  # the room, z down: its floor at 0.5
 TABLE = np.array([[-0.9, -0.7, 0.0], [0.1, 0.3, 0.04]])
