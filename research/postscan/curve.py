@@ -13,6 +13,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
+from scipy.sparse import csr_matrix
 
 import board
 from capture import Capture
@@ -22,6 +23,7 @@ from shared.lens import project
 
 MOST = 120  # pairs of frames
 APART = 150e6  # ns between the two of a pair: more, and the camera has moved on
+PLACES = 2500  # of the board, asked for in each
 KNOTS = 33
 SMOOTH = (3e-4, 3e-3, 3e-2, 0.3, 3.0, 30.0)
 STEP = 4  # px of the picture for one of what is kept of it
@@ -52,7 +54,7 @@ def samples(cap, two, ms):
     which, R, T, *_ = charuco.begin(cap.board.drawn(), [got[f][0] for f in frames.tolist()], cap.cam0)
     pose = {int(frames[w]): (r, t) for w, r, t in zip(which, R, T)}
     black, white = ends(sum(g[3] for g in got.values()))
-    P = np.c_[np.random.default_rng(0).random((6000, 2)) * cap.board_size, np.zeros(6000)]
+    P = np.c_[np.random.default_rng(0).random((PLACES, 2)) * cap.board_size, np.zeros(PLACES)]
     out = []
     for k, (i, j) in enumerate(two.tolist()):
         if i not in pose or j not in pose:
@@ -87,18 +89,19 @@ def fit(a, b, light, smooth, alike, ends):
     for c in ([0, 1, 2],) if alike else ([0], [1], [2]):
         x, y, want = a[:, c].T.ravel(), b[:, c].T.ravel(), np.tile(light, len(c))
         want = want - (draw(x) - draw(y))
-        J = np.zeros((len(x), KNOTS))
+        rows, put = np.arange(len(x)), []
         for v, sign in ((x, 1), (y, -1)):
             p = v * (KNOTS - 1)
             i = np.minimum(p.astype(int), KNOTS - 2)
-            np.add.at(J, (np.arange(len(v)), i), sign * (1 - p + i))
-            np.add.at(J, (np.arange(len(v)), i + 1), sign * (p - i))
+            put += [(rows, i, sign * (1 - p + i)), (rows, i + 1, sign * (p - i))]
+        r, k, v = (np.concatenate(n) for n in zip(*put))
+        J = csr_matrix((v, (r, k)), (len(x), KNOTS))  # four numbers a row
         sure = 1 / (SURE**2 + (rough(x) ** 2 + rough(y) ** 2) * (0.75 / 255 / (white - black)) ** 2)
         s = np.zeros(KNOTS)
         for _ in range(12):
             e = (J @ s - want) * np.sqrt(sure)
             w = sure / (1 + (e / 2) ** 2) ** 2
-            H = (J * w[:, None]).T @ J / w.sum() + smooth * 1e-2 * D.T @ D
+            H = (J.T @ J.multiply(w[:, None]).tocsr()).toarray() / w.sum() + smooth * 1e-2 * D.T @ D
             H[-1, -1] += 1e3  # the top of the numbers is the top of the light
             s = np.linalg.solve(H + 1e-9 * np.eye(KNOTS), J.T @ (w * want) / w.sum())
         v = np.arange(256) / 255
