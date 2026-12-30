@@ -212,7 +212,34 @@ comes after each engine's result.
 
 ## At half the frame rate
 
-To be measured.
+Four recorded films of one phone, a flash and the laser in every frame, played
+with every second frame taken out: [research/pair/half-rate.md](../research/pair/half-rate.md).
+
+**15 frames a second cost the tracker nothing up to 200 mm/s and 40 deg/s**, the
+limits up to which a scan takes points under a flash. The sensors carry the pose
+from picture to picture: where a point is expected and where it is found are
+0.33 px apart at 30 frames a second and 0.43 at 15.
+
+| | 30 | 15 |
+|---|---|---|
+| Whole scan of a quick hand: frames without a pose | 0 | 0 |
+| Error of the pose, median / 95 %, mm | 0.41 / 0.99 | 0.39 / 0.96 |
+| Visits to one place apart after the fit, mm | 0.216 | 0.215 |
+| Points to the model's surface, median, mm | 0.153 | 0.155 |
+| Points a second, one phone | 2020 | 997 |
+| Surface with a point within 1 mm, % | 96.8 | 93.4 |
+
+- After a jerk of 450 mm/s the way was found again in 1.0 to 1.5 s instead of 0.5
+  to 0.9. One place in one film.
+- The engine's own gate, which works where the tracker does not (`--boardless`
+  left out), accepts 16 % of the frames instead of 34. **A pair is to be scanned with `--boardless`.**
+- With the print hidden it may be a little worse: 91.7 % of the frames within
+  1.2 mm instead of 92.6 on one film, 72.5 instead of 77.8 on the other.
+- At 10 frames a second the way was lost twice in a scan in which it never was at
+  30 and 15. There is not much room below 15.
+
+These are films of 30 frames with some taken out. None was made at 15, exposed
+for twice as long.
 
 ## Measured
 
