@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))
-from shared import charuco, film, lens, ply  # noqa: E402
+from shared import boardcode, charuco, film, lens, ply  # noqa: E402
 from shared.space import exp, log, ortho, skew  # noqa: E402
 
 LENS = np.array([1081.0, 1079, 744, 545, 0.2, -0.9, 3e-4, -2e-4, 1.1])
@@ -29,6 +29,58 @@ def around(n, far=330, seed=0):
         R.append(np.stack([x, np.cross(z, x), z]))
         T.append(-R[-1] @ c)
     return np.stack(R), np.stack(T)
+
+
+def seen(boards, far=300, wide=640, f=477.0, tilt=0.2):
+    """A picture of the bottom of each of the boards (as printed, the code it carries), side by side, taken `far` mm away."""
+    s, sheets = 3, []
+    for b, words in boards:
+        w, h = b.size
+        sheet = np.full((round((h + 90) * s), round((w + 60) * s)), 235, np.uint8)
+        x = b.cv().generateImage((round(w * s), round(h * s)))
+        sheet[10 * s:10 * s + len(x), 30 * s:30 * s + x.shape[1]] = np.where(x > 0, 235, 25)
+        if words:
+            c = cv2.resize(boardcode.drawn(words), None, fx=2 * s, fy=2 * s, interpolation=cv2.INTER_NEAREST)
+            y, z = round((h + 20) * s), 60 * s if not sheets else 30 * s
+            sheet[y:y + len(c), z:z + c.shape[1]] = np.where(c > 0, 235, 25)
+        sheets.append(sheet[-round(330 * s):])
+    page = np.hstack([x[:min(map(len, sheets))] for x in sheets])
+    at = np.array([page.shape[1] / 2 / s if len(sheets) > 1 else 130, 230, 0])
+    R = exp(np.array([tilt, 0.1, 0.3]))
+    K = np.array([[f, 0, wide / 2], [0, f, wide * 0.375], [0, 0, 1]])
+    M = K @ np.c_[R[:, :2], [0, 0, far] - R @ at] @ np.diag([1 / s, 1 / s, 1])
+    x = cv2.GaussianBlur(cv2.warpPerspective(page, M, (wide, wide * 3 // 4), flags=cv2.INTER_AREA, borderValue=90), (0, 0), 0.6)
+    return np.clip(x * np.linspace(0.5, 1, wide) + np.random.default_rng(0).normal(0, 4, x.shape), 0, 255).astype(np.uint8)
+
+
+class BoardCode(unittest.TestCase):
+    BIG = {"squares_x": 8, "squares_y": 10, "square_mm": 43.8, "marker_mm": 32.41, "dict": 5}
+    SMALL = {"squares_x": 10, "squares_y": 13, "square_mm": 35.14, "marker_mm": 26.0, "dict": 5}
+
+    def test_a_board_is_known_by_the_code_beside_it(self):
+        for b in (self.BIG, self.SMALL):
+            words = boardcode.text(**b)
+            self.assertEqual(boardcode.told(words), b)
+            x = seen([(charuco.Board(**b), words)])
+            self.assertEqual((boardcode.read(x), boardcode.read(cv2.cvtColor(x, cv2.COLOR_GRAY2BGR))), (b, b))
+
+    def test_nothing_is_taken_for_a_code_that_is_none(self):
+        board = charuco.Board(**self.BIG)
+        self.assertIsNone(boardcode.read(seen([(board, None)])))
+        self.assertIsNone(boardcode.read(np.zeros((480, 640), np.uint8)))
+        self.assertIsNone(boardcode.read(seen([(board, "HTTPS://EXAMPLE.ORG/BOARD")])))
+
+    def test_two_codes_that_differ_tell_nothing(self):
+        a, b = (charuco.Board(**x) for x in (self.BIG, self.SMALL))
+        far = {"far": 520, "wide": 1440, "f": 1073.0, "tilt": 0.0}
+        two = seen([(a, boardcode.text(**self.BIG)), (b, boardcode.text(**self.SMALL))], **far)
+        self.assertEqual(len([w for w in cv2.QRCodeDetectorAruco().detectAndDecodeMulti(two)[1] if boardcode.told(w)]), 2)  # both are read
+        self.assertIsNone(boardcode.read(two))
+
+    def test_sizes_that_no_board_has_are_refused(self):
+        for words in ("EASYSCANNER BOARD 8X10 43.8 32.41", "EASYSCANNER BOARD 8X10 43.8 44 5", "EASYSCANNER BOARD 8X10 0 0 5", "EASYSCANNER BOARD 8X10 43.8 5 5", "EASYSCANNER BOARD 2X10 43.8 32.41 5",
+                      "EASYSCANNER BOARD 30X30 43.8 32.41 5", "EASYSCANNER BOARD 8X10 43.8 32.41 99", "easyscanner board 8x10 43.8 32.41 5", "EASYSCANNER BOARD 8X10 43.8 32.41 5 AND MORE", ""):
+            self.assertIsNone(boardcode.told(words), words)
 
 
 class Space(unittest.TestCase):

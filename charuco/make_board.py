@@ -4,16 +4,22 @@
     python make_board.py --paper A3                        # one preset
     python make_board.py --paper A3 --squares 7x9 --square 40 -o my_board.pdf
     python make_board.py --check                           # rasterise the PDFs and detect every corner
+    python make_board.py --code 8x10:43.8:45 10x13:35.14:36 -o codes.pdf    # what the prints measure, as codes to stick on them
 
 The board is OpenCV's ChArUco layout (OpenCV >= 4.6, the same one the app detects): `squares` is
 columns x rows across the page as printed, markers are `marker` mm (default 0.74 of the square,
 45 -> 33.3), marker ids start at 0. Every page states the values to enter in the app's Settings and
 carries a 100 mm scale bar: print at 100 % ("Actual size") and measure it.
 
+`--code COLUMNSxROWS:SQUARE[:DRAWN]` is for boards that are printed already: SQUARE is the side of a square as measured on the
+print, mm (measure as many together as the ruler takes, and divide), DRAWN what it was drawn as. The guided scan on a PC reads the
+code off the board (research/shared/boardcode.py) and takes the sizes from it.
+
 Needs: pip install opencv-python numpy reportlab (and pymupdf for --check).
 """
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import cv2
@@ -22,6 +28,9 @@ from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parent / 'research'))
+from shared import boardcode  # noqa: E402
+
 PAPER_MM = {'A4': (210, 297), 'A3': (297, 420), 'A2': (420, 594), 'A1': (594, 841), 'A0': (841, 1189)}
 # 45 mm squares up to A2 (A2 is the 8 x 10 board we scan on); bigger paper gets bigger squares,
 # so DICT_5X5_100 (100 markers) still covers the board and the markers stay readable from further away
@@ -119,6 +128,60 @@ def check(info, folder):
     return found, want, err
 
 
+CODE_MM = 2.0         # a square of a code: read from 35 cm by a picture 640 px wide
+WHITE = 2             # such squares of white about it: it wants four, the board's own border gives the rest
+
+
+def write_codes(path, boards, dict_name):
+    """An A4 page of codes, each with words and a line to cut along. Its own scale does not matter."""
+    wide, high = PAPER_MM['A4']
+    pdf = canvas.Canvas(str(path), pagesize=(wide * mm, high * mm))
+    pdf.setTitle('Easy Scanner: codes for printed boards')
+    pdf.setFont('Helvetica', 8)
+    pdf.drawString(20 * mm, (high - 11) * mm, 'Cut out, and stick each on the white border of its board, flat, some white between it and the black squares.')
+    pdf.drawString(20 * mm, (high - 15) * mm, 'The code alone is enough where there is no room for the words. The scale of this page does not matter.')
+    said, top = [], 22.0
+    for squares, square, drawn_as in boards:
+        marker = round(square * MARKER_RATIO, 2)
+        words = boardcode.text(*squares, square, marker, DICTS[dict_name])
+        if not boardcode.told(words):
+            raise SystemExit(f'no such board: {words}')
+        code = boardcode.drawn(words)
+        n = len(code)
+        tall = (n + 2 * WHITE) * CODE_MM
+        if top + tall > high - 10:
+            raise SystemExit('too many for one page')
+        x0, y0 = 20 + WHITE * CODE_MM, high - top - WHITE * CODE_MM
+        pdf.setFillColorRGB(0, 0, 0)
+        for i, j in zip(*np.nonzero(code < 128)):
+            pdf.rect((x0 + j * CODE_MM) * mm, (y0 - (i + 1) * CODE_MM) * mm, CODE_MM * mm, CODE_MM * mm, stroke=0, fill=1)
+        pdf.setLineWidth(0.2)
+        pdf.setDash(2, 2)
+        pdf.rect(20 * mm, (high - top - tall) * mm, 165 * mm, tall * mm, stroke=1, fill=0)
+        pdf.setDash()
+        x, y = 20 + tall + 2, high - top - 16
+        pdf.setFont('Helvetica-Bold', 20)
+        pdf.drawString(x * mm, y * mm, f'{squares[0]} x {squares[1]}, square {square:g} mm')
+        pdf.setFont('Helvetica', 11)
+        lines = [f'marker {marker:g} mm, {dict_name}', words]
+        if drawn_as:
+            lines.insert(0, f'measured; drawn as {drawn_as:g} mm, so printed {100 * (square / drawn_as - 1):+.1f} %')
+        for k, line in enumerate(lines):
+            pdf.setFont('Helvetica', 11 if line is not words else 7)
+            pdf.drawString(x * mm, (y - 9 - 7 * k) * mm, line)
+        top += tall + 10
+        said.append(words)
+    pdf.save()
+    return said
+
+
+def board_told(text):
+    """8x10:43.8:45 -> ((8, 10), 43.8, 45.0)"""
+    squares, square, *drawn_as = text.lower().split(':')
+    x, y = squares.split('x')
+    return (int(x), int(y)), float(square), float(drawn_as[0]) if drawn_as else None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--paper', choices=PAPER_MM, help='one paper size (default: every preset)')
@@ -128,8 +191,13 @@ def main():
     ap.add_argument('--dict', default='DICT_5X5_100', choices=sorted(DICTS), help='ArUco dictionary')
     ap.add_argument('-o', '--out', type=Path, help='output PDF (one paper only)')
     ap.add_argument('--check', action='store_true', help='rasterise the written PDFs and detect the boards')
+    ap.add_argument('--code', nargs='+', type=board_told, metavar='CxR:SQUARE[:DRAWN]', help='no board, but codes for boards that are printed already')
     a = ap.parse_args()
 
+    if a.code:
+        for words in write_codes(a.out or HERE / 'codes.pdf', a.code, a.dict):
+            print(words)
+        return
     papers = [a.paper] if a.paper else list(PRESETS)
     folder = a.out.parent if a.out else HERE / 'boards'
     folder.mkdir(parents=True, exist_ok=True)

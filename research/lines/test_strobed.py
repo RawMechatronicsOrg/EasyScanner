@@ -171,6 +171,128 @@ class Start(Made):
         self.assertEqual((g.ui["title"], g.ui["buttons"][0][0]), ("That did not work", "again"))
 
 
+class ByItsCode(Made):
+    """The board tells by a code beside it which one it is (../shared/boardcode.py)."""
+
+    OLD, NEW = CONFIG["board"], {"squares_x": 10, "squares_y": 13, "square_mm": 35.14, "marker_mm": 26.0, "dict": 5}
+    SAME = OLD | {"square_mm": 43.8, "marker_mm": 32.41}
+
+    def setUp(self):
+        super().setUp()
+        self.codes, self.asked = [], 0
+        p = mock.patch.object(st.boardcode, "read", self.read)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def read(self, picture):
+        self.asked += 1
+        return dict(self.codes.pop(0)) if self.codes and self.codes[0] else self.codes.pop(0) if self.codes else None
+
+    def calibrated(self):
+        (self.at / "cal/live_intrinsics.json").write_text(json.dumps({"rms_px": 0.26}))
+        (self.at / "cal/laser_plane.json").write_text(json.dumps({"rms_mm": 0.41}))
+
+    def see(self, g, b):
+        self.codes, g.look_at = [b], 0.0
+        return g.another_board(np.zeros((4, 4), np.uint8))
+
+    def test_the_settings_have_the_board_that_is_there(self):
+        g = self.guide()
+        self.assertEqual((self.see(g, None), self.see(g, self.OLD), g.another_board(None)), (False, False, False))
+        self.assertEqual(json.loads(Path(self.a.config).read_text()), CONFIG)
+        self.assertTrue(self.see(g, self.NEW))
+        told = json.loads(Path(self.a.config).read_text(encoding="utf8"))
+        self.assertEqual((told["board"], told["gate"]), (self.NEW, CONFIG["gate"]))             # the rest stays, and the engine gets this file
+        self.assertEqual((g.board, g.middle.tolist(), g.detector.getBoard().getChessboardSize()), (self.NEW, [175.7, 35.14 * 6.5], (10, 13)))
+        self.assertFalse(self.see(g, self.NEW))
+        self.assertEqual(self.guide().board, self.NEW)
+
+    def test_it_does_not_look_at_every_picture(self):
+        g, x = self.guide(), np.zeros((4, 4), np.uint8)
+        for _ in range(20):
+            g.another_board(x)
+        self.assertEqual(self.asked, 1)
+
+    def test_a_calibration_is_of_its_board(self):
+        g = self.guide()
+        self.calibrated()
+        self.assertTrue(g.calibrated()[0])                  # one of before, that does not say with which board
+        self.assertIn("8 × 10 squares of 45 mm", g.calibrated()[1])
+        self.see(g, self.SAME)                              # the same print, but its squares are smaller than was told
+        self.assertEqual((g.calibrated()[0], "43.8 mm. Calibrate once" in g.calibrated()[1], g.start_screen()["begin"][0]), (False, True, "calibrate"))
+        g.kept(board=g.board)
+        self.assertTrue(g.calibrated()[0])
+        self.see(g, self.NEW)
+        self.assertFalse(g.calibrated()[0])
+        self.see(g, self.SAME)
+        self.assertTrue(g.calibrated()[0])
+
+    def test_after_the_laser_it_is_known_with_which_board_it_was_calibrated(self):
+        def go(fail=None, end="next"):
+            g = self.guide()
+
+            def step(name):
+                def run():
+                    if name == fail:
+                        raise st.Stop(end)
+                    if name == "scan":
+                        raise KeyboardInterrupt
+                return run
+            for name in g.FLOWS["calibrate"]:
+                setattr(g, name, step(name))
+            g.a.start, g.home = "sharp", lambda: (_ for _ in ()).throw(KeyboardInterrupt())
+            with self.assertRaises(KeyboardInterrupt):
+                g.go()
+            return g.kept().get("board")
+        self.assertEqual((go("laser"), go("camera", "home"), go()), (None, None, self.OLD))
+
+    def begin(self, flow, *codes):
+        """A stream is begun, with these codes in its pictures one after the other. -> how many were begun, and with which board each"""
+        g, begun = self.guide(), []
+        g.flow, g.eyes.picture = flow, np.zeros((4, 4), np.uint8)
+        g.aim, g.close = lambda: None, lambda: None
+
+        class Run(Head):
+            def text(self):
+                return "strobe: flashing in step" if not test.codes else ""
+        test = self
+        self.codes = list(codes)
+
+        def live(a, *_):
+            begun.append(json.loads(Path(a.config).read_text(encoding="utf8"))["board"]["square_mm"])
+            return Run(self.at)
+
+        def frames(limit=None):
+            for _ in range(9):
+                g.look_at = 0.0
+                yield None
+        g.frames = frames
+        with mock.patch.object(st, "Live", live):
+            try:
+                g.start("scan")
+            except st.Trouble as e:
+                return begun, e.title
+        return begun, None
+
+    def test_a_stream_begins_again_with_the_board_that_is_there(self):
+        self.calibrated()
+        self.assertEqual(self.begin("calibrate", None, self.OLD, self.NEW, self.NEW), ([45, 35.14], None))
+
+    def test_no_scan_with_the_calibration_of_another_board(self):
+        self.calibrated()
+        self.assertEqual(self.begin("scan", None, self.NEW), ([45], "This is another board"))
+        self.guide().kept(board=self.SAME)
+        self.assertEqual(self.begin("scan", self.SAME, None), ([35.14, 43.8], None))
+
+    def test_another_guide_has_read_it(self):
+        g = self.guide()
+        self.see(self.guide(), self.NEW)
+        g.wish, g.shelf.look = "scan", lambda: None  # the list of scans is looked through beside, and writes into the folder that goes when this is over
+        with self.assertRaises(st.Stop):
+            g.home()
+        self.assertEqual(g.board, self.NEW)
+
+
 class Slips(Made):
     """What nobody thought of does not end the program."""
 
@@ -1028,6 +1150,20 @@ class Choice(Pairs):
                 self.assertEqual((a.phone, a.second), (first, second))
             for phones in (["a", "b", "c"], ["http://a", "http://a/"]):
                 self.assertRaises(SystemExit, st.lead, None, p.parse_args([x for u in phones for x in ("--phone", u)] + rest))
+
+
+class CodeOfTwo(Pairs):
+    def test_two_phones_are_calibrated_again_for_another_board(self):
+        self.made()
+        g = self.pair()
+        self.answer(g)
+        self.assertTrue(g.calibrated()[0], g.calibrated()[1])
+        with mock.patch.object(st.boardcode, "read", lambda x: dict(ByItsCode.NEW)):
+            self.assertTrue(g.another_board(np.zeros((4, 4), np.uint8)))
+        self.assertEqual((g.calibrated()[0], "another board" in g.calibrated()[1]), (False, True))
+        g.kept(board=g.board)
+        self.assertTrue(g.calibrated()[0], g.calibrated()[1])
+        self.assertEqual((g.CALIBRATED in g.FLOWS["calibrate"], g.FLOWS["calibrate"].index(g.CALIBRATED)), (True, 4))
 
 
 class Twofold(Pairs):

@@ -199,9 +199,12 @@ class ScanTool(room.Room):
     def kit(self):
         return [*super().kit(), self.cards()]
 
+    def by_board(self, name):
+        return not self.alone
+
     def calibrated(self):
         ok, text = super().calibrated()
-        if not ok and self.way == "without":
+        if not ok and self.way == "without" and not self.of_another_board():
             return ok, "Not done yet. That needs the board once, at home. After it leave the focus and the laser on the phone as they are: the size comes from them."
         if ok and not Path(self.a.calibrations, "boardless.json").is_file():
             return False, "It does not tell how the phone’s sensors sit, and without that nobody can be followed through a room."
