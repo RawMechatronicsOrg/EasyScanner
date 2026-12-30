@@ -23,8 +23,10 @@ The object and everything about it stand still; the phone moves.
 | `lens.py` | The camera's calibration from the recordings' own views of the board |
 | `board.py`, `geom.py`, `sequence.py` | The board's pose, the rolling shutter, a capture as the tracker takes it |
 | [`../shared/`](../shared/__init__.py) | What the other programs here have too: the lens, the board's corners and the solve of all poses with the print's real shape, a capture's files. `python research/shared/test_shared.py` |
+| `walk.py`, `walk_check.py`, `walk_alone.py` | The way through a room of a walk that began at the board, and that way against the splat's cameras and the board; the way of a walk with no board against a reference: its losses, parts, size and drift |
 | `synth.py` | Recordings with a known trajectory (GPU) |
 | `test_boardless.py` | The parts and the tracker on exactly known data |
+| `test_walk_alone.py` | The judge of a walk with no board, on a way whose errors are known |
 
 ```
 python research/boardless/cache.py <capture> <cache>                     # about 60 MB a second of film
