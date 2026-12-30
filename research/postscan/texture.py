@@ -11,6 +11,7 @@ from scipy.optimize import least_squares
 from scipy.sparse.linalg import splu
 
 PAPER = 0.82  # what white paper gives back
+FEWEST = 12  # views of a phone, to find its lamp by
 
 
 def card(share=0.45):
@@ -67,8 +68,20 @@ class Lamp:
         return xp.log((xp.clip(c, 0, 1) + abs(p[3])) / (d / 300) ** 2 + abs(p[4])) + p[5] + p[6] * r2 + p[7] * r2**2
 
 
-def find_lamp(cap, views, mesh, height, report):
-    """From the white of the board: the only thing in the picture whose colour is known."""
+def find_lamps(cap, views, mesh, height, report):
+    """[(Lamp, white)] of each phone: the same lamp stands elsewhere in the other's camera, and white is another number there."""
+    of = [np.where(views.phone == k)[0] for k in range(len(cap.lens))]
+    if len(of) == 1:
+        return [find_lamp(cap, views, mesh, height, report, of[0])]
+    each = [{} for _ in of]
+    got = [find_lamp(cap, views, mesh, height, r, i) if len(i) >= FEWEST else None for i, r in zip(of, each)]
+    report.update({k: [r.get(k) for r in each] for k in each[int(got[0] is None)]})
+    report["lamp"] = "found" if all(r.get("lamp") == "found" for r, i in zip(each, of) if len(i)) else "taken at the camera"
+    return [g or got[1 - k] for k, g in enumerate(got)]
+
+
+def find_lamp(cap, views, mesh, height, report, which):
+    """From the white of the board: the only thing in the picture whose colour is known. `which`: the views to look in."""
     w, h = cap.board_size
     print_ = cap.board.cv().generateImage((int(w * 2), int(h * 2)))
     white = cv2.erode((print_ > 200).astype(np.uint8), np.ones((9, 9), np.uint8))
@@ -79,20 +92,21 @@ def find_lamp(cap, views, mesh, height, report):
     s = mesh.scene()
     P = P[s.compute_distance(o3d.core.Tensor(P.astype(np.float32))).numpy() > 8]
     up = np.array([0, 0, 1.0])
-    rows = []
-    for k in range(0, len(views), max(1, len(views) // 120)):
+    rows, step = [], max(1, len(which) // 120)
+    for i in range(0, len(which), step):
+        k = which[i]
         Y = P @ views.R[k].T + views.t[k]
         uv = Y[:, :2] / Y[:, 2:] * views.K[k][[0, 1], [0, 1]] + views.K[k][[0, 1], [2, 2]]
         ok = (Y[:, 2] > 30) & (uv > 6).all(1) & (uv < np.array(views.size) - 7).all(1)
         j, (a, b) = np.where(ok)[0], np.round(uv[ok]).astype(int).T
         j, a, b = (v[~views.masked[k][b, a]] for v in (j, a, b))
         c = views.pictures[k][b, a][:, ::-1] / 255.0
-        rows.append(np.c_[np.full(len(j), k), j, Y[j], np.broadcast_to(views.R[k] @ up, (len(j), 3)), c])
+        rows.append(np.c_[np.full(len(j), i), j, Y[j], np.broadcast_to(views.R[k] @ up, (len(j), 3)), c])
     A = np.concatenate(rows)
     rgb = linear(torch.tensor(A[:, 8:])).numpy()
     A, rgb = A[A[:, 8:].max(1) < 0.97], rgb[A[:, 8:].max(1) < 0.97]
     X, N, y = A[:, 2:5], A[:, 5:8], np.log(rgb @ [0.25, 0.5, 0.25] + 1e-3)
-    back = (A[:, 0] // max(1, len(views) // 120)).astype(int) % 5 == 0
+    back = (A[:, 0] // step).astype(int) % 5 == 0
     rng = np.random.default_rng(0)
     use = rng.permutation(np.where(~back)[0])[:30000]
     lit = np.ones(len(A), bool)
@@ -121,7 +135,7 @@ def find_lamp(cap, views, mesh, height, report):
     for _ in range(2):
         lamp = fit(list(range(8)), [shift(*d) for d in ((0, 0), (90, 0), (-90, 0), (0, 90), (0, -90))] if lamp is eye else [lamp])
         # what the object keeps the lamp from is no evidence of the lamp
-        k = A[:, 0].astype(int)
+        k = which[A[:, 0].astype(int)]
         C = np.einsum("nji,nj->ni", views.R[k], lamp[:3] - views.t[k])
         Q = P[A[:, 1].astype(int)]
         d = C - Q
@@ -378,6 +392,25 @@ def align_views(baker, report):
     report.update(third_alike_before=first, third_alike=last, moved_px=moved, frames_laid_by_the_picture=bool(moved))
     if moved:
         baker.align(baker.average(parts[0] + parts[1], 2.0, 1)[0], parts[2])
+
+
+def match(baker, report):
+    """What both phones see of the object is brought to one colour: how white each draws is told by the paper only as well as its lamp
+    was found."""
+    of = [np.where(baker.views.phone == k)[0].tolist() for k in (0, 1)]
+    if min(map(len, of)) < FEWEST:
+        return
+    (A, p), (B, q) = (baker.average(i, 2.0, 1) for i in of)
+    ok = (p > 0.05) & (q > 0.05)
+    if ok.sum() < 5000:
+        return
+    d = torch.log(B[ok] + 0.01) - torch.log(A[ok] + 0.01)
+    by = d.median(0)[0].double().cpu().numpy()
+    white = [baker.light[i[0]][1] * np.exp(s * by) for i, s in zip(of, (-0.5, 0.5))]
+    for i, w in zip(of, white):
+        for k in i:
+            baker.light[k] = baker.light[k][0], w
+    report.update(phones_colours_apart=[round(float(v), 3) for v in np.exp(by) - 1], phones_colours_apart_after=float((d - d.median(0)[0]).abs().median()))
 
 
 def bake(baker, report):

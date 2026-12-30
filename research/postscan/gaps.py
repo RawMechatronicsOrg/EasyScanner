@@ -14,7 +14,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
 from camera import project
-from views import coverage
+from views import coverage, pinholes
 
 FEW = 3  # frames: fewer than this do not make a colour
 SHOULD = 1.0  # cm2: a smaller hole is not worth going back for, unless the object is small itself
@@ -56,11 +56,11 @@ def hidden(cap, poses, small, height, cell=3.0):
 
     votes, looks = np.zeros(shape), np.zeros(shape)
     for k, im in zip(small["pose"], small["picture"]):
-        if poses.without[k]:
+        if poses.without[k] or poses.own[k] < 4:
             continue  # no board in it, or hardly any
         Y = P @ poses.R[k].T + poses.t[k]
-        uv = ((project(Y, poses.cam) + 0.5) / 3 - 0.5).reshape(*shape, 2).astype(np.float32)
-        ok = ((Y[:, 2].reshape(shape) > 50) & (uv > 1).all(2) & (uv < np.array(im.shape[::-1]) - 2).all(2)).astype(np.float32)
+        uv = ((project(Y, poses.lens(k)) + 0.5) / 3 - 0.5).reshape(*shape, 2).astype(np.float32)
+        ok = ((Y[:, 2].reshape(shape) > 50) & (uv > 1).all(2) & (uv < np.array(cap.sizes[poses.phone[k]]) / 3 - 2).all(2)).astype(np.float32)
         got = cv2.remap(im, uv, None, cv2.INTER_LINEAR).astype(np.float32)
         n = np.maximum(mean(ok), 1e-3)
         a, b = mean(got * ok) / n, mean(want * ok) / n
@@ -103,16 +103,22 @@ def beyond(mesh, mask, cell=3.0):
     return np.concatenate(M), np.concatenate(N), np.concatenate(A), extra
 
 
-def shown(scene, C, N, p):
-    """Which of the places C, normals N, a phone at p sees, and not too much from the side."""
-    d = p - C
-    r = np.linalg.norm(d, axis=1, keepdims=True)
-    hid = scene.test_occlusions(o3d.core.Tensor(np.c_[C + N * 0.05, d / r].astype(np.float32))).numpy()
-    return ((d * N).sum(1) / r[:, 0] > 0.35) & ~hid
+def shown(scene, C, N, p, apart=0.0):
+    """Which of the places C, normals N, a phone at p sees, and not too much from the side. Of two phones, `apart` mm from each
+    other on a level about p: which either sees and the laser between them reaches."""
+    def free(p, steep):
+        d = p - C
+        r = np.linalg.norm(d, axis=1, keepdims=True)
+        hid = scene.test_occlusions(o3d.core.Tensor(np.c_[C + N * 0.05, d / r].astype(np.float32))).numpy()
+        return ((d * N).sum(1) / r[:, 0] > steep) & ~hid
+    if not apart:
+        return free(p, 0.35)
+    side = np.array([-p[1], p[0], 0]) / max(np.hypot(*p[:2]), 1e-6) * apart / 2
+    return free(p, 0.1) & (free(p + side, 0.35) | free(p - side, 0.35))
 
 
-def stands(mesh, C, N, area, most=4):
-    """Places for the phone, the one that shows most of what is missing first: (place mm, cm2 it shows)."""
+def stands(mesh, C, N, area, most=4, apart=0.0):
+    """Places for the phone, or for the middle between two, the one that shows most of what is missing first: (place mm, cm2 it shows)."""
     far = float(np.clip(1.4 * np.ptp(mesh.V, axis=0).max(), 260, 420))
     mid = np.r_[C[:, :2].mean(0) / 2, mesh.V[:, 2].max() / 2]
     s = mesh.scene()
@@ -122,7 +128,7 @@ def stands(mesh, C, N, area, most=4):
             u, a = np.radians(up), np.radians(turn)
             p = mid + far * np.array([np.cos(u) * np.cos(a), np.cos(u) * np.sin(a), np.sin(u)])
             places.append(p)
-            shows.append(shown(s, C, N, p))
+            shows.append(shown(s, C, N, p, apart))
     left, out, whole = np.ones(len(C), bool), [], area.sum()
     while len(out) < most:
         gain = [area[v & left].sum() for v in shows]
@@ -138,8 +144,7 @@ def find(mesh, poses, cap, small, height, report):
     """-> faces of the mesh that are missing, and the cells of the object that lie outside of it"""
     i = np.unique(np.linspace(0, len(poses.frame) - 1, 300).astype(int))
     R, t = mesh.poses(poses.R[i], poses.t[i])
-    f = poses.cam
-    seen = coverage(mesh, R, t, np.array([[f[0], 0, f[2]], [0, f[1], f[3]], [0, 0, 1]]), cap.size)
+    seen = coverage(mesh, R, t, pinholes(poses, i), np.array(cap.sizes)[poses.phone[i]])
     bad = missed(mesh, seen)
     M, N, A, extra = beyond(mesh, hidden(cap, poses, small, height))
     if extra.any():  # the cut ends of the model there are no surface of the object
@@ -148,7 +153,9 @@ def find(mesh, poses, cap, small, height, report):
         c = np.clip(c, 0, np.array(near.shape) - 1)
         bad = bad[~near[c[:, 0], c[:, 1]]]
     C, N, A = np.concatenate([mesh.middle[bad], M]), np.concatenate([mesh.Fn[bad], N]), np.concatenate([mesh.area[bad], A])
-    put, lost = stands(mesh, C, N, A) if len(C) else ([], 0.0)
+    put, lost = stands(mesh, C, N, A, apart=poses.apart()) if len(C) else ([], 0.0)
+    if poses.apart():
+        report.update(phones=2)
     side = mesh.area[~mesh.under].sum() + A[len(bad):].sum()
     report.update(missed_cm2=round(float(A.sum() / 100), 1), missed_share=float(A.sum() / side), never_touched_cm2=round(float(extra.sum() * 9 / 100), 1),
                   out_of_reach_cm2=round(lost, 1),
@@ -166,7 +173,7 @@ def advice(report, surface=()):
         out.append(f"The object is bigger than what was scanned: the laser did not reach a part of it, {report['never_touched_cm2']:.0f} cm² on the table.")
     for i, s in enumerate(report["stand"], 1):
         p = np.array(s["place_mm"])
-        out.append(f"{i}. Stand at arrow {i}: phone {p[2] / 10:.0f} cm above the table, tilted {s['up_deg']}°, {np.linalg.norm(p) / 10:.0f} cm from the object. "
+        out.append(f"{i}. Stand at arrow {i}: {'the middle between the phones' if report.get('phones') else 'phone'} {p[2] / 10:.0f} cm above the table, tilted {s['up_deg']}°, {np.linalg.norm(p) / 10:.0f} cm from the object. "
                    f"It shows {s['shows_cm2']:.0f} cm² of {report['missed_cm2']:.0f}.")
     if report["out_of_reach_cm2"] > min(SHOULD, 0.3 * report["missed_cm2"]):
         out.append(f"{'Another ' if out else ''}{report['out_of_reach_cm2']:.0f} cm² cannot be seen with the object lying like this: turn it over and scan it a second time.")
@@ -178,11 +185,12 @@ def draw(mesh, bad, extra, poses, cap, report, path):
     R, t = mesh.poses(poses.R, poses.t)
     corners = np.array([[x, y, z] for x in (mesh.V[:, 0].min(), mesh.V[:, 0].max()) for y in (mesh.V[:, 1].min(), mesh.V[:, 1].max()) for z in (0, mesh.V[:, 2].max())])
     Y = np.einsum("nij,mj->nmi", R, corners) + t[:, None]
-    uv = project(Y, poses.cam)
-    whole = ((uv > 40) & (uv < np.array(cap.size) - 41)).all((1, 2)) & (Y[..., 2].min(1) > 30)
+    uv = project(Y, poses.lens(np.arange(len(Y)))[..., None])
+    whole = ((uv > 40) & (uv < np.array(cap.sizes)[poses.phone][:, None] - 41)).all((1, 2)) & (Y[..., 2].min(1) > 30)
     k = int(np.argmax(-R[:, 2, 2] + whole + 0.1 * poses.sharp / poses.sharp.max()))
     im = cap.each(_same, [poses.frame[k]])[0]
-    at = lambda P: np.round(project(P @ R[k].T + t[k], poses.cam)).astype(int)
+    size = np.array(cap.sizes[poses.phone[k]])
+    at = lambda P: np.round(project(P @ R[k].T + t[k], poses.lens(k))).astype(int)
     red, eye = im.copy(), -R[k].T @ t[k]
     front = bad[((eye - mesh.middle[bad]) * mesh.Fn[bad]).sum(1) > 0]
     for tri in at(mesh.V[mesh.F[front]].reshape(-1, 3)).reshape(-1, 3, 2):
@@ -192,12 +200,12 @@ def draw(mesh, bad, extra, poses, cap, report, path):
         q = mesh.object_frame(np.array([[i + a, j + b, 0] for a, b in ((0, 0), (1, 0), (1, 1), (0, 1))]) * 3.0) + [0, 0, high]
         cv2.fillConvexPoly(red, at(q), (40, 40, 255))
     im = cv2.addWeighted(red, 0.6, im, 0.4, 0)
-    size = float(np.ptp(mesh.V, axis=0).max())
+    long = float(np.ptp(mesh.V, axis=0).max())
     for i, s in enumerate(report["stand"], 1):
         d = np.array([*s["place_mm"][:2], 0.0])
         d = d / max(np.linalg.norm(d), 1e-6)
-        a, b = at(np.stack([d * (0.95 * size), d * (0.62 * size)]))
-        a, b = (np.clip(p, 30, np.array(cap.size) - 31) for p in (a, b))
+        a, b = at(np.stack([d * (0.95 * long), d * (0.62 * long)]))
+        a, b = (np.clip(p, 30, size - 31) for p in (a, b))
         for colour, thick in (((0, 0, 0), 14), ((0, 220, 255), 8)):
             cv2.arrowedLine(im, a.tolist(), b.tolist(), colour, thick, cv2.LINE_AA, tipLength=0.35)
         cv2.circle(im, a.tolist(), 24, (0, 0, 0), -1, cv2.LINE_AA)
