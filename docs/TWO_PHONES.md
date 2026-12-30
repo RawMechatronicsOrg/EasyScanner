@@ -137,11 +137,14 @@ In the order it is used. What each is worth is
    of the other.
 2. **The line seen by both**, found in space without the laser's plane: that
    watches the plane and the mount all through the scan.
-3. **The size of everything** by the distance between the cameras, with no board.
-4. **One pose from two.** Each phone follows the scene by itself, and the rig's
-   pose is taken from both. One that lost its way is given the other's.
-5. **Depth where the laser did not pass**, from two pictures of one flash.
-6. **Colour from more sides**, and what is still missing counted for both.
+3. **One pose from two.** Each phone follows the scene by itself, and the rig's
+   pose is taken from both. One that lost its way looks next where the other says
+   it is.
+4. **Colour from more sides**, and what is still missing counted for both.
+
+Two that were thought of are not there: depth from the two pictures of one flash,
+which added nothing, and the size of a scan without a board by the distance
+between the cameras. [Why](#measured).
 
 ## The formats
 
@@ -297,7 +300,56 @@ for twice as long.
 
 ## Measured
 
-To be measured.
+No two phones have filmed with one flash yet. What is here comes from rendered
+films with a known truth ([research/pair](../research/pair/README.md)) and from
+recorded films of one phone. Noise, lens, line and light are as in the recorded
+films; what a render leaves out is said there.
+
+**One round about a body on the board in 50 s, by the same hand**, through the
+host as a live scan goes (`replay-pair`, `replay`):
+
+| | Two phones at 15 | One phone at 30 |
+|---|---|---|
+| Points in the fitted cloud | 67 819 | 68 017 |
+| Off the body, median / 95 %, mm | 0.17 / 0.54 | 0.19 / 0.58 |
+| Of what the laser reached, with a point within 1 / 2 mm | 48.7 / 59.5 % | 48.3 / 57.4 % |
+| Frames without a pose | 0 of 743 | 0 of 1314 |
+| The body off by the pose, median / 95 %, mm | 0.16 / 0.29 | 0.19 / 0.25 |
+
+**So two phones at 15 frames a second are no better than one at 30 where the hand
+goes all round.** There is one line of light, and it passes half as often. What
+the second phone does bring is what one camera cannot see from where the hand can
+be ([research/postscan](../research/postscan/README.md#two-phones), by what is lit
+and in sight):
+
+| The way about a body with posts | One phone | Two | One at twice the frame rate |
+|---|---|---|---|
+| from one side | 47 % | 65 % | 48 % |
+| a quarter round | 65 % | 74 % | 67 % |
+| half round | 80 % | 84 % | 83 % |
+| all round | 93 % | 98 % | 100 % |
+
+And it brings places where little of the board is in sight: of frames that show a
+phone 0 to 15 of its corners, 62 % could be placed by both together in the
+post-scan, 20 % by one.
+
+What each part is worth:
+
+| | |
+|---|---|
+| Both lines in one cloud | the table above: from one side, 18 % more of the body |
+| One pose from two | the object off by 0.24 mm instead of 0.46 and 0.48 before the fit, 0.09 instead of 0.15 after it (made-up poses) |
+| A lost way gets the other's | back with the next picture, where the gyroscope alone needed longer (made-up, one test) |
+| The plane of light fitted from both | [0.25 mm instead of 1.9](#the-plane-of-light) where the calibration's was 0.08 deg off |
+| Stereo of one flash's two pictures | nothing for the model: as much reached, the same error, for the poses are good to 0.02 mm there already. **Left out.** A search over many views where the laser missed did help, with one phone too (`--fill`): 19 to 16 % of a toy car's surface guessed |
+| The size by the distance between the cameras, without a board | **Not built.** By calculation, from a calibration 0.024 deg and 0.05 mm off, as one was on a rendered film: 0.1 % at 350 mm, but 0.5 % at 2 m, no better than the laser's plane gives a room today (0.2 to 0.6 % on a recorded walk). It is worth having at a table; a room needs phones farther apart |
+| Colour from both | one phone's white is brought to the other's within 1.3 % |
+
+**The point gate.** One phone's settings ask for 15 deg between the line of sight
+and the light. On the mount it is 14 deg at 350 mm and less beyond, and with that
+setting two thirds of the pair's points were thrown away. A pair takes 8 deg
+(`pair.rs`). The one phone in the table above was given the same: with 15 it had
+11 709 points, 0.31 mm off.
 
 ## The first try with two real phones
 
