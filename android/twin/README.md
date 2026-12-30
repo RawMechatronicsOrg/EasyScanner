@@ -76,4 +76,4 @@ In `boardless.jsonl`, for each frame whose pose is by the map:
   `--twin-helps` does not look for, and which without it would have been left out; `ms`.
 - `twin_line`, where the laser is lit: how many `points` of the line were asked for and how many had a surface (`seen`); `walls`, up to three, the
   one with the most points first: the number `of` it, its `normal` in the map, how many `mm` behind the twin's surface the laser has it, across
-  it, at the median, the `spread_mm` of half of them, `points`; `along`: in twelve pieces of the picture along the line, how much nearer the laser has it, 1/m; `ms`.
+  it, at the median, the `spread_mm` of half of them, `points`, `far_mm`, its range; `along`: in twelve pieces of the picture along the line, how much nearer the laser has it, 1/m; `ms`.

@@ -85,6 +85,8 @@ pub struct Wall {
     pub mm: f64,
     pub spread_mm: f64,
     pub points: usize,
+    /// How far off it is by the laser, mm: what a pixel of the line is worth grows with the square of it.
+    pub far_mm: f64,
 }
 
 /// The laser's line against the twin, at the pose the camera is believed to have.
@@ -193,7 +195,7 @@ impl Twin {
         }
         o.along = pieces.map(|mut p| (p.len() >= PIECE).then(|| median(&mut p)));
         // the walls, the one with the most points first
-        let mut left: Vec<(V3, f64, u32)> = met.iter().map(|(_, far, ray, s)| (s.normal, (far - s.far) * dot(s.normal, *ray).abs(), s.of)).collect();
+        let mut left: Vec<(V3, f64, u32, f64)> = met.iter().map(|(_, far, ray, s)| (s.normal, (far - s.far) * dot(s.normal, *ray).abs(), s.of, *far)).collect();
         let alike = WALL_DEG.to_radians().cos();
         while o.walls.len() < WALLS {
             let many = |n: V3| left.iter().filter(|l| dot(l.0, n) > alike).count();
@@ -205,7 +207,8 @@ impl Twin {
             let spread_mm = median(&mut e.iter().map(|e| (e - mm).abs()).collect::<Vec<_>>());
             let most = on.iter().map(|l| (on.iter().filter(|q| q.2 == l.2).count(), l.2)).max_by_key(|m| m.0).expect("a wall has points").1;
             let normal = normalize(on.iter().fold([0.0; 3], |s, l| add(s, l.0))).unwrap_or(n);
-            o.walls.push(Wall { of: most, normal, mm, spread_mm, points });
+            let far_mm = median(&mut on.iter().map(|l| l.3).collect::<Vec<_>>());
+            o.walls.push(Wall { of: most, normal, mm, spread_mm, points, far_mm });
         }
         o.ms = t.elapsed().as_secs_f64() * 1e3;
         o
@@ -266,7 +269,7 @@ mod tests {
         assert_eq!(l.walls.len(), 2, "{l:?}");
         for w in &l.walls {
             let right = if w.of == 1 { 20.0 } else { -12.0 };
-            assert!((w.mm - right).abs() < 1.0 && w.spread_mm < 1.0, "{l:?}");
+            assert!((w.mm - right).abs() < 1.0 && w.spread_mm < 1.0 && w.far_mm > 300.0 && w.far_mm < 1400.0, "{l:?}");
         }
         assert!(l.along[1].unwrap() < -0.01 && l.along[PIECES - 2].unwrap() > 0.01, "{l:?}");
     }

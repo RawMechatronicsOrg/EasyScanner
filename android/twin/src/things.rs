@@ -113,7 +113,7 @@ pub fn of(file: &Path) -> Result<Vec<Thing>, String> {
         return skin::of(&ply, None);
     }
     let whose = std::fs::read(&bin).map_err(|e| format!("{}: {e}; it says which points of {} are whose", bin.display(), ply.display()))?;
-    let whose: Vec<u32> = whose.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as u32).collect();
+    let whose: Vec<u32> = whose.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b) as u32).collect();
     // the points of what has a shape are that shape; those past the end are nobody's
     things.extend(skin::of(&ply, Some(&|i| Some(whose.get(i).copied().unwrap_or(NOBODY)).filter(|n| !shaped.contains(n))))?);
     Ok(things)
