@@ -5,10 +5,13 @@
     python strobe.py 192.168.0.50 run --a 500 --d 500,0,2 --seconds 10
     python strobe.py 192.168.0.50 run --d steady --seconds 60
     python strobe.py 192.168.0.50 run --a 300 --d 2500 --keep 500 --period-ns 66666667 --seconds 10
+    python strobe.py 192.168.0.50 run --a "300|1200" --seconds 10
     python strobe.py 192.168.0.50 stop
 
 `run` flashes on the board's own clock, not in step with a camera: for trying
-the circuit. An output is WIDTH[,DELAY[,EVERY[,PHASE]]] in us and frames.
+the circuit. An output is WIDTH[,DELAY[,EVERY[,PHASE]]] in us and frames; up to
+eight widths with | between them (in quotes, or the shell takes it for its own)
+are taken in turn, 0 for a frame without a flash.
 """
 import argparse
 import json
@@ -24,7 +27,7 @@ FRAME_NS = 33321484  # the A23's
 
 
 def ask(board, method, path, **query):
-    url = f"http://{board}{path}" + ("?" + urllib.parse.urlencode(query, safe=",") if query else "")
+    url = f"http://{board}{path}" + ("?" + urllib.parse.urlencode(query, safe=",|") if query else "")
     try:
         with urllib.request.urlopen(urllib.request.Request(url, method=method), timeout=3) as r:
             return json.load(r)
@@ -51,9 +54,9 @@ def run(board, outputs, period_ns, seconds):
     owner = random.randrange(1, 2**32)
     s = ask(board, "POST", "/strobe", owner=owner, period_ns=period_ns, **outputs)
     first, end = s, time.monotonic() + seconds
-    # the board wants a recent frame 0: moved on by as many frames as every output's rate divides
-    rates = [int(o.split(",")[2]) for o in map(str, outputs.values()) if o.count(",") >= 2]
-    round_ns = period_ns * math.lcm(1, *rates)
+    # the board wants a recent frame 0: moved on by as many frames as every output's rate and cycle divide
+    rounds_of = [(o.split("|"), o.split(",")) for o in map(str, outputs.values())]
+    round_ns = period_ns * math.lcm(1, *(len(widths) * (int(parts[2]) if len(parts) > 2 else 1) for widths, parts in rounds_of))
     try:
         while time.monotonic() < end:
             time.sleep(min(0.7, max(0.0, end - time.monotonic())))

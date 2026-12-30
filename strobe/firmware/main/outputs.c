@@ -20,6 +20,8 @@
 #define SOONEST_US 5
 /* Edges this close to now are switched now. */
 #define SLACK_US   2
+/* A new train's first pulse may have been due this long ago. */
+#define BACK_US    1000
 /* An interrupt may lengthen a pulse by this without the rest after it costing the next one. */
 #define LATE_US    200
 
@@ -89,9 +91,10 @@ static IRAM_ATTR void pins(uint8_t on, int64_t now)
             s.pulses[i]++;
             s_rose[i] = now;
         } else {
-            /* within one train strobe_refuse sees to the share of the time; from one to the next, this */
-            int64_t share = OUTPUT_LIMITS[i].max_duty_permille;
-            s_rested[i] = now + (now - s_rose[i]) * (1000 - share) / share - LATE_US;
+            /* within one train strobe_refuse sees to the share of the time; from one to the next, this: a pulse that came before the
+             * rest after the one before it was over adds to that */
+            int64_t from = s_rested[i] > s_rose[i] ? s_rested[i] : s_rose[i];
+            s_rested[i] = from + (now - s_rose[i]) * 1000 / OUTPUT_LIMITS[i].max_duty_permille - LATE_US;
         }
     }
     s_on = on;
@@ -107,6 +110,9 @@ static IRAM_ATTR void begin(const strobe_train_t *t, int64_t now)
     if (s.train.from_us < now) s.train.from_us = now;
     /* asked for again just before that pulse was due, the laser's driver still gets it, or it would sleep through the next flash */
     s.train.keep_from_us = s.train.from_us;
+    /* the new train may have the pulse due just now a little earlier than the old one, and then before now: it is on for what is
+     * left of it, not lost */
+    s.train.from_us -= BACK_US;
     if (s.train.from_us < earliest) s.train.from_us = earliest;
     s.running = true;
     s_has_pending = false;

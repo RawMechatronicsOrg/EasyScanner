@@ -17,7 +17,7 @@
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 
-#define QUERY_MAX    256
+#define QUERY_MAX    480 /* four outputs, a cycle each */
 #define LASER        3 /* the output with a driver to keep awake */
 #define HOLD_MS      2000
 #define HOLD_MAX_MS  10000
@@ -58,21 +58,22 @@ static esp_err_t get_clock(httpd_req_t *r)
 static esp_err_t send_state(httpd_req_t *r)
 {
     outputs_state_t s = outputs_state();
-    char body[768];
+    char body[1280];
     int n = snprintf(body, sizeof body,
                      "{\"device\":\"easyscanner-strobe\",\"version\":1,\"boot\":%" PRIu32 ",\"now_us\":%" PRId64
                      ",\"running\":%s,\"t0_us\":%" PRId64 ",\"period_ns\":%" PRIu32 ",\"until_us\":%" PRId64
-                     ",\"late_max_us\":%" PRIu32 ",\"keep\":true,\"keep_us\":%" PRIu32 ",\"outputs\":{",
+                     ",\"late_max_us\":%" PRIu32 ",\"keep\":true,\"keep_us\":%" PRIu32 ",\"cycle\":%d,\"outputs\":{",
                      s_boot, esp_timer_get_time(), s.running ? "true" : "false", s.train.t0_us, s.train.period_ns,
-                     s.train.until_us, s.late_max_us, s.train.ch[LASER].keep_us);
+                     s.train.until_us, s.late_max_us, s.train.ch[LASER].keep_us, STROBE_STEPS);
     for (int i = 0; i < STROBE_CHANNELS; i++) {
         const strobe_channel_t *c = &s.train.ch[i];
         const strobe_limit_t *l = &OUTPUT_LIMITS[i];
+        n += snprintf(body + n, sizeof body - n, "%s\"%s\":{\"steady\":%s,\"width_us\":%" PRIu32 ",\"cycle_us\":[", i ? "," : "",
+                      OUTPUT_NAMES[i], c->steady ? "true" : "false", strobe_longest(c));
+        for (int k = 0; k < c->steps; k++) n += snprintf(body + n, sizeof body - n, "%s%" PRIu32, k ? "," : "", c->width_us[k]);
         n += snprintf(body + n, sizeof body - n,
-                      "%s\"%s\":{\"steady\":%s,\"width_us\":%" PRIu32 ",\"delay_us\":%" PRIu32
-                      ",\"every\":%u,\"phase\":%u,\"pulses\":%" PRIu32 ",\"max_width_us\":%" PRIu32 "}",
-                      i ? "," : "", OUTPUT_NAMES[i], c->steady ? "true" : "false", c->width_us, c->delay_us, c->every,
-                      c->phase, s.pulses[i], l->max_width_us);
+                      "],\"delay_us\":%" PRIu32 ",\"every\":%u,\"phase\":%u,\"pulses\":%" PRIu32 ",\"max_width_us\":%" PRIu32 "}",
+                      c->delay_us, c->every, c->phase, s.pulses[i], l->max_width_us);
     }
     snprintf(body + n, sizeof body - n, "}}");
     return json(r, body);
@@ -111,14 +112,14 @@ static esp_err_t post_strobe(httpd_req_t *r)
     }
     strobe_train_t t = { .t0_us = t0, .period_ns = (uint32_t)period, .from_us = now, .until_us = now + hold * 1000 };
     for (int i = 0; i < STROBE_CHANNELS; i++) {
-        char v[40];
+        char v[96];
         esp_err_t e = httpd_query_key_value(q, OUTPUT_NAMES[i], v, sizeof v);
         if (e == ESP_ERR_NOT_FOUND) continue;
         if (e != ESP_OK || !strobe_parse_channel(v, &t.ch[i])) {
-            return refuse(r, OUTPUT_NAMES[i], "width[,delay[,every[,phase]]] or steady");
+            return refuse(r, OUTPUT_NAMES[i], "width[|width...][,delay[,every[,phase]]] or steady");
         }
     }
-    if (keep > 0 && t.ch[LASER].width_us == 0) return refuse(r, "keep", "for a laser that is pulsed");
+    if (keep > 0 && strobe_longest(&t.ch[LASER]) == 0) return refuse(r, "keep", "for a laser that is pulsed");
     t.ch[LASER].keep_us = (uint32_t)keep;
     const char *why = strobe_refuse(&t, OUTPUT_LIMITS);
     if (why) return refuse(r, "strobe", why);

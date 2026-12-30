@@ -25,7 +25,8 @@ void outputs_start(void);
 /*
  * Runs a train (checked with strobe_refuse) in place of the one running. A
  * pulse under way is finished first, and the new train's pulses begin half a
- * frame after it at the earliest, so no frame is lit twice.
+ * frame after it at the earliest, so no frame is lit twice. One due up to a
+ * millisecond ago is on for what is left of it.
  */
 void outputs_run(const strobe_train_t *train);
 
