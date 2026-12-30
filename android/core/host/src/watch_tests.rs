@@ -64,13 +64,14 @@ const RUNS: u64 = 6;
 fn a_mount_that_holds_is_not_doubted() {
     for (name, gloss) in [("matt", 0.0), ("shiny, the line up to 1 px off", 0.5), ("a mirror, the line up to 3 px off", 1.5)] {
         let bench = Bench { gloss_px: gloss, ..Bench::new(Layout::Upright, Part::Mixed) };
-        let v = many(RUNS, |seed| scan(seed, &bench, &NONE, 90));
+        let v = many(RUNS, |seed| scan(seed, &bench, &NONE, 130));
         let warned = v.iter().filter(|v| v.0.is_some()).count();
         // where hardly a flash agrees with itself nothing is found at all
         let found: Vec<Found> = v.iter().filter_map(|v| v.1).collect();
         let mut off: Vec<f64> = found.iter().map(|f| f.scan_mm).collect();
         let limit = median(&mut found.iter().map(|f| f.limit_mm).collect::<Vec<_>>());
-        eprintln!("{name}: {warned} of {RUNS} scans of 90 s doubted; {} told anything, {:.2} mm off at the median, {:.2} at most, the limit {limit:.2}", found.len(), median(&mut off), off.iter().fold(0.0f64, |a, b| a.max(*b)));
+        let changed = found.iter().filter_map(|f| f.changed).fold(0.0f64, |a, c| a.max(c.0));
+        eprintln!("{name}: {warned} of {RUNS} scans of 130 s doubted; {} told anything, {:.2} mm off at the median, {:.2} at most, the limit {limit:.2}; {changed:.2} at most more than in the first minute", found.len(), median(&mut off), off.iter().fold(0.0f64, |a, b| a.max(*b)));
         assert_eq!(warned, 0, "{:?}", v.iter().find_map(|v| v.0.clone()));
         assert!(gloss > 0.0 || found.len() as u64 == RUNS);
     }
@@ -100,6 +101,12 @@ fn a_mount_that_moved_is_told_of_once() {
     let mut when: Vec<f64> = v.iter().map(|v| v.0.as_ref().expect("told").0 - 60.0).collect();
     eprintln!("knocked by 0.15 deg after a minute: told {:.0} s later at the median, {:.0} at most", median(&mut when), when.iter().fold(0.0f64, |a, b| a.max(*b)));
     assert!(when.iter().all(|w| (0.0..60.0).contains(w)));
+    // by less than a calibration may be off: only the change tells
+    let k = Knock { turn: [0.04f64.to_radians(), 0.0, 0.0], at_s: 65.0, ..NONE };
+    let v = many(RUNS, |seed| scan(300 + seed, &bench, &k, 130));
+    let mut when: Vec<f64> = v.iter().map(|v| v.0.as_ref().expect("told").0 - 65.0).collect();
+    eprintln!("knocked by 0.04 deg: told {:.0} s later at the median, {:.2} mm more than in the first minute", median(&mut when), median(&mut v.iter().map(|v| v.1.unwrap().changed.unwrap().0).collect::<Vec<_>>()));
+    assert!(when.iter().all(|w| (0.0..60.0).contains(w)) && v.iter().all(|v| v.0.as_ref().unwrap().1.contains(" during this scan: the scan is ")), "{:?}", v[0].0);
 }
 
 /// What the line cannot tell apart, and what it hardly sees: each move of b against the three moves of the plane.

@@ -23,7 +23,9 @@
 //!
 //! **When it says so.** An error of the calibration itself is always there,
 //! and is no news: the limit is three times what the calibration says of its
-//! own. What a shiny thing does to the line's middle, or the other's shade, is
+//! own. But it stays what it is: what the line shows now and did not in the
+//! first minute is no fault of the calibration, and is told of much sooner
+//! ([`CHANGED_MM`]). What a shiny thing does to the line's middle, or the other's shade, is
 //! another in every place; so what is found has to hold in most tens of seconds
 //! of the minute by themselves.
 //!
@@ -54,6 +56,8 @@ const CORNERS: usize = 100;
 /// The scan off by less than this, mm, is never worth a word; nor is it before it is so many times what the calibration may be off.
 const LEAST_MM: f64 = 0.35;
 const SIGMAS: f64 = 3.0;
+/// The scan off by so much more than in the first minute, mm: something moved.
+const CHANGED_MM: f64 = 0.6;
 /// Said once it is over the limit so often in a row, and taken back once it was so often under this share of it.
 const STRIKES: usize = 2;
 const AGAIN: usize = 5;
@@ -88,6 +92,8 @@ pub struct Found {
     pub limit_mm: f64,
     /// It is so in most of the time.
     pub steady: bool,
+    /// By how much more than in the first minute, mm, and whether that is so in most of the time; `None`: it is not over yet.
+    pub changed: Option<(f64, bool)>,
     /// b's turn by the corners about each of a's axes, deg, and whether it is one for sure; `None`: there were too few.
     pub turned: Option<([f64; 3], bool)>,
 }
@@ -99,6 +105,9 @@ pub struct Watch {
     lines: VecDeque<(i64, LinePiece)>,
     flashes: VecDeque<i64>,
     corners: VecDeque<Corner>,
+    /// When the first flash was that says anything, and what the plane was off by the end of the first minute.
+    began: Option<i64>,
+    first: Option<[f64; 3]>,
     looked: Option<i64>,
     pub found: Option<Found>,
     over: usize,
@@ -121,6 +130,8 @@ impl Watch {
             lines: VecDeque::new(),
             flashes: VecDeque::new(),
             corners: VecDeque::new(),
+            began: None,
+            first: None,
             looked: None,
             found: None,
             over: 0,
@@ -135,6 +146,7 @@ impl Watch {
     pub fn line(&mut self, t: i64, l: &Line) {
         self.anew(t);
         if !l.pieces.is_empty() {
+            self.began.get_or_insert(t);
             self.flashes.push_back(t);
             self.lines.extend(l.pieces.iter().map(|p| (t, p.clone())));
         }
@@ -151,6 +163,8 @@ impl Watch {
     fn anew(&mut self, t: i64) {
         if self.looked.is_some_and(|l| t < l - PIECE_NS) {
             (self.lines, self.flashes, self.corners, self.looked) = Default::default();
+            // what the plane was off is of no clock
+            self.began = None;
         }
     }
 
@@ -179,9 +193,10 @@ impl Watch {
         let f = Found { turned, ..line.unwrap_or(Found { limit_mm: LEAST_MM, ..Found::default() }) };
         self.found = Some(f);
         let surely = f.turned.filter(|t| t.1).map(|t| mat_norm(t.0));
-        if f.scan_mm > f.limit_mm && f.steady || surely.is_some() {
+        let (off, changed) = (f.scan_mm > f.limit_mm && f.steady, f.changed.filter(|c| c.0 > CHANGED_MM && c.1));
+        if off || changed.is_some() || surely.is_some() {
             (self.over, self.under) = (self.over + 1, 0);
-        } else if f.scan_mm < UNDER * f.limit_mm {
+        } else if f.scan_mm < UNDER * f.limit_mm && f.changed.is_none_or(|c| c.0 < UNDER * CHANGED_MM) {
             (self.over, self.under) = (0, self.under + 1);
         } else {
             (self.over, self.under) = (0, 0);
@@ -191,11 +206,13 @@ impl Watch {
         }
         if self.over >= STRIKES {
             // a turn moves b's part of the scan by the lever, where the line does not show it
-            let off = f.scan_mm.max(surely.unwrap_or(0.0).to_radians() * AHEAD_MM);
-            let what = match (surely, f.turned) {
-                (Some(deg), _) => format!("The phones have turned against each other on the mount since the calibration, by {deg:.2} deg"),
-                (None, Some(_)) => "The laser or the distance between the phones is not what it was at the calibration".into(),
-                (None, None) => "The phones or the laser have moved on the mount since the calibration".into(),
+            let by_line = if off { f.scan_mm } else { changed.map_or(f.scan_mm, |c| c.0) };
+            let off = by_line.max(surely.unwrap_or(0.0).to_radians() * AHEAD_MM);
+            let what = match (surely, f.turned, changed) {
+                (Some(deg), ..) => format!("The phones have turned against each other on the mount since the calibration, by {deg:.2} deg"),
+                (None, _, Some(_)) => "The phones or the laser have moved on the mount during this scan".into(),
+                (None, Some(_), None) => "The laser or the distance between the phones is not what it was at the calibration".into(),
+                (None, None, None) => "The phones or the laser have moved on the mount since the calibration".into(),
             };
             let why = format!("{what}: the scan is {off:.1} mm off. Calibrate again.");
             if !std::mem::replace(&mut self.warns, true) {
@@ -220,7 +237,7 @@ impl Watch {
         let f = self.found;
         json!({
             "state": if self.warns { "moved" } else if f.is_some() { "holds" } else { "unknown" },
-            "scan_off_mm": f.map(|f| round(f.scan_mm)), "limit_mm": f.map(|f| round(f.limit_mm)),
+            "scan_off_mm": f.map(|f| round(f.scan_mm)), "limit_mm": f.map(|f| round(f.limit_mm)), "changed_mm": f.and_then(|f| f.changed).map(|c| round(c.0)),
             "turned_deg": f.and_then(|f| f.turned).map(|t| t.0.map(round)),
         })
     }
@@ -230,29 +247,36 @@ impl Watch {
         ((now - t).clamp(0, BACK_NS) / PIECE_NS) as usize
     }
 
-    fn by_line(&self, now: i64) -> Option<Found> {
+    fn by_line(&mut self, now: i64) -> Option<Found> {
         let mut per = [0usize; (BACK_NS / PIECE_NS) as usize + 1];
         self.flashes.iter().for_each(|t| per[Watch::piece(now, *t)] += 1);
         if per.iter().filter(|n| **n >= FLASHES).count() < PIECES {
             return None;
         }
-        let row = |p: &LinePiece| p.plane;
         let sigma: Vec<f64> = self.lines.iter().map(|(_, p)| FLASH_MM.hypot(p.spread_mm / (0.1 * p.points as f64).max(1.0).sqrt())).collect();
         let off: Vec<f64> = self.lines.iter().map(|(_, p)| p.off_mm).collect();
-        let rows: Vec<[f64; 3]> = self.lines.iter().map(|(_, p)| row(p)).collect();
+        let rows: Vec<[f64; 3]> = self.lines.iter().map(|(_, p)| p.plane).collect();
         let (x, _) = settle(&rows, &off, &sigma, [1.0 / FAR_MM; 3]);
-        // what it does to the scan where the line was
-        let told: Vec<f64> = self.lines.iter().zip(&rows).map(|((_, p), r)| p.gain * dot(r, &x)).collect();
-        let n = told.len() as f64;
-        let scan_mm = (told.iter().map(|v| v * v).sum::<f64>() / n).sqrt();
+        let at: Vec<usize> = self.lines.iter().map(|(t, _)| Watch::piece(now, *t)).collect();
+        let n = rows.len() as f64;
+        // what a plane that is off by `x` more than by `than` does to the scan where the line was, rms, and whether that is steady
+        let scan = |x: [f64; 3], than: [f64; 3]| {
+            let more: [f64; 3] = std::array::from_fn(|i| x[i] - than[i]);
+            let told: Vec<f64> = self.lines.iter().map(|(_, p)| p.gain * dot(&p.plane, &more)).collect();
+            let seen: Vec<f64> = self.lines.iter().map(|(_, p)| p.gain * (p.off_mm - dot(&p.plane, &than))).collect();
+            ((told.iter().map(|v| v * v).sum::<f64>() / n).sqrt(), steady(&at, &seen, &told))
+        };
+        let (scan_mm, steady) = scan(x, [0.0; 3]);
+        let changed = self.first.map(|f| scan(x, f));
         let own = |p: &LinePiece| -> f64 {
             let of = |r: &[f64], s: &[f64]| r.iter().zip(s).map(|(r, s)| (r * s).powi(2)).sum::<f64>();
             p.gain.powi(2) * (of(&p.mount, &self.mount) + of(&p.plane, &self.plane))
         };
         let limit_mm = LEAST_MM.max(SIGMAS * (self.lines.iter().map(|(_, p)| own(p)).sum::<f64>() / n).sqrt());
-        let seen: Vec<f64> = self.lines.iter().map(|(_, p)| p.gain * p.off_mm).collect();
-        let at: Vec<usize> = self.lines.iter().map(|(t, _)| Watch::piece(now, *t)).collect();
-        Some(Found { scan_mm, limit_mm, steady: steady(&at, &seen, &told), turned: None })
+        if self.first.is_none() && self.began.is_some_and(|b| now - b >= BACK_NS) {
+            self.first = Some(x);
+        }
+        Some(Found { scan_mm, limit_mm, steady, changed, turned: None })
     }
 
     fn by_corners(&self, now: i64) -> Option<([f64; 3], bool)> {
