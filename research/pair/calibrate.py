@@ -36,6 +36,7 @@ from shared.space import log as vector  # noqa: E402
 
 EYES = "a", "b"
 WORKERS = max(1, (cpu_count() or 4) - 4)
+SHARED = 2  # how much further off than the film's parts are from each other
 GOOD = 1.2  # px: a corner further off is no crossing (the edge of a thing, a shadow)
 STEPS = "the board in the pictures", "each phone's lens and sensors", "where the phones are to each other", "the laser's plane", "the check"
 
@@ -426,10 +427,11 @@ def together(views, phones, X, X0, log):
         worse[eye_] = [float(np.sqrt((x[k] ** 2).mean())) for x in (e, np.minimum(np.linalg.norm(q.errors(), axis=1), GOOD))]
     log("  " + ", ".join(f"phone {x}: {a:.3f} px together, {b:.3f} by itself" for x, (a, b) in worse.items()))
 
-    # how well it is known: what it would be with each eighth of the film left out
+    # how well it is known: what it would be with each eighth of the film left out. What all of the film shares does not show in
+    # that: on two rendered films the truth lay two to three such spreads away in the turn, one to two in the shift
     eighth = np.arange(len(fit)) * 8 // len(fit)
     rest = s.without_each(eighth[s.fi])
-    var = 7 / 8 * ((rest - rest.mean(0)) ** 2).sum(0)
+    var = SHARED**2 * 7 / 8 * ((rest - rest.mean(0)) ** 2).sum(0)
     sure = float(np.degrees(np.sqrt(var[:3].sum()))), float(np.sqrt(var[3:].sum()))
 
     # and whether it stayed so: what each eighth says alone, begun anew from its own pairs, the lenses and the board held
@@ -614,7 +616,7 @@ def calibrate(captures, out=None, log=print, workers=WORKERS):
     for e, (joint, own) in told["worse"].items():
         if joint > 1.3 * own + 0.05:
             raise NotGood(f"The two phones do not agree on where the board is: phone {e} is {joint:.2f} px off together with the other, {own:.2f} px by itself. Did the board or a phone move during the film? Film it again.")
-    if told["held_out_px"] > 0.6 or told["sure"][0] > 0.05 or told["sure"][1] > 0.4:
+    if told["held_out_px"] > 0.6 or told["sure"][0] > 0.1 or told["sure"][1] > 0.8:
         raise NotGood(f"Where the phones are to each other is not known well enough: to {told['sure'][0]:.2f} degrees and {told['sure'][1]:.1f} mm, {told['held_out_px']:.2f} px off. Film the board again, longer, from more sides and nearer.")
 
     step(4)

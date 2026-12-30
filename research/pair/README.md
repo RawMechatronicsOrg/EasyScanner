@@ -51,23 +51,24 @@ How it knows whether it is any good, and what is refused, always with a sentence
 | **The mount held.** b's pose from each eighth of the film alone | over 0.12 deg or 0.8 mm from the whole |
 | **They agree.** A wrong pose of b shows in no single flash, only in that both together fit worse than each phone with itself | over 1.3 times and 0.05 px worse |
 | `held_out_px`: every fifth stretch of the film takes no part, and is asked | over 0.6 px |
-| `sure`: solved again with each eighth of the film left out; the spread, 1 sigma, all three directions together | over 0.05 deg or 0.4 mm |
+| `sure`: twice the spread with each eighth of the film left out in turn, all three directions together; twice, for what the whole film shares does not show in it | over 0.1 deg or 0.8 mm |
 | The laser's line | one phone hardly sees it; all at one distance; not one plane; the two phones' own planes over 0.3 deg or 0.6 mm apart (`apart_*`, in mm in the middle of where the line was drawn) |
 
-How good it is, on a rendered film of 60 s (`synth.py calib --what calib --seconds 60`, 40 s of the board and 20 s of the line; the room's light a tenth of the
-flash's), against the truth (`evaluate.py calib --two <its result>`). **No real pair has been calibrated yet.**
+How good it is, on two rendered films of 60 s (`synth.py calib --what calib --seconds 60`: 40 s of the board, 20 s of the line), against the truth
+(`evaluate.py calib --two <its result>`): with the room's light a fifth of the flash's in the pair's 66 ms, as the rendered films have it, and in a room half
+as bright. **No real pair has been calibrated yet.**
 
-| | Off by | It says of itself |
+| Off by | A fifth | A tenth |
 |---|---|---|
-| b in a, turn | 0.024 deg | `sure` 0.010 |
-| b in a, shift | 0.05 mm | `sure` 0.04 |
-| The distance between the cameras | +0.024 mm of 179.5 | |
-| The laser's plane at 350 mm | 0.001 mm, 0.003 deg | `rms_mm` 0.07, `apart_*` 0.011 deg, 0.05 mm |
-| Points by both phones' rays, among each other | 0.007 mm, the size 0.003 % | `held_out_px` 0.20 |
+| b in a, turn | 0.032 deg (`sure` 0.021) | 0.024 deg (0.020) |
+| b in a, shift | 0.09 mm (`sure` 0.10) | 0.05 mm (0.09) |
+| The distance between the cameras, of 179.5 mm | +0.05 mm | +0.02 mm |
+| The laser's plane at 350 mm | 0.02 mm, 0.007 deg | 0.001 mm, 0.003 deg |
+| Points by both phones' rays, among each other | 0.013 mm, the size 0.006 % | 0.007 mm, 0.003 % |
+| The corners in the pictures, median | 0.17 px | 0.11 px |
 
-The turn is off by twice what `sure` says: b's turn and the middle of its lens stand in for each other, and what is wrong with both is nearly gone in
-the points. What is left comes from the room's light, which smears each corner a little to one side as the hand moves. It took 54 s
-with four processes.
+b's turn and the middle of its lens stand in for each other: what is wrong with both is nearly gone in the points. What is left comes from the room's light,
+which smears each corner to one side as the hand moves: a dark room is worth more than a longer film. It took about a minute with four processes.
 
 ## The rendered scene
 
@@ -79,8 +80,8 @@ scans (32 mm/s and 8 deg/s at the median, for 45 and 10), with quick moves in be
 
 A frame is lit by one flash of 0.3 ms: one moment for all rows. The room is as bright for all: a tenth of the flash's light in the 33 ms that one
 phone at 30 frames a second is open, a fifth in the 66 of the pair. It is smeared over the exposure and the rolling shutter. The laser's line is as thick and as bright as in the recorded films, grainy, and hidden where
-the body shades it from the laser or from the camera. Corners found in rendered pictures are 0.12 px off at the median, in
-the recorded ones too; without the room's light 0.04. The films are H.264 with as many bits a picture as the phone's.
+the body shades it from the laser or from the camera. Corners found in the pictures of one rendered phone are 0.12 px off at the median, in
+the recorded ones too; in the pair's 0.17, without the room's light 0.04. The films are H.264 with as many bits a picture as the phone's.
 
 Not in it: blur from the lens being out of focus, light that goes from one surface to another, shiny things, the laser's glow in the lens, a
 rolling shutter's flash that misses rows.
