@@ -228,7 +228,7 @@ class Room(strobed.Guide):
         if not self.walks():
             self.warn("walk", scan=True)
             self.show("walk", "Hold the phone still", "Something is to be in front of it, a metre or a metre and a half away.", say="Hold the phone still. The flashes are made ready.")
-            self.start("room", f"a={self.a.led_us}", f"d={self.a.laser_us}", more=self.lamps())
+            self.start("room", f"a={self.a.led_us}", f"d={self.a.laser_us}", more=self.lamps_first())
         self.dim = True
         self.expose()
         self.wake()
@@ -279,6 +279,10 @@ class Room(strobed.Guide):
     def walks(self):
         """Whether the stream that runs will do for the walk."""
         return self.lit_so()
+
+    def lamps_first(self):
+        """The options of the flash that the walk's first stream has."""
+        return self.lamps()
 
     def expose(self):
         """The brightness looked at once more, by what the walk begins with."""

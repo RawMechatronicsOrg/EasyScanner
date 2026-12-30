@@ -724,15 +724,49 @@ def test_a_walk_that_was_filmed_warns_of_no_flicker_and_one_with_the_leds_does(g
     assert asked == ["The LEDs are about to flicker"]
 
 
-def test_the_flash_s_options_go_with_every_stream_of_a_walk(bare, monkeypatch):
-    told, begin = [], bare.start
-    monkeypatch.setattr(bare, "start", lambda *a, more=(): told.append(list(more)) or begin(*a))
-    bare.run, bare.without, bare.iso, bare.now = Head(), True, 100, "walk"
-    bare.beside("room")
+LAMPS = ["--auto-flash", "--two-flashes", "4"]
+
+
+def regulated(g, monkeypatch):
+    """A flash that finds its own length is a quarter as long here as the one asked for. -> each stream's ISO and options"""
+    told, begin = [], g.start
+
+    def start(name, *flashes, more=()):
+        done = begin(name, *flashes)
+        g.run.p.args = ["d=", *(f"'{x}'" for x in more)]
+        told.append((g.iso, list(more)))
+        return done
+
+    monkeypatch.setattr(g, "start", start)
+    g.a.auto_flash, g.a.two_flashes = True, 4.0
+    g.shade = lambda: min(255, 120 * (g.iso * (0.25 if len(g.run.p.args) > 1 else 1) / 400) ** (1 / 2.2))
+    return told
+
+
+def test_the_brightness_is_found_by_a_flash_that_stays_and_the_walk_has_the_other(bare, monkeypatch):
+    told, bare.iso = regulated(bare, monkeypatch), 100
+    shown(bare, "Steady", lambda: setattr(bare, "wish", "next"))
+    bare.walk()
+    assert told == [(100, []), (400, []), (400, LAMPS)] and bare.kept()["iso_no_board"] == 400
+    # begun again after something else went wrong: the stream runs as the walk wants it, and its brightness was found
+    bare.now, bare.run = "walk", Head()
+    bare.run.p.args = ["d=", *(f"'{x}'" for x in LAMPS)]
     assert bare.walks()
-    bare.a.auto_flash, bare.a.two_flashes = True, 4.0
-    assert not bare.walks()  # the laser's step leaves a stream without them
-    bare.expose()  # too dark at first: begun once more
-    assert told == [["--auto-flash", "--two-flashes", "4"]]
+    bare.expose()
+    assert len(told) == 3 and bare.iso == 400
+    # the laser's step leaves one that will not do
+    bare.run = Head()
+    assert not bare.walks()
+
+
+def test_on_the_board_the_walk_begins_with_the_flash_as_it_is_to_be(walk, monkeypatch):
+    (walk.tmp / "how").write_text("well")
+    told, walk.iso = regulated(walk, monkeypatch), 400  # found on the print, by the flash that stays
+    shown(walk, "Steady", lambda: setattr(walk, "wish", "next"))
+    walk.walk()
+    assert told == [(400, LAMPS)]
+
+
+def test_how_long_the_last_flashes_were_is_among_the_numbers(bare):
     second = {"strobe": {"flash": {"lit": [{"us": 300, "burnt": 0.004, "dark": 0.2}]}}}
     assert dict(bare.numbers(np.zeros(78, np.float32), {"last_second": second}, {}))["flash, ms (burnt out)"] == "0.30 (0%)"

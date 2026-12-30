@@ -327,10 +327,13 @@ class ScanTool(room.Room):
         level, full, far = np.array(got).T
         return float(np.median(level)), float(np.median(full)), float(np.nanmedian(far)) if np.isfinite(far).any() else np.nan
 
+    def lamps_first(self):
+        return [] if self.alone else super().lamps_first()  # the brightness is looked for yet, and a flash that changes meanwhile hides it
+
     def expose(self):
         """With no board there was no white of a print to find the brightness by: what the person points at tells it. The stream begins anew
-        with another ISO where this one is plainly off."""
-        if not (self.alone and self.without):
+        with another ISO where this one is plainly off, and once it is found with the flash as the walk is to have it."""
+        if not (self.alone and self.without) or self.lamps() and self.lit_so():  # one with that flash began after it had been found
             return
         title, text = "Point at what you will scan", "From about a metre, the laser’s line on it. The camera’s brightness is found by what it sees."
         self.show("walk", title, text, view="range", say="Point the phone at what you will scan, from about a metre, and hold it there.")
@@ -346,6 +349,9 @@ class ScanTool(room.Room):
                 self.show(nums=[["brightness, of 255", f"{got[0]:.0f}"], ["to the line, m", number(got[2] / 1000, 2)], ["ISO", str(self.iso)]])
                 if off < 1.35 or off < 3.5 and got[1] <= room.DROWNED and (tries == 4 or left < 1.1):  # as near as the camera comes to it
                     self.kept(iso_no_board=self.iso, led_us_no_board=self.a.led_us)
+                    if self.lamps():
+                        self.show(title="Hold it there", alert="", small="once more, with the flash the walk has")
+                        self.lit_again(self.lamps())
                     return
                 if tries < 4 and left >= 1.1:
                     tries, self.iso = tries + 1, iso
@@ -359,10 +365,10 @@ class ScanTool(room.Room):
             if time.monotonic() > end:
                 raise Trouble("The brightness could not be found", "" if got else "No picture came.", ["Is what you point at about a metre away, and not black?", "Is another light on it than the flash?", "Do the LEDs point where the camera looks?"])
 
-    def lit_again(self):
+    def lit_again(self, more=()):
         """The stream anew, with the flashes in step: without them what is seen says nothing of the brightness."""
         for _ in range(4):
-            ratio, lit = self.start("room", f"a={self.a.led_us}", f"d={self.a.laser_us}", more=self.lamps())
+            ratio, lit = self.start("room", f"a={self.a.led_us}", f"d={self.a.laser_us}", more=more)
             if lit:
                 return
             self.still_bright(ratio)
