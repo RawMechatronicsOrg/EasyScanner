@@ -338,6 +338,17 @@ impl Boardless {
         Some(json!({"part": f.part, "down": f.down(), "laid": f.laid.iter().map(|j| json!({"part": j.part, "r": j.by.r, "t": j.by.t})).collect::<Vec<_>>()}))
     }
 
+    /// Whether the way was lost with the last frame: then somebody else's word on where the camera was is of use ([`Boardless::guess`]).
+    pub fn is_lost(&self) -> bool {
+        self.follower.as_ref().is_some_and(|f| f.lost && !f.no_board)
+    }
+
+    /// Where the camera was at the last frame, board to camera and good to `mm`, by the other phone on the same mount: the next frame is
+    /// looked at from there. Nothing is told by it, and nothing is changed while the way is not lost.
+    pub fn guess(&mut self, pose: &Pose, mm: f64) {
+        self.guarded(|f| f.tracker.iter_mut().for_each(|t| t.guess(pose, mm)));
+    }
+
     /// How it goes, for a program that watches.
     pub fn status(&self) -> Value {
         self.follower.as_ref().map_or_else(|| json!({"pose": Value::Null, "ready": false, "needs_board": !self.no_board, "why": "it failed"}), Follower::status)

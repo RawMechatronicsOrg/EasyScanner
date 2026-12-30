@@ -672,6 +672,9 @@ impl Replay<'_> {
         if let Some(b) = &mut self.follow {
             let joined = || self.pair.as_ref().and_then(|p| p.preview());
             let dots = self.refine.as_ref().and_then(Refiner::preview).or_else(joined).map_or_else(|| self.engine.cloud_preview().1, |p| p.1);
+            if b.is_lost() && let Some((pose, mm)) = self.pair.as_ref().and_then(|p| p.elsewhere()) {
+                b.guess(&pose, mm);
+            }
             b.frame(&f.frame(), ts_ns, meta, dots, self.refine.as_ref().and_then(Refiner::confirmed), &mut out);
             if let Some(r) = &mut self.refine {
                 r.print(b.shape());

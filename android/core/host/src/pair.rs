@@ -26,6 +26,7 @@ use easyscanner_engine::{FrameMeta, cmd};
 use easyscanner_stream::clock::{Fit, RefClock, fits};
 use easyscanner_stream::life;
 use easyscanner_stream::message::valid_stream_id;
+use scan_algo::geom::Pose;
 use serde_json::{Map, Value, json};
 
 use crate::boardless;
@@ -161,11 +162,13 @@ struct EyeTap {
     /// The joint's cloud as last given out.
     serial: u64,
     levels: Vec<Vec<[f32; 3]>>,
+    /// The flash that lit the last frame.
+    last: Option<i64>,
 }
 
 impl EyeTap {
     fn new(eye: usize, both: &Arc<Both>) -> EyeTap {
-        EyeTap { eye, both: both.clone(), serial: 0, levels: Vec::new() }
+        EyeTap { eye, both: both.clone(), serial: 0, levels: Vec::new(), last: None }
     }
 }
 
@@ -177,6 +180,7 @@ impl Tap for EyeTap {
     fn frame(&mut self, f: Tapped) {
         let (n, t_ns) = (f.flash.map(|f| f.n), f.flash.and_then(|f| f.t_ns));
         log::debug!(target: "joint", "frame {} {} {n:?} {t_ns:?}", EYES[self.eye], f.ts_ns);
+        self.last = n;
         let (eye, have) = (self.eye, self.serial);
         let newer = self.both.with(|j| {
             j.frame(Seen { eye, n, t_ns, ts_ns: f.ts_ns, meta: f.meta, out: f.out, frame: f.frame, parts: f.parts, doubt: f.doubt, shape: f.shape });
@@ -201,6 +205,11 @@ impl Tap for EyeTap {
 
     fn preview(&self) -> Option<(u64, &[Vec<[f32; 3]>])> {
         (self.serial > 0).then_some((self.serial, &self.levels[..]))
+    }
+
+    fn elsewhere(&self) -> Option<(Pose, f64)> {
+        let n = self.last?;
+        self.both.with(|j| j.from_the_other(self.eye, n)).flatten()
     }
 }
 
@@ -1012,6 +1021,10 @@ impl Tap for EyeTurn {
 
     fn preview(&self) -> Option<(u64, &[Vec<[f32; 3]>])> {
         self.tap.preview()
+    }
+
+    fn elsewhere(&self) -> Option<(Pose, f64)> {
+        self.tap.elsewhere()
     }
 }
 
