@@ -43,11 +43,14 @@ struct Run {
     c: Vec<u8>,
     /// Where each part's own frame is on the board.
     parts: Pose,
+    /// How large the pictures come, of those the lenses were calibrated on.
+    size: f64,
     /// The frames given have no number and no moment on a's clock.
     unknown: bool,
 }
 
-fn start(name: &str, bench: Bench, there: Option<Bench>, adjust: When) -> Run {
+/// The two engines' folders of a pair with their calibrations, and what they were configured with.
+fn folders(name: &str, bench: &Bench) -> (PathBuf, [PathBuf; 2], Value) {
     let dir = std::env::temp_dir().join(format!("easyscanner-joint-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let rig = bench.rig();
@@ -63,13 +66,28 @@ fn start(name: &str, bench: Bench, there: Option<Bench>, adjust: When) -> Run {
         save_imu_calib(&e, "0", &c).unwrap();
         e
     });
-    let config = json!({"camera": {"id": "0", "timestamp_source": "realtime"}, "draw": {"corners": true}});
-    let joint = Joint::new(Options { rig, adjust, wait: true }, &dir.join("joint"), engines, [&config, &config]).unwrap();
+    (dir, engines, json!({"camera": {"id": "0", "timestamp_source": "realtime"}, "draw": {"corners": true}}))
+}
+
+fn start(name: &str, bench: Bench, there: Option<Bench>, adjust: When) -> Run {
+    let (dir, engines, config) = folders(name, &bench);
+    let joint = Joint::new(Options { rig: bench.rig(), adjust, wait: true }, &dir.join("joint"), engines, [&config, &config]).unwrap();
     let parts = Pose { r: rodrigues([0.02, -0.01, 0.4]), t: [40.0, -25.0, 12.0] };
     // both are there from the start
     joint.back(A);
     joint.back(B);
-    Run { joint, dir, bench: there.unwrap_or(bench), r: Rand::new(11), gyro: [0; 2], y: vec![90; 1440 * 1080], c: vec![128; 720 * 540], parts, unknown: false }
+    Run { joint, dir, bench: there.unwrap_or(bench), r: Rand::new(11), gyro: [0; 2], y: vec![90; 1440 * 1080], c: vec![128; 720 * 540], parts, size: 1.0, unknown: false }
+}
+
+/// The time of a phone's frame of flash `n` on its own clock.
+fn ts(eye: usize, n: i64) -> i64 {
+    n * FLASH_NS + AHEAD_NS[eye] - AT_NS
+}
+
+/// What the camera says of a frame, and whether the strobe knows the flash that lit it.
+fn meta(known: bool) -> FrameMeta {
+    let of = |v: i64| known.then_some(v);
+    FrameMeta { exposure_ns: Some(66_000_000), skew_ns: Some(29_650_000), duration_ns: Some(FLASH_NS), flash_at_ns: of(AT_NS), flash_ns: of(300_000), laser: known.then_some(true) }
 }
 
 /// The lines of the log of a pair that is closed.
@@ -117,19 +135,35 @@ impl Run {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn give(&mut self, eye: usize, n: i64, rig: &Pose, sees: &Sees, says: Says, mut parts: Parts, doubt: Option<i64>) {
-        let k = self.bench.k[eye];
+    fn give(&mut self, eye: usize, n: i64, rig: &Pose, sees: &Sees, says: Says, parts: Parts, doubt: Option<i64>) {
+        self.give_as((!self.unknown).then_some(n), eye, n, rig, sees, says, parts, doubt);
+    }
+
+    /// `n`: when it was. `known`: the flash's number, as far as that is known.
+    #[allow(clippy::too_many_arguments)]
+    fn give_as(&mut self, known: Option<i64>, eye: usize, n: i64, rig: &Pose, sees: &Sees, says: Says, mut parts: Parts, doubt: Option<i64>) {
+        let Some(out) = self.result(eye, rig, sees, says, &mut parts) else { return };
+        let (w, hgt) = ((1440.0 * self.size) as usize, (1080.0 * self.size) as usize);
+        let frame = YuvFrame { width: w, height: hgt, y: &self.y, y_stride: 1440, u: &self.c, v: &self.c, uv_stride: 720, uv_pixel_stride: 1 };
+        let meta = meta(known.is_some());
+        self.joint.frame(Seen { eye, n: known, t_ns: known.map(|n| n * FLASH_NS), ts_ns: ts(eye, n), meta, out: &out, frame: &frame, parts, doubt, shape: None });
+    }
+
+    /// The result of a phone's frame; `None` where it has none.
+    fn result(&mut self, eye: usize, rig: &Pose, sees: &Sees, says: Says, parts: &mut Parts) -> Option<Vec<f32>> {
+        let k = self.bench.k[eye].for_frame((1440.0 * self.size) as u32, (1080.0 * self.size) as u32);
+        let size = self.size;
         let mut out = vec![0f32; h::LEN];
         for (i, v) in [(h::SCAN_ON, 1.0), (h::PHOTO_STATE, 8.0), (h::FX, k.fx), (h::FY, k.fy), (h::CX, k.cx), (h::CY, k.cy), (h::REPROJ_RMS, 0.3), (h::POSE_MARGIN, 10.0), (h::GATE_REASON, 1.0)] {
             out[i] = v as f32;
         }
         let layer = |out: &mut Vec<f32>, kind: f32, px: Vec<[f64; 2]>| {
             out.extend([kind, 2.0, px.len() as f32]);
-            out.extend(px.iter().flatten().map(|v| *v as f32));
+            out.extend(px.iter().flatten().map(|v| ((v + 0.5) * size - 0.5) as f32));
         };
         let on = |part: bool| sees.line.iter().filter(|p| p.1 == part).map(|p| p.0).collect::<Vec<_>>();
         match says {
-            Says::Nothing => return,
+            Says::Nothing => return None,
             Says::Lost => layer(&mut out, layer::LASER_RAW, sees.line.iter().map(|p| p.0).collect()),
             Says::Part(part) => {
                 layer(&mut out, layer::LASER_RAW, sees.line.iter().map(|p| p.0).collect());
@@ -158,15 +192,7 @@ impl Run {
                 layer(&mut out, layer::LASER_OUT, on(false));
             }
         }
-        let meta = FrameMeta { exposure_ns: Some(66_000_000), skew_ns: Some(29_650_000), duration_ns: Some(FLASH_NS), flash_at_ns: Some(AT_NS), flash_ns: Some(300_000), laser: Some(true) };
-        let frame = YuvFrame { width: 1440, height: 1080, y: &self.y, y_stride: 1440, u: &self.c, v: &self.c, uv_stride: 720, uv_pixel_stride: 1 };
-        let (n, known) = (n, !self.unknown);
-        self.joint.frame(Seen { eye, n: known.then_some(n), t_ns: known.then_some(n * FLASH_NS), ts_ns: self.ts(eye, n), meta, out: &out, frame: &frame, parts, doubt, shape: None });
-    }
-
-    /// The time of a phone's frame of flash `n` on its own clock.
-    fn ts(&self, eye: usize, n: i64) -> i64 {
-        n * FLASH_NS + AHEAD_NS[eye] - AT_NS
+        Some(out)
     }
 
     /// Moments of the scan, and those kept aside.
@@ -304,7 +330,7 @@ fn a_flash_waits_for_the_other_phone_only_as_long_as_it_may_come() {
     let (flashes, before) = (r.joint.status()["flashes"].as_u64(), r.frames().0);
     let frame = YuvFrame { width: 1440, height: 1080, y: &r.y, y_stride: 1440, u: &r.c, v: &r.c, uv_stride: 720, uv_pixel_stride: 1 };
     for out in [vec![0.0; h::LEN], Vec::new()] {
-        r.joint.frame(Seen { eye: B, n: None, t_ns: None, ts_ns: r.ts(B, 20), meta: FrameMeta::default(), out: &out, frame: &frame, parts: Parts::default(), doubt: None, shape: None });
+        r.joint.frame(Seen { eye: B, n: None, t_ns: None, ts_ns: ts(B, 20), meta: FrameMeta::default(), out: &out, frame: &frame, parts: Parts::default(), doubt: None, shape: None });
     }
     assert_eq!((r.joint.status()["flashes"].as_u64(), r.frames().0), (flashes, before));
     // what waits at the end is not lost
@@ -368,6 +394,70 @@ fn of_two_poses_apart_the_right_one_is_taken_or_none() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The tracker of b has jumped, and a frame of a is lost now and then: that hands the rig to b neither while the two are known to
+/// contradict each other, nor in the very flash b jumps in; until they agree again, or the board gives b its place.
+#[test]
+fn a_lost_frame_does_not_hand_the_rig_to_the_phone_that_is_wrong() {
+    let bench = Bench::new(Layout::Upright, Part::Mixed);
+    let mut r = start("lone", bench.clone(), None, When::Off);
+    let sweep = Sweep::new(&bench, &mut Rand::new(9), 30.0, 40.0);
+    // over the same 24 mm again and again, two seconds each time
+    let way = |t: i64| sweep.pose(0.3 - 0.3 * (3.0 * t as f64 * 1e-9).cos());
+    let bad = |how: How| Says::Pose(how, [0.012, 0.0, 0.01], [3.0, -4.0, 5.0]);
+    let (map, board) = (bad(How::Map), Says::Pose(How::Board, [0.0; 3], [0.0; 3]));
+    let run = |r: &mut Run, n: std::ops::Range<i64>, says: [Says; 2]| {
+        for n in n {
+            r.feel(n * FLASH_NS, &way);
+            r.flash(n, &way(n * FLASH_NS), says, A);
+        }
+        r.flush();
+    };
+    let by = |r: &Run| ["ab", "a", "b", "none"].map(|w| r.by(w));
+    run(&mut r, 1..30, [GOOD, GOOD]);
+    // it jumps while a's frame is missing: a leap from the way, and the way is still a's in the next flash
+    run(&mut r, 30..31, [Says::Nothing, map]);
+    assert_eq!(by(&r), [29, 0, 0, 1]);
+    run(&mut r, 31..36, [GOOD, map]);
+    assert_eq!(by(&r), [29, 5, 0, 1]);
+    // it is known to be wrong: alone it says nothing, however long
+    run(&mut r, 36..46, [Says::Nothing, map]);
+    assert_eq!(by(&r), [29, 5, 0, 11]);
+    assert!(r.joint.from_the_other(A, 45).is_none());
+    let frames = r.frames().0;
+    run(&mut r, 46..50, [GOOD, map]);
+    assert_eq!((by(&r), r.frames().0), ([29, 9, 0, 11], frames + 4), "{}", r.joint.status());
+    // nor when it comes too late to be joined
+    let rig = way(50 * FLASH_NS);
+    let sees = r.bench.flash(&rig, &mut Rand::new(1));
+    for n in 50..53 {
+        r.give(A, n, &rig, &sees[A], GOOD, Parts::default(), None);
+    }
+    let frames = r.frames().0;
+    r.give(B, 50, &rig, &sees[B], map, Parts::default(), None);
+    assert_eq!((r.joint.status()["late"].as_u64(), r.frames().0), (Some(1), frames));
+    r.flush();
+    // for long: a person is told whom to help
+    run(&mut r, 60..60 + AT_ODDS as i64, [Says::Lost, map]);
+    let said = r.joint.said();
+    assert!(said.len() == 1 && said[0].starts_with("Phone b was wrong about where it is, and phone a does not know") && said[0].ends_with("Show phone b the board."), "{said:?}");
+    assert_eq!(r.joint.status()["problem"], json!(said[0]));
+    // the board is seen by b: that is believed at once, and after a while its map again
+    let was = by(&r);
+    run(&mut r, 110..110 + BOARD_SAYS as i64, [Says::Lost, board]);
+    run(&mut r, 120..124, [Says::Lost, GOOD]);
+    assert_eq!(by(&r), [was[0], was[1], was[2] + BOARD_SAYS as u64 + 4, was[3]]);
+    assert!(r.joint.status()["problem"].is_null());
+    // or the two agree again
+    run(&mut r, 130..134, [GOOD, GOOD]);
+    run(&mut r, 134..136, [GOOD, map]);
+    run(&mut r, 136..138, [GOOD, GOOD]);
+    let was = by(&r);
+    run(&mut r, 138..140, [Says::Nothing, GOOD]);
+    assert_eq!(by(&r)[2], was[2] + 2, "{}", r.joint.status());
+    let (_, dir) = r.end();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Before the clocks are known b's frames have a place on none but its own: the way that begins after them is followed all the same.
 #[test]
 fn frames_from_before_the_clocks_are_known_do_not_lead_the_way_astray() {
@@ -400,6 +490,111 @@ fn frames_from_before_the_clocks_are_known_do_not_lead_the_way_astray() {
     r.flush();
     assert_eq!((r.by("ab"), r.by("a"), r.by("none")), (20, 10, 0), "{}", r.joint.status());
     let (_, dir) = r.end();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A frame whose flash is not known has its moment by the phone's clock; before that is known it has none.
+#[test]
+fn a_frame_without_a_flash_is_put_where_it_was_in_time() {
+    let bench = Bench::new(Layout::Upright, Part::Mixed);
+    let (dir, engines, config) = folders("dark", &bench);
+    let mut r = start("dark-says", bench.clone(), None, When::Off);
+    let o = Options { rig: bench.rig(), adjust: When::Off, wait: true };
+    let mut w = Worker::new(&o, &dir.join("joint"), engines, [&config, &config], Arc::default()).unwrap();
+    let rig = bench.looking(TARGET, 40.0, 60.0, 0.0);
+    let sees = bench.flash(&rig, &mut Rand::new(1));
+    let mut give = |w: &mut Worker, eye: usize, n: i64, known: bool| {
+        let mut parts = Parts::default();
+        let out = r.result(eye, &rig, &sees[eye], GOOD, &mut parts).unwrap();
+        let planes = Some(Planes { w: 1440, h: 1080, y: vec![90; 1440 * 1080], u: vec![128; 720 * 540], v: vec![128; 720 * 540] });
+        w.frame(Given { eye, n: known.then_some(n), t_ns: known.then_some(n * FLASH_NS), ts_ns: ts(eye, n), meta: meta(known), out, planes, parts, doubt: None, shape: None });
+        w.settle(None);
+    };
+    // b's clock is seven seconds ahead, and nobody knows it yet
+    give(&mut w, B, 1, false);
+    assert_eq!((w.way.since(), w.scan.shots.len(), w.ahead[B]), (None, 0, None));
+    give(&mut w, A, 2, true);
+    give(&mut w, B, 2, true);
+    assert_eq!((w.way.since(), w.scan.shots.len(), w.ahead), (Some(2 * FLASH_NS), 1, [Some(0), Some(AHEAD_NS[B])]));
+    // the middle of what its middle row was open for: 47.8 ms after the frame's own time, and the flash was 40 after
+    for (eye, n) in [(B, 3), (A, 4)] {
+        give(&mut w, eye, n, false);
+        let at = w.scan.shots.last().unwrap().shot.t_ns - n * FLASH_NS;
+        assert!((at - 7_825_000).abs() < 100_000, "{eye} {n}: {at}");
+        assert_eq!(w.way.since(), Some(w.scan.shots.last().unwrap().shot.t_ns));
+    }
+    let _ = (fs::remove_dir_all(&dir), fs::remove_dir_all(&r.end().1));
+}
+
+/// What a phone says once goes with a frame: it is heard when the frame is not looked at, and after the flashes that waited then.
+#[test]
+fn what_is_told_once_is_heard_whatever_becomes_of_its_frame() {
+    let bench = Bench::new(Layout::Upright, Part::Mixed);
+    let rig = bench.looking(TARGET, 10.0, 60.0, 0.0);
+    let sees = bench.flash(&rig, &mut Rand::new(5));
+    let moved = |r: &Run| r.joint.said().iter().filter(|s| s.contains("the board was moved")).count();
+    let ten = |r: &mut Run| {
+        for n in 1..11 {
+            r.flash(n, &rig, [GOOD, GOOD], A);
+        }
+        r.flush();
+        assert_eq!(r.frames().0, 10);
+    };
+    // it is too far behind to look at b's frame
+    let mut r = start("drowned", bench.clone(), None, When::Off);
+    ten(&mut r);
+    r.joint.wait = false;
+    r.joint.shared.behind.fetch_add(DROWNED + 1, Ordering::Relaxed);
+    r.give(B, 11, &rig, &sees[B], GOOD, Parts::default(), Some(ts(B, 6)));
+    r.joint.shared.behind.fetch_sub(DROWNED + 1, Ordering::Relaxed);
+    r.flush();
+    assert_eq!((moved(&r), r.frames().0, r.joint.status()["left_out"].as_u64()), (1, 6, Some(1)));
+    // a part that is laid, too
+    r.joint.wait = true;
+    r.command(cmd::CLOUD_CLEAR, "", "");
+    for n in 20..25 {
+        r.flash(n, &rig, [Says::Lost, Says::Part(1)], A);
+    }
+    r.command(cmd::EXPORT_PLY, "x.ply", "no");
+    assert_eq!(r.frames(), (0, 5));
+    r.joint.wait = false;
+    r.joint.shared.behind.fetch_add(DROWNED + 1, Ordering::Relaxed);
+    let laid = Parts { joined: vec![Joined { part: 1, by: r.parts }], ..Parts::default() };
+    r.give(B, 25, &rig, &sees[B], GOOD, laid, None);
+    r.joint.shared.behind.fetch_sub(DROWNED + 1, Ordering::Relaxed);
+    r.flush();
+    assert_eq!(r.frames(), (5, 0));
+    let _ = fs::remove_dir_all(&r.end().1);
+
+    // of a frame without a flash: a's flash 11 still waits for b, and was before it
+    let mut r = start("dark-doubt", bench, None, When::Off);
+    ten(&mut r);
+    r.give(A, 11, &rig, &sees[A], GOOD, Parts::default(), None);
+    r.give_as(None, A, 12, &rig, &sees[A], Says::Lost, Parts::default(), Some(ts(A, 6)));
+    r.flush();
+    assert_eq!((moved(&r), r.frames().0), (1, 6));
+    let _ = fs::remove_dir_all(&r.end().1);
+}
+
+/// The pictures come at half the size the lenses were calibrated on: the line both see is on its plane all the same.
+#[test]
+fn smaller_pictures_are_measured_by_their_own_size() {
+    let bench = Bench::new(Layout::Upright, Part::Mixed);
+    let mut r = start("small", bench.clone(), None, When::Off);
+    r.size = 0.5;
+    for n in 1..9 {
+        let rig = bench.looking(TARGET, 40.0 * n as f64, 60.0, 0.0);
+        r.flash(n, &rig, [GOOD, GOOD], A);
+    }
+    let (_, dir) = r.end();
+    let lines = log_of(&dir);
+    assert_eq!(lines.len(), 8);
+    for l in &lines {
+        let line = &l["line"];
+        assert!(line["points"].as_u64().unwrap() > 150 && line["off_mm"].as_f64().unwrap().abs() < 0.05, "{l}");
+    }
+    // from some sides the line is beside the part
+    assert!([0, 1].iter().all(|i| lines.iter().map(|l| l["points"][i].as_u64().unwrap()).sum::<u64>() > 300), "{lines:?}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -472,7 +667,7 @@ fn the_board_moved_for_one_is_moved_for_both() {
         r.flash(n, &rig, [GOOD, GOOD], A);
     }
     let sees = [r.bench.flash(&rig, &mut Rand::new(5)), r.bench.flash(&turned, &mut Rand::new(6))];
-    let since = r.ts(B, 20);
+    let since = ts(B, 20);
     r.give(A, 30, &rig, &sees[0][A], GOOD, Parts::default(), None);
     r.give(B, 30, &turned, &sees[1][B], Says::Pose(How::Board, [0.0; 3], [0.0; 3]), Parts::default(), Some(since));
     let s = r.joint.said();
@@ -532,6 +727,10 @@ fn a_pair_that_is_not_this_one_is_refused() {
     assert!(why.starts_with("phone b: its camera calibration is not the one"), "{why}");
     let why = new(bench.rig(), [engines[0].clone(), r.dir.join("nothing")]).unwrap_err();
     assert!(why.starts_with("phone b: no camera calibration"), "{why}");
+    // the same plane with its normal to the other side, as an engine writes it, is the same
+    let (n, d) = bench.rig().plane_of(B).unwrap();
+    config::save_plane(&engines[1], "0", &SavedPlane { n: scale(n, -1.0), d: -d, k: Some(bench.k[B]) }, 0.1, 10).unwrap();
+    assert_eq!(new(bench.rig(), engines.clone()), Ok(vec![]));
     // another plane than the pair's in a folder: the pair's is used, and that is said
     let (n, d) = bench.rig().plane_of(A).unwrap();
     config::save_plane(&engines[0], "0", &SavedPlane { n, d: d + 1.0, k: Some(bench.k[A]) }, 0.1, 10).unwrap();

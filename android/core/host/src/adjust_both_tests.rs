@@ -168,9 +168,11 @@ fn the_laser_plane_of_both_is_found_again() {
     assert!(one_plane(&s.shots).is_none() && fit(&s.shots, None, &FREE).plane.is_none());
 }
 
-/// A scan where the second phone is not there is the first one's alone, to the last bit.
+/// A moment of two cameras whose second one saw nothing is fitted as the lone shot it is. Both go through the code as it is now: this
+/// does not say that a phone alone is fitted as it was before there were two. That was compared once, the poses and the written clouds
+/// bit by bit with those of the code before.
 #[test]
-fn without_the_second_phone_it_is_the_first_ones_fit() {
+fn an_absent_second_camera_changes_nothing() {
     let s = simulate(2, Made { passes: &[0.0, 110.0], ..FOUR });
     let a = s.of_a();
     let same: Vec<Both> = s.shots.iter().zip(&a).map(|(m, a)| Both { shot: a.clone(), second: None, ..m.clone() }).collect();

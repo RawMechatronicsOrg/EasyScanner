@@ -12,8 +12,10 @@
 //! it goes alone. Of each flash the rig has one pose ([`crate::rig`]). Where
 //! the two contradict each other the one is taken that the rig's way so far and
 //! the gyroscopes bear out, else the one that lays the laser's lines on the
-//! surface scanned before; where neither tells, nothing is taken from that
-//! flash.
+//! surface scanned before; where neither tells, or they do not agree, nothing
+//! is taken from that flash. The phone that was wrong is not believed alone
+//! after that before the two agree again or the board gives it its place: one
+//! frame of the other lost would else hand the rig to it.
 //!
 //! What the gates and each phone's own working out left in its result is taken
 //! as it is. The scan made of it is kept as one phone's is
@@ -43,14 +45,14 @@ use easyscanner_track::geom::log;
 use easyscanner_track::image::Grey;
 use easyscanner_track::mat::median;
 use easyscanner_track::tracker::How;
-use scan_algo::geom::{IDENTITY, M3, Pose, V3, add, dot, mat_mul, mat_vec, norm, rodrigues, scale, sub, sym3_eigen, transpose};
+use scan_algo::geom::{IDENTITY, Intrinsics, M3, Pose, V3, add, dot, mat_mul, mat_vec, norm, rodrigues, scale, sub, sym3_eigen, transpose};
 use scan_algo::voxel::LEVELS;
 use serde_json::{Value, json};
 
 use crate::adjust::{Both, Look, Moment, Shot, StripePoint};
 use crate::boardless::Parts;
 use crate::refine::{self, Aside, Refiner, Scan, When, layer_points, near_enough, volume, waits};
-use crate::rig::{A, Apart, B, By, EYES, Fused, One, Rig, Told, Way, nearer, seen_from};
+use crate::rig::{A, B, By, EYES, Fused, LEAPS, One, Rig, Told, WAY_NS, Way, nearer, seen_from};
 use crate::stereo::{AHEAD_MM, Line, Search, Stereo};
 use crate::watch::Watch;
 
@@ -89,6 +91,10 @@ const LIES: usize = 25;
 const LIES_SHARE: f64 = 0.4;
 /// Nothing was told by both together for so many flashes in a row: that is said.
 const AT_ODDS: usize = 45;
+/// The board has given a phone its place so often in a row: what its map was wrong by is gone.
+const BOARD_SAYS: usize = 10;
+/// a's clock so far back, ns, began anew; less is a frame out of its turn.
+const CLOCK_NS: i64 = 2_000_000_000;
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -161,10 +167,18 @@ struct Given {
     ts_ns: i64,
     meta: FrameMeta,
     out: Vec<f32>,
-    planes: Planes,
+    /// None where the thread is too far behind to look at it: what goes with the frame is told once and has to be heard.
+    planes: Option<Planes>,
     parts: Parts,
     doubt: Option<i64>,
     shape: Option<Arc<Shape>>,
+}
+
+impl Given {
+    /// It says something of frames before it.
+    fn speaks(&self) -> bool {
+        self.doubt.is_some() || self.parts.given_up || !self.parts.joined.is_empty()
+    }
 }
 
 enum Message {
@@ -240,13 +254,13 @@ impl Joint {
                 lately[s.eye].pop_first();
             }
         }
-        if !self.wait && self.shared.behind.load(Ordering::Relaxed) > DROWNED {
+        let drowned = !self.wait && self.shared.behind.load(Ordering::Relaxed) > DROWNED;
+        if drowned {
             self.shared.dropped.fetch_add(1, Ordering::Relaxed);
-            return;
         }
         self.shared.behind.fetch_add(1, Ordering::Relaxed);
-        let planes = Planes::of(s.frame);
-        let g = Given { eye: s.eye, n: s.n, t_ns: s.t_ns, ts_ns: s.ts_ns, meta: s.meta, out: s.out.to_vec(), planes, parts: s.parts, doubt: s.doubt, shape: s.shape };
+        let (out, planes) = if drowned { (Vec::new(), None) } else { (s.out.to_vec(), Some(Planes::of(s.frame))) };
+        let g = Given { eye: s.eye, n: s.n, t_ns: s.t_ns, ts_ns: s.ts_ns, meta: s.meta, out, planes, parts: s.parts, doubt: s.doubt, shape: s.shape };
         self.send(Message::Frame(Box::new(g)));
     }
 
@@ -319,6 +333,7 @@ struct Half {
     /// All of the laser's line, and the picture.
     line: Vec<[f32; 2]>,
     grey: Option<Grey>,
+    size: (usize, usize),
     parts: Parts,
     doubt: Option<i64>,
     scanning: bool,
@@ -361,7 +376,10 @@ struct Worker {
     dir: PathBuf,
     eyes: [Refiner; 2],
     scan: Scan<Both>,
+    /// Each phone's lens as it was calibrated; and the two of them for pictures of the sizes that come.
+    lens: [Intrinsics; 2],
     stereo: Option<Stereo>,
+    sizes: [(usize, usize); 2],
     watch: Watch,
     way: Way,
     ground: Ground,
@@ -370,10 +388,15 @@ struct Worker {
     last: [Option<i64>; 2],
     there: [bool; 2],
     joined: Option<i64>,
-    /// How far each phone's clock is ahead of a's, once a frame told.
+    /// How far each phone's clock is ahead of a's, once a frame told: b's frames before that have no moment.
     ahead: [Option<i64>; 2],
     /// What the other has seen of the board moved, this one has not yet: its map is of before.
     stale: [bool; 2],
+    /// Where they last contradicted each other the other one was right. Alone it is not believed then, but for what the board says.
+    wrong: [bool; 2],
+    /// For how many flashes in a row the board has given its place; and who was alone at this one and not believed.
+    by_board: [usize; 2],
+    refused: Option<usize>,
     waiting: VecDeque<Waiting>,
     held: VecDeque<Waiting>,
     /// The last moment's times, and the parts it was of.
@@ -404,7 +427,11 @@ impl Worker {
             }
             // one plane for both, to the last digit
             if let Some(p) = o.rig.plane_of(i) {
-                let far = |q: (V3, f64)| (dot(q.0, p.0).clamp(-1.0, 1.0).acos().to_degrees(), (q.1 - p.1).abs());
+                // one plane is written with its normal to either side
+                let far = |q: (V3, f64)| {
+                    let (side, along) = (dot(q.0, p.0).signum(), dot(q.0, p.0).abs());
+                    (along.min(1.0).acos().to_degrees(), (side * q.1 - p.1).abs())
+                };
                 if plane.map(far).is_some_and(|f| f.0 > 0.05 || f.1 > 0.2) {
                     e.notes.push("the laser plane in its folder is not the pair's: the pair's is used".into());
                 }
@@ -421,6 +448,8 @@ impl Worker {
         Ok(Worker {
             at: Arc::new(*o.rig.b_in_a()),
             stereo: Some(Stereo::new(&o.rig, [&lens[A], &lens[B]])?),
+            sizes: [A, B].map(|i| (lens[i].width as usize, lens[i].height as usize)),
+            lens: [lens[A], lens[B]],
             watch: Watch::new(&o.rig),
             rig: o.rig.clone(),
             dir: dir.to_path_buf(),
@@ -434,6 +463,9 @@ impl Worker {
             joined: None,
             ahead: [Some(0), None],
             stale: [false; 2],
+            wrong: [false; 2],
+            by_board: [0; 2],
+            refused: None,
             waiting: VecDeque::new(),
             held: VecDeque::new(),
             before: ([None; 2], [None; 2]),
@@ -520,11 +552,24 @@ impl Worker {
 
     /// A frame: alone it is worked out as far as it goes, and joined once the other's is there or will not be.
     fn frame(&mut self, g: Given) {
-        let eye = g.eye;
+        let (eye, speaks) = (g.eye, g.speaks());
         self.there[eye] = true;
+        if g.n.is_none() && speaks {
+            // it has no place among the flashes that wait, and what it says is of them too
+            self.join(true);
+        }
         let e = &mut self.eyes[eye];
         e.print(g.shape.as_ref());
-        let f = g.planes.frame();
+        let Some(planes) = g.planes else {
+            if speaks {
+                self.join(true);
+            }
+            self.heed(eye, &g.parts, g.doubt);
+            // the other's frame of this flash does not wait for it
+            self.last[eye] = self.last[eye].max(g.n);
+            return self.join(false);
+        };
+        let f = planes.frame();
         let Some(over) = e.heard(&f, &g.meta, &g.out) else { return };
         if let Some(p) = self.rig.plane_of(eye) {
             e.set_plane(p);
@@ -532,19 +577,16 @@ impl Worker {
         self.over[eye] = if over { self.over[eye] + 1 } else { 0 };
         let part = g.parts.held.as_ref().map(|h| (h.part, h.pose, h.sigma_mm));
         let taken = e.read(&f, g.ts_ns, &g.out, g.parts.held.clone(), true);
+        let row = |kind| layer_points(&g.out, kind);
         if let Some(t) = g.t_ns {
             self.ahead[eye] = Some(taken.t - t);
         }
-        let Some(t_ns) = g.t_ns.or_else(|| Some(g.ts_ns - self.ahead[eye]?)) else {
+        // both moments are the middle of the exposure
+        let Some(t_ns) = g.t_ns.or(self.ahead[eye].map(|a| taken.t - a)) else {
             // before the clocks are known b's frame is of no moment on a's: by its own time the way would seem to have been far ahead,
             // or long ago, and nothing after it would follow
-            self.parts(eye, &g.parts);
-            if let Some(since) = g.doubt {
-                self.doubt(eye, since);
-            }
-            return;
+            return self.heed(eye, &g.parts, g.doubt);
         };
-        let row = |kind| layer_points(&g.out, kind);
         let half = Half {
             ts_ns: g.ts_ns,
             t_ns,
@@ -553,7 +595,8 @@ impl Worker {
             part,
             look: taken.shot,
             line: [layer::LASER_RAW, layer::LASER_IN, layer::LASER_OUT, layer::LASER_FRAME_GATED, layer::LASER_POINT_GATED].into_iter().flat_map(row).collect(),
-            grey: Some(Grey { w: g.planes.w, h: g.planes.h, px: g.planes.y }),
+            size: (planes.w, planes.h),
+            grey: Some(Grey { w: planes.w, h: planes.h, px: planes.y }),
             parts: g.parts,
             doubt: g.doubt,
             scanning: g.out[h::SCAN_ON] == 1.0,
@@ -576,6 +619,14 @@ impl Worker {
             && let Some(said) = self.end()
         {
             self.scan.notes.push(said);
+        }
+    }
+
+    /// What a phone says of its parts and of the board, of a frame that itself is not taken.
+    fn heed(&mut self, eye: usize, parts: &Parts, doubt: Option<i64>) {
+        self.parts(eye, parts);
+        if let Some(since) = doubt {
+            self.doubt(eye, since);
         }
     }
 
@@ -604,16 +655,13 @@ impl Worker {
         let times = [A, B].map(|i| halves[i].as_ref().map(|h| h.t));
         let fused = self.pose(t_ns, times, &halves);
         let one = fused.one;
-        if let Some(o) = &one {
-            if self.way.since().is_none_or(|t| t < t_ns) {
-                self.way.push(t_ns, o.pose);
-            }
-            for i in [A, B] {
-                if halves[i].as_ref().is_some_and(|h| h.told.is_some()) {
-                    self.shared.wrong[i].store(o.by == By::One(1 - i), Ordering::Relaxed);
-                }
-            }
+        if self.way.since().is_some_and(|t| t - t_ns > CLOCK_NS) {
+            self.way.clear();
         }
+        if let Some(o) = one.filter(|_| self.way.since().is_none_or(|t| t < t_ns)) {
+            self.way.push(t_ns, o.pose);
+        }
+        self.trusted();
         let scanning = halves.iter().flatten().any(|h| h.scanning);
         let (points, taken) = self.put(t_ns, times, &mut halves, one.as_ref());
         let line = self.line(t_ns, &halves);
@@ -637,9 +685,25 @@ impl Worker {
         }
     }
 
+    /// Whose poses may be passed on to the other phone's tracker.
+    fn trusted(&self) {
+        for i in [A, B] {
+            self.shared.wrong[i].store(self.wrong[i] || self.stale[i], Ordering::Relaxed);
+        }
+    }
+
     /// The rig's pose at a moment.
     fn pose(&mut self, t_ns: i64, times: [Option<i64>; 2], halves: &[Option<Half>; 2]) -> Fused {
         let mut told = [A, B].map(|i| halves[i].as_ref().and_then(|h| h.told));
+        self.refused = None;
+        for i in [A, B] {
+            if halves[i].is_some() {
+                self.by_board[i] = if told[i].is_some_and(|t| t.how == How::Board) { self.by_board[i] + 1 } else { 0 };
+            }
+            if self.by_board[i] >= BOARD_SAYS {
+                (self.stale[i], self.wrong[i]) = (false, false);
+            }
+        }
         // where the laser is, else ahead
         let at = [A, B].into_iter().find_map(|i| {
             let (t, h) = (told[i]?, halves[i].as_ref()?);
@@ -648,32 +712,46 @@ impl Worker {
         });
         let Some(at) = at else { return Fused::default() };
         for i in [A, B] {
+            if told[i].is_none_or(|t| t.how != How::Map) {
+                continue;
+            }
+            let alone = told[1 - i].is_none();
             // a map of before the board was moved: until it agrees with the one who saw that
-            if self.stale[i] && told[i].is_some_and(|t| t.how == How::Map) {
-                let near = told[1 - i].is_some() && self.rig.fuse(told, at, |_| None).one.is_some();
-                if near {
-                    self.stale[i] = false;
-                } else {
-                    told[i] = None;
-                }
+            if self.stale[i] && !alone && self.rig.fuse(told, at, |_| None).one.is_some() {
+                self.stale[i] = false;
+            }
+            if self.stale[i] || self.wrong[i] && alone {
+                told[i] = None;
+                self.refused = alone.then_some(i);
             }
         }
-        let turn = self.way.since().and_then(|t0| {
-            let before = [A, B].map(|i| times[i].map(|t| t - (t_ns - t0)).filter(|_| near_enough(t_ns - t0)));
-            self.turned(times, before).1
-        });
-        self.rig.fuse(told, at, |p| {
+        // a flash or two may be missing since
+        let turn = self.way.since().filter(|t0| (1..WAY_NS).contains(&(t_ns - t0))).and_then(|t0| self.turned(times, times.map(|t| t.map(|t| t - (t_ns - t0)))).1);
+        if let [Some(t), None] | [None, Some(t)] = told {
+            // nobody else says anything: what leaps from the way is not believed before the way is too old to say
+            let p = self.rig.rig_of(usize::from(told[A].is_none()), &t.pose);
+            if self.way.off(t_ns, turn.as_ref(), at, [&p, &p]).is_some_and(|o| o[A] > LEAPS) {
+                return Fused::default();
+            }
+        }
+        let fused = self.rig.fuse(told, at, |p| {
             let by_way = self.way.off(t_ns, turn.as_ref(), at, p).and_then(nearer);
-            let by_ground = || {
-                let mut lines: Vec<V3> = Vec::new();
-                for i in [A, B] {
-                    let points = halves[i].iter().filter_map(|h| h.look.as_ref()).flat_map(|l| &l.0.points).map(|p| p.x.map(f64::from));
-                    lines.extend(points.map(|x| if i == A { x } else { self.at.to_cam(x) }));
-                }
-                self.ground.right(&lines, p)
-            };
-            by_way.or_else(by_ground)
-        })
+            let mut lines: Vec<V3> = Vec::new();
+            for i in [A, B] {
+                let points = halves[i].iter().filter_map(|h| h.look.as_ref()).flat_map(|l| &l.0.points).map(|p| p.x.map(f64::from));
+                lines.extend(points.map(|x| if i == A { x } else { self.at.to_cam(x) }));
+            }
+            match (by_way, self.ground.right(&lines, p)) {
+                (Some(w), Some(g)) if w != g => None,
+                (w, g) => w.or(g),
+            }
+        });
+        match (fused.one.map(|o| o.by), fused.apart) {
+            (Some(By::Both), _) => self.wrong = [false; 2],
+            (Some(By::One(i)), Some(_)) => (self.wrong[i], self.wrong[1 - i]) = (false, true),
+            _ => {}
+        }
+        fused
     }
 
     /// How the rig turned, a's axes, by both gyroscopes: how fast at a moment, and since the one before it.
@@ -844,6 +922,9 @@ impl Worker {
     fn doubt(&mut self, eye: usize, since: i64) {
         // the second to say it says it of the same move
         self.stale[1 - eye] = !std::mem::take(&mut self.stale[eye]);
+        // what they contradicted each other by was the board
+        self.wrong = [false; 2];
+        self.trusted();
         self.way.clear();
         self.ground = Ground::default();
         self.held.clear();
@@ -872,6 +953,12 @@ impl Worker {
 
     fn line(&mut self, t_ns: i64, halves: &[Option<Half>; 2]) -> Option<Line> {
         let [Some(a), Some(b)] = halves else { return None };
+        if self.sizes != [a.size, b.size] {
+            // the pictures come smaller than those the lenses were calibrated on
+            self.sizes = [a.size, b.size];
+            let k = [A, B].map(|i| (self.lens[i], self.sizes[i])).map(|(k, (w, h))| k.same_aspect(w as u32, h as u32).then(|| k.for_frame(w as u32, h as u32)));
+            self.stereo = if let [Some(a), Some(b)] = &k { Stereo::new(&self.rig, [a, b]).map_err(|e| self.scan.notes.push(e)).ok() } else { None };
+        }
         let (s, plane) = (self.stereo.as_ref()?, self.rig.plane_of(A)?);
         if a.line.is_empty() || b.line.is_empty() {
             return None;
@@ -917,10 +1004,13 @@ impl Worker {
         if c.apart.len() > RECENT {
             c.apart.pop_front();
         }
-        self.at_odds = if f.one.is_none() && f.apart.is_some() { self.at_odds + 1 } else { 0 };
-        if self.at_odds == AT_ODDS {
-            let mm = f.apart.map_or(0.0, |a: Apart| a.mm);
-            let why = format!("The two phones do not agree where they are, by {mm:.0} mm, and nothing tells who is right: nothing is scanned. Show both of them the board.");
+        let why = match (f.one, f.apart, self.refused) {
+            (None, Some(a), _) => Some(format!("The two phones do not agree where they are, by {:.0} mm, and nothing tells who is right: nothing is scanned. Show both of them the board.", a.mm)),
+            (None, None, Some(i)) => Some(format!("Phone {} was wrong about where it is, and phone {} does not know where it is itself: nothing is scanned. Show phone {0} the board.", EYES[i], EYES[1 - i])),
+            _ => None,
+        };
+        self.at_odds = if why.is_some() { self.at_odds + 1 } else { 0 };
+        if let Some(why) = why.filter(|_| self.at_odds == AT_ODDS) {
             lock(&self.shared.said).push(why.clone());
             self.problem = Some(why);
         } else if self.at_odds == 0 {

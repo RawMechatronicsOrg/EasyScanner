@@ -160,12 +160,31 @@ fn poses_too_far_apart_are_never_averaged() {
             assert_eq!((f.one.map(|o| o.by), f.apart.unwrap().most > 1.0), (by, true));
         }
     }
+    // by b's pose what a scans is behind b: they contradict each other like any two, and who is right is asked
+    for (which, by) in [(Some(A), Some(By::One(A))), (Some(B), Some(By::One(B))), (None, None)] {
+        let f = rig.fuse(told([std::f64::consts::PI, 0.0, 0.0], [0.0, 0.0, -900.0]), TARGET, |_| which);
+        assert_eq!((f.one.map(|o| o.by), f.apart.map(|a| a.most)), (by, Some(f64::INFINITY)));
+    }
     // one alone
     let [a, b] = told([0.0; 3], [0.0; 3]);
     assert_eq!(rig.fuse([a, None], TARGET, |_| panic!()).one.unwrap().by, By::One(A));
     let f = rig.fuse([None, b], TARGET, |_| panic!());
     assert!(f.one.unwrap().by.name() == "b" && norm(sub(f.one.unwrap().pose.t, truth.t)) < 1e-9 && f.apart.is_none());
     assert!(rig.fuse([None, None], TARGET, |_| panic!()).one.is_none());
+}
+
+/// Each phone by itself, b a few milliseconds after a and a millimetre and a half beside it: that is no speed of the rig, and the next
+/// pose, where the rig stands still, is no leap.
+#[test]
+fn two_poses_close_in_time_tell_no_speed() {
+    let bench = Bench::new(Layout::Upright, Part::Mixed);
+    let a = bench.looking(TARGET, 40.0, 60.0, 0.0);
+    let b = off_by(&a, [0.0; 3], [1.5, 0.0, 0.0], TARGET);
+    let mut way = Way::default();
+    way.push(0, a);
+    way.push(5_000_000, b);
+    let off = way.off(66_000_000, Some(&scan_algo::geom::IDENTITY), TARGET, [&a, &off_by(&a, [0.0175, 0.0, 0.0], [0.0; 3], TARGET)]).unwrap();
+    assert!(off[A] < LEAPS / 2.0 && off[B] > LEAPS, "{off:?}");
 }
 
 #[test]

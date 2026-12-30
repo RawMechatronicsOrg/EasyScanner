@@ -63,6 +63,7 @@ const ROWS: usize = HALF + 1;
 const STRIPE_RIM: f64 = 22.0;
 /// … from squares of the halved picture so large, so many from each, this far apart.
 const TILE: usize = 90;
+const LEAST_TILE: usize = 8;
 const APART: f32 = 9.0;
 /// A piece must vary so much, grey levels rms, and none of it be blown out: the LEDs' own glare stands behind what it is on.
 const VARIES: f32 = 3.0;
@@ -315,10 +316,13 @@ impl Stereo {
 
     /// Corners of a's picture found in b's, with their places in space.
     pub fn depths(&self, a: &Picture, b: &Picture, o: &Search) -> Vec<Depth> {
+        // a piece, and it warped into the other's view, stays inside
+        let rim = 2 * HALF;
+        if [a, b].iter().any(|p| p.pyr.0[1].w.min(p.pyr.0[1].h) <= 2 * rim + LEAST_TILE) {
+            return Vec::new();
+        }
         self.pool.install(|| {
             let g = &a.pyr.0[1];
-            // a piece, and it warped into the other's view, stays inside
-            let rim = 2 * HALF;
             let (nx, ny) = ((g.w - 2 * rim).div_ceil(TILE), (g.h - 2 * rim).div_ceil(TILE));
             let each = o.most.div_ceil(nx * ny).max(1);
             let tiles: Vec<[usize; 4]> = (0..nx * ny)
@@ -326,7 +330,7 @@ impl Stereo {
                     let (x, y) = (rim + i % nx * TILE, rim + i / nx * TILE);
                     [x, y, TILE.min(g.w - rim - x), TILE.min(g.h - rim - y)]
                 })
-                .filter(|t| t[2] > 8 && t[3] > 8)
+                .filter(|t| t[2] > LEAST_TILE && t[3] > LEAST_TILE)
                 .collect();
             let found: Vec<V2> = tiles.par_iter().flat_map_iter(|t| corners(g, &a.clear, *t, each, APART)).collect();
             found.par_iter().with_min_len(8).filter_map(|p| self.find(a, b, p.map(|v| 2.0 * v + 0.5), o)).collect()
