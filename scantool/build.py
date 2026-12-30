@@ -120,7 +120,7 @@ class Build:
         self.behind, self.path, self.over = deque(maxlen=60), [], False
         self.started, self.stopped = None, False
         # the walk mended by places that are known again: what the tracker told stays as it was, `mend` says where that lies in the room
-        self.places, self.past, self.next, self.leg = Places(self.full.K, self.room.device, self.alone), Past(), None, 0
+        self.places, self.past, self.next, self.leg = Places(self.full.K, self.room.device, self.alone, a.firm), Past(), None, 0
         self.doubt, self.told_at, self.begins = 0.0, 0.0, []
         # with no board: the tracker's map that each stretch of the way is in, and those that are in the room; of the others nobody knows yet where
         # they lie, and what is seen in them waits
@@ -728,6 +728,7 @@ def parser():
     p.add_argument("--low", type=float, nargs=3, metavar=("X", "Y", "Z"), help="the room's corner in the board's frame, m, z down; with --no-board from where the camera began, x ahead")
     p.add_argument("--high", type=float, nargs=3, metavar=("X", "Y", "Z"))
     p.add_argument("--pictures", type=int, default=420, help="full pictures kept on the card for the colours, 5 MB each")
+    p.add_argument("--firm", action="store_true", help="where nothing is known again the mended way keeps to the tracker's, and it does not hang on a map that did not last")
     p.add_argument("--port", type=int, default=8772)
     p.add_argument("--led", action="store_true", help="with --live: the walk is over once the standard input is; so it does not outlive who started it")
     return p

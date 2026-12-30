@@ -76,7 +76,7 @@ class Tape(SimpleNamespace):
     def places(self):
         """The pictures kept in full with their features and what they have in common, as places.py had them at the walk's end."""
         p = Places(self.K_full)
-        p.keys = [Key(**{**k, "d": torch.from_numpy(k["d"]).to(p.device)}) for k in self.keys]
+        p.keys = [Key(**{**{f: None for f in Key.__dataclass_fields__ if f not in k}, **k, "d": torch.from_numpy(k["d"]).to(p.device)}) for k in self.keys]
         p.links = dict(self.links)
         return p
 
