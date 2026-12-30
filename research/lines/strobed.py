@@ -41,7 +41,7 @@ sys.path += [str(Path(__file__).resolve().parents[1] / "boardless"), str(Path(__
 import cover  # noqa: E402
 import phone as sensors  # noqa: E402
 import shelf  # noqa: E402
-from shared import ply  # noqa: E402
+from shared import boardcode, ply  # noqa: E402
 
 CONTROL, VIEW = 8191, 8192
 # of the result's header (android/core/engine/src/frame_out.rs)
@@ -444,6 +444,7 @@ BLANK = {"screen": "step", "step": 0, "path": [], "title": "", "small": "", "ton
 class Guide:
     # what is gone through, by the steps' names: a scan as it is made each time, and with all that comes before it once
     FLOWS = {"scan": ("dark", "scan", "result"), "calibrate": ("sharp", "light", "camera", "laser", "scan", "result")}
+    CALIBRATED = "laser"             # the step after which there is a calibration, of the board that was in view
     TITLES = {"sharp": "Focus", "light": "Lights", "camera": "Camera", "laser": "Laser", "dark": "Lights", "scan": "Scan", "result": "Model"}
     MODES = MODES
     LEADS = {"board", "world"}      # the modes that are this guide's own
@@ -470,11 +471,8 @@ class Guide:
             self.FLOWS, self.TITLES, self.MODES = {"scan": tuple(self.ORDER[after:]), "calibrate": tuple(self.ORDER)}, dict(zip(self.ORDER, self.STEPS)), {}
         self.a = a
         self.voice, self.eyes, self.bench, self.shelf = (of.voice, of.eyes, of.bench, of.shelf) if of else (Voice(a.voice), Eyes(a.phone), Bench(a), shelf.Shelf(Path(a.out).resolve().parent))
-        self.config = json.loads(Path(a.config).read_text(encoding="utf8"))
-        self.board = b = self.config["board"]
-        self.middle = np.array([b["squares_x"], b["squares_y"]]) * b["square_mm"] / 2
-        self.eyes.tall = 2 * self.middle[1]
-        self.detector = cv2.aruco.CharucoDetector(cv2.aruco.CharucoBoard((b["squares_x"], b["squares_y"]), b["square_mm"], b["marker_mm"], cv2.aruco.getPredefinedDictionary(b["dict"])))
+        self.look_at = 0.0               # when a code is looked for again
+        self.settle_on(json.loads(Path(a.config).read_text(encoding="utf8")))
         self.ui, self.flow, self.now, self.screens = dict(BLANK), "scan", "home", 0
         self.wish, self.reply, self.run, self.iso, self.focus, self.scans, self.without = None, None, None, a.iso, None, 0, False
         self.had = []                   # what the last scan's laser reached, for one that goes on with it (cover.py)
@@ -486,6 +484,45 @@ class Guide:
         self.traced = 0.0
         self.elsewhere = None                    # a scan that was opened and is another guide's to show
         self.phones = 2 if getattr(a, "second", None) and self.kept().get("phones") == 2 else 1      # with how many the person wants to scan
+
+    # ── the board ──
+
+    def settle_on(self, config):
+        """The engine's settings, and what follows from the board in them."""
+        self.config, self.board = config, config["board"]
+        b = self.board
+        self.middle = np.array([b["squares_x"], b["squares_y"]]) * b["square_mm"] / 2
+        self.eyes.tall = 2 * self.middle[1]
+        self.detector = cv2.aruco.CharucoDetector(cv2.aruco.CharucoBoard((b["squares_x"], b["squares_y"]), b["square_mm"], b["marker_mm"], cv2.aruco.getPredefinedDictionary(b["dict"])))
+
+    def board_name(self):
+        b = self.board
+        return f"{b['squares_x']} × {b['squares_y']} squares of {b['square_mm']:g} mm"
+
+    def another_board(self, picture, every=0.4):
+        """Whether the code beside the board in the picture (../shared/boardcode.py) tells of another board than the settings, or of other sizes. Then the settings
+        have that one from now on: the file the engine is given, for every guide."""
+        if picture is None or time.monotonic() < self.look_at:
+            return False
+        self.look_at = time.monotonic() + every
+        b = boardcode.read(picture)
+        if b is None or b == {k: self.board.get(k) for k in b}:
+            return False
+        note(f"board   {self.board_name()}, by the settings")
+        # `board_by_code`: of calibrations that do not say with which board they were made it is known now that they are of another
+        self.settle_on(self.config | {"board": b, "board_by_code": True})
+        note(f"board   {self.board_name()}, by its code")
+        f = Path(self.a.config)
+        f.with_suffix(".new").write_text(json.dumps(self.config, indent=2), encoding="utf8")
+        os.replace(f.with_suffix(".new"), f)
+        return True
+
+    def of_another_board(self):
+        """Why the calibration is not of this board; "" if it is. The camera and the laser are measured in squares of the board they were calibrated on."""
+        made = self.kept().get("board")
+        if made == self.board or made is None and not self.config.get("board_by_code"):
+            return ""
+        return f"It was made with another board, or with other sizes. This one has {self.board_name()}. Calibrate once with it."
 
     # ── what the screen shows ──
 
@@ -635,7 +672,8 @@ class Guide:
         lens, plane = (Path(self.a.calibrations, n) for n in ("live_intrinsics.json", "laser_plane.json"))
         try:
             l, p, t = json.loads(lens.read_text(encoding="utf8")), json.loads(plane.read_text(encoding="utf8")), datetime.fromtimestamp(plane.stat().st_mtime)
-            return True, f"{t.day} {t:%B}. Camera error {l['rms_px']:.2f} px, laser {p['rms_mm']:.2f} mm."
+            other = self.of_another_board()
+            return not other, other or f"{t.day} {t:%B}. Camera error {l['rms_px']:.2f} px, laser {p['rms_mm']:.2f} mm. Board: {self.board_name()}."
         except (OSError, ValueError, KeyError):
             return False, "Not done yet. The camera and the laser are set on the board first."
 
@@ -662,6 +700,7 @@ class Guide:
         self.close()
         self.dim, self.more, self.old = False, False, False      # `captures` stay: a scan opened from the other guide's list is in them already
         self.focus = None            # the next scan takes the lens's own
+        self.settle_on(json.loads(Path(self.a.config).read_text(encoding="utf8")))      # another guide may have read a board's code meanwhile
         self.eyes.show_cloud(b"")
         threading.Thread(target=self.shelf.look, daemon=True).start()
         self.bench.on = True
@@ -687,6 +726,9 @@ class Guide:
             x = self.eyes.picture
             if x is None:
                 continue
+            if self.another_board(x):
+                good = 0
+                self.show(small=f"By its code: {self.board_name()}.", say="I read the code of the board.")
             c = self.detector.detectBoard(cv2.cvtColor(x, cv2.COLOR_BGR2GRAY))[0]
             n = 0 if c is None else len(c)
             good = good + 1 if n >= 20 else 0
@@ -733,6 +775,9 @@ class Guide:
         for h in self.frames(75):
             log = self.run.text()
             self.show(progress=min(0.97, (time.monotonic() - t) / 14))
+            if self.by_board(name) and self.another_board(self.eyes.picture):
+                self.changed_board()
+                return self.start(name, *flashes)
             v = self.eyes.levels[-12:]
             if h is not None and len(v) == 12 and max(v) - min(v) > 4 and "in step" not in log:
                 lin = lambda x: (x / 255) ** 2.2  # noqa: E731
@@ -747,6 +792,16 @@ class Guide:
                 self.show(progress=None)
                 return ratio, "outshines" not in log
         raise self.unlit()
+
+    def by_board(self, name):
+        """Whether the stream `name` goes by the board at all."""
+        return True
+
+    def changed_board(self):
+        """In the middle of something another board turned up. A calibration goes on with it; a scan needs one that was made with it."""
+        if self.flow == "scan" and (other := self.of_another_board()):
+            self.close()
+            raise Trouble("This is another board", other, ["The start screen has “Calibrate and scan” now."])
 
     def bright(self):
         """The ISO found before, with a flash as long as this one."""
@@ -1446,6 +1501,9 @@ class Guide:
                         except Stop as s:
                             if str(s) != "next":
                                 raise
+                        else:
+                            if step == self.CALIBRATED:
+                                self.kept(board=self.board)
                 self.pause(0.2)
             except Stop as s:
                 w = str(s)

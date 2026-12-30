@@ -40,6 +40,11 @@ python research/lines/strobed.py --phone http://PHONE:8080 --strobe http://BOARD
 
 The start screen says whether the phone, the flash controller and the calibration are there, and lists the scans in the folders
 beside `DIR`: size, number of points, a picture, a name to be changed by a click. What it keeps of them is in `.guide` there.
+**The board may carry a code** with its sizes as they were measured on the print (`charuco/make_board.py --code`, [../../README.md](../../README.md#charuco-boards)).
+The guide looks for it while the phone is held over the board at the beginning of a calibration and of a scan, from 35 cm or nearer. Where it tells of another board than
+`engine.json`, or of other sizes, it is written there, and the guide goes on with it. The camera and the laser are measured in squares of the board, so a calibration made with
+another one, or with sizes that were not true, does not do for a scan: the start screen then says so and offers to calibrate. Two codes in view that differ tell nothing.
+
 It asks how the scan is to go:
 
 - **Board-driven.** The board is turned with the object on it. While it turns, faster than twice what a scan allows, the scan waits.

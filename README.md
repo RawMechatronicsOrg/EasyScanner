@@ -194,6 +194,18 @@ Printing: print at 100 % ("Actual size"), never "Fit to page", and check the
 metric; if it printed slightly off, enter the measured square and marker sizes. Glue the sheet
 flat onto something stiff (foam board, glass); a wavy sheet bends the frame.
 
+The guided scan on a PC ([research/lines](research/lines/README.md)) can read the measured sizes off
+the board itself. Measure as many squares together as the ruler takes, divide, and print a code to
+stick on the board's white border:
+
+```
+python charuco/make_board.py --code 8x10:43.8:45 -o code.pdf
+```
+
+that is a board of 8 × 10 squares which measure 43.8 mm and were drawn as 45. Of several boards the
+guide so knows which one lies there. The app alone does not read these codes yet: there the sizes are
+entered in Settings.
+
 Other sizes: [`charuco/make_board.py`](charuco/make_board.py) draws any board.
 
 ```powershell

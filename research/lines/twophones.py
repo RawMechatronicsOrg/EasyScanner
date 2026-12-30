@@ -283,6 +283,7 @@ class Pair(st.Guide):
 
     HEADS = {2}
     FLOWS = {"scan": ("dark", "scan", "result"), "calibrate": ("sharp", "light", "camera", "laser", "mount", "scan", "result")}
+    CALIBRATED = "mount"
     TITLES = st.Guide.TITLES | {"camera": "Cameras", "mount": "Mount"}
 
     def __init__(self, a, of):
@@ -533,6 +534,8 @@ class Pair(st.Guide):
         if not made:
             return False, "Not done yet for two phones. Both cameras, the laser and how the phones sit in the mount are found on the board first, in one go."
         p, lenses, t = made
+        if other := self.of_another_board():
+            return False, other
         try:
             days, whose = (datetime.now().date() - t.date()).days, [p[e].get("phone_number") for e in EYES]
             said = f"{t.day} {t:%B}, {'today' if days < 1 else 'yesterday' if days == 1 else f'{days} days ago'}. Camera errors {lenses[0]['rms_px']:.2f} and {lenses[1]['rms_px']:.2f} px, the cameras {p['baseline_mm']:.1f} mm apart, known to {p['sure']['shift_mm']:.2f} mm."
@@ -610,6 +613,9 @@ class Pair(st.Guide):
         for h in self.frames(120):
             log, i = self.run.text(), self.at
             self.show(progress=min(0.97, (time.monotonic() - self.begun) / 32))
+            if self.another_board(self.two[i].picture):
+                self.changed_board()
+                return self.start(name, *flashes)
             v = self.two[i].levels[-12:]
             if h is not None and len(v) == 12 and max(v) - min(v) > 4 and "in step" not in log:
                 ratio[i] = (lin(max(v)) - lin(min(v))) / max(lin(min(v)), 1e-5)
@@ -647,6 +653,9 @@ class Pair(st.Guide):
             i, x = self.at, self.two[self.at].picture
             if x is None:
                 continue
+            if self.another_board(x):
+                row = [0, 0]
+                self.show(small=f"By its code: {self.board_name()}.", say="I read the code of the board.")
             c = self.detector.detectBoard(cv2.cvtColor(x, cv2.COLOR_BGR2GRAY))[0]
             n[i] = 0 if c is None else len(c)
             row[i] = row[i] + 1 if n[i] >= 20 else 0
