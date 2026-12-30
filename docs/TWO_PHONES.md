@@ -205,7 +205,8 @@ two/b/  live_intrinsics.json  laser_plane.json  boardless.json
 | `k` | |
 |---|---|
 | `flash` | `eye`, `ts_ns` (its camera's clock), `n`: the number of the flash that lit it, the same for both phones' frames of one moment; `t_ns`: that moment on a's camera clock. Only frames whose flash is known |
-| `strobe` | `what` it did: `measured` or `not measured` (of one `eye`); `running` with `by` (`"ab"`, `"a"`, `"b"`), `period_ns`, `overlap_ms`, `trim_us` and `lit` of a and of b, and the `laser` (`every`, `phase`, counted by `n`); `moved`: the flash went to the shutters' other overlap; `no keep`: the board cannot keep the laser's driver awake |
+| `frame` | `eye`, `ts_ns`, `t_ns`: a frame without a known flash, and the middle of its exposure on a's camera clock |
+| `strobe` | `what` it did: `measured` or `not measured` (of one `eye`); `running` with `by` (`"ab"`, `"a"`, `"b"`), `period_ns`, `overlap_ms`, `trim_us` and `lit` of a and of b, and the `laser` (`every`, `phase`, counted by `n`), and `not_joined`: why the two go each by itself (the room outshines the LEDs, or none is lit: then the frames of one flash are not of one moment), or `null`; `moved`: the flash went to the shutters' other overlap; `no keep`: the board cannot keep the laser's driver awake |
 | `gone`, `back` | `eye`, `why`: a phone dropped out, or is there again; `t_ns`: the latest flash before it |
 | `cmd` | `name`, `arg`: a command given to both engines |
 
