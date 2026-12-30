@@ -174,7 +174,17 @@ def test_there_are_cubes_only_where_there_is_a_surface(walk):
     skin = Skin(room, Pictures((720, 540), (54, 72), 4, room.device))
     while skin.update(least=0.5):
         pass
-    X = skin.cloud()[0]
+    X, n = skin.cloud()[0], len(skin.pieces)
+    with mock.patch.object(skin, "_draw", wraps=skin._draw) as draws:  # and at the end all of it, but not the air of a whole house
+        skin.finish()
+    assert 0.5 * n < sum(len(x.args[0]) for x in draws.call_args_list) < 0.004 * room.changed.numel()
+    every = Skin(room, Pictures((720, 540), (54, 72), 4, room.device))
+    low, high = ((np.array(x) - room.corner) / (16 * SIZE) for x in CORNERS)
+    room.changed[tuple(slice(int(a), int(b) + 1) for a, b in zip(low, high))] += 1  # the walk's own room, air and all
+    while every.update(all_of_it=True):
+        pass
+    a, b = ({i: len(x) for i, (_, x) in s.pieces.items() if x} for s in (skin, every))
+    assert a == b and len(a) > 50
     assert len(X) > 5000 and np.median(np.abs(np.abs(X) - [1.5, 1.5, 1.2]).min(1)) < 0.01
     ids, far, weight = cubes(room)
     pack = lambda a: np.frombuffer(__import__("zlib").compress(a.numpy().tobytes(), 1), np.uint8)  # noqa: E731

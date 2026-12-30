@@ -283,6 +283,13 @@ class Sums(Grid):
     def there(self):
         return np.flatnonzero(self.fine.row >= 0)
 
+    def drawn(self):
+        """The pieces of BLOCK cubes, as `changed` has them, that a surface may be in: those with cubes, and those next to them, for it is drawn between the last cube of the one and the first of the other."""
+        k, all_ = self.places(self.there()) * SIDE, np.array(self.blocks)
+        k = np.unique(np.concatenate([(k + step * (SIDE + 1) - 1) // BLOCK for step in _steps(2)]), axis=0)
+        x, y, z = k[((k >= 0) & (k < all_)).all(1)].T
+        return torch.from_numpy((x * all_[1] + y) * all_[2] + z).to(self.device)
+
     def seen(self):
         """The pieces of which anything can be known at all."""
         r, a = np.flatnonzero(self.light.row >= 0), np.array(self.n_regions)

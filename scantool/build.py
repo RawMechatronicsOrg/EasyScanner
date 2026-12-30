@@ -712,9 +712,7 @@ class Build:
         self.stopped = True
         shows.join()
         # all once more: some pieces were drawn before the picture that shows them best was there
-        self.room.changed += 1
-        while self.skin.update(all_of_it=True):
-            pass
+        self.skin.finish()
         s, out = self.state(), Path(self.a.out)
         if self.album:  # who looks for things tells them in the order of room.ply, and the page has the points in that of room.bin
             self.skin.pieces = dict(sorted(self.skin.pieces.items(), key=lambda p: p[1][0]))

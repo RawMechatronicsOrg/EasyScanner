@@ -213,6 +213,14 @@ class Skin:
         with self.drawing:
             return self._update(most, least, all_of_it)
 
+    def finish(self):
+        """All there is drawn once more."""
+        with self.drawing:
+            some = self.room.drawn() if hasattr(self.room, "drawn") else slice(None)  # a room that is mostly air says where there is something: to look through the air takes minutes
+            self.room.changed.view(-1)[some] += 1
+        while self.update(all_of_it=True):
+            pass
+
     def turn_to(self, room, before=lambda: None):
         """Another room is drawn from now on, the pieces of the one before anew or not at all; `before` is done while nothing is drawn."""
         with self.drawing:
