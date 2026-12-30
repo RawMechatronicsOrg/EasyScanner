@@ -368,6 +368,10 @@ player opens the next file of the film, and the load was 1.6 processors. The
 tracker took 5 ms a frame, 37 the longest. At 30 the player itself was too slow,
 so that says nothing yet. Not in it: the network, the joint, the preview.
 
+**With one phone nothing has changed.** A scan recorded on 2026-12-29 (4466
+frames followed, 210 850 points) replayed by `main` and by this branch: every pose
+and every cloud the same to the last bit; only the times it took differ.
+
 **The point gate.** One phone's settings ask for 15 deg between the line of sight
 and the light. On the mount it is 14 deg at 350 mm and less beyond, and with that
 setting two thirds of the pair's points were thrown away. A pair takes 8 deg
