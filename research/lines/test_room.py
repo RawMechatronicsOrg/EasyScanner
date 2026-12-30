@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 import strobed
-from room import ENOUGH, Room, fit_plane, on_board, ranges
+from room import ENOUGH, ISOS, NEAR, Room, bright, exposed, fit_plane, on_board, ranges
 
 K, DIST = np.array([[1454.0, 0, 994], [0, 1454, 732], [0, 0, 1]]), np.array([0.12, -0.27, 0, 0, 0])
 N, D = np.array([0.368, -0.9136, -0.1729]) / np.linalg.norm([0.368, -0.9136, -0.1729]), -83.0
@@ -121,7 +121,59 @@ def test_broken_off_the_engines_plane_is_not_kept():
             assert (file.read_text() if file.is_file() else None) == before
 
 
+def lit(light, near=1.0, far_away=0.0, lamp=False, z=1.0, line=True):
+    """A picture as a flash leaves it, `light` times as much as makes a pale thing a metre away as bright as it should be: a pattern of pale and
+    dark in the part `near` of its width, z m away, `far_away` as much light on the rest; the laser's line across all of it; and its points."""
+    x = np.full((540, 720), far_away, np.float32)
+    w = int(720 * near)
+    a = (720 - w) // 2
+    tiles = np.indices((540, w)).sum(0) // 40 % 2
+    x[:, a:a + w] = np.where(tiles, 1.0, 0.15) / z**2
+    y = 255 * np.clip(x * light * (NEAR / 255) ** 2.2, 0, 1) ** (1 / 2.2)
+    if lamp:
+        y[20:60, 20:60] = 255
+    p = np.repeat(y[..., None], 3, 2).astype(np.uint8)
+    at = np.c_[np.arange(a, a + w), np.full(w, 270)] if line else np.zeros((0, 2))
+    p[268:273, at[:, 0].astype(int)] = 255
+    return p, at.astype(np.float32)
+
+
+def test_how_bright_what_is_near_is():
+    for picture in (dict(), dict(near=0.25), dict(near=0.25, lamp=True), dict(near=0.5, far_away=0.02), dict(line=False)):
+        level, white = bright(*lit(1.0, **picture))
+        assert abs(level - NEAR) < 3 and white < 0.03, (picture, level, white)
+    assert bright(*lit(1.0, near=0.1, line=False))[0] > 0.9 * NEAR          # a lamp post in the night, the line beside it
+    assert bright(*lit(9.0))[1] > 0.4 and bright(*lit(0.0))[0] < 5
+
+
+def test_the_iso_that_is_found():
+    """From any ISO in a few steps to the one that is right, and no further than the camera goes."""
+    for right in (100, 177, 900, 3200):
+        for iso in (100, 177, 3200):
+            for picture in (dict(), dict(near=0.25, lamp=True), dict(z=1.4), dict(z=0.7)):
+                at, steps = iso, 0
+                while steps < 5:
+                    level, white = bright(*lit(at / right, **picture))
+                    want = exposed(at, level, white, 1000 * picture.get("z", 1.0))
+                    if max(want / at, at / want) < 1.35:
+                        break
+                    at, steps = float(np.clip(want, *ISOS)), steps + 1
+                assert steps <= 4 and 1 / 1.45 < at / right < 1.45, (right, iso, picture, at, steps)
+    assert exposed(400, NEAR, 0.0, np.nan) == 400 and exposed(400, 250, 0.5, 1000) == 400 / 3 and exposed(400, 5, 0.0, 1000) == 1600
+
+
+def test_a_walk_led_by_itself_is_as_it_was():
+    """What the scan tool does otherwise without a board is left to it."""
+    g = Room.__new__(Room)
+    g.run, dark = None, np.zeros((135, 180), np.float32)
+    dark[:50] = 200
+    assert g.level(dark) == 0 and g.HAND == 1.6 and not g.walks() and g.expose() is None and g.amiss(None, 0) is None and g.aloud("Slow down", "x") == "Slow down"
+
+
 if __name__ == "__main__":
     test_plane()
+    test_how_bright_what_is_near_is()
+    test_the_iso_that_is_found()
+    test_a_walk_led_by_itself_is_as_it_was()
     test_enough_keeps_the_plane()
     test_broken_off_the_engines_plane_is_not_kept()
