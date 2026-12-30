@@ -127,6 +127,28 @@ impl Inertia {
         self.state = Some(State { t, r: pose.r, p: self.sensor(pose), v: [0.0; 3], bias: [0.0; 3], g: scale(down, G), cov });
     }
 
+    /// The turn of a camera at `t` in a frame whose z points down, by what was felt just before, give or take the hand's own push: what lies
+    /// ahead of it is along the frame's x, or what is above it in the picture where it looks straight down or up. `None` where that is not as
+    /// strong as gravity is: the phone falls or is shaken, or the sensor tells nothing.
+    pub fn level(&self, t: f64) -> Option<M3> {
+        const OVER_S: f64 = 0.3;
+        if !self.acc.covers(t - OVER_S, t) {
+            return None;
+        }
+        let felt = self.acc.between(t - OVER_S, t);
+        let g = scale(felt.iter().fold([0.0; 3], |s, f| sub(s, f.1)), 1.0 / felt.len() as f64);
+        if !(0.8 * G..1.2 * G).contains(&norm(g)) {
+            return None;
+        }
+        let unit = |v: V3| scale(v, 1.0 / norm(v).max(1e-9));
+        let down = unit(g);
+        let flat = |v: V3| sub(v, scale(down, dot(v, down)));
+        let ahead = flat([0.0, 0.0, 1.0]);
+        let x = unit(if norm(ahead) > 0.3 { ahead } else { flat([0.0, -1.0, 0.0]) });
+        let y = cross(down, x);
+        Some(std::array::from_fn(|i| [x[i], y[i], down[i]]))
+    }
+
     /// Whether both sensors tell of all the time from the state's to `t`.
     pub fn tells(&self, gyro: &Gyro, t: f64) -> bool {
         self.state.as_ref().is_some_and(|s| gyro.covers(s.t, t) && self.acc.covers(s.t, t))
@@ -283,8 +305,44 @@ impl Inertia {
         s.cov = mat::around(&m, &s.cov);
     }
 
+    /// Which way it is believed to pull, a unit vector.
+    pub fn down(&self) -> Option<V3> {
+        self.state.as_ref().map(|s| scale(s.g, 1.0 / norm(s.g).max(1e-9)))
+    }
+
     /// How strong gravity is believed to be, for a check.
     pub fn gravity(&self) -> Option<f64> {
         self.state.as_ref().map(|s| dot(s.g, s.g).sqrt())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scan_algo::geom::IDENTITY;
+
+    fn felt(v: V3) -> Accelerometer {
+        let mut a = Accelerometer::new(IDENTITY, [0.0; 3], 0.0);
+        (0..100).for_each(|i| a.push(i as f64 / 200.0, add(v, [0.0, 0.0, if i % 2 == 0 { 1.0 } else { -1.0 }])));
+        a
+    }
+
+    /// The camera level, on its side and looking straight down: down is down, and x is where it looks, or what is above it in the picture.
+    #[test]
+    fn a_camera_at_rest_is_told_which_way_is_down() {
+        for (down, ahead) in [([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]), ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]), ([0.0, 0.0, 1.0], [0.0, -1.0, 0.0])] {
+            let r = Inertia::new(felt(scale(down, -G))).level(0.45).unwrap();
+            let of = |k: usize| [r[0][k], r[1][k], r[2][k]];
+            let same = |a: V3, b: V3| norm(sub(a, b)) < 1e-3;
+            assert!(same(of(2), down) && same(of(0), ahead) && same(cross(of(0), of(1)), of(2)), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn a_sensor_that_does_not_feel_the_earth_tells_no_down() {
+        for v in [[0.0; 3], [0.0, -0.5 * G, 0.0], [0.0, -1.6 * G, 0.0]] {
+            assert!(Inertia::new(felt(v)).level(0.45).is_none());
+        }
+        assert!(Inertia::new(felt([0.0, -G, 0.0])).level(9.0).is_none(), "nothing was told of then");
     }
 }

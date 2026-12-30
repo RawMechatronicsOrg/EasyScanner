@@ -198,11 +198,13 @@ BUILDER = """
 import json, os, pathlib, sys, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 a = sys.argv
+(pathlib.Path(__file__).parent / "argv").write_text(json.dumps(a))
 out, port, how = pathlib.Path(a[a.index("--out") + 1]), int(a[a.index("--port") + 1]), (pathlib.Path(__file__).parent / "how").read_text()
-state = {"out": str(out.resolve()), "workers": [{"name": "one", "card": "a card", "state": "starting" if how == "slow" else "ready"}], "behind_ms": 400, "walked_m": 1.5, "points": 9, "used": 4}
+state = {"out": str(out.resolve()), "workers": [{"name": "one", "card": "a card", "state": "starting" if how == "slow" else "ready"}], "behind_ms": 400, "walked_m": 1.5, "points": 9, "used": 4, **({"no_board": True} if "--no-board" in a else {})}
 class Say(BaseHTTPRequestHandler):
     def do_GET(self):
-        b = json.dumps(state).encode()
+        more = pathlib.Path(__file__).parent / "more"
+        b = json.dumps(state | (json.loads(more.read_text()) if more.is_file() else {})).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def log_message(self, *_): pass
 def left(**more):
@@ -216,12 +218,14 @@ if how == "broken":
 sys.stdin.buffer.read()
 for i in range(1, 9):
     state["finishing"] = i / 8; time.sleep(0.15)
-left(known_again=5, **({"unsettled": "no memory"} if how == "crooked" else {}))
+left(known_again=5, **({"unsettled": "no memory"} if how == "crooked" else {}), **({"left_out": {"stretches": 2, "seconds": 14.2}} if how == "torn" else {}))
 """
 
 
 class Head:
     """A host that is none: a frame thirty times a second, posed by the map."""
+
+    says = {}
 
     def __init__(self):
         self.p, self.ended = Namespace(args=["d="], poll=lambda: None), False
@@ -230,7 +234,7 @@ class Head:
         return "done"
 
     def status(self):
-        return {"capture_dir": st.wsl(self.folder), "boardless": {}}
+        return {"capture_dir": st.wsl(self.folder), "boardless": self.says}
 
     def end(self):
         self.ended = True
@@ -252,23 +256,23 @@ def walk(guide, tmp_path, monkeypatch):
     monkeypatch.setattr(g, "told", lambda file: True)
 
     def start(name, *flashes):
-        g.beside(name)
+        g.streams.append((g.beside(name), g.iso))
         g.run = Head()
         g.run.folder = tmp_path
         return 5.0, True
 
     def frames(limit=None):
-        h = np.zeros(78, np.float32)
-        h[scantool.BY_MAP], h[st.H["corners"]] = 1, 30
         for i in range(10**6):
+            h = np.zeros(78, np.float32)
+            h[scantool.BY_MAP], h[st.H["corners"]] = g.by_map, 30
             g.check()
-            g.eyes.ts, g.eyes.picture = 1 + i * 33_333_333, np.full((54, 72, 3), 90, np.uint8)
+            g.eyes.ts, g.eyes.picture = 1 + i * 33_333_333, np.full((54, 72, 3), g.shade(), np.uint8)
             time.sleep(0.01)
             yield h
 
     monkeypatch.setattr(g, "start", start)
     monkeypatch.setattr(g, "frames", frames)
-    g.tmp = tmp_path
+    g.tmp, g.by_map, g.shade, g.streams = tmp_path, 1, lambda: 90, []
     yield g
     scantool.end(g.build)
 
@@ -353,3 +357,287 @@ def test_a_number_in_the_list_of_cards(guide, tmp_path):
     assert scantool.cards(tmp_path / "farm.json")[0][1][-1] == "5"
     (tmp_path / "farm.json").write_text(json.dumps({"workers": [{"name": "one", "command": 5}]}))
     assert scantool.ScanTool(scantool.settings(guide.a), of=guide).start_screen()["begin"][0] == "setup"
+
+
+# ── without a board ──
+
+GROWING = {"points": 40, "points_needed": 80, "depths": 15, "depths_needed": 30, "aside_mm": 0.0, "aside_needed_mm": 50.0}
+
+
+def word(**more):
+    """What a host says of a walk with no board whose first map is young."""
+    return {"no_board": True, "pose": None, "why": None, "line": 300, "growing": GROWING | more}
+
+
+@pytest.fixture
+def bare(walk, monkeypatch):
+    """The walk without a board; the brighter the more ISO, as much as is wanted at 400."""
+    walk.choose("without")
+    walk.iso, walk.AIMING, walk.shade = 400, 0, lambda: min(255, 120 * (walk.iso / 400) ** (1 / 2.2))
+    monkeypatch.setattr(Head, "says", word())
+    (walk.tmp / "how").write_text("well")
+    return walk
+
+
+def test_the_way_is_asked_for_and_kept(guide, tmp_path):
+    g = scantool.ScanTool(scantool.settings(guide.a), of=guide)
+    u = g.start_screen()
+    assert u["way"] == "with" and [w[0] for w in u["ways"]] == ["with", "without"] and scantool.TRUE_TO in u["ways"][1][2] and guide.start_screen()["ways"] == []
+    assert "at home" not in u["kit"][2][2]
+    g.choose("without")
+    g.choose("another")
+    again = scantool.ScanTool(scantool.settings(guide.a), of=guide)
+    assert again.way == "without" and "at home" in again.start_screen()["kit"][2][2] and "way" not in guide.kept()
+    for a, b in (("live_intrinsics.json", {"rms_px": 0.3}), ("laser_plane.json", {"rms_mm": 0.8}), ("boardless.json", {})):
+        Path(g.a.calibrations, a).write_text(json.dumps(b))
+    (tmp_path / "farm.json").write_text(json.dumps({"workers": [{"name": "one", "command": ["x"]}]}))
+    g.kept(cards={"stamp": (tmp_path / "farm.json").stat().st_mtime, "ready": 1, "rate": 12.0})
+    assert again.start_screen()["begin"] == ["scan", "Scan without a board"]
+    again.choose("with")
+    assert again.start_screen()["begin"] == ["scan", "Scan"] and g.kept()["way"] == "with"
+    again.run = Head()  # a stream runs that knows of a board
+    again.choose("without")
+    assert again.way == "with"
+    guide.a.no_board = True
+    assert scantool.ScanTool(scantool.settings(guide.a), of=guide).way == "without"
+
+
+def test_the_page_picks_the_way(guide):
+    stage = st.Stage(guide)
+    stage.over("tool", None)
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    s = st.serve(stage, port)
+    try:
+        for screen, way, then in (("home", "without", "without"), ("home", "nonsense", "without"), ("home", "with", "with"), ("work", "without", "with")):
+            stage.guide.ui = stage.guide.ui | {"screen": screen}
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/way/{way}", data=b"")).read()
+            assert stage.guide.way == then
+    finally:
+        s.shutdown()
+        s.server_close()
+
+
+def test_what_the_host_and_the_builder_are_told(bare):
+    shown(bare, "Steady", lambda: setattr(bare, "wish", "next"))
+    bare.walk()
+    assert bare.streams[0][0][2:] == ["--room", "--no-board"] and "--no-board" in json.loads((bare.tmp / "argv").read_text())
+    # the calibration is done on the board whatever the walk goes without, and that stream does not do for the walk
+    bare.close()
+    bare.now = "laser"
+    assert not bare.alone and bare.beside("room")[2:] == ["--room"] and bare.word("hold") == "Hold the phone over the board"
+    bare.run = Head()
+    assert bare.walks()
+    bare.now = "walk"
+    assert not bare.walks() and "board" not in " ".join([bare.word(w) if isinstance(bare.word(w), str) else " ".join(bare.word(w)) for w in st.Guide.WORDS])
+    bare.run = None
+    bare.choose("with")
+    assert bare.beside("room")[2:] == ["--room"]
+
+
+def test_with_a_board_nothing_is_said_of_the_other_way(walk):
+    (walk.tmp / "how").write_text("well")
+    shown(walk, "Steady", lambda: (time.sleep(0.5), setattr(walk, "by_map", 0)))
+    shown(walk, "Lost", lambda: setattr(walk, "wish", "next"))
+    walk.walk()
+    assert (walk.ui["title"], walk.ui["small"], walk.ui["no_board"]) == ("Lost, go back a little", "to what is on the screen, or to the board", False)
+    assert walk.HAND == 1.6 and len(walk.streams) == 1 and "--no-board" not in json.loads((walk.tmp / "argv").read_text()) and "iso_no_board" not in walk.kept()
+    shown(walk, "The room is ready", lambda: setattr(walk, "wish", "home"))
+    with pytest.raises(st.Stop, match="home"):
+        walk.room()
+    assert "without a board" not in walk.ui["text"] and not walk.ui["no_board"]
+
+
+def test_what_the_first_map_lacks_is_said():
+    def told(*words):
+        young = scantool.Young()
+        return [young(b, t)[:2] for t, b in words][-1]
+
+    still, wide = [(t, word()) for t in range(4)], word(aside_mm=60.0)
+    assert told(*still) == ("turn", "Slowly sideways")
+    assert told((0, word() | {"line": 0})) == ("board", "The laser’s line is not seen")
+    assert told((0, {"no_board": True, "line": 200, "growing": None})) == ("turn", "Slowly sideways")
+    assert told((0, word(aside_needed_mm=None, points=0, depths=0))) == ("turn", "Slowly sideways")
+    assert told(*still, (6, word())) == ("turn", "Sideways, not only turning")
+    assert told(*still, (6, word(aside_mm=20.0)))[1] == "Slowly sideways"  # it goes on
+    assert told(*still, (13, word(points=5))) == ("board", "Too plain")
+    assert told((0, wide), (1, wide))[1] == "Slowly sideways" and told((0, wide), (3, wide)) == ("board", "Too plain")
+    assert told((0, word(aside_mm=60.0, points=80)), (3, word(aside_mm=60.0, points=80)))[1] == "The laser’s line on the pattern"
+    falls = [(0, word(aside_mm=30.0)), (1, word()), (2, word(aside_mm=30.0)), (3, word())]  # begun again twice: nothing to follow
+    assert told(*falls) == ("board", "Too plain")
+    assert [round(scantool.Young()(b, 0)[3], 2) for b in (word(), wide, word(aside_mm=99.0, points=99, depths=99))] == [0.33, 0.67, 1.0]
+
+
+def test_the_walk_begins_once_the_map_tells_poses(bare, monkeypatch):
+    bare.by_map, seen = 0, []
+
+    def on():
+        seen.append(bare.ui)
+        monkeypatch.setattr(Head, "says", word() | {"line": 0})
+
+    def then():
+        seen.append(bare.ui)
+        bare.by_map = 1
+
+    shown(bare, "Slowly sideways", lambda: (time.sleep(0.5), on()))
+    shown(bare, "line is not seen", then)
+    shown(bare, "Steady", lambda: setattr(bare, "wish", "next"))
+    bare.walk()
+    a, b = seen
+    assert (a["view"], a["text"].startswith(scantool.SPOT), a["alert"], round(a["progress"], 2)) == ("range", True, "", 0.33) and ["sideways, mm", "0 of 50"] in a["nums"]
+    assert (b["alert"], b["progress"]) == ("The laser’s line is not seen", None) and "board" not in (a["title"] + a["text"] + b["text"])
+    assert bare.ui["view"] == "room" and bare.ui["no_board"]
+
+
+def test_a_map_that_never_grows_is_said_to(bare, monkeypatch):
+    bare.by_map = 0
+    monkeypatch.setattr(Head, "says", word() | {"why": "no motion sensors"})
+    every = bare.frames
+    monkeypatch.setattr(bare, "frames", lambda limit=None: (h for h, _ in zip(every(), range(60 if limit == 150 else 10**6))))
+    with pytest.raises(st.Trouble, match="did not begin") as e:
+        bare.walk()
+    assert len(e.value.checks) >= 3 and e.value.details == "no motion sensors" and bare.ui["error"] == "no motion sensors"
+
+
+def test_the_brightness_is_found_by_what_is_seen(bare):
+    bare.iso = None
+    bare.kept(iso=100, led_us=2000)  # the board's
+    bare.iso = bare.bright()
+    bare.run, bare.without = Head(), True
+    bare.expose()
+    assert [round(iso) for _, iso in bare.streams] == [400] and bare.kept()["iso_no_board"] == 400 and bare.kept()["iso"] == 100  # four times as much at once, and right
+    bare.streams.clear()
+    bare.expose()
+    assert bare.streams == [] and bare.bright() == 400
+    bare.iso = 480  # not off by a third
+    bare.expose()
+    assert bare.streams == [] and bare.kept()["iso_no_board"] == 480
+    bare.shade = lambda: 255 if bare.iso > 900 else 120 * (bare.iso / 400) ** (1 / 2.2)  # all of it white tells no more than that
+    bare.iso = 3200
+    bare.expose()
+    assert [iso for _, iso in bare.streams] == [1066, 355]
+    # each way has its own
+    bare.run = None
+    bare.choose("with")
+    assert bare.iso is None and bare.bright() == 100
+    bare.choose("without")
+    assert bare.iso == 355
+
+
+def test_a_brightness_that_cannot_be_had_is_said(bare):
+    for shade, iso, title, tries in ((lambda: 8, 3200, "Too dark, go nearer", 2), (lambda: 255, 100, "Too bright", 4)):
+        bare.shade, bare.run, bare.without, bare.PATIENCE, seen = shade, Head(), True, 1.0, []
+        bare.show = lambda *a, seen=seen, **k: (scantool.ScanTool.show(bare, *a, **k), "Too" in bare.ui["title"] and seen.append(bare.ui))
+        with pytest.raises(st.Trouble, match="brightness"):
+            bare.expose()
+        assert len(bare.streams) == tries and bare.iso == iso and seen[0]["title"] == title and seen[0]["alert"] and seen[0]["view"] == "range"
+        bare.streams.clear()
+    del bare.show
+    # as bright as the camera can, and nearly enough: it goes on; nearer it would have been in time too
+    bare.shade, bare.PATIENCE = lambda: 75, 20
+    bare.expose()
+    assert bare.iso == 3200
+    bare.shade = lambda: 8
+    shown(bare, "Too dark", lambda: setattr(bare, "shade", lambda: 110))
+    bare.expose()
+
+
+def test_a_flash_out_of_step_is_no_brightness(bare, monkeypatch):
+    bare.run, bare.without, bare.iso, told, begin = Head(), True, 100, [], bare.start
+    monkeypatch.setattr(bare, "still_bright", told.append)
+    monkeypatch.setattr(bare, "start", lambda *a: (begin(*a)[0], len(bare.streams) > 2))
+    bare.expose()
+    assert [iso for _, iso in bare.streams] == [400] * 3 and len(told) == 2 and bare.kept()["iso_no_board"] == 400
+    monkeypatch.setattr(bare, "start", lambda *a: (begin(*a)[0], False))
+    bare.iso = 100
+    with pytest.raises(st.Trouble, match="dark enough"):
+        bare.expose()
+
+
+def test_no_brightness_is_looked_for_on_the_board_or_in_a_film(walk, tmp_path):
+    walk.iso, walk.shade = 400, lambda: 5
+    walk.expose()
+    assert walk.streams == []
+    walk.a.no_board = True
+    walk.kept(way="with")
+    t = scantool.Trial(walk.a)
+    t.told = lambda file: True
+    assert t.way == "without" and t.start_screen()["ways"] == [] and t.expose() is None
+    assert t.beside("room")[2:] == ["--room", "--no-board"]
+    walk.a.no_board = False
+    walk.kept(way="without")
+    assert scantool.Trial(walk.a).way == "with"  # a film was walked as it was, whatever the guide goes by now
+
+
+def say(g, **more):
+    (g.tmp / "more").write_text(json.dumps(more))
+
+
+def test_lost_apart_and_joined(bare):
+    seen = {}
+
+    def keep(name, then):
+        def f():
+            time.sleep(0.2)
+            seen[name] = bare.ui
+            then()
+        return f
+
+    say(bare)
+    shown(bare, "Steady", keep("steady", lambda: setattr(bare, "by_map", 0)))
+    shown(bare, "Lost", keep("lost", lambda: (say(bare, apart=True, stretches={"joined": 1, "apart": 1}), setattr(bare, "by_map", 1))))
+    shown(bare, "Found again", keep("apart", lambda: say(bare, walked_m=16.0, stretches={"joined": 2, "apart": 0})))
+    shown(bare, "Go back", keep("back", lambda: setattr(bare, "wish", "next")))
+    bare.walk()
+    assert [(seen[k]["tone"], seen[k]["title"], seen[k]["small"]) for k in ("steady", "lost", "apart", "back")] == [
+        ("ok", "Steady", seen["steady"]["small"]), ("lost", "Lost. Hold still a moment", "then slowly sideways"), ("turn", "Found again, but not where", "go past something you have already filmed"), ("turn", "Go back to where you began", "it takes out what has drifted")]
+    assert ["stretches apart", "1"] in seen["apart"]["nums"] and not any(n[0] == "stretches apart" for n in seen["back"]["nums"])
+    assert not any("board" in seen[k]["title"] + seen[k]["small"] + seen[k]["text"] for k in seen)
+
+
+def test_when_to_go_back(bare):
+    bare.a.seconds = 240
+    said = lambda s, **b: bare.advised(b, s)[:3]  # noqa: E731
+    back = ("turn", *scantool.BACK)
+    assert said(10, walked_m=3.0) == ("ok", "Steady", "") and said(60, walked_m=15.2) == back and said(69, walked_m=16.0) == back
+    assert said(71, walked_m=17.0)[1] == "Steady" and said(100, walked_m=30.0)[1] == "Steady" and said(101, walked_m=30.3) == back
+    assert said(215, walked_m=31.0) == ("turn", scantool.BACK[0], scantool.BACK[1] + "; the walk ends in 25 s")
+    assert said(215, walked_m=31.0, apart=True)[1:] == ("Found again, but not where", "go past something you have already filmed; the walk ends in 25 s")
+
+
+def test_outdoors_a_dark_picture_with_something_near_in_it_goes_on(bare):
+    g = np.zeros((135, 180), np.float32)
+    g[40:80, 60:100] = 110  # a fifteenth of it
+    assert np.median(g) == 0 and bare.level(g) > 22 and bare.level(np.zeros_like(g)) < 5
+    assert bare.HAND > 1.6 and bare.amiss(np.zeros(78), 1.0)[1] == "Nothing is seen"
+    bare.run = None
+    bare.choose("with")
+    assert bare.level(g) == 0
+
+
+def test_the_result_says_that_it_is_for_reference_and_what_is_left_out(bare):
+    (bare.tmp / "how").write_text("torn")
+    shown(bare, "Steady", lambda: setattr(bare, "wish", "next"))
+    bare.walk()
+    shown(bare, "The room is ready", lambda: setattr(bare, "wish", "home"))
+    with pytest.raises(st.Stop, match="home"):
+        bare.room()
+    lines = bare.ui["text"].split("\n")
+    assert "straightened by" in lines[0] and lines[1] == "2 stretches of the walk, 14 s, are left out: nothing in them was seen twice."
+    assert scantool.TRUE_TO in lines[2] and "without a board" in lines[2] and "not for measuring" in lines[2] and bare.ui["no_board"]
+
+
+def test_a_room_of_the_list_says_which_way_it_was_made(walk):
+    for name, more in (("room-1", {}), ("room-2", {"no_board": True, "left_out": {"stretches": 1, "seconds": 7.0}})):
+        at, _ = left(walk.tmp, name)
+        (at / "room.json").write_text(json.dumps(json.loads((at / "room.json").read_text()) | more))
+    walk.shelf.look()
+    assert {r["id"]: r["no_board"] for r in walk.shelf.rows} == {"room-1": False, "room-2": True}
+    for name, says in (("room-2", True), ("room-1", False)):  # whatever is picked for the next walk
+        walk.open(name)
+        walk.wish = None
+        shown(walk, "The room is ready", lambda: setattr(walk, "wish", "home"))
+        with pytest.raises(st.Stop, match="home"):
+            walk.room()
+        assert walk.ui["no_board"] is says and ("Made without a board" in walk.ui["text"]) is says and ("1 stretch of the walk, 7 s, is left out: nothing in it was seen twice." in walk.ui["text"]) is says
