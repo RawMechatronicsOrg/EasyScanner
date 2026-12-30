@@ -259,7 +259,7 @@ Three switches of `build.py`, all off by default. Without them everything is as 
 - **`--steady`**: the same room from the first picture on. Without it the room is put together anew, all of it, when the way has moved by 2 cm: 12 to 27 s each time, on a card
   that must hold two of them. With it every picture and every line of the laser that lies otherwise than is known by now is taken out, exactly as it went in, and put in again as
   it should lie, the worst first, up to 12 depths a second. A new picture is in the room at once, and the loop rests while the live path is more than 0.6 s behind. After the
-  walk it goes on for 30 s; what is left then lies a few millimetres off. There are cubes only where there is a surface: [a room may be much larger](#a-larger-room) for it.
+  walk it goes on for 30 s, longer after a walk of over four minutes; what is left then lies a few millimetres off. There are cubes only where there is a surface: [a room may be much larger](#a-larger-room) for it.
 
 Where a picture belongs follows from the way and the laser alone, never from the room. So the loop has nothing to confirm itself by: when nothing new is learnt it comes to rest,
 and a place that was taken for another and given up again leaves nothing behind.
@@ -307,7 +307,7 @@ after that run was only played on a card of the lab, with the depths of a record
   1660 points 216 to 1244 were left, without the switch 0, 0, 0, 18, 48 and 312. Do not use it where things are moved while you walk.
 - **It keeps a third of the pictures**, not all of them: what was seen for a moment only may be missing.
 - **What waits to be put a little better grows with the walk**, and so does the time of a solve. A walk of 8.6 minutes was 1.4 s behind at 90 %; longer ones were not tried.
-- **It needs memory**: of the card 0.1 to 0.3 GB for a room like the workshop beside the net and the pictures for the colours, and of the computer @HOST@
+- **It needs memory**: of the card 0.1 to 0.3 GB for a room like the workshop beside the net and the pictures for the colours, and of the computer 4 to 5 GB after four minutes, nearly all of it the pictures and depths that are kept to be put right.
 - **A way can still come out wrong.** In a play of the second walk one jumped by 0.3 m, just after the camera had passed a blank wall, and was put right by the next solve some 40 s
   later; 219 solves of that walk, most of them ending at that place, did not show it again. A piece of 40 s of the first walk that never comes back to a place gives such a way each
   time: a few matches found by chance between pictures 8 s apart bend all that lies between, by 0.3 m at the end. So since then a part of a new way that is further from the
@@ -319,7 +319,8 @@ after that run was only played on a card of the lab, with the depths of a record
 ### A larger room
 
 Without `--steady` the room is a box of 8 x 8 x 3.6 m about the board, all of it on the card, air and all. With it nothing has to be said beforehand: it may reach 20 m to every side of the
-board (or of where you began), 5 m up and 4 m down, a house with a floor above and one below, and what takes memory is the surface that was seen. @MEMORY@
+board (or of where you began), 5 m up and 4 m down, a house with a floor above and one below, and what takes memory is the surface that was seen. The workshop, 4 x 3 m,
+walked for four minutes takes 0.15 to 0.3 GB of the card, where the box took 1.0; two such rooms 12 m apart, two films joined into one walk of nine minutes, 0.46.
 
 - **What lies further out** is left out, and it is said: once in the log, and in `room` of `room.json` and of `/state`, where `outside` counts the pictures of which more than a tenth lies out there.
   `--low X Y Z --high X Y Z`, metres from the board with z down, make the box another; each piece of 12 cm in it takes 4 bytes of the card, whether there is anything or not.
@@ -331,7 +332,9 @@ board (or of where you began), 5 m up and 4 m down, a house with a floor above a
 - **The room is not the same as with cubes everywhere, but as good.** The tables above were made with those. Both walks along the same way, whole cells of 40 cm and whole visits held back: the first surface over 30 mm
   off, or none, 27.7 and 27.7 % of the points (+0.05 [-0.05, +0.19]) and 23.2 and 23.3 % (+0.07 [+0.02, +0.14]); a surface before the point +0.02 and +0.01 %; no surface at all -0.11 and -0.06 %; 90 % from the surface
   +0.3 and -0.1 mm. The difference is the light's: 3 cm are coarser than a cube. No surface was lost because its piece had no cubes.
-- **The guide ends a walk after four minutes** all the same. @LONG@
+- **The guide ends a walk after four minutes** all the same. A longer one was only played, once: those two films as one, a net at work on the same RTX 2060 SUPER. The room fits the laser's held-back points as
+  the two alone do (7.5 and 15.5 mm, median and 90 %), and there was memory enough. What gives out first is the pace: a solve of the way took 3.5 s after a minute and 54 at the end, a new picture was in the room after 0.9 s
+  at the median, 4.9 at 90 % and 9.6 at most, 1310 of 4229 pictures were left up to 4 mm astray, and the room was there 94 s after the walk's end. More than nine minutes were not tried.
 
 ## How it works
 
