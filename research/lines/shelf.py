@@ -18,9 +18,24 @@ from shared.film import objects, records  # noqa: E402
 BEST = ("scan_adjusted", "scan_adjusted_laser", "scan")      # of a scan's clouds the one to show, where it is there
 
 
+BEST_OF_TWO = "scan_adjusted_laser", "scan_adjusted", "scan"      # where two phones scan, the plane of light fitted too is what makes it right: docs/TWO_PHONES.md, "The plane of light"
+
+
+def is_joint(session):
+    """Whether a scan's folder holds what two phones gave together."""
+    return Path(session).parent.parent.name == "joint"
+
+
 def cloud_of(session):
     """The best cloud of a scan's folder, or None."""
-    return next((f for n in BEST if (f := Path(session) / f"{n}.ply").is_file()), None)
+    return next((f for n in (BEST_OF_TWO if is_joint(session) else BEST) if (f := Path(session) / f"{n}.ply").is_file()), None)
+
+
+def fit_of(session):
+    """What the fit says of itself in a scan's folder, of that one its cloud is from; {} where there is none."""
+    f = Path(session) / "adjust.json"
+    j = json.loads(f.read_text(encoding="utf8")) if f.exists() else {}
+    return (j.get("adjusted_laser" if is_joint(session) and (cloud_of(session) or f).stem == "scan_adjusted_laser" else "adjusted") or {}).get("fit") or {}
 
 
 def size(P):
@@ -55,9 +70,11 @@ class Shelf:
         return next((Path(r["folder"]) for r in self.rows if r["id"] == name), None)
 
     def session(self, capture):
-        """The newest scan with a cloud of a capture."""
-        at = (Path(capture) / "joint" if is_pair(capture) else Path(f"{capture}.engine")) / "sessions"
-        return next((s for s in sorted(at.glob("*"), key=lambda s: s.stat().st_mtime, reverse=True) if cloud_of(s)), None)
+        """The newest scan with a cloud of a capture. Of two phones what both gave; where they were not joined, what one of them has."""
+        for at in [Path(capture) / x for x in ("joint", "a.engine", "b.engine")] if is_pair(capture) else [Path(f"{capture}.engine")]:
+            s = next((s for s in sorted((at / "sessions").glob("*"), key=lambda s: s.stat().st_mtime, reverse=True) if cloud_of(s)), None)
+            if s:
+                return s
 
     def _numbers(self, capture, session):
         """(size, points) of the scan and the time of the file they are from: the model's report where there is one, else the cloud."""

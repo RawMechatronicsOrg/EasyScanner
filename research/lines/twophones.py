@@ -25,6 +25,7 @@ import cv2
 import numpy as np
 
 import cover
+import shelf
 import strobed as st
 from strobed import H, Pose, Trouble, note, number
 
@@ -33,6 +34,8 @@ CALIBRATE = Path(__file__).resolve().parents[1] / "pair" / "calibrate.py"
 FILES = "live_intrinsics.json", "laser_plane.json", "boardless.json"      # of each phone, beside pair.json
 FRESH = 0.25          # s: what a phone's last frame said still counts, for its next is due after 0.07
 MARKED = 0.8          # s without the board or the line before a picture is marked: single frames miss them
+AT_ODDS_S = 4.0       # s the two may have contradicted each other before the host says so (45 flashes, host/src/joint.rs) and the status is asked for
+UNTAKEN = 99          # a verdict on a frame that is none of the engine's: accepted there, and not part of the scan
 HICCUP = 2.0          # s without a phone before it is said: the host connects again within one, mostly
 GONE_S = 40           # s a calibration waits for a phone that dropped out
 # what the films must hold for calibrate.py, with some to spare: frames that show a phone the board well (a minute at 15 a second), flashes that
@@ -283,6 +286,8 @@ class Pair(st.Guide):
         self.saw, self.traces, self.needs = [None, None], [0.0, 0.0], ()
         self.away, self.lost, self.watch, self.waved, self.news = {}, set(), k.get("watch"), False, ("", 0.0)      # `away`: since when, and whether it was said
         self.begun, self.gone_at, self.known, self.rig, self.problem = 0.0, None, (None, None), Rig(), None
+        self.voided = None
+        self.split, self.unjoined = None, None      # why the two give no points now, by the host; since when nothing joins them, and whether that was said
         self.arrange()
 
     # ── which phone is which ──
@@ -411,7 +416,21 @@ class Pair(st.Guide):
             self.tell("The flash waits. " + self.named(text[0].upper() + text[1:]) + ".")
         says = [((s.get("eyes") or {}).get(e) or {}).get("boardless") or {} for e in EYES]
         self.lost = {i for i, b in enumerate(says) if b.get("pose") == "lost" and not b.get("why")}
-        text = (s.get("joint") or {}).get("watch")
+        joint = s.get("joint") or {}
+        text = joint.get("problem") and self.named(joint["problem"])
+        if text and not self.split:           # the voice has the title of the screen, which stays as long as this does (verdict)
+            note(f"! {text}")
+            self.news, self.voided = (text, now + 10), now - AT_ODDS_S
+        self.split = text or None
+        if self.now == "scan" and (not joint or joint.get("failed") is not None):
+            since, said = self.unjoined or (now, False)
+            if not said and now - since >= HICCUP:
+                said = True
+                self.tell("What the two phones see is not joined, each goes by itself. Go on: both films are whole, and the model is built from them after the scan.", str(joint.get("failed") or ""))
+            self.unjoined = since, said
+        else:
+            self.unjoined = None
+        text = joint.get("watch")
         if text and not self.waved:
             text = self.named(text)
             if not self.watch:           # from now on it stands on every screen, till it is calibrated again or said to be all right
@@ -530,7 +549,7 @@ class Pair(st.Guide):
 
     def close(self):
         super().close()
-        self.away, self.lost = {}, set()
+        self.away, self.lost, self.gone_at, self.split, self.unjoined = {}, set(), None, None, None
 
     def aim(self):
         for self.at in range(2):
@@ -546,7 +565,7 @@ class Pair(st.Guide):
     def beside(self, name):
         told = [self.told(Path(self.a.calibrations, e, "boardless.json")) for e in EYES] if self.a.boardless and name.startswith("scan") else [False]
         self.without = all(told)
-        return ["--boardless"] if self.without else []
+        return ["--boardless", *(["--board-s", str(self.a.board_s)] if self.a.board_s else [])] if self.without else []
 
     def start(self, name, *flashes):
         """As with one phone. A flash is measured for the one and then for the other: it takes twice as long."""
@@ -782,6 +801,8 @@ class Pair(st.Guide):
     def scan(self):
         self.rig = Rig((self.made() or [None])[0])
         super().scan()
+        if not shelf.cloud_of(self.folder):          # nothing joined them: what one of them has is shown, and the model is built from both films
+            self.folder = self.shelf.session(self.captures[-1]) or self.folder
 
     def covering(self, begun):
         c = cover.Cover.of(self.a.gpy, Path(self.a.calibrations, "a"), self.board, begun, Path(self.a.calibrations, "b"))
@@ -795,18 +816,29 @@ class Pair(st.Guide):
     def together(self, h, g, stage, now):
         """The better of what the two phones' last frames say: the mount is steady when one of them is. And where the mount is, by one of them."""
         self.saw[self.at] = now, h, g
+        g_ = lambda g: UNTAKEN if self.split else g  # noqa: E731
         rank = lambda g: 0 if g == 0 else 1 if g in st.SLOW else 3 if g in st.SEE else 2  # noqa: E731
         fresh = [(i, *x) for i, x in enumerate(self.saw) if x and now - x[0] < FRESH]
         best = min(fresh, key=lambda x: (rank(x[3]), x[0] != self.at))
         by = min((x for x in fresh if np.isfinite(x[2][H["euler"]])), key=lambda x: (x[3] != 0, x[0]), default=None)
         self.needs = ("line",) if self.run.hold.free else ("board", "line")
         if by is None:
-            return best[2], best[3], {"at": None, "look": None, "bearing": None}
+            return best[2], g_(best[3]), {"at": None, "look": None, "bearing": None}
         heads = [(st.z_up(at, 2 * self.middle[1]), st.z_up(look, 0)) for at, look in self.rig.places(by[0], Pose(by[2]))]
         at, look = (heads[0][0] + heads[1][0]) / 2, heads[0][1] + heads[1][1]
         x, y = at[:2] - self.middle
-        return best[2], best[3], {"at": at.tolist(), "look": (look / np.linalg.norm(look)).tolist(), "bearing": float(np.degrees(np.arctan2(y, x)) % 360),
+        return best[2], g_(best[3]), {"at": at.tolist(), "look": (look / np.linalg.norm(look)).tolist(), "bearing": float(np.degrees(np.arctan2(y, x)) % 360),
                                   "heads": [{"at": a.tolist(), "look": k.tolist(), "off": i in self.away} for i, (a, k) in enumerate(heads)]}
+
+    def takes(self):
+        return not self.split
+
+    def void(self):
+        void, self.voided = self.voided, None
+        return void
+
+    def verdict(self, tone, title, small):
+        return ("board", "Show both phones the board", "they do not agree where they are, and nothing is scanned") if self.split else (tone, title, small)
 
     def held(self, h, b, free, stuck):
         what, more, lost = super().held(h, b, free, stuck)

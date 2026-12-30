@@ -1040,6 +1040,17 @@ class Guide:
         """What the person is told by, of a frame's result, its verdict and where the phone is: with one phone these."""
         return h, g, stage
 
+    def takes(self):
+        """Whether what the engine accepts becomes part of the scan."""
+        return True
+
+    def void(self):
+        """Since when nothing became part of the scan though it was counted, told once; None where all did."""
+
+    def verdict(self, tone, title, small):
+        """The last word on how the scan goes, for the screen."""
+        return tone, title, small
+
     def held(self, h, b, free, stuck):
         """What gives the camera's place, for the screen: [what, more of it, whether it is lost]."""
         k = self.board
@@ -1103,9 +1114,9 @@ class Guide:
                     round_ = float(np.degrees(np.arctan2(y, x)) % 360)         # where the phone is round the board, counterclockwise from above
                     self.stood = round_
                     stage = {"at": at.tolist(), "look": z_up(pose.axes[:, 2], 0).tolist(), "bearing": round_}
-                    if g == 0 and h[H["in_volume"]] > 15 and pose.tilt > 12:
+                    if g == 0 and h[H["in_volume"]] > 15 and pose.tilt > 12 and self.takes():
                         went.append((now, int(round_ // 45)))
-                    if g == 0 and cov:
+                    if g == 0 and cov and self.takes():
                         self.covers(cov, h, pose, now)
                 h, g, stage = self.together(h, g, stage, now)
                 if pose := stage["at"] is not None:
@@ -1166,12 +1177,18 @@ class Guide:
                 else:
                     tone, title, small = {"ok": ("ok", "Steady", f"the scan ends in {max(0, LONGEST - now + t0):.0f} s" if now - t0 > LONGEST - 30 else ""), "slow": ("slow", "Slow down", f"{h[H['speed']]:.0f} mm/s, the limit is {limit}" if h[H["speed"]] > limit else f"{h[H['turn']]:.0f} deg/s, the limit is {limit_turn}" if h[H["turn"]] > limit_turn else ""), "board": ("board", "Show more of the board", ""),
                                           "lost": ("lost", "Lost, go back a little", "to where you have already scanned")}[word]
+                if not (asking or turning):
+                    tone, title, small = self.verdict(tone, title, small)
                 if title != told:
                     told = title
                     if tone in ("slow", "board", "lost") and not asking:
                         self.voice.say(title, every=9)
                 if now - t > (0.3 if self.mode == "board" else 0.7):
                     t, s = now, self.run.status()
+                if (void := self.void()) is not None:          # what was counted since then is not in the scan
+                    went = [w for w in went if w[0] < void]
+                    if cov:
+                        cov.forget(void, now, False)
                 # one that goes on with another needs only what that has missed, once it is known
                 rest = begun and cov and cov.helped and cov.alive(now)
                 sides = [1 if rest else min(sum(k == i for _, k in went) / SIDE, 1) for i in range(8)]
@@ -1237,8 +1254,7 @@ class Guide:
         if not file:
             raise Trouble("The scan is empty", f"There is no cloud in {self.folder}.", ["Did the laser’s line lie on the object?", "Was the board in view?"])
         nums = self.cloud(file)
-        j = json.loads((self.folder / "adjust.json").read_text(encoding="utf8")) if (self.folder / "adjust.json").exists() else {}
-        f = (j.get("adjusted") or {}).get("fit") or {}
+        f = shelf.fit_of(self.folder)
         if f.get("visits_apart_after_mm") is not None:
             nums += [["passes apart, mm", f"{f['visits_apart_before_mm']:.2f}"], ["after the fit, mm", f"{f['visits_apart_after_mm']:.2f}"]]
         note(f"result: {file} {nums}")

@@ -1018,10 +1018,10 @@ class Twofold(Pairs):
         self.addCleanup(p.stop)
         return run
 
-    def host(self, gone=(), watch=None):
+    def host(self, gone=(), **joint):
         """`status` as easyscanner-host pair gives it."""
         one = lambda raw: {"boardless": tracker(), "numbers": {"cloud_raw": raw, "cloud_points": raw // 2}, "messages": {}, "last_second": {"frames": 15, "bytes": 1_000_000, "engine_ms": {"median": 12.0}, "result_ms": None}}  # noqa: E731
-        return {"pair_id": "p", "capture_dir": "/mnt/c/x/p", "eyes": {"a": one(1000), "b": one(600)}, "joint": {"watch": watch, "adjust": {"confirmed": 700}}, "strobe": {"overlap_ms": 4.1}, "gone": [{"eye": e, "why": "why"} for e in gone]}
+        return {"pair_id": "p", "capture_dir": "/mnt/c/x/p", "eyes": {"a": one(1000), "b": one(600)}, "joint": {"watch": None, "problem": None, "adjust": {"confirmed": 700}} | joint, "strobe": {"overlap_ms": 4.1}, "gone": [{"eye": e, "why": "why"} for e in gone]}
 
     def test_the_host_s_status_as_that_of_one(self):
         g = self.pair()
@@ -1058,6 +1058,38 @@ class Twofold(Pairs):
                 clock[0] += 0.7
                 run.status()
         self.assertEqual(g.said, ["The flash waits. The right phone (2): the phone cannot read the board's clock."])
+
+    def test_nothing_that_joins_them_is_said_once_and_only_in_a_scan(self):
+        for joint in (None, {"failed": "a panic"}, {"failed": ""}):
+            g, clock = self.pair(), [100.0]
+            run = self.live(g, lambda line: self.host() | {"joint": joint if clock[0] > 105 else {"watch": None}})
+            with mock.patch.object(st.time, "monotonic", lambda: clock[0]):
+                for now, says in (("laser", 0), ("scan", 1)):
+                    g.now, clock[0] = now, 100.0
+                    for _ in range(20):
+                        clock[0] += 0.7
+                        run.status()
+                    self.assertEqual(len(g.said), says, (joint, now))
+            self.assertIn("both films are whole", g.said[0])
+
+    def test_what_is_waited_for_ends_with_the_stream(self):
+        g = self.pair()
+        g.run = mock.Mock(status=lambda: {}, text=lambda: "")
+        g.away = {1: None}
+        g.tend(100.0)
+        g.split, g.unjoined = "they do not agree", (1.0, True)
+        g.close()
+        self.assertEqual((g.gone_at, g.away, g.split, g.unjoined), (None, {}, None, None))
+        g.run, g.away = mock.Mock(status=lambda: {}, text=lambda: ""), {1: None}
+        g.tend(200.0)                                  # another stream, and the phone gone again: it is waited for anew
+        self.assertEqual(g.gone_at, 200.0)
+
+    def test_the_board_s_seconds_are_passed_on(self):
+        self.made()
+        g = self.pair()
+        self.assertEqual(g.beside("scan"), ["--boardless"])
+        g.a.board_s = 20.0
+        self.assertEqual((g.beside("scan"), g.beside("plane")), (["--boardless", "--board-s", "20.0"], []))
 
     def test_the_room_has_to_be_darker_for_two(self):
         g = self.pair()
@@ -1148,10 +1180,10 @@ class ScanOfTwo(Pairs):
         g.pick(mode)
         head, clock = Head(self.at), [1000.0]
         head.hold = tp.Held()
-        g.run, g.without, g.shown, g.more, g.says, g.gone = head, True, [], False, {"a": tracker(), "b": tracker()}, ()
+        g.run, g.without, g.shown, g.more, g.says, g.gone, g.problem_ = head, True, [], False, {"a": tracker(), "b": tracker()}, (), None
 
         def status():
-            s = {"gone": dict.fromkeys(g.gone, "why"), "eyes": {e: {"boardless": b} for e, b in g.says.items()}, "boardless": head.hold({e: b for e, b in g.says.items() if e not in g.gone}, clock[0]), "numbers": {}, "capture_dir": str(self.at / "p"), "engine_dir": str(self.at / "p/joint")}
+            s = {"gone": dict.fromkeys(g.gone, "why"), "joint": {"problem": g.problem_}, "eyes": {e: {"boardless": b} for e, b in g.says.items()}, "boardless": head.hold({e: b for e, b in g.says.items() if e not in g.gone}, clock[0]), "numbers": {}, "capture_dir": str(self.at / "p"), "engine_dir": str(self.at / "p/joint")}
             g.heed(s)
             return s
 
@@ -1219,11 +1251,43 @@ class ScanOfTwo(Pairs):
         g = self.scan([(k % 2 if k < 300 else 0, h) for k, h in enumerate(turn)], drops)
         self.assertEqual((g.shown[-1]["scan"]["sides"], sum("dropped out" in x for x in g.said), g.shown[-1]["marks"]), ([1] * 8, 1, ["", "Gone"]))
 
+    def test_while_the_two_contradict_each_other_nothing_counts(self):
+        why, got, forgot = "The two phones do not agree where they are, by 9 mm: phone b?", [], []
+        cov = mock.Mock(red=np.zeros((0, 3)), trouble=None, open=[], lines=[], missed=None, lost=0, helped=False, add=lambda px, axes, at, now, which: got.append(now), look=lambda now: False, done=lambda *a: True, forget=lambda *a: forgot.append(a))
+
+        def odds(g, i):
+            g.problem_ = why if 200 <= i < 400 else None
+
+        # a side needs 90 frames: they contradict each other from the 110th on, the host says so at the 200th
+        g = self.scan([(k % 2, result(290 if k < 110 else 20 if k < 400 else 65)) for k in range(520)], odds, cov=cov)
+        sides = lambda i: [k for k, x in enumerate(g.shown[i]["scan"]["sides"]) if x > 0]  # noqa: E731
+        self.assertEqual((g.shown[190]["title"], g.shown[300]["title"], g.shown[300]["tone"], g.shown[-1]["title"]), ("Steady", "Show both phones the board", "board", "Steady"))
+        self.assertEqual((sides(190), sides(390), sides(-1)), ([0, 6], [6], [1, 6]))
+        self.assertFalse([t for t in got if 1000 + 230 / 30 < t < 1000 + 399 / 30])
+        self.assertEqual((len(forgot), forgot[0][2]), (1, False))
+        self.assertEqual(g.said.count("Show both phones the board"), 1)
+        self.assertIn("the right phone (2)?", g.news[0])
+
     def test_what_is_missing_is_counted_by_the_lines_of_both(self):
         got = []
         cov = mock.Mock(red=np.zeros((0, 3)), trouble=None, open=[], lines=[], missed=None, lost=0, helped=False, add=lambda px, axes, at, now, which: got.append(which), look=lambda now: False, done=lambda *a: True)
         self.scan([(k % 2, result(270)) for k in range(40)], cov=cov)
         self.assertEqual((got.count(0), got.count(1)), (20, 20))
+
+    def test_the_search_is_told_how_far_apart_the_phones_are(self):
+        self.made()
+        g = self.pair()
+        g.rig = tp.Rig({"b_in_a": self.B_IN_A})
+        (self.at / "cal/live_intrinsics.json").write_text((self.at / "cal/two/a/live_intrinsics.json").read_text())
+        (self.at / "cal/laser_plane.json").write_text((self.at / "cal/two/a/laser_plane.json").read_text())
+        for guide, apart in ((g, 150.0), (self.guide(), 0.0)):
+            with mock.patch.object(st.cover.subprocess, "Popen"):
+                c = guide.covering([])
+                self.addCleanup(st.cover.shutil.rmtree, c.folder, True)
+                c.add(np.array([[970.0, 300 + 20 * k] for k in range(9)]), st.Pose(result(110)).axes, st.Pose(result(110)).at, 1.0)
+                c.ask(2.0)
+            with np.load(c.folder / "points.npz") as z:
+                self.assertAlmostEqual(float(z["apart"]), apart)
 
     def test_each_line_is_read_by_its_own_camera(self):
         self.made()
@@ -1415,6 +1479,41 @@ class PageOfTwo(Pairs):
                 whose.append(g.at)
         self.assertEqual(whose, [0, 1, 0, 1])
         self.assertTrue(g.good[1]["line"] and g.looked)
+
+    def test_the_cloud_of_two_is_the_one_with_the_laser_fitted(self):
+        two, one = self.at / "p/joint/sessions/s", self.at / "c.engine/sessions/s"
+        fit = lambda mm: {"fit": {"visits_apart_before_mm": 1.0, "visits_apart_after_mm": mm}}  # noqa: E731
+        for at, file, mm in ((two, "scan_adjusted_laser", 0.2), (one, "scan_adjusted", 0.3)):
+            at.mkdir(parents=True)
+            (at / "adjust.json").write_text(json.dumps({"adjusted": fit(0.3), "adjusted_laser": fit(0.2)}))
+            for name, n in (("scan", 100), ("scan_adjusted", 200), ("scan_adjusted_laser", 300)):
+                ply.write(at / f"{name}.ply", np.random.default_rng(0).uniform(0, [100, 50, 20], (n, 3)))
+            self.assertEqual((shelf.cloud_of(at).stem, shelf.fit_of(at)["visits_apart_after_mm"]), (file, mm))
+            g = self.pair()
+            g.folder, g.captures, g.opened = at, [self.at / "c"], True
+            with mock.patch.object(g, "check", mock.Mock(side_effect=st.Stop("home"))):
+                self.assertRaises(st.Stop, g.result)
+            nums = dict(g.ui["nums"])
+            self.assertEqual((g.file.stem, nums["points"], nums["after the fit, mm"]), (file, "300" if at == two else "200", f"{mm:.2f}"))
+        (two / "scan_adjusted_laser.ply").unlink()            # the part does not face enough ways for it
+        self.assertEqual((shelf.cloud_of(two).stem, shelf.fit_of(two)["visits_apart_after_mm"]), ("scan_adjusted", 0.3))
+        (one / "adjust.json").unlink()
+        self.assertEqual(shelf.fit_of(one), {})
+
+    def test_where_nothing_joined_them_what_one_has_is_shown(self):
+        p = self.at / "now/run/20261230-130000-abc"
+        (p / "b.engine/sessions/scan1").mkdir(parents=True)
+        (p / "joint/sessions/scan1").mkdir(parents=True)
+        (p / "pair.json").write_text(json.dumps({"started_utc": "2026-12-30T13:00:00Z"}))
+        s = shelf.Shelf(self.at / "now")
+        self.assertIsNone(s.session(p))
+        ply.write(p / "b.engine/sessions/scan1/scan.ply", np.random.default_rng(0).uniform(0, [100, 50, 20], (400, 3)))
+        s.look()
+        self.assertEqual((s.session(p), [(r["points"], r["phones"]) for r in s.rows]), (p / "b.engine/sessions/scan1", [(400, 2)]))
+        g = self.pair()
+        with mock.patch.object(st.Guide, "scan", lambda self: self.__dict__.update(folder=p / "joint/sessions/scan1", captures=[p])):
+            g.scan()
+        self.assertEqual((g.folder, g.captures), (p / "b.engine/sessions/scan1", [p]))       # the gaps and the model are of the whole pair all the same
 
     def test_a_scan_of_two_is_one_row(self):
         p = self.at / "now/run/20261230-120000-abc"
