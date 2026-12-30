@@ -79,10 +79,12 @@ numpy, scipy and opencv-python (4.11 or later); `synth.py` needs torch, and a GP
    findings from two places at least must agree within 4 mm. Then the two maps are one, and the poses told
    in the part are moved with it.
 10. **With no board at all** (`alone`, the Rust tracker only; for a walk through a room, [`../../scantool`](../../scantool/README.md#without-a-board)) the first
-   map begins with the first picture that shows the laser's line: up by the accelerometer, zero where the camera is. No map
-   tells poses before the camera went aside by a twentieth of the distance and most of its known points that were lit are still
-   as deep as they were lit. The laser gives every map its size as long as it lasts. After a third of a second without a pose, where few points agree and those
-   badly for a second, or where the laser says for three seconds that the map is over 8 % off, the next part begins. These parts are not
+   map begins with the first picture that shows the laser's line: up by the accelerometer, zero where the camera is. The laser gives
+   every map its size as long as it lasts, and is asked whether the map has it: each point that the line passed is placed anew by the camera's
+   shift alone, and its depth divided by the line's. No map tells poses before that is right to 3 % in three kept pictures in a row by twenty points at
+   least; before that a map is put right by it. (The mapped points themselves are as deep as they were lit in every map, right or not: they
+   passed one that was 45 % too large.) After a third of a second without a pose, where few points agree and those badly for a second, or where
+   the map is over 6 % off by that word in thirty kept pictures in a row, the next part begins. These parts are not
    laid by the tracker: `meet.rs` draws a table seen from above, and a room has walls. `scantool/places.py` does that.
 
 When a sensor stops, hangs or loses samples the last speed takes the accelerometer's
