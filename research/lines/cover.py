@@ -35,6 +35,12 @@ class Try:
         return self.off(at)[0] < deg and self.off(at)[1] < 20
 
 
+def sight(lens, plane):
+    """What a camera's picture of the laser's line is read by: its matrix, its distortion, the plane of light in its frame."""
+    k = lens
+    return np.array([[k["fx"], 0, k["cx"]], [0, k["fy"], k["cy"]], [0, 0, 1.0]]), np.array((list(k["dist"]) + [0.0] * 5)[:5]), np.array(plane["n"], float), float(plane["d"])
+
+
 class Cover:
     """`add` every frame, `look` now and then. `open`: the places to stand, the best first, as shelf.places has them; `missed`: cm2 they
     show; `lost`: cm2 where the laser does not take; `red`: points on what is missing; all by the last answer, places and points in the
@@ -42,9 +48,9 @@ class Cover:
 
     def __init__(self, gpy, lens, plane, board, lines=()):
         """`lines`: what the scans before this one, of the same thing untouched, have left in theirs."""
-        self.folder, self.board, k = Path(tempfile.mkdtemp(prefix="sofar")), np.asarray(board, float), lens
-        self.K, self.dist = np.array([[k["fx"], 0, k["cx"]], [0, k["fy"], k["cy"]], [0, 0, 1.0]]), np.array((list(k["dist"]) + [0.0] * 5)[:5])
-        self.n, self.d = np.array(plane["n"], float), float(plane["d"])
+        self.folder, self.board = Path(tempfile.mkdtemp(prefix="sofar")), np.asarray(board, float)
+        self.K, self.dist, self.n, self.d = sight(lens, plane)
+        self.others = []         # the same of a second phone
         self.lines, self.asked, self.answered, self.begun, self.trouble = list(lines), None, -1e9, None, None
         self.first, self.anew, self.helped = 0.0 if self.lines else FIRST_S, -1e9, False
         self.said, self.last = queue.Queue(), ""
@@ -73,11 +79,14 @@ class Cover:
                 self.last = x.strip() or self.last
 
     @classmethod
-    def of(cls, gpy, calibrations, board, lines=()):
-        """None where a calibration or the program is missing: the scan then ends by its sides alone."""
+    def of(cls, gpy, calibrations, board, lines=(), *others):
+        """None where a calibration or the program is missing: the scan then ends by its sides alone. `others`: the calibrations of the phones beside the first."""
         try:
-            lens, plane = (json.loads(Path(calibrations, f).read_text(encoding="utf8")) for f in ("live_intrinsics.json", "laser_plane.json"))
-            return cls(gpy, lens, plane, (board["squares_x"] * board["square_mm"], board["squares_y"] * board["square_mm"]), lines)
+            (lens, plane), *more = ([json.loads(Path(c, f).read_text(encoding="utf8")) for f in ("live_intrinsics.json", "laser_plane.json")] for c in (calibrations, *others))
+            more = [sight(*m) for m in more]
+            c = cls(gpy, lens, plane, (board["squares_x"] * board["square_mm"], board["squares_y"] * board["square_mm"]), lines)
+            c.others = more
+            return c
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
@@ -90,15 +99,16 @@ class Cover:
         x, y = at[0] - self.board[0] / 2, at[1] - self.board[1] / 2
         return np.degrees([np.arctan2(y, x), np.arctan2(at[2], np.hypot(x, y))])
 
-    def add(self, px, axes, at, now):
-        """The laser's points `px` that the engine took, of a frame seen from `at` (the engine's board frame, the camera's axes its columns)."""
+    def add(self, px, axes, at, now, which=0):
+        """The laser's points `px` that the engine took, of a frame seen from `at` (the engine's board frame, the camera's axes its columns). `which` phone's."""
+        K, dist, n, d = self.others[which - 1] if which else (self.K, self.dist, self.n, self.d)
         self.begun = self.begun or now
         px = np.asarray(px, np.float64)[::THIN]
         if len(px) < 2:
             return
-        ray = np.c_[cv2.undistortPoints(px[:, None], self.K, self.dist)[:, 0], np.ones(len(px))]
-        away = ray @ self.n
-        X = ray * (self.d / np.where(np.abs(away) < 1e-6, np.nan, away))[:, None] @ np.asarray(axes, float).T + at
+        ray = np.c_[cv2.undistortPoints(px[:, None], K, dist)[:, 0], np.ones(len(px))]
+        away = ray @ n
+        X = ray * (d / np.where(np.abs(away) < 1e-6, np.nan, away))[:, None] @ np.asarray(axes, float).T + at
         X = np.stack([X[:, 0], self.board[1] - X[:, 1], -X[:, 2]], 1)
         X = X[np.isfinite(X).all(1)].astype(np.float32)
         eye = np.array([at[0], self.board[1] - at[1], -at[2]], np.float32)

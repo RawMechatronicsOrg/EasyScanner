@@ -28,6 +28,11 @@ def size(P):
     return (np.quantile(P, 0.995, 0) - np.quantile(P, 0.005, 0)).tolist()
 
 
+def is_pair(capture):
+    """Whether it is what two phones left of a scan (docs/TWO_PHONES.md): a capture of each in it, and what both gave together."""
+    return (Path(capture) / "pair.json").is_file()
+
+
 def is_room(folder):
     """Whether it is what the scan tool (../../scantool) left of a walk."""
     return all((Path(folder) / n).is_file() for n in ("room.json", "room.bin"))
@@ -51,7 +56,7 @@ class Shelf:
 
     def session(self, capture):
         """The newest scan with a cloud of a capture."""
-        at = Path(f"{capture}.engine") / "sessions"
+        at = (Path(capture) / "joint" if is_pair(capture) else Path(f"{capture}.engine")) / "sessions"
         return next((s for s in sorted(at.glob("*"), key=lambda s: s.stat().st_mtime, reverse=True) if cloud_of(s)), None)
 
     def _numbers(self, capture, session):
@@ -71,7 +76,7 @@ class Shelf:
 
     def _look(self):
         rows = []
-        for f in self.root.glob("*/*/capture.json"):
+        for f in (*self.root.glob("*/*/capture.json"), *self.root.glob("*/*/pair.json")):
             capture = f.parent
             try:
                 session = self.session(capture)
@@ -88,6 +93,8 @@ class Shelf:
                 when = datetime.fromisoformat(json.loads(f.read_text(encoding="utf8"))["started_utc"].replace("Z", "+00:00")).astimezone()
                 row = {"id": capture.name, "folder": str(capture), "name": k.get("name") or "Scan", "when": when.isoformat(timespec="minutes"), "size": k["size"], "points": k["points"],
                        "mode": k.get("mode"), "model": (Path(f"{capture}.post") / "model.glb").is_file(), "picture": self._picture(capture, session)}
+                if is_pair(capture):
+                    row["phones"] = 2
             except Exception as e:  # noqa: BLE001  whatever one folder holds, the others are listed
                 print(f"! {capture}: left out of the list, {e!r}", flush=True)
                 continue
@@ -120,7 +127,8 @@ class Shelf:
         to = self.keep / f"{capture.name}.jpg"
         if to.is_file():
             return True
-        film, at = self._moment(capture, session)
+        pair = is_pair(capture)          # the left one's film then
+        film, at = self._moment(capture / "a" if pair else capture, capture / "a.engine/sessions" / session.name if pair else session)
         if film is None:
             return False
         film = cv2.VideoCapture(str(film))
