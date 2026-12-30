@@ -62,7 +62,7 @@ use crate::hosted::Phone;
 use crate::refine::{Refiner, When};
 use crate::replay::{Step, base_name, object, unused, unused_export};
 use crate::stream_capture::{Filed, Notes, StreamCapture};
-use crate::strobe::{self, Strobe};
+use crate::strobe::{self, Flash, Light, Strobe};
 use crate::view::View;
 use crate::writer::{CaptureWriter, NewCapture, utc};
 use crate::yuv::{Colour, Range};
@@ -366,6 +366,7 @@ struct Ready {
     f: Decoded,
     ts_ns: i64,
     meta: FrameMeta,
+    flash: Option<Flash>,
 }
 
 enum Control {
@@ -436,7 +437,7 @@ struct Shared {
     /// The ids of the `STILL_REQUEST`s whose `STILL` has not come.
     asked_stills: Mutex<BTreeSet<String>>,
     seen: Mutex<Seen>,
-    strobe: OnceLock<Strobe>,
+    strobe: OnceLock<Box<dyn Light>>,
     /// Set once somebody looks.
     view: Arc<View>,
     readout_ns: Option<i64>,
@@ -507,13 +508,8 @@ impl Shared {
                     self.ask_key_frame("a frame did not decode");
                 }
                 let Some(mut fed) = fed else { return };
-                if let Some(s) = self.strobe.get() {
-                    let mut core = s.core();
-                    if core.wants(fed.ts_ns) {
-                        core.picture(fed.ts_ns, &strobe::brightness(d.w, d.h, &d.planes, d.colour.range == Range::Limited));
-                    }
-                    core.light(fed.ts_ns, &mut fed.meta);
-                }
+                let rows = || strobe::brightness(d.w, d.h, &d.planes, d.colour.range == Range::Limited);
+                let flash = self.strobe.get().and_then(|s| s.decoded(fed.ts_ns, &rows, &mut fed.meta));
                 let now_us = self.clock.now_us();
                 {
                     let mut st = lock(&self.stats);
@@ -523,7 +519,7 @@ impl Shared {
                     st.all_decode.push(ms);
                 }
                 let mut ein = lock(&self.engine_in);
-                if ein.frame.replace(Ready { f: d, ts_ns: fed.ts_ns, meta: fed.meta }).is_some() {
+                if ein.frame.replace(Ready { f: d, ts_ns: fed.ts_ns, meta: fed.meta, flash }).is_some() {
                     lock(&self.stats).skipped += 1;
                 }
                 drop(ein);
@@ -909,8 +905,8 @@ impl Stream {
 
     /// The strobe that lights the stream's frames, given before its first
     /// connection: run in step with them, and dark at the stream's end.
-    pub fn light_with(&self, s: Strobe) {
-        let _ = self.sh.strobe.set(s);
+    pub fn light_with(&self, s: impl Light + 'static) {
+        let _ = self.sh.strobe.set(Box::new(s));
     }
 
     pub fn stream_id(&self) -> &str {
@@ -1345,7 +1341,7 @@ impl Ingest {
                 }
                 self.queue_ms = s.get("queue_ms").and_then(Value::as_f64);
                 if let Some(b) = self.sh.strobe.get() {
-                    b.core().status(&s);
+                    b.status(&s);
                 }
                 self.last_status = Some(s);
             }
@@ -1477,7 +1473,7 @@ impl Ingest {
             let rec = &f.record;
             let meta = FrameMeta { exposure_ns: rec.i64("exposure_ns"), skew_ns: self.sh.readout_ns.or(rec.i64("skew_ns")), duration_ns: rec.i64("duration_ns"), ..FrameMeta::default() };
             if let Some(s) = self.sh.strobe.get() {
-                s.core().frame(ts, &meta);
+                s.frame(ts, &meta);
             }
             fed.1.insert(k, Fed { ts_ns: ts, arrival_us: t_us, meta });
         }
@@ -1607,9 +1603,8 @@ impl Ingest {
         let mut seen = second(&status, &line);
         self.log("second", line);
         let said = self.sh.strobe.get().map(|s| {
-            let mut c = s.core();
-            seen["strobe"] = c.describe();
-            c.said()
+            seen["strobe"] = s.describe();
+            s.said()
         });
         for (text, line) in said.into_iter().flatten() {
             eprintln!("strobe: {text}");
