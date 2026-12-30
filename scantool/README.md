@@ -249,7 +249,7 @@ python scantool/build.py … --steady end
 python scantool/build.py … --steady
 ```
 
-Three switches of `build.py`, all off by default. Without them everything is as it was.
+Three switches of `build.py`, all off by default. Without them everything is as it was. The guide takes the same ones and hands them on: `scantool.py … --steady end`.
 
 - **`--firm`** is for the solve of the way. Where nothing is known again for a while the way keeps to the tracker's motion instead of being bent by a few wrong matches, and
   the walk no longer hangs on a map of the tracker that was lost after a picture or two. Solved every 15 s with what there was till then, 90 % of the cameras of the first walk

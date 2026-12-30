@@ -696,3 +696,20 @@ def test_a_room_of_the_list_says_which_way_it_was_made(walk):
         with pytest.raises(st.Stop, match="home"):
             walk.room()
         assert walk.ui["no_board"] is says and ("Made without a board" in walk.ui["text"]) is says and ("1 stretch of the walk, 7 s, is left out: nothing in it was seen twice." in walk.ui["text"]) is says
+
+
+@pytest.mark.parametrize("said, passed", [([], []), (["--steady"], ["--steady", "walk"]), (["--steady", "end", "--firm"], ["--steady", "end", "--firm"])])
+def test_the_guide_hands_the_builder_s_switches_on(walk, monkeypatch, said, passed):
+    told = []
+
+    def begun(line, **_):
+        told.extend(line)
+        raise OSError("enough")
+    a = st.parser("").parse_args(["--phone", "x", "--strobe", "x", "--config", "x", "--out", "x", "--calibrations", "x", *said])
+    walk.a.steady, walk.a.firm, walk.without, walk.build = a.steady, a.firm, True, None
+    monkeypatch.setattr(walk, "rate", lambda: 10)
+    monkeypatch.setattr(scantool.subprocess, "Popen", begun)
+    with pytest.raises(OSError, match="enough"):
+        walk.wake()
+    assert [x for x in told if x in ("--steady", "--firm", "walk", "end")] == passed
+    assert Path(told[1]).name == "build.py" and Path(told[1]).is_file()
