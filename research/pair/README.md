@@ -65,7 +65,7 @@ as bright. **No real pair has been calibrated yet.**
 | The distance between the cameras, of 179.5 mm | +0.05 mm | +0.02 mm |
 | The laser's plane at 350 mm | 0.02 mm, 0.007 deg | 0.001 mm, 0.003 deg |
 | Points by both phones' rays, among each other | 0.013 mm, the size 0.006 % | 0.007 mm, 0.003 % |
-| The corners in the pictures, median | 0.17 px | 0.11 px |
+| The corners in the pictures against the truth, median | 0.18 px | 0.12 px |
 
 b's turn and the middle of its lens stand in for each other: what is wrong with both is nearly gone in the points. What is left comes from the room's light,
 which smears each corner to one side as the hand moves: a dark room is worth more than a longer film. It took about a minute with four processes.
@@ -80,8 +80,8 @@ scans (32 mm/s and 8 deg/s at the median, for 45 and 10), with quick moves in be
 
 A frame is lit by one flash of 0.3 ms: one moment for all rows. The room is as bright for all: a tenth of the flash's light in the 33 ms that one
 phone at 30 frames a second is open, a fifth in the 66 of the pair. It is smeared over the exposure and the rolling shutter. The laser's line is as thick and as bright as in the recorded films, grainy, and hidden where
-the body shades it from the laser or from the camera. Corners found in the pictures of one rendered phone are 0.12 px off at the median, in
-the recorded ones too; in the pair's 0.17, without the room's light 0.04. The films are H.264 with as many bits a picture as the phone's.
+the body shades it from the laser or from the camera. Against the truth the corners found are 0.09 px off at the median for one phone and 0.18 for the pair, 0.04 without the room's light;
+in the recorded films they agree to 0.12 among each other. The films are H.264 with as many bits a picture as the phone's.
 
 Not in it: blur from the lens being out of focus, light that goes from one surface to another, shiny things, the laser's glow in the lens, a
 rolling shutter's flash that misses rows.
