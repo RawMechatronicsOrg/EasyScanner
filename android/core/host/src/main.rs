@@ -196,7 +196,7 @@ end the scan, the other goes on. An engine command goes to both engines.
                      b: 29650000 for a Galaxy A23, whatever the phone reports
   --fps <n>          both phones' frame rate (default: the highest whole one, 30
                      at most, at which one flash fits both shutters however they
-                     stand to each other: 14 for two A23, 18 with a readout of
+                     stand to each other: 15 for two A23, 19 with a readout of
                      15 ms beside one)
   --exposure-ns <n>  default: a frame less 0.32 ms
   --iso <n>, --iso-b <n>
@@ -230,7 +230,8 @@ and <dir>/b, each as replay writes one, and <dir>/joint.
   --script <steps>   as replay's, though the captures have an engine's log
   --source, --config, --sidecar-meta, --force, --board-s, --room
                      as replay's, for both phones; without a log a frame's flash
-                     is what pair.jsonl and its sidecar record say
+                     is what pair.jsonl and its sidecar record say, and the
+                     readout is pair.json's
 
 readout: how long the phone's camera takes from its first row to its last,
 by the board's flashes: a minute or less, nothing is kept. Phones report it

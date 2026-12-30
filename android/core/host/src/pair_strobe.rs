@@ -29,8 +29,9 @@ use crate::strobe::{AGAIN_NS, Board, Conductor, Core, DOUBT_NS, Flash, LASER, Li
 
 /// A row is closed for so long between two frames: 33.0 of 33.32 ms are open on the A23.
 pub const GAP_NS: i64 = 320_000;
-/// How far a flash may be from where it should be, to either side (strobe/README.md, "How well it holds").
-const OFF_NS: i64 = 650_000;
+/// How far a flash may be from where it should be, to either side (strobe/README.md, "How well it holds"): it wanders by 0.3 ms
+/// rms and, seldom, by twice that.
+const OFF_NS: i64 = 400_000;
 /// The flash moves to the other overlap once that is so much longer: the clocks' fits waver, and at the turn both are alike.
 const MOVE_NS: f64 = 400_000.0;
 /// A phone whose frames are so much older than the other's gives none.
@@ -1000,7 +1001,7 @@ mod tests {
     #[test]
     fn the_highest_rate_is_two_pys() {
         let ms = |x: f64| (x * 1e6) as i64;
-        for (a, b, led, laser) in [(29.65, 29.65, 15, 14), (29.65, 20.0, 18, 17), (29.65, 15.0, 20, 18), (29.65, 10.0, 22, 20), (15.0, 15.0, 29, 26)] {
+        for (a, b, led, laser) in [(29.65, 29.65, 16, 15), (29.65, 20.0, 19, 17), (29.65, 15.0, 21, 19), (29.65, 10.0, 23, 21), (15.0, 15.0, 30, 26), (10.0, 10.0, 30, 30)] {
             assert_eq!((fastest([ms(a), ms(b)], 300), fastest([ms(a), ms(b)], 2500)), (led, laser), "{a} {b}");
         }
         assert_eq!(fastest([0, 0], 300), 30);
@@ -1009,7 +1010,7 @@ mod tests {
     /// Phases all over the period, clocks up to 60 ppm apart, one way of the exchanges longer than the other, frames lost.
     #[test]
     fn every_frame_told_of_a_flash_was_lit_in_every_row_by_that_one() {
-        for (fps, readouts, laser) in [(15.0, [29.65, 29.65], "d=1500"), (14.0, [29.65, 29.65], "d=2500"), (15.0, [29.65, 15.0], "d=2500"), (20.0, [29.65, 15.0], "d=300"), (18.0, [29.65, 15.0], "d=2500")] {
+        for (fps, readouts, laser) in [(15.0, [29.65, 29.65], "d=1500"), (15.0, [29.65, 29.65], "d=2500"), (14.0, [29.65, 29.65], "d=2500"), (15.0, [29.65, 15.0], "d=2500"), (20.0, [29.65, 15.0], "d=300"), (19.0, [29.65, 15.0], "d=2500")] {
             let (mut worst, mut least, mut frames, mut lit) = (0.0f64, f64::INFINITY, 0, 0);
             for k in 0..16 {
                 let clocks = [(k as f64 - 8.0) * 7e-6, (7.0 - k as f64) * 8e-6];
@@ -1038,7 +1039,7 @@ mod tests {
     /// The cameras' periods 500 ppm apart: in four minutes the phase goes round, and the flash from one overlap to the other.
     #[test]
     fn the_phase_goes_round_and_no_frame_is_told_of_a_wrong_flash() {
-        for (fps, readouts, laser, ppm) in [(15.0, [29.65, 29.65], "d=1500", 500.0), (14.0, [29.65, 29.65], "d=2500", -500.0), (15.0, [29.65, 15.0], "d=2500", 500.0), (18.0, [29.65, 15.0], "d=2500", -500.0), (15.0, [15.0, 29.65], "d=2500", -500.0)] {
+        for (fps, readouts, laser, ppm) in [(15.0, [29.65, 29.65], "d=1500", 500.0), (15.0, [29.65, 29.65], "d=2500", 500.0), (14.0, [29.65, 29.65], "d=2500", -500.0), (15.0, [29.65, 15.0], "d=2500", 500.0), (19.0, [29.65, 15.0], "d=2500", -500.0), (15.0, [15.0, 29.65], "d=2500", -500.0)] {
             let mut w = World::new(phones(fps, readouts, 0.3, ppm, [60e-6, -20e-6]), 7);
             let mut c = Pair::new(&pulses(&["a=300", laser]), true, true);
             w.play(&mut c, 260.0);
@@ -1085,7 +1086,7 @@ mod tests {
         let mut c = Pair::new(&pulses(&["a=300", "d=2500"]), false, true);
         w.play(&mut c, 15.0);
         let why = w.problems.last().unwrap();
-        assert!(why.contains("0.0 ms at most") && why.contains("at 14 frames a second"), "{why}");
+        assert!(why.contains("0.0 ms at most") && why.contains("at 15 frames a second"), "{why}");
         assert_eq!((c.describe()["state"].as_str(), w.board.trains), (Some("waiting"), 0));
         assert!(w.told.iter().all(|t| t.3.is_none()));
     }
