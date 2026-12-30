@@ -175,6 +175,63 @@ Your graphics cards may stay at home. A walk is filmed there and built later, wi
 `easyscanner-host record` will not do: it films on the phone, and knows nothing of the flashes. The walk of 2026-12-27 below was filmed by `room.py` and
 is built by the second command.
 
+## The things in the room
+
+Afterwards the Scan Tool can say what stands in the room: each thing once, with a name and how sure that is, its bounds, what it stands on or hangs on, how
+likely such a thing is to be moved, and the planes of the room with their outlines. It is off until you give it the models, and the room is the same with it and
+without. Start the guide with `--names D:/models/names`; then a finished room has a button, "Name the things", and after that a switch, "Colour by thing", with
+the names to pick one from. By hand:
+
+```
+python scantool/label.py ROOM --nets D:/models/names
+```
+
+`ROOM` is the folder of a room that was built with `--names`, or by `build.py --seen`: `seen.npz` in it, some 0.3 GB for four minutes, has the pictures this
+looks at. It can be done again, later or with other nets. Without `--nets` there are the planes only, within seconds. What comes of it are
+[`things.json` and `things.bin`](../research/room/THINGS.md).
+
+**What it takes.** `transformers` 5 (`python -m pip install transformers`; your PyTorch stays as it is) and four models, 7.1 GB, each in a folder of its own. Their
+licences allow any use, and none asks for a sign-in. With `--names-live` SigLIP 2 is not needed, and it is 2.6 GB.
+
+| Folder | Model | What for | Licence | Size |
+|---|---|---|---|---|
+| `eomt-l` | [tue-mps/ade20k_panoptic_eomt_large_640](https://huggingface.co/tue-mps/ade20k_panoptic_eomt_large_640) | what every pixel may be: tables, shelves, walls | MIT | 1.27 GB |
+| `llmdet-b` | [iSEE-Laboratory/llmdet_base](https://huggingface.co/iSEE-Laboratory/llmdet_base) | boxes about things it is asked for by name | Apache 2.0 | 0.94 GB |
+| `sam-base` | [facebook/sam-vit-base](https://huggingface.co/facebook/sam-vit-base) | the outline of what is in a box | Apache 2.0 | 0.37 GB |
+| `siglip` | [google/siglip2-so400m-patch16-384](https://huggingface.co/google/siglip2-so400m-patch16-384) | a second opinion on the name | Apache 2.0 | 4.54 GB |
+
+Of each `config.json` and `model.safetensors`; of `llmdet-b` also `tokenizer_config.json`, `vocab.txt` and `special_tokens_map.json`; of `siglip` also `tokenizer.json`,
+`tokenizer_config.json` and `special_tokens_map.json`. The first of them:
+
+```
+curl.exe -L --create-dirs -o D:/models/names/eomt-l/config.json https://huggingface.co/tue-mps/ade20k_panoptic_eomt_large_640/resolve/main/config.json
+```
+
+**How long.** On an RTX 2060 SUPER, for the 600 to 650 pictures of a walk of four minutes: 30 to 38 minutes with all four, 5 with `--names-live`; 2.9 and 2.0 GB of the
+card. An RTX 5060 Ti has not been timed.
+
+**What to expect.** Two walks through one workshop of 4 x 3 m, full of things, held against labels made by hand at some 300 places in thirty of their pictures. The
+rules for joining were set on the first walk only; what each model weighs was found on ten other pictures of both.
+
+| | First walk | Second walk |
+|---|---|---|
+| Right name | 66 % | 67 % |
+| or the other name that is right too (cardboard with notes on it is a panel and paper) | 71 % | 74 % |
+| With `--names-live` | 58, 63 % | 61, 69 % |
+| One thing, seen in two pictures, is one | 65 % | 85 % |
+| Two things are two | 99 % | 99 % |
+
+- **It knows 34 names** (`names.py`), chosen for a workshop; what is none of them is `other`. Another room will want others. They are words in that file, but how well
+  new ones do is not known, and no other room was tried.
+- **`certainty` errs on the modest side.** Of what it calls 0.7 sure some 85 in 100 were right, of what it calls 0.5 sure half.
+- **Bad at what is flat on a wall**: a pin board, a poster, a screen close to the wall are in part taken for the wall. Two alike that touch, such as two monitors, can
+  become one; a crowded bench comes in pieces. What has less than 7 x 7 cm of surface is left out.
+- **Planes** over 1 m2 lay 3 to 4 mm from where the other walk had them, 9 to 12 at 90 %; small ones up to some cm. Which way one looks is known to a degree or two (`sure_deg`).
+- **Boxes and tubes** are fitted only where the name says so, and refused where they do not fit, with the reason in `refused`. In these walks most were: a side nobody saw,
+  or a neighbour's points among theirs. On made-up rooms a box's sizes were 9 mm off at the median, 32 at 90 %.
+- **`moves`** says how likely such things are to be moved, not what becomes of yours. That small things are carried about within days comes from these two walks,
+  two days apart: 20 of 36 stood elsewhere, of 17 large ones none. The other figures are from other people's tables.
+
 ## How it works
 
 | | | Where |
@@ -189,6 +246,9 @@ is built by the second command.
 | `places.py` | Knows a place again, however long ago it was seen, and solves the cameras and the points they share together: the way is mended all along | this PC, its card |
 | `settle.py` | Puts the room together anew along the mended way, each depth put right by all the laser's lines of the walk | this PC's card |
 | `build.py` | Runs all of it, and tells the guide's page of the room as it grows | this PC |
+| `label.py` | What stands in a finished room | this PC's card |
+| `names.py`, `things.py` | A picture's pieces and what each may be called, by four models; the pieces of all pictures joined to things | this PC's card, this PC |
+| `planes.py`, `bodies.py` | Floor, walls and planes with their outlines; a box or a tube where one fits | this PC's card |
 | `scantool.py` | The mode in the guide, `check` and `try` | |
 
 With no board `easyscanner-host … --no-board` begins the way where the camera is. After a loss it goes on in a new part with a map and a size of

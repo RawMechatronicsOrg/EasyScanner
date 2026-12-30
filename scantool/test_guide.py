@@ -33,7 +33,7 @@ def guide(tmp_path, monkeypatch):
     (tmp_path / "cal").mkdir()
     (tmp_path / "out").mkdir()
     a = Namespace(phone="http://127.0.0.1:9", strobe="http://127.0.0.1:9", config=str(tmp_path / "engine.json"), out=str(tmp_path / "out"), calibrations=str(tmp_path / "cal"), iso=None, boardless=True, board_s=None, voice=False, start=None, show=None,
-                  led_us=1500, laser_us=2500, bitrate=None, gpy=sys.executable, farm=str(tmp_path / "farm.json"), mode=None, names=None, names_live=False)
+                  led_us=1500, laser_us=2500, bitrate=None, gpy=sys.executable, farm=str(tmp_path / "farm.json"), mode=None, names=None, names_live=False, steady=False, firm=False)
     return st.Guide(a)
 
 

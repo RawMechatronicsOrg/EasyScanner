@@ -1527,6 +1527,8 @@ def parser(about):
     p.add_argument("--host", default="$HOME/target/boardless/release/easyscanner-host", help="easyscanner-host in WSL")
     p.add_argument("--gpy", default="D:/tools/gpu-kit/gpy.cmd", help="Python with what ../postscan and the scan tool need")
     p.add_argument("--farm", help="the scan tool's cards, ../../scantool/README.md (default: farm.json beside --out)")
+    p.add_argument("--steady", action="store_true", help="the scan tool: the room is put right a little all the time, ../../scantool/README.md")
+    p.add_argument("--firm", action="store_true", help="the scan tool: where nothing is known again the way keeps to the tracker's (part of --steady)")
     p.add_argument("--names", metavar="HOME", help="the scan tool: the models that name what stands in a room, ../../scantool/README.md")
     p.add_argument("--names-live", action="store_true", help="with --names: without the slowest of them")
     p.add_argument("--from", dest="start", help="a step to begin with")
