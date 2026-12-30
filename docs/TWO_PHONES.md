@@ -3,7 +3,9 @@
 Two phones on one rigid mount, the line laser between them, both streaming to
 one PC. The scan on the PC ([research/lines](../research/lines/README.md)) takes
 one phone or two; with one nothing is different from before. The
-[Scan Tool](../scantool/README.md) walks with one so far.
+[Scan Tool](../scantool/README.md) walks with one: its graphics cards take some 16
+pictures a second, half of what one phone gives already, so a second would only
+add a place 18 cm aside.
 
 This is the design, the numbers it stands on, and the formats. **State: tried on
 rendered scenes and with made-up phones only. No two phones have streamed
