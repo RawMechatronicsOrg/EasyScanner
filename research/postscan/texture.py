@@ -260,7 +260,7 @@ class Baker:
                 w = w * b
                 A[i] += w[:, None] * x
                 S[i] += w
-            T, self.lit = (A / S.clamp(min=1e-12)[:, None]).clamp(min=1e-4), S / Q.clamp(min=1e-9)
+            T, self.lit = (A / S.clamp(min=1e-14 if self.how.weigh else 1e-9)[:, None]).clamp(min=1e-4), S / Q.clamp(min=1e-9)
         return T, Q
 
     def foretell(self):
