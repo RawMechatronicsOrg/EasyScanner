@@ -38,7 +38,7 @@ impl Control {
         Control::serve(port, move |line| answer(&stream, line))
     }
 
-    fn serve(port: u16, answer: impl Fn(&str) -> Value + Send + Sync + 'static) -> Result<Control, String> {
+    pub(crate) fn serve(port: u16, answer: impl Fn(&str) -> Value + Send + Sync + 'static) -> Result<Control, String> {
         let l = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|e| format!("--control {port}: {e}"))?;
         let port = l.local_addr().map_err(|e| e.to_string())?.port();
         let stop = Arc::new(AtomicBool::new(false));

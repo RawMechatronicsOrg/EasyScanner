@@ -16,6 +16,9 @@
 
 #![allow(dead_code)]
 
+/// A phone that streams, for two at once, and the strobe board they share.
+pub mod stream;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};

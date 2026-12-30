@@ -69,6 +69,7 @@ def ranges(px, plane, k, d):
 
 
 class Room(strobed.Guide):
+    HEADS = {1, 2}              # a walk is with one phone, whatever is picked for the table
     STEPS = ["Focus", "Lights", "Camera", "Laser", "Walk", "Film"]
     ORDER = ["sharp", "light", "camera", "laser", "walk", "done"]
     LED_US, ISO, WHITE = FILMED["led_us"], 1600, 185

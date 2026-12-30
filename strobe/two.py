@@ -12,7 +12,7 @@ import argparse
 import numpy as np
 
 GAP = 0.32         # ms between the end of a row's exposure and its next one: 33.0 of 33.32 ms on the A23
-OFF = 0.65         # ms a flash may come early or late (README.md, "How well it holds")
+OFF = 0.4          # ms a flash may come early or late: it wanders by 0.3 rms, and at most by 0.65 (README.md, "How well it holds")
 LED, LASER = 0.3, 2.5
 
 

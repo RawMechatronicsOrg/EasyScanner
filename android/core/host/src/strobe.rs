@@ -41,7 +41,7 @@ use crate::http::Client;
 /// it reports) every row is open for 3.3 ms of it.
 pub const EXPOSURE_NS: i64 = 33_000_000;
 /// The output with the laser; the others have LEDs.
-const LASER: char = 'd';
+pub(crate) const LASER: char = 'd';
 const OUTPUTS: [char; 4] = ['a', 'b', 'c', LASER];
 
 /// Frames before their pace is trusted, and kept to take it from.
@@ -55,10 +55,10 @@ const KEEP_EXCHANGES_NS: i64 = 60_000_000_000;
 const SETTLE_NS: i64 = 4_000_000_000;
 const MAX_DRIFT: f64 = 100e-6;
 /// The board is told again this often, and goes dark this long after the last time.
-const AGAIN_NS: i64 = 500_000_000;
+pub(crate) const AGAIN_NS: i64 = 500_000_000;
 const HOLD_MS: u32 = 2000;
 /// All rows are open this much longer than the longest pulse, or there is no strobing.
-const SPARE_NS: i64 = 500_000;
+pub(crate) const SPARE_NS: i64 = 500_000;
 /// The pulse the flash's moment is measured with, at most; frames with and without it for each picture.
 const MEASURE_US: u32 = 1000;
 const MEASURE_FRAMES: usize = 10;
@@ -77,7 +77,7 @@ const WAKE: Duration = Duration::from_millis(60);
 /// So long after the board last took a train the laser is still awake: then the train is over, and it goes dark.
 const AWAKE: Duration = Duration::from_millis(HOLD_MS as u64 - 100);
 /// A frame whose pulse the board was told anew within this of may have lost it.
-const DOUBT_NS: i64 = 1_000_000;
+pub(crate) const DOUBT_NS: i64 = 1_000_000;
 
 /// One output's pulses: `width_us` long on the frames `n` with `n % every == phase`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,11 +104,11 @@ impl Pulse {
         Ok(p)
     }
 
-    fn fires(&self, n: i64) -> bool {
+    pub(crate) fn fires(&self, n: i64) -> bool {
         n.rem_euclid(self.every as i64) == self.phase as i64
     }
 
-    fn is_led(&self) -> bool {
+    pub(crate) fn is_led(&self) -> bool {
         self.output != LASER
     }
 }
@@ -134,25 +134,25 @@ impl Options {
 /// The camera's last frames, numbered by the pace they come at, so that a
 /// frame that never arrived still counts.
 #[derive(Default)]
-struct Frames {
-    seen: VecDeque<(i64, i64)>,
+pub(crate) struct Frames {
+    pub(crate) seen: VecDeque<(i64, i64)>,
 }
 
 /// `time(n) = t + a + period·(n − n0)`, ns of the camera clock.
 #[derive(Clone, Copy, Debug)]
-struct Line {
-    n0: i64,
+pub(crate) struct Line {
+    pub(crate) n0: i64,
     t: i64,
     a: f64,
-    period: f64,
+    pub(crate) period: f64,
 }
 
 impl Line {
-    fn time_ns(&self, n: i64) -> i64 {
+    pub(crate) fn time_ns(&self, n: i64) -> i64 {
         self.t + (self.a + self.period * (n - self.n0) as f64).round() as i64
     }
 
-    fn number(&self, ts_ns: i64) -> i64 {
+    pub(crate) fn number(&self, ts_ns: i64) -> i64 {
         self.n0 + (((ts_ns - self.t) as f64 - self.a) / self.period).round() as i64
     }
 }
@@ -208,14 +208,14 @@ impl Frames {
 
 /// How the shutter opens: row `y` of `H` from `skew·(y + ½)/H` after the timestamp, for `exposure`.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Shutter {
-    exposure_ns: i64,
-    skew_ns: i64,
+pub(crate) struct Shutter {
+    pub(crate) exposure_ns: i64,
+    pub(crate) skew_ns: i64,
 }
 
 impl Shutter {
     /// The middle of the time in which every row is open.
-    fn middle_ns(&self) -> i64 {
+    pub(crate) fn middle_ns(&self) -> i64 {
         (self.skew_ns + self.exposure_ns) / 2
     }
 }
@@ -230,7 +230,7 @@ pub struct Train {
     pub pulses: Vec<(Pulse, u32)>,
     /// The state of [`Core`] it was made from, and the board's clock it is on.
     made: u64,
-    boot: Option<i64>,
+    pub(crate) boot: Option<i64>,
 }
 
 impl Train {
@@ -254,13 +254,13 @@ pub struct Reply {
 
 /// Mean pictures, row by row, of the frames with the flash and of those without.
 #[derive(Default)]
-struct Rows {
+pub(crate) struct Rows {
     sums: [Vec<f64>; 2],
     n: [usize; 2],
 }
 
 impl Rows {
-    fn add(&mut self, lit: bool, rows: &[f32]) {
+    pub(crate) fn add(&mut self, lit: bool, rows: &[f32]) {
         let i = lit as usize;
         if self.sums[i].len() != rows.len() {
             *self = Rows::default();
@@ -272,7 +272,7 @@ impl Rows {
         }
     }
 
-    fn full(&self) -> bool {
+    pub(crate) fn full(&self) -> bool {
         self.n.iter().all(|&n| n >= MEASURE_FRAMES)
     }
 
@@ -282,7 +282,7 @@ impl Rows {
     }
 
     /// What the flash adds.
-    fn light(&self) -> Vec<f64> {
+    pub(crate) fn light(&self) -> Vec<f64> {
         self.mean(true).iter().zip(self.mean(false)).map(|(a, b)| a - b).collect()
     }
 }
@@ -314,22 +314,27 @@ struct Running {
 
 pub struct Core {
     pulses: Vec<Pulse>,
-    frames: Frames,
-    shutter: Option<Shutter>,
+    pub(crate) frames: Frames,
+    pub(crate) shutter: Option<Shutter>,
     exchanges: Vec<Exchange>,
     /// What the phone says of its exchanges that failed.
     refused: Option<String>,
     /// Added to every pulse: what the measurement found the flash to be off by.
-    trim_ns: i64,
+    pub(crate) trim_ns: i64,
+    /// From a frame's timestamp to the middle of its flash, in place of the middle of the time every row is open: where two
+    /// phones have to be lit by one flash ([`crate::pair_strobe`]).
+    pub(crate) aim_ns: Option<i64>,
+    /// The number of a frame's flash is the frame's and this: the pulses' rates count by it.
+    pub(crate) offset: i64,
     /// The LEDs light the frames, not the room: seen in the picture, or taken for granted unmeasured.
-    lit: bool,
+    pub(crate) lit: bool,
     stage: Stage,
     /// Frames that may have lost their pulse as the board was told anew.
     doubts: VecDeque<i64>,
     /// Counts what makes a train another one: the stage, the frames' numbers, the shutter.
-    state: u64,
+    pub(crate) state: u64,
     running: Option<Running>,
-    problem: Option<String>,
+    pub(crate) problem: Option<String>,
     said: Vec<(String, Value)>,
 }
 
@@ -343,6 +348,8 @@ impl Core {
             exchanges: Vec::new(),
             refused: None,
             trim_ns: 0,
+            aim_ns: None,
+            offset: 0,
             lit: true,
             stage: if measure { Stage::measure(0) } else { Stage::Run },
             doubts: VecDeque::new(),
@@ -381,6 +388,11 @@ impl Core {
         }
     }
 
+    /// Another aim: the train the board runs is not the one it should.
+    pub(crate) fn again(&mut self) {
+        self.begin(None);
+    }
+
     /// A `STATUS`: the phone's exchanges with the board since the last one.
     pub fn status(&mut self, s: &Json) {
         let Some(c) = s.get("clock").filter(|c| c.is_object()) else { return };
@@ -396,7 +408,7 @@ impl Core {
         }
     }
 
-    fn fit(&self) -> Option<Fit> {
+    pub(crate) fn fit(&self) -> Option<Fit> {
         let xs = *clock::segments(&self.exchanges).last()?;
         if xs.len() < WARM_EXCHANGES || xs[xs.len() - 1].t4_ns - xs[0].t1_ns < SETTLE_NS {
             return None;
@@ -416,7 +428,13 @@ impl Core {
         r.ok()
     }
 
-    fn train(&self) -> Result<Train, String> {
+    /// The flash's moment is known, as far as it can be.
+    pub(crate) fn measured(&self) -> bool {
+        matches!(self.stage, Stage::Run)
+    }
+
+    /// The frames' pace, their shutter and the board's clock, once each is known.
+    pub(crate) fn ready(&self) -> Result<(Line, Shutter, Fit), String> {
         if self.frames.seen.len() < WARM_FRAMES {
             return Err("waiting for frames".into());
         }
@@ -426,6 +444,11 @@ impl Core {
             Some(why) => format!("the phone cannot read the board's clock: {why}"),
             None => "reading the board's clock".into(),
         })?;
+        Ok((line, s, fit))
+    }
+
+    pub(crate) fn train(&self) -> Result<Train, String> {
+        let (line, s, fit) = self.ready()?;
         let longest = self.pulses.iter().map(|p| p.width_us as i64 * 1000).max().unwrap_or(0);
         if s.exposure_ns - s.skew_ns < longest + SPARE_NS {
             return Err(format!(
@@ -438,7 +461,7 @@ impl Core {
             ));
         }
         let (middle_ns, pulses) = match &self.stage {
-            Stage::Run => (s.middle_ns(), self.pulses.clone()),
+            Stage::Run => (self.aim_ns.unwrap_or(s.middle_ns()), self.pulses.clone()),
             Stage::Measure { full, .. } => {
                 let leds = self.pulses.iter().filter(|p| p.is_led());
                 let pulses = leds.map(|p| Pulse { width_us: p.width_us.min(MEASURE_US), every: 2, phase: 0, ..*p }).collect();
@@ -455,7 +478,7 @@ impl Core {
             .collect::<Result<_, _>>()?;
         // counted from a frame whose number every output's rate divides
         let round = pulses.iter().fold(1, |m, (p, _)| lcm(m, p.every as i64));
-        let n = line.n0.div_euclid(round) * round;
+        let n = (line.n0 + self.offset).div_euclid(round) * round - self.offset;
         Ok(Train {
             t0_us: (fit.to_ref_ns(line.time_ns(n)) / 1000.0).round() as i64,
             period_ns: (line.period * (1.0 + fit.drift)).round() as u32,
@@ -480,7 +503,7 @@ impl Core {
                 // a pulse due just now may have been moved to before now, and is lost
                 if let Some(s) = self.shutter {
                     let longest = self.pulses.iter().map(|p| p.width_us as i64 * 500).max().unwrap_or(0);
-                    let at = s.middle_ns() + self.trim_ns;
+                    let at = self.aim_ns.unwrap_or(s.middle_ns()) + self.trim_ns;
                     let n = line.number(now_ns - at);
                     if (now_ns - line.time_ns(n) - at).abs() < longest + DOUBT_NS {
                         self.doubts.push_back(n);
@@ -500,7 +523,7 @@ impl Core {
         if first && matches!(self.stage, Stage::Run) && t.made == self.state {
             let laser = self.pulses.iter().find(|p| !p.is_led()).map(|p| {
                 let n = line.number(from_ns) + 1;
-                let n = (n..n + p.every as i64).find(|&n| p.fires(n)).unwrap_or(n);
+                let n = (n..n + p.every as i64).find(|&n| p.fires(n + self.offset)).unwrap_or(n);
                 json!({"ts_ns": line.time_ns(n), "every": p.every})
             });
             let mut text = format!("flashing in step: a frame every {:.4} ms, clock good to {:.2} ms", line.period / 1e6, fit.min_rtt_us / 2000.0);
@@ -517,11 +540,11 @@ impl Core {
         self.problem = Some(why);
     }
 
-    /// The train the frame at `ts_ns` was taken under, and its number.
-    fn under(&self, ts_ns: i64) -> Option<i64> {
+    /// The number of the flash of the frame at `ts_ns`, when it was taken under a train.
+    pub(crate) fn under(&self, ts_ns: i64) -> Option<i64> {
         let r = self.running.filter(|r| r.made == self.state && (r.from_ns..=r.until_ns).contains(&ts_ns))?;
         debug_assert_eq!(r.made, self.state);
-        self.frames.line().map(|l| l.number(ts_ns)).filter(|n| !self.doubts.contains(n))
+        self.frames.line().map(|l| l.number(ts_ns)).filter(|n| !self.doubts.contains(n)).map(|n| n + self.offset)
     }
 
     /// What the strobe did in the frame at `ts_ns`, added to `meta`.
@@ -532,7 +555,7 @@ impl Core {
             meta.laser = Some(running && laser.fires(n));
         }
         if running && self.lit && let Some(long) = self.pulses.iter().filter(|p| p.is_led() && p.fires(n)).map(|p| p.width_us).max() {
-            meta.flash_at_ns = Some(s.middle_ns());
+            meta.flash_at_ns = Some(self.aim_ns.unwrap_or(s.middle_ns()));
             meta.flash_ns = Some(long as i64 * 1000);
         }
     }
@@ -634,7 +657,7 @@ fn median(v: &[f64]) -> f64 {
 ///
 /// The step that fits best over all rows, so that noise and a dark object
 /// move it little.
-fn edge(all: &[f64], light: &[f64]) -> Result<f64, String> {
+pub(crate) fn edge(all: &[f64], light: &[f64]) -> Result<f64, String> {
     let typical = median(all);
     if typical < MIN_LIGHT {
         return Err(format!("it adds {typical:.1} of 255 levels to the picture: too weak, or the room too bright"));
@@ -676,17 +699,20 @@ pub struct Board {
     addr: SocketAddr,
     /// This program's name to it.
     owner: u32,
+    /// It can keep the laser's driver awake between two pulses that are far apart (`keep`).
+    pub(crate) keeps: bool,
 }
 
 impl Board {
     /// Finds the board at `url` and makes sure it is one.
     pub fn find(url: &str) -> Result<Board, String> {
         let (addr, host) = hosted::resolve(url, 80)?;
-        let mut b = Board { client: Client::new(addr, host), addr, owner: clock::RefClock::new().boot };
+        let mut b = Board { client: Client::new(addr, host), addr, owner: clock::RefClock::new().boot, keeps: false };
         let v = b.ask("GET", "/strobe")?;
         if v.get("device").and_then(Value::as_str) != Some("easyscanner-strobe") {
             return Err(format!("{addr} answers, but is no easyscanner-strobe"));
         }
+        b.keeps = v.get("keep").and_then(Value::as_bool) == Some(true);
         Ok(b)
     }
 
@@ -710,23 +736,50 @@ impl Board {
         Ok(())
     }
 
-    fn run(&mut self, t: &Train) -> Result<Reply, String> {
-        serde_json::from_value(self.ask("POST", &t.path(self.owner))?).map_err(|e| format!("the strobe's answer: {e}"))
+    /// `keep_us`: a pulse so short that it shows no line halfway between two flashes, for the laser's driver.
+    fn run(&mut self, t: &Train, keep_us: Option<u32>) -> Result<Reply, String> {
+        let path = t.path(self.owner) + &keep_us.map_or(String::new(), |us| format!("&keep={us}"));
+        serde_json::from_value(self.ask("POST", &path)?).map_err(|e| format!("the strobe's answer: {e}"))
     }
 }
 
-/// The board run in step with a stream, until stopped or dropped.
-pub struct Strobe {
-    core: Arc<Mutex<Core>>,
+/// Whose trains a board runs.
+pub(crate) trait Conductor: Send {
+    /// The train to send now, if there is one to send.
+    fn next(&mut self) -> Option<Train>;
+    /// The laser was held on for its driver to wake: what ran before that is over.
+    fn woken(&mut self) {}
+    fn keep_us(&mut self, _t: &Train) -> Option<u32> {
+        None
+    }
+    fn posted(&mut self, t: &Train, r: &Reply);
+    fn failed(&mut self, why: String);
+}
+
+impl Conductor for Core {
+    fn next(&mut self) -> Option<Train> {
+        Core::next(self)
+    }
+
+    fn posted(&mut self, t: &Train, r: &Reply) {
+        Core::posted(self, t, r);
+    }
+
+    fn failed(&mut self, why: String) {
+        Core::failed(self, why);
+    }
+}
+
+/// The thread that carries a [`Conductor`]'s trains to the board, until stopped or dropped.
+pub(crate) struct Runner {
     stop: Arc<AtomicBool>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
-impl Strobe {
-    pub fn start(mut board: Board, o: &Options) -> Result<Strobe, String> {
-        let core = Arc::new(Mutex::new(Core::new(&o.pulses, o.measure)));
+impl Runner {
+    pub(crate) fn start<C: Conductor + 'static>(mut board: Board, core: Arc<Mutex<C>>) -> Result<Runner, String> {
         let stop = Arc::new(AtomicBool::new(false));
-        let (c, s) = (core.clone(), stop.clone());
+        let (c, s) = (core, stop.clone());
         let thread = std::thread::Builder::new()
             .name("strobe".into())
             .spawn(move || {
@@ -737,7 +790,9 @@ impl Strobe {
                         // the frames go on meanwhile
                         let laser = t.pulses.iter().any(|(p, _)| p.output == LASER);
                         let (asked, awake) = (Instant::now(), lit.is_some_and(|t| t.elapsed() < AWAKE));
-                        let r = if laser && !awake { board.wake(&t).and_then(|()| board.run(&t)) } else { board.run(&t) };
+                        let woken = if laser && !awake { board.wake(&t).map(|()| held(&c).woken()) } else { Ok(()) };
+                        let keep = held(&c).keep_us(&t);
+                        let r = woken.and_then(|()| board.run(&t, keep));
                         lit = (laser && r.is_ok()).then_some(asked);
                         let failed = r.is_err();
                         match r {
@@ -754,7 +809,58 @@ impl Strobe {
                 let _ = board.ask("POST", "/stop");
             })
             .map_err(|e| e.to_string())?;
-        Ok(Strobe { core, stop, thread: Mutex::new(Some(thread)) })
+        Ok(Runner { stop, thread: Mutex::new(Some(thread)) })
+    }
+
+    /// Dark, and no more trains.
+    pub(crate) fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// What lights a stream's frames, as the stream drives it ([`crate::live`]).
+pub trait Light: Send + Sync {
+    /// A frame, as it arrives.
+    fn frame(&self, ts_ns: i64, meta: &FrameMeta);
+    /// A `STATUS` of the phone's.
+    fn status(&self, s: &Json);
+    /// The frame is decoded: what the light did in it is added to `meta`; `rows` gives the mean brightness of its rows, should
+    /// that be wanted. The flash that lit it, where two phones have to know which it was.
+    fn decoded(&self, ts_ns: i64, rows: &dyn Fn() -> Vec<f32>, meta: &mut FrameMeta) -> Option<Flash>;
+    fn describe(&self) -> Value;
+    /// What there is to tell since the last time: for a person, and for the log.
+    fn said(&self) -> Vec<(String, Value)>;
+    /// The stream is over.
+    fn stop(&self);
+}
+
+/// A flash two phones saw: its number, the same for both and growing by one a flash, and its moment on phone a's camera clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Flash {
+    pub n: i64,
+    pub t_ns: Option<i64>,
+}
+
+/// The board run in step with a stream, until stopped or dropped.
+pub struct Strobe {
+    core: Arc<Mutex<Core>>,
+    runner: Runner,
+}
+
+impl Strobe {
+    pub fn start(board: Board, o: &Options) -> Result<Strobe, String> {
+        let core = Arc::new(Mutex::new(Core::new(&o.pulses, o.measure)));
+        let runner = Runner::start(board, core.clone())?;
+        Ok(Strobe { core, runner })
     }
 
     pub fn core(&self) -> MutexGuard<'_, Core> {
@@ -763,20 +869,42 @@ impl Strobe {
 
     /// Dark, and no more trains.
     pub fn stop(&self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(t) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = t.join();
+        self.runner.stop();
+    }
+}
+
+impl Light for Strobe {
+    fn frame(&self, ts_ns: i64, meta: &FrameMeta) {
+        self.core().frame(ts_ns, meta);
+    }
+
+    fn status(&self, s: &Json) {
+        self.core().status(s);
+    }
+
+    fn decoded(&self, ts_ns: i64, rows: &dyn Fn() -> Vec<f32>, meta: &mut FrameMeta) -> Option<Flash> {
+        let mut core = self.core();
+        if core.wants(ts_ns) {
+            core.picture(ts_ns, &rows());
         }
+        core.light(ts_ns, meta);
+        None
+    }
+
+    fn describe(&self) -> Value {
+        self.core().describe()
+    }
+
+    fn said(&self) -> Vec<(String, Value)> {
+        self.core().said()
+    }
+
+    fn stop(&self) {
+        Strobe::stop(self);
     }
 }
 
-impl Drop for Strobe {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-fn held(m: &Mutex<Core>) -> MutexGuard<'_, Core> {
+pub(crate) fn held<C>(m: &Mutex<C>) -> MutexGuard<'_, C> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
