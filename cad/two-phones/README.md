@@ -208,8 +208,8 @@ The teeth of the bases load the walls across the layers, so print them hot.
    both bases. Tap the ball's hole M5, 8 mm deep.
 2. Try the block of each body between the walls of its base. It should go in with a
    little force. File it if it does not; it must not rattle.
-3. Glue the halves of each phone clamp's screw and its knurled head together, screw
-   it into the jaw and slide that into the body. Then the hinges: M5 × 40 from
+3. The jaw, the screw's two halves and the knurled head go into each body as into the
+   Easy Scanner's phone clamp. Then the hinges: M5 × 40 from
    above, the lock nut in its pocket, tight enough that the body just turns by hand;
    and the two M5 × 16 with washers through each body's lock arms, loose.
 4. Snap both bases onto the front of the tube, a (L) on the left seen from behind,
@@ -279,7 +279,9 @@ alike, above their upper edges (Z over 125), again behind the lenses.
 - nothing stands in what the cameras see, and the LEDs' room is free.
 
 The phone clamp's base stands in the assembly as a clean drawing, up to about a
-millimetre from the printed mesh in places.
+millimetre from the printed mesh in places. So the body as it is printed was
+intersected once by itself with its base, the screws, the jaw and an A23, at 0, 12 and
+15°: nothing.
 
 ## Where it comes from, and the licences
 
