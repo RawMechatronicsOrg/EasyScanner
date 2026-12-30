@@ -173,6 +173,20 @@ fn poses_too_far_apart_are_never_averaged() {
     assert!(rig.fuse([None, None], TARGET, |_| panic!()).one.is_none());
 }
 
+/// Each phone by itself, b a few milliseconds after a and a millimetre and a half beside it: that is no speed of the rig, and the next
+/// pose, where the rig stands still, is no leap.
+#[test]
+fn two_poses_close_in_time_tell_no_speed() {
+    let bench = Bench::new(Layout::Upright, Part::Mixed);
+    let a = bench.looking(TARGET, 40.0, 60.0, 0.0);
+    let b = off_by(&a, [0.0; 3], [1.5, 0.0, 0.0], TARGET);
+    let mut way = Way::default();
+    way.push(0, a);
+    way.push(5_000_000, b);
+    let off = way.off(66_000_000, Some(&scan_algo::geom::IDENTITY), TARGET, [&a, &off_by(&a, [0.0175, 0.0, 0.0], [0.0; 3], TARGET)]).unwrap();
+    assert!(off[A] < LEAPS / 2.0 && off[B] > LEAPS, "{off:?}");
+}
+
 #[test]
 fn the_way_so_far_tells_who_jumped() {
     let bench = Bench::new(Layout::Upright, Part::Mixed);

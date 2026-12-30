@@ -401,7 +401,10 @@ impl Way {
         let (c, off) = match before {
             Some((t0, q)) => {
                 let past = (t1 - t0) as f64 * 1e-9;
-                (add(c1, scale(sub(c1, q.camera_position()), dt / past)), 0.5 * HAND_MM_S2 * dt * (dt + past))
+                // the speed is as wrong as the two poses it is told by, the more so the nearer they are in time: those of two phones
+                // that each go by themselves are a few ms apart
+                let speed = std::f64::consts::SQRT_2 * WAY_MM / past;
+                (add(c1, scale(sub(c1, q.camera_position()), dt / past)), (0.5 * HAND_MM_S2 * dt * (dt + past)).hypot(speed * dt))
             }
             None => (c1, HAND_MM_S * dt),
         };
