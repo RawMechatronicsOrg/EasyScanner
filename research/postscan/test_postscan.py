@@ -113,23 +113,37 @@ class Light(unittest.TestCase):
 
     def test_the_curve_and_back(self):
         x = torch.linspace(0, 1, 256)[:, None].expand(-1, 3)
-        bent = exposure.Curve(synth_flash.TRUE)
+        bent = exposure.Curve(synth_flash.TRUE, (16 / 255, 235 / 255))
         for c in (exposure.Curve(), bent):
-            self.assertLess(float((c.value(c.light(x)) - x).abs().max()), 2e-3)
+            self.assertLess(float((c.value(c.light(x)) - x.clamp(c.black, c.white)).abs().max()), 2e-3)
+        self.assertEqual((float(bent.light(x)[16].max()), float(bent.light(x)[235].min())), (0, 1))
         self.assertTrue(torch.equal(exposure.Curve().light(x), exposure.linear(x)))
         with tempfile.TemporaryDirectory() as t:
             f = Path(t) / exposure.NAME
-            f.write_text(json.dumps({"light": bent.table.tolist()}))
-            self.assertTrue(np.allclose(exposure.Curve.load(f).table, bent.table))
+            f.write_text(json.dumps({"light": bent.table.tolist(), "ends": [bent.black, bent.white]}))
+            c = exposure.Curve.load(f)
+            self.assertTrue(np.allclose(c.table, bent.table) and (c.black, c.white) == (bent.black, bent.white))
 
     def test_one_channel_burnt_spoils_the_pixel(self):
         e = exposure.Exposure([0.15, 0.6])
         x = torch.full((1, 3, 20, 20), 0.5)
         x[0, 0, 10, 10] = 1.0
-        s = e.sound(x)[0, 0]
+        s = e.sound(0, x)[0, 0]
         self.assertEqual((float(s[10, 10]), float(s[10, 12]), float(s[10, 14])), (0, 0, 1))
         w = e.worth(0, torch.tensor([0.02, 0.2, 0.7]).view(3, 1, 1, 1).expand(3, 3, 9, 9))[:, 0, 4, 4]
         self.assertTrue(w[0] < 0.1 * w[1] < 0.1 * w[2])
+
+    def test_a_film_that_ends_at_235_burns_there(self):
+        """The phone's: 16 to 235, though the file calls it the full range, and the codec rings a little beyond."""
+        rng = np.random.default_rng(0)
+        light = np.clip(rng.exponential(0.4, (200, 200, 1)), 0, 1).repeat(3, 2)
+        for black, white in ((16, 235), (0, 255)):
+            im = np.clip(black + (white - black) * light**0.45 + rng.normal(0, 1, light.shape), 0, 255).astype(np.uint8)
+            at = exposure.ends(exposure.luma(im))
+            self.assertEqual(at, (black / 255, white / 255))
+            e = exposure.Exposure([0.3, 0.3], exposure.Curve(ends=at), True)
+            burnt = e.sound(0, torch.tensor(np.full((1, 3, 9, 9), white / 255.0)))
+            self.assertEqual((float(burnt.max()), e.report([im, im])["burnt_views"]), (0, 1))
 
     def test_one_length_is_as_it_was(self):
         e = exposure.Exposure([0.3, 0.3, np.nan])
@@ -157,7 +171,7 @@ class Light(unittest.TestCase):
         cap.flash_ms = lambda: np.full(n, 0.3)                      # all alike: one of the three does
         self.assertEqual(len(views.choose(cap, poses, m)), got[0])
 
-    def curve_of(self, draw, ms=(0.15, 0.6), n=40):
+    def curve_of(self, draw, ms=(0.15, 0.6), n=40, black=0, white=255):
         """What curve.find makes of a film of the board alone, drawn by `draw`, the flash in turn as long as `ms`."""
         b = Board.of(synth_flash.synth.BOARD)
         sheet = np.pad(b.cv().generateImage((720, 900)), 60, constant_values=255).astype(np.float32) / 255
@@ -173,7 +187,7 @@ class Light(unittest.TestCase):
             z = 1 / np.linalg.solve(np.c_[R[:, :2], t], np.stack([(x - 744) / 1081, (y - 545) / 1079, np.ones(x.shape)]).reshape(3, -1))[2].reshape(1080, 1440)
             d = z * np.sqrt(((x - 744) / 1081) ** 2 + ((y - 545) / 1079) ** 2 + 1)
             light = (0.04 + 0.78 * im) * 2.4 * ms[k % len(ms)] * (300 / d) ** 2
-            v = draw(np.clip(light, 0, 1)) * 255 + rng.normal(0, 1.5, light.shape)
+            v = black + draw(np.clip(light, 0, 1)) * (white - black) + rng.normal(0, 1.5, light.shape)
             return np.repeat(np.clip(v + 0.5, 0, 255).astype(np.uint8)[..., None], 3, 2)
         cap = SimpleNamespace(folder="made up", board=b, board_size=b.size, cam0=lens, ts=np.arange(n) * 33_000_000, flash_ms=lambda: np.resize(ms, n),
                               each=lambda work, frames, *a: [work(int(k), picture(int(k)), *a) for k in frames])
@@ -181,7 +195,8 @@ class Light(unittest.TestCase):
         return curve.find(cap, r), r
 
     def test_the_cameras_curve_is_found_from_two_lengths(self):
-        c, r = self.curve_of(synth_flash.phone)
+        c, r = self.curve_of(synth_flash.phone, black=16, white=235)
+        self.assertEqual((c.black, c.white), (16 / 255, 235 / 255))
         self.assertLess(r["kept_back_levels"], 0.6 * r["kept_back_levels_screen"])
         x = np.arange(25, 245)
         off = np.log(c.table[x, 1] / synth_flash.TRUE[x, 1])

@@ -75,8 +75,11 @@ is black and far. The log has `flash_ns` for every frame, and the colour step (`
   share of such surface.
 - Any other pixel counts by its noise: the same few levels are a tenth of what is dark and a hundredth of what is bright.
 - For the pictures, a short and a long flash from one place are two views; both are taken.
+- **Black and white are the film's own.** The phone writes 16 to 235 and calls it the full range, so nothing opens it out: white is
+  never more than 235, and black is not 0. `exposure.ends` sees it by where the numbers pile up. Read as if black were 0, printed ink
+  came out at 10 to 15 % of the paper, read right at 6 to 7 % (a real film, 2026-12-29).
 
-A film with one length comes out as before. `--by-exposure` asks for the same weighing there; it is taken only if it tells frames
+A film with one length comes out as before, its black taken for 0 too: dark things are then too bright by about twice. `--by-exposure` asks for the same weighing there; it is taken only if it tells frames
 kept back better.
 
 **The camera's curve.** A phone does not draw as a screen asks for: it lifts the middle and softens both ends. `curve.py` finds

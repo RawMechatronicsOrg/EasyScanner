@@ -93,7 +93,8 @@ def find_lamp(cap, views, mesh, height, report):
         rows.append(np.c_[np.full(len(j), k), j, Y[j], np.broadcast_to(views.R[k] @ up, (len(j), 3)), c])
     A = np.concatenate(rows)
     rgb = how.light(0, torch.tensor(A[:, 8:])).numpy()
-    A, rgb = A[A[:, 8:].max(1) < 0.97], rgb[A[:, 8:].max(1) < 0.97]
+    ok = how.curves[0].part(torch.tensor(A[:, 8:])).numpy().max(1) < 0.97
+    A, rgb = A[ok], rgb[ok]
     X, N, y, ms = A[:, 2:5], A[:, 5:8], np.log(rgb @ [0.25, 0.5, 0.25] + 1e-3), how.ms[A[:, 0].astype(int)]
     back = (A[:, 0] // max(1, len(views) // 120)).astype(int) % 5 == 0
     rng = np.random.default_rng(0)
@@ -282,7 +283,7 @@ class Baker:
         if not self.how.weigh:
             return torch.ones(len(uv), device=self.dv)
         x = self.raw(k)
-        return sample(self.how.worth(k, x) * self.how.sound(x).clamp(min=BURNT), uv)[0]
+        return sample(self.how.worth(k, x) * self.how.sound(k, x).clamp(min=BURNT), uv)[0]
 
     def even(self, views, T, sig=6):
         """A smooth log gain over each picture (kept at an eighth of its size) that brings it to the common texture."""
@@ -333,7 +334,7 @@ class Baker:
             I, D, tr, (z, hit, face, wt) = self.view(k, fresh=True)
             I = I * float(self.how.typical / self.how.ms[k])
             if self.how.weigh:
-                tr = tr * self.how.sound(self.raw(k))
+                tr = tr * self.how.sound(k, self.raw(k))
             lum = torch.log((I * self.put([0.25, 0.5, 0.25]).view(1, 3, 1, 1)).sum(1, keepdim=True).clamp(min=0) + 0.01)
             hit = torch.tensor(hit, device=self.dv)
             b = self.put(wt)[hit]

@@ -16,7 +16,7 @@ import torch
 
 import board
 from capture import Capture
-from exposure import NAME, SURE, Curve
+from exposure import NAME, SURE, Curve, ends, luma
 from shared import charuco
 from shared.lens import project
 
@@ -37,20 +37,21 @@ def pairs(cap, ms):
 
 
 def _read(n, im, layout):
-    """The board's corners; the picture's mean over 7 px and its spread there, thinned out."""
+    """The board's corners; the picture's mean over 7 px and its spread there, thinned out; how often each luma comes."""
     f = im[..., ::-1].astype(np.float32)
     mean = cv2.blur(f, (7, 7))
     rough = np.sqrt(np.maximum(cv2.blur(f * f, (7, 7)) - mean**2, 0)).max(2)
-    return board.corners(im, layout), mean[::STEP, ::STEP].astype(np.float16), rough[::STEP, ::STEP].astype(np.float16)
+    return board.corners(im, layout), mean[::STEP, ::STEP].astype(np.float16), rough[::STEP, ::STEP].astype(np.float16), luma(im[::STEP, ::STEP])
 
 
 def samples(cap, two, ms):
     """Places of the board in both frames of each pair: number in the first and in the second (n, 3; 0..1), log of the first's light
-    over the second's, which pair."""
+    over the second's, which pair; and the film's black and white."""
     frames = np.unique(two)
     got = dict(zip(frames.tolist(), cap.each(_read, frames, cap.board)))
     which, R, T, *_ = charuco.begin(cap.board.drawn(), [got[f][0] for f in frames.tolist()], cap.cam0)
     pose = {int(frames[w]): (r, t) for w, r, t in zip(which, R, T)}
+    black, white = ends(sum(g[3] for g in got.values()))
     P = np.c_[np.random.default_rng(0).random((6000, 2)) * cap.board_size, np.zeros(6000)]
     out = []
     for k, (i, j) in enumerate(two.tolist()):
@@ -60,22 +61,23 @@ def samples(cap, two, ms):
         for f in (i, j):
             Y = P @ pose[f][0].T + pose[f][1]
             at = (project(Y, cap.cam0) / STEP).astype(np.float32)
-            _, mean, rough = got[f]
+            _, mean, rough, _ = got[f]
             flat &= (Y[:, 2] > 30) & (at > 2).all(1) & (at < np.array(rough.shape[::-1]) - 3).all(1)
             v.append(cv2.remap(mean.astype(np.float32), at[:, None], None, cv2.INTER_LINEAR)[:, 0] / 255)
             flat &= cv2.remap(rough.astype(np.float32), at[:, None], None, cv2.INTER_LINEAR)[:, 0] < 4
             far.append(np.linalg.norm(Y, axis=1))
-        flat &= (np.minimum(*v).min(1) > 0.02) & (np.maximum(*v).max(1) < 0.97)
+        flat &= (np.minimum(*v).min(1) > black + 0.02) & (np.maximum(*v).max(1) < white - 0.03)
         light = np.log(ms[i] / ms[j]) + 2 * np.log(far[1] / far[0])  # the lamp goes with the camera
         out.append(np.c_[v[0], v[1], light, np.full(len(P), k)][flat])
     s = np.concatenate(out) if out else np.zeros((0, 8))
-    return s[:, :3], s[:, 3:6], s[:, 6], s[:, 7].astype(int)
+    return s[:, :3], s[:, 3:6], s[:, 6], s[:, 7].astype(int), (black, white)
 
 
-def fit(a, b, light, smooth, alike):
+def fit(a, b, light, smooth, alike, ends):
     """The curve that gives numbers a and b their ratio of light: a screen's, bent as smoothly as `smooth` asks; `alike`: one for all
     three colours."""
-    plain = Curve()
+    plain, (black, white) = Curve(), ends
+    a, b = ((v - black) / (white - black) for v in (a, b))
     at = np.linspace(0, 1, KNOTS)
     log = np.log(np.maximum(plain.table[:, 0], 1e-6))
     draw = lambda v: np.interp(v, np.arange(256) / 255, log)
@@ -91,7 +93,7 @@ def fit(a, b, light, smooth, alike):
             i = np.minimum(p.astype(int), KNOTS - 2)
             np.add.at(J, (np.arange(len(v)), i), sign * (1 - p + i))
             np.add.at(J, (np.arange(len(v)), i + 1), sign * (p - i))
-        sure = 1 / (SURE**2 + (rough(x) ** 2 + rough(y) ** 2) * (0.75 / 255) ** 2)
+        sure = 1 / (SURE**2 + (rough(x) ** 2 + rough(y) ** 2) * (0.75 / 255 / (white - black)) ** 2)
         s = np.zeros(KNOTS)
         for _ in range(12):
             e = (J @ s - want) * np.sqrt(sure)
@@ -102,7 +104,7 @@ def fit(a, b, light, smooth, alike):
         v = np.arange(256) / 255
         out[:, c] = np.maximum.accumulate(np.exp(log + np.interp(v, at, s)))[:, None]
     out[0] = 0
-    return Curve(out / out[-1])
+    return Curve(out / out[-1], ends)
 
 
 def misses(curve, a, b, light):
@@ -122,22 +124,22 @@ def find(cap, report):
     two = pairs(cap, ms)
     if len(two) < 10:
         raise ValueError(f"only {len(two)} times was a flash followed by one a quarter longer or shorter: no curve can be found from it")
-    a, b, light, k = samples(cap, two, ms)
+    a, b, light, k, at = samples(cap, two, ms)
     if len(np.unique(k)) < 10 or len(a) < 5000:
         raise ValueError("the board was seen too little in the frames where the flash changes")
     part = np.unique(k, return_inverse=True)[1] % 5
     of = lambda q: (a[q], b[q], light[q])
     first, choose, last = of(part > 1), of(part == 1), of(part == 0)
-    tried = {(s, alike): off(fit(*first, s, alike), *choose) for alike in (True, False) for s in SMOOTH}
+    tried = {(s, alike): off(fit(*first, s, alike, at), *choose) for alike in (True, False) for s in SMOOTH}
     best = min(tried, key=lambda q: tried[q] * (1 if q[1] else 1.02))  # three curves only where they are worth it
-    curve = fit(*of(part > 0), *best)
+    curve = fit(*of(part > 0), *best, at)
     new, old = off(curve, *last), off(Curve(), *last)
     log = lambda v: np.log(curve.light(torch.tensor(v)).numpy()).mean(1)
     miss = log(a) - log(b) - light
     each = [float(np.median(miss[k == p])) for p in np.unique(k)]
     lo, hi = np.percentile(np.concatenate([a, b]), [0.5, 99.5])
-    report.update(pairs=len(each), places=len(a), flash_ms=sorted({round(float(v), 3) for v in ms[two].ravel()})[:20], numbers_seen=[round(float(v), 2) for v in (lo, hi)],
-                  kept_back_levels=new, kept_back_levels_screen=old, smooth=best[0], one_for_all_colours=best[1], light_off_by_pair=float(1.4826 * np.median(np.abs(np.array(each) - np.median(each)))))
+    report.update(ends=list(at), pairs=len(each), places=len(a), flash_ms=sorted({round(float(v), 3) for v in ms[two].ravel()})[:20], numbers_seen=[round(float(v), 2) for v in (lo, hi)],
+                  kept_back_levels=new, kept_back_levels_screen=old, kept_back_levels_screen_between_these_ends=off(Curve(ends=at), *last), smooth=best[0], one_for_all_colours=best[1], light_off_by_pair=float(1.4826 * np.median(np.abs(np.array(each) - np.median(each)))))
     return curve if new < old else None
 
 
