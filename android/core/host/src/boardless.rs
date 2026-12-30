@@ -27,13 +27,16 @@
 //! begins where the camera is, and the laser's line tells how large all is.
 //! What is told then is in the first map, or in a part of it with a number,
 //! and [`Boardless::part`] says where the parts laid so far are on the first.
+//!
+//! In a room that is known already its twin may be asked in every frame what the camera should see ([`Options::twin`]).
+//! What it says is in the log beside what was seen. Who has one is not in this repository's workspace: `android/twin`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 
 use easyscanner_engine::{FrameMeta, KIND_ACCEL, KIND_GYRO, PhotosStartArg, YuvFrame, cmd, ev, h, layer};
@@ -44,6 +47,7 @@ use easyscanner_track::image::{Grey, Mask};
 use easyscanner_track::inertia::{Accelerometer, Inertia};
 use easyscanner_track::mat::{median, percentile};
 use easyscanner_track::tracker::{Frame, How, Joined, Lit, Options as TrackOptions, Tracker};
+use easyscanner_track::twin::{Sight, Twin};
 use scan_algo::config::{self, BoardSpec, Config};
 use scan_algo::gate::{self, PointCounts, PointFate, Reject, Verdict};
 use scan_algo::geom::{Intrinsics, M3, Pose, V3, add, euler_xyz_deg, mat_mul, mat_t_vec, mat_vec, norm, scale, sub, transpose};
@@ -187,6 +191,17 @@ impl Phone {
     }
 }
 
+/// Reads a room's twin from a file. A program that has something to ask, `android/twin`, puts it here before it runs this one.
+pub static OPEN_TWIN: OnceLock<fn(&Path) -> Result<Arc<dyn Sight>, String>> = OnceLock::new();
+
+/// The room's twin, in the board's frame.
+#[derive(Clone, Debug)]
+pub struct Room {
+    pub sight: Arc<dyn Sight>,
+    /// What it has hidden is not looked for. Else it is only asked and written down, and the poses are to the last bit what they are without it.
+    pub helps: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Options {
     /// `boardless.json`.
@@ -206,6 +221,7 @@ pub struct Options {
     /// Only so many of the known points are looked for in a picture, those that tell the most; 0: all. Else as many as suit the scan: 250 in a
     /// room, all at a table.
     pub best: Option<usize>,
+    pub twin: Option<Room>,
     /// Wait for the print's shape where a live run looks for it on the side: a replay is then the same every time.
     pub wait: bool,
 }
@@ -396,6 +412,10 @@ struct Follower {
     folder: PathBuf,
     cfg: Config,
     plane: Option<(V3, f64)>,
+    twin: Option<Room>,
+    /// The laser's plane its line is held against the twin by: the room's own, where there is one. And where it was seen in this frame.
+    sheet: Option<(V3, f64)>,
+    on_sheet: Vec<[f32; 2]>,
     /// Whether the engine's lens is the one the tracker was told of.
     lens_ok: bool,
     /// The camera clock's time that is 0 to the tracker, and how far the sensors' clock is ahead of it.
@@ -525,6 +545,9 @@ impl Follower {
             folder: o.phone.parent().map(Path::to_path_buf).unwrap_or_default(),
             cfg: Config::default(),
             plane: None,
+            twin: o.twin.clone(),
+            sheet: None,
+            on_sheet: Vec::new(),
             lens_ok: false,
             base: None,
             ahead: 0,
@@ -648,6 +671,7 @@ impl Follower {
         let id = &self.cfg.camera.id;
         let k = config::load_intrinsics(&self.dir, id).map(|f| f.intrinsics());
         let (before, lens) = (self.plane, self.phone.lens());
+        let own = self.twin.as_ref().and_then(|_| config::load_plane(&self.folder, id)).filter(|p| p.k.is_none_or(|k| k.same_model(&lens))).map(|p| (p.n, p.d));
         self.plane = if self.no_board {
             // what calibrates it for a room writes no lens with it; the engine's own, taken near the board, is worse. One that cannot be
             // read is being written, or was spoiled: that is no other plane
@@ -668,6 +692,7 @@ impl Follower {
             config::load_plane(&self.dir, id).filter(|p| k.is_some_and(|k| p.fits(&k))).map(|p| (p.n, p.d))
         };
         self.lens_ok = k.is_some_and(|k| k.same_model(&lens));
+        self.sheet = own.or(self.plane);
         self.why = None;
         if k.is_some() && !self.lens_ok {
             self.amiss(format!("the camera's calibration is another than the one of {PHONE_JSON}: run phone.py on the film of this one"));
@@ -714,7 +739,9 @@ impl Follower {
                 _ => TrackOptions::default(),
             };
             opt.best = self.best.unwrap_or(opt.best);
-            self.tracker = Some(self.pool.install(|| Tracker::new(cam, Some(Gyro::new(g.axes, g.late_s, g.bias)), acc, opt)));
+            let mut tracker = self.pool.install(|| Tracker::new(cam, Some(Gyro::new(g.axes, g.late_s, g.bias)), acc, opt));
+            tracker.twin = self.twin.as_ref().map(|t| Twin::new(t.sight.clone(), t.helps));
+            self.tracker = Some(tracker);
         }
         let Some(first) = ts.first() else { return };
         let base = *self.base.get_or_insert(first - self.ahead);
@@ -935,6 +962,7 @@ impl Follower {
                 Verdict::Reject(Reject::NoPose)
             }
         };
+        let against = if self.twin.is_some() && lit && !unsure { self.line_against_twin(f, readout, o.pose.is_some()) } else { Value::Null };
         let round = |v: f64, k: f64| if v.is_finite() { json!((v * k).round() / k) } else { Value::Null };
         // a first map begun again is another world than the one before
         let how = if self.no_board && o.how == How::Map && self.part > 0 { How::Apart } else { o.how };
@@ -954,6 +982,9 @@ impl Follower {
             }
             if self.no_board {
                 l.insert("down".into(), json!(self.down()));
+            }
+            if self.twin.is_some() {
+                l.extend([("twin".into(), short(json!(o.twin))), ("twin_line".into(), against)]);
             }
         }
         self.say(&line);
@@ -1073,6 +1104,18 @@ impl Follower {
             stripe::to_laser_plane(&px, &self.phone.lens(), n, d, |i, x| line.push(LinePoint { px: px[i], x, mass: mass.get(i).copied().unwrap_or(0.0) }));
         }
         line
+    }
+
+    /// The laser's line of this frame against the room's twin, by the pose the camera is believed to have. `placed`: it was looked for.
+    fn line_against_twin(&mut self, f: &YuvFrame, readout: f64, placed: bool) -> Value {
+        let Some((n, d)) = self.sheet else { return Value::Null };
+        let mut px = std::mem::take(&mut self.on_sheet);
+        if !placed && !self.laser.detect(f, &Roi::full(f.width, f.height), &self.laser_params(), &mut px) {
+            return Value::Null;
+        }
+        let mut line = Vec::with_capacity(px.len());
+        stripe::to_laser_plane(&px, &self.phone.lens(), n, d, |i, x| line.push(Lit { px: px[i].map(f64::from), x }));
+        self.tracker.as_ref().and_then(|t| t.line_against_twin(&line, readout)).map_or(Value::Null, |l| short(json!(l)))
     }
 
     fn laser_params(&self) -> LaserParams {
@@ -1382,6 +1425,9 @@ impl Follower {
         if !found {
             px.clear();
         }
+        if self.twin.is_some() {
+            self.on_sheet.clone_from(&px);
+        }
         let mut layers: [Vec<[f32; 2]>; 4] = Default::default();
         let mut counts = PointCounts::default();
         if let Some((n, d)) = self.plane.filter(|_| !self.room) {
@@ -1504,6 +1550,16 @@ impl Follower {
 /// How far off the middle of the laser's line is, mm; nan where there is none.
 fn depth(line: &[LinePoint]) -> f64 {
     if line.is_empty() { f64::NAN } else { median(&mut line.iter().map(|p| p.x[2]).collect::<Vec<_>>()) }
+}
+
+/// Numbers for the log: a ten thousandth is less than any of them is good for.
+fn short(v: Value) -> Value {
+    match v {
+        Value::Number(n) if n.is_f64() => json!((n.as_f64().unwrap_or(0.0) * 1e4).round() / 1e4),
+        Value::Array(a) => a.into_iter().map(short).collect(),
+        Value::Object(o) => o.into_iter().map(|(k, v)| (k, short(v))).collect(),
+        v => v,
+    }
 }
 
 /// Takes the engine's pose out of its result, and what was made by it. `accepted`: the share of the last frames, %; `corners`: those
@@ -1714,7 +1770,7 @@ mod tests {
             Refiner::needs(&mut cfg);
             Rig {
                 engine: Engine::with_config(dir.clone(), &cfg.to_string()).unwrap(),
-                b: Boardless::new(&Options { phone: dir.join(PHONE_JSON), board_s, room: false, no_board: false, best: None, wait: true }, &dir, &cfg).unwrap(),
+                b: Boardless::new(&Options { phone: dir.join(PHONE_JSON), board_s, room: false, no_board: false, best: None, twin: None, wait: true }, &dir, &cfg).unwrap(),
                 fit: Refiner::new(When::End, &dir, &cfg).unwrap().unwrap(),
                 plain: Renderer::new(),
                 blocked: Renderer::with_block(BLOCK),
@@ -2383,7 +2439,7 @@ mod tests {
     #[test]
     fn a_walk_through_a_room_begins_at_the_board_and_asks_it_no_more() {
         let mut r = in_a_room("walk", 0, 0);
-        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, best: None, wait: true }, &r.dir, &r.cfg).unwrap();
+        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, best: None, twin: None, wait: true }, &r.dir, &r.cfg).unwrap();
         r.until(12.0, |f| f.began.is_some());
         let (from, mut by_board, mut line) = (r.t, 0, 0);
         while r.t < from + ROOM_BOARD_S + 3.0 {
@@ -2416,10 +2472,53 @@ mod tests {
         assert!(r.b.status()["moved"] == json!(0) && !r.b.notes.iter().any(|n| n.contains("moved by hand")), "{:?}", r.b.notes);
     }
 
+    /// The floor the board lies on, and nothing else.
+    #[derive(Debug)]
+    struct Floor;
+
+    impl Sight for Floor {
+        fn look(&self, eye: V3, rays: &[V3], seen: &mut Vec<Option<easyscanner_track::twin::Surface>>) {
+            seen.clear();
+            seen.extend(rays.iter().map(|r| Some(-eye[2] / r[2]).filter(|far| *far > 0.0).map(|far| easyscanner_track::twin::Surface { far, normal: [0.0, 0.0, -1.0], of: 7 })));
+        }
+    }
+
+    #[test]
+    fn a_twin_is_asked_in_every_frame_of_a_walk_and_changes_nothing() {
+        let mut rigs = ["alone", "twin"].map(|name| {
+            let mut r = in_a_room(name, 0, 0);
+            let twin = (name == "twin").then(|| Room { sight: Arc::new(Floor), helps: false });
+            r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, best: None, twin, wait: true }, &r.dir, &r.cfg).unwrap();
+            r.until(12.0, |f| f.began.is_some());
+            r
+        });
+        let end = rigs[0].t + ROOM_BOARD_S + 2.0;
+        while rigs[0].t < end {
+            // but for how long the engine took
+            let of = |r: &mut Rig| r.next().iter().enumerate().filter(|(i, _)| !(h::T_TOTAL_MS..=h::T_LASER_MS).contains(i)).map(|(_, v)| v.to_bits()).collect::<Vec<_>>();
+            let [a, b] = rigs.each_mut().map(of);
+            assert!(a == b, "at {}: from {:?} on", rigs[0].t, a.iter().zip(&b).position(|(a, b)| a != b));
+        }
+        let log = |r: &mut Rig| -> Vec<Value> {
+            let path = r.dir.join(LOG_JSONL);
+            r.b.follower = None;
+            fs::read_to_string(path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).filter(|l: &Value| l["pose"] == json!("map")).collect()
+        };
+        let [alone, twin] = rigs.each_mut().map(log);
+        assert!(alone.len() > 40 && alone.len() == twin.len(), "{} {}", alone.len(), twin.len());
+        for (a, b) in alone.iter().zip(&twin) {
+            assert!(a.get("twin").is_none() && (&a["r"], &a["t"], &a["looked"]) == (&b["r"], &b["t"], &b["looked"]), "{a} {b}");
+            assert!(b["twin"]["looked"] == b["looked"] && b["twin"]["hidden"] == json!(0), "{b}");
+            // the laser's line lies on the floor
+            let wall = &b["twin_line"]["walls"][0];
+            assert!(wall["of"] == json!(7) && wall["mm"].as_f64().unwrap().abs() < 3.0, "{b}");
+        }
+    }
+
     /// A walk that left the board, which is covered, after a few seconds: too few to have learnt by, as on the film of 2026-12-27.
     fn walked_off(name: &str) -> Rig {
         let mut r = in_a_room(name, 0, 0);
-        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, best: None, wait: true }, &r.dir, &r.cfg).unwrap();
+        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, best: None, twin: None, wait: true }, &r.dir, &r.cfg).unwrap();
         r.until(12.0, |f| f.began.is_some());
         let from = r.t;
         while r.t < from + ROOM_BOARD_S + AWAY_S + 1.0 {
@@ -2483,7 +2582,7 @@ mod tests {
         fs::rename(r.dir.join(PHONE_JSON), folder.join(PHONE_JSON)).unwrap();
         fs::remove_file(r.dir.join(config::PLANE_FILE)).unwrap();
         put_plane(&r, 1.0, json!(null));
-        r.b = Boardless::new(&Options { phone: folder.join(PHONE_JSON), board_s: None, room: true, no_board: true, best: None, wait: true }, &r.dir, &r.cfg).unwrap();
+        r.b = Boardless::new(&Options { phone: folder.join(PHONE_JSON), board_s: None, room: true, no_board: true, best: None, twin: None, wait: true }, &r.dir, &r.cfg).unwrap();
         r
     }
 
@@ -2595,7 +2694,7 @@ mod tests {
     fn in_a_room_only_the_best_points_are_looked_for_and_at_a_table_all() {
         for (i, (room, no_board, best, want)) in [(false, false, None, 0), (true, false, None, 250), (true, true, None, 250), (true, false, Some(0), 0), (false, false, Some(120), 120)].into_iter().enumerate() {
             let mut r = Rig::new(&format!("best{i}"), None);
-            r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room, no_board, best, wait: true }, &r.dir, &r.cfg).unwrap();
+            r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room, no_board, best, twin: None, wait: true }, &r.dir, &r.cfg).unwrap();
             r.next();
             assert_eq!(r.f().tracker.as_ref().expect("the sensors begin it").opt.best, want, "{room} {no_board} {best:?}");
         }
@@ -2606,7 +2705,7 @@ mod tests {
         let mut r = nowhere("planeless", true);
         let lacks = |r: &Rig| r.b.status()["why"].as_str().is_some_and(|w| w.contains("laser's plane is not known"));
         fs::remove_file(r.dir.join("room").join(config::PLANE_FILE)).unwrap();
-        r.b = Boardless::new(&Options { phone: r.dir.join("room").join(PHONE_JSON), board_s: None, room: true, no_board: true, best: None, wait: true }, &r.dir, &r.cfg).unwrap();
+        r.b = Boardless::new(&Options { phone: r.dir.join("room").join(PHONE_JSON), board_s: None, room: true, no_board: true, best: None, twin: None, wait: true }, &r.dir, &r.cfg).unwrap();
         assert!(lacks(&r) && r.b.status()["ready"] == json!(false) && r.b.status()["needs_board"] == json!(false), "{}", r.b.status());
         let k = truth_k();
         let lens = |fx: f64| json!({"fx": fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "dist": k.dist, "width": k.width, "height": k.height});

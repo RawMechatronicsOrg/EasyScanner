@@ -29,6 +29,7 @@ use crate::mat::{self, M, median, percentile};
 use crate::meet::{self, Sketch, meet};
 use crate::patches::{self, Piece, align, information, slide};
 use crate::rng::Rng;
+use crate::twin::{self, Twin};
 
 /// Pixels about what must not be seen where no piece of picture is taken: a piece at the coarsest level reaches so far …
 const RIM: usize = 26;
@@ -316,6 +317,8 @@ pub struct Out {
     /// The parts laid on the board's map with this picture: what was told in them so far is to be moved by it. A part that
     /// joined another one not laid yet is told when both are.
     pub joined: Vec<Joined>,
+    /// What the room's twin has to say to the points looked for, where there is one and the pose is by the map.
+    pub twin: Option<twin::Points>,
 }
 
 /// A map that is too young to tell poses: its known points, its depths by the laser and how far the camera went, and what is needed of each; of
@@ -549,6 +552,8 @@ pub struct Tracker {
     sighted: Option<(f64, V3)>,
     /// The part that was left for the one in hand by a loss.
     from: usize,
+    /// What knows the surfaces in the first map's frame, where there is something that does.
+    pub twin: Option<Twin>,
 }
 
 impl Tracker {
@@ -614,6 +619,7 @@ impl Tracker {
             lit: f64::NEG_INFINITY,
             sighted: None,
             from: usize::MAX,
+            twin: None,
         }
     }
 
@@ -624,6 +630,18 @@ impl Tracker {
     /// Where it believes the camera to be, told or not.
     pub fn believed(&self) -> Option<Pose> {
         self.pose
+    }
+
+    /// The room's twin, while the map in hand is in its frame.
+    fn twin(&self) -> Option<&Twin> {
+        self.twin.as_ref().filter(|_| self.now.laid)
+    }
+
+    /// What the laser's line of the last picture says to the room's twin, seen from where the camera is believed to be, told or not.
+    pub fn line_against_twin(&self, laser: &[Lit], readout: f64) -> Option<twin::Line> {
+        let (twin, pose) = (self.twin()?, self.pose.as_ref()?);
+        let motion = if readout == 0.0 { STILL } else { self.moving(pose, self.t, readout) };
+        Some(twin.line(laser, pose, &motion, &self.cam))
     }
 
     /// Which way things fall, in the frame of the map in hand, as the sensors have it by now: a unit vector.
@@ -1130,7 +1148,11 @@ impl Tracker {
     fn settle(&self, s: &Scene, known: &[usize], start: &Pose, cov: &M<6, 6>, out: &mut Out, anywhere: bool) -> Option<Settled> {
         let o = &self.opt;
         let motion = self.motion(start, s);
-        let found = self.find(s, start, &motion, known, cov, o.most);
+        let open = self.twin().and_then(|t| {
+            let open = t.open(&self.cam, start, (3..6).map(|i| cov[i][i]).fold(0.0, f64::max).sqrt(), known, |i| self.points[i].x);
+            t.helps.then_some(open)
+        });
+        let found = self.find(s, start, &motion, open.as_deref().unwrap_or(known), cov, o.most);
         let ok: Vec<&Found> = found.iter().filter(|f| f.ok).collect();
         (out.looked, out.found, out.points, out.sure_mm) = (found.len(), ok.len(), 0, f64::NAN);
         let fit = self.fit(start, cov, &motion, &ok)?;
@@ -2077,6 +2099,7 @@ impl Tracker {
     pub fn step(&mut self, f: Frame, board: Option<(Pose, Motion)>, blocked: Option<&Mask>) -> Out {
         let t0 = Instant::now();
         let mut out = Out { rms: f64::NAN, sure_mm: f64::NAN, expected_px: f64::NAN, ..Out::default() };
+        self.twin.iter().for_each(Twin::begin);
         self.pose_of(f, board, blocked, &mut out);
         out.part = self.now.number;
         out.ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -2167,6 +2190,7 @@ impl Tracker {
                 }
                 return;
             };
+            out.twin = self.twin().map(|t| t.points(got.pose.camera_position(), &got.found.iter().map(|f| (self.points[f.i].x, f.ok)).collect::<Vec<_>>()));
             self.mute = if self.told(out) { 0 } else { self.mute + 1 };
             let poor = self.poor(out);
             let doubted = poor || self.denied >= DOUBTED;
@@ -2593,6 +2617,80 @@ mod tests {
         });
         assert!(o.iter().filter(|r| r.0 >= 5.2 && r.0 < 5.5).all(|r| r.1.is_none()) && worst(&o) < 3.0, "{o:?}");
         assert!(o.iter().filter(|r| r.0 > 5.6).all(|r| r.1.is_some() && r.2 < 0.7), "{o:?}");
+    }
+
+    /// The flat scene, and a screen that stands before the left of it.
+    #[derive(Debug)]
+    struct Screened;
+
+    const SCREEN: (f64, f64) = (100.0, -170.0);
+
+    impl Screened {
+        /// How far along `ray` the screen is, and the scene.
+        fn far(eye: V3, ray: V3) -> (Option<f64>, f64) {
+            let at = |z: f64| (z - eye[2]) / ray[2];
+            let k = at(SCREEN.1);
+            (Some(k).filter(|k| *k > 0.0 && eye[0] + k * ray[0] < SCREEN.0), at(0.0))
+        }
+    }
+
+    impl twin::Sight for Screened {
+        fn look(&self, eye: V3, rays: &[V3], seen: &mut Vec<Option<twin::Surface>>) {
+            seen.clear();
+            seen.extend(rays.iter().map(|r| {
+                let (screen, scene) = Screened::far(eye, *r);
+                Some(twin::Surface { far: screen.unwrap_or(scene), normal: [0.0, 0.0, -1.0], of: screen.is_some() as u32 })
+            }));
+        }
+    }
+
+    /// Once the board gives no poses a screen stands before a part of the scene. Its twin knows it: asked only, it changes no bit of any
+    /// pose; helping, it spares the tracker what is behind the screen.
+    #[test]
+    fn a_twin_says_what_is_hidden_and_changes_nothing_unless_it_is_to_help() {
+        let went = |helps: Option<bool>| {
+            let mut k = tracker(Broken::Not, Broken::Not, 6.0);
+            k.twin = helps.map(|h| Twin::new(Arc::new(Screened), h));
+            let scene = blots();
+            (0..150)
+                .map(|i| {
+                    let t = 1.0 + i as f64 / 30.0;
+                    let mut f = filmed(&scene, &hand, t, 0.0);
+                    if t >= 4.0 {
+                        let (p, c) = (hand(t), hand(t).camera_position());
+                        for (i, o) in f.grey.px.iter_mut().enumerate() {
+                            let d = mat_t_vec(&p.r, [((i % W) as f64 - 480.0) / F, ((i / W) as f64 - 360.0) / F, 1.0]);
+                            if Screened::far(c, d).0.is_some() {
+                                *o = 90;
+                            }
+                        }
+                    }
+                    let (w, v) = moving(t);
+                    let o = k.step(f, (t < 4.0).then_some((hand(t), Motion { w, v: mat_vec(&hand(t).r, v), readout: 0.0 })), None);
+                    (t, o)
+                })
+                .filter(|(t, _)| *t >= 4.0)
+                .collect::<Vec<_>>()
+        };
+        let (none, asked, helped) = (went(None), went(Some(false)), went(Some(true)));
+        let bits = |o: &Out| (o.pose.map(|p| p.r.as_flattened().iter().chain(&p.t).map(|v| v.to_bits()).collect::<Vec<_>>()), o.points, o.looked, o.found, o.rms.to_bits());
+        let (mut hidden, mut told) = (0, 0);
+        for ((t, a), ((_, b), (_, c))) in none.iter().zip(asked.iter().zip(&helped)) {
+            assert_eq!(bits(a), bits(b), "{t}");
+            assert!(a.twin.is_none());
+            let (Some(b), Some(h)) = (b.twin, c.twin) else { continue };
+            assert!(b.left_out + 20 >= b.hidden && b.looked == a.looked && b.not_found == a.looked - a.found && b.hidden_found * 20 <= b.hidden && b.before * 20 <= b.looked, "{t} {b:?}");
+            // what it did not look for is what is hidden by the pose expected
+            assert!(h.hidden * 10 <= h.left_out.max(20), "{t} {h:?}");
+            for p in [a, c].iter().filter_map(|o| o.pose.as_ref()) {
+                assert!(crate::board::off(p, &hand(*t), 360.0, 450.0) < 1.0, "{t} {a:?} {c:?}");
+                told += 1;
+            }
+            hidden += b.hidden;
+        }
+        let looked = |o: &[(f64, Out)]| o.iter().map(|o| o.1.looked).sum::<usize>();
+        assert!(told > 100, "{told} of 120");
+        assert!(hidden > 1000 && looked(&helped) + hidden / 2 < looked(&none), "{hidden} {} {}", looked(&helped), looked(&none));
     }
 
     /// A tracker that has learnt a scene, and where its camera is in the end.

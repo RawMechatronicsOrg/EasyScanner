@@ -19,6 +19,7 @@
 //! - [`gyro`], [`inertia`]: what the phone's sensors tell between pictures;
 //! - [`adjust`]: the kept pictures and the points adjusted together;
 //! - [`meet`]: two maps of one scene laid on each other;
+//! - [`twin`]: what the camera should see, by a model of the room, beside what it does;
 //! - [`geom`], [`mat`]: the camera, poses, small matrices.
 
 pub mod adjust;
@@ -32,3 +33,4 @@ pub mod meet;
 pub mod patches;
 pub mod rng;
 pub mod tracker;
+pub mod twin;

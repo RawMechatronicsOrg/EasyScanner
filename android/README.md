@@ -1448,6 +1448,11 @@ In a room only the 250 best of the known points are looked for in a picture, for
 ([why](../research/boardless/README.md#points-made-by-the-laser-and-only-the-best-points-2026-12-30)); at a table all are. `--best <n>` sets another number, 0 all.
 `boardless.jsonl` and the control port say of each frame how many were looked for (`looked`) and how many more should have been in the picture (`left`).
 
+`--twin <file>` asks a model of a room that is known already, in every frame, what the camera should see: which points something
+hides, and where the laser's line should fall. `boardless.jsonl` says how that agrees with what is seen (`twin`, `twin_line`), and the poses stay to the last bit what they
+are; with `--twin-helps` what is hidden is not looked for either. The host built here has no such model and says so: it is the one of [`twin/`](twin/README.md), a
+workspace of its own as long as the engine under it is not public.
+
 `replay --view <port>` gives a program on the PC what is seen, as a live run does ([docs/REMOTE.md](../docs/REMOTE.md)). `replay --pace` gives the
 frames as the camera did and lets go those that come too fast: whether the PC
 keeps up.
