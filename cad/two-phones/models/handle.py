@@ -225,7 +225,7 @@ def ridges_t(p):
     return [(mid - b, mid - a), (mid + a, mid + b)]
 
 
-def panel_local(p):
+def panel_local(p, checkered=True):
     s0, s1, t0, t1 = span(p)
     mid, rise = (t0 + t1) / 2, p['panel']
     top = POCKET + rise
@@ -244,14 +244,15 @@ def panel_local(p):
     groove = (cq.Workplane('YZ').polyline([(-half, top + 0.05), (half, top + 0.05), (0, top - CHECKER_DEPTH)]).close()
               .extrude(reach + 10).val().translate((centre[0] - reach / 2 - 5, centre[1], 0)))
     cuts = []
-    for angle in (CHECKER_ANGLE, -CHECKER_ANGLE):
+    for angle in (CHECKER_ANGLE, -CHECKER_ANGLE) if checkered else ():
         for k in range(-int(reach / 2 / CHECKER_PITCH) - 1, int(reach / 2 / CHECKER_PITCH) + 2):
             one = groove.translate((0, k * CHECKER_PITCH, 0)).rotate(cq.Vector(centre[0], centre[1], 0),
                                                                     cq.Vector(centre[0], centre[1], 1), angle)
             one = one.intersect(field)
             if one.Volume() > 1e-3:
                 cuts.append(one)
-    body = body.cut(*cuts)
+    if cuts:
+        body = body.cut(*cuts)
 
     # the locks: tongue up top; at the foot the beam, its ridges and the chamfer the screwdriver lifts
     body = body.fuse(box(s0 - TONGUE_LEN, s0 + 2, mid - TONGUE_W / 2, mid + TONGUE_W / 2, 0, TONGUE_T))
@@ -350,7 +351,7 @@ def clamp(p, f):
     return body.clean()
 
 
-def parts(p):
+def parts(p, checkered=True):
     f = frame(p)
     w = p['width']
     assert f['tip'] < -f['screw_y'] - EAR_END and f['front'] > f['screw_y'] + EAR_END, "the clamp's ears overhang the frame's top"
@@ -365,7 +366,7 @@ def parts(p):
     side = on_side(p, f)
     pockets = [t.moved(side) for t in pocket_local(p)]
     body = body.cut(*pockets, *[t.mirror('YZ') for t in pockets], cavity_local(p).moved(side))
-    left = panel_local(p).moved(side)
+    left = panel_local(p, checkered).moved(side)
     return {'handle': body.clean(), 'handle_clamp': clamp(p, f), 'panel_left': left, 'panel_right': left.mirror('YZ')}
 
 
