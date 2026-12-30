@@ -1,5 +1,5 @@
 # The host with a room's twin on FAF, the author's engine. A workspace of its own, so that nothing in ../core asks for FAF: cargo loads
-# the dependencies that are optional too. FAF is not public yet; its folder is looked for beside this repository's (README.md).
+# the dependencies that are optional too, and the app and the checks on GitHub do without it (README.md).
 [package]
 name = "easyscanner-twin"
 version = "0.1.0"
@@ -12,7 +12,7 @@ description = "What the camera should see in a room that is known: planes, boxes
 easyscanner-host = { path = "../core/host" }
 easyscanner-track = { path = "../core/track" }
 scan-algo = { path = "../core/algo" }
-faf-sight = { path = "../../../FAF/engine/crates/faf-sight" }
+faf-sight = { git = "https://github.com/RawMechatronicsOrg/FAF-thegamengine", rev = "e29c1fd3d06fd16d6a57bc00bf9857e11afc00b6" }
 glam = "0.32"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

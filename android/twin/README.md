@@ -6,14 +6,14 @@ hides, and how far off the surface is that the laser's line falls on. It runs in
 what they are without it, and `boardless.jsonl` says how what it expects agrees with what is seen. How right it is and what it
 is good for: [`../../research/twin`](../../research/twin/README.md).
 
-The rays are those of `faf-sight`, a small crate of FAF, the author's game engine (Rust, MIT or Apache-2.0): planes, boxes,
+The rays are those of `faf-sight`, a small crate of [FAF](https://github.com/RawMechatronicsOrg/FAF-thegamengine), the author's game engine (Rust, MIT or Apache-2.0): planes, boxes,
 cylinders and meshes under a tree of boxes, on one thread.
 
 ## Build and run
 
-FAF is not public yet. So this is a workspace of its own: nothing in `../core` names FAF, for cargo wants to load a dependency
-that is optional too, and the app, the host and the checks on GitHub are built without it. With FAF's folder beside this
-repository's (`EasyScanner/`, `FAF/`), and what the host itself needs ([`../README.md`](../README.md), "The host on a PC"):
+This is a workspace of its own: nothing in `../core` names FAF, for cargo wants to load a dependency that is optional too, and
+the app, the host and the checks on GitHub are built without it. Cargo fetches FAF by itself, at the commit that `Cargo.toml`
+names; what the host needs is in [`../README.md`](../README.md), "The host on a PC":
 
 ```
 cd android/twin
@@ -33,7 +33,7 @@ Where the board was put elsewhere the twin is wrong as a whole; `twin_line` belo
 `twin-ask <file> < rays > answers` asks the same room for a program of another kind: six little-endian f64 a ray (the eye, where
 it looks; the board's frame, mm), five back (how far, NaN for nothing; the normal; the number).
 
-**Once FAF is public** the workspace of its own goes. `faf-sight` becomes an optional dependency of `core/host` by its address,
+**When the twin is to do more than watch**, the workspace of its own can go: `faf-sight` becomes an optional dependency of `core/host` by its address,
 the three files of `src/` a module there behind that feature, and `OPEN_TWIN` in `boardless.rs`, `src/main.rs` and this folder are
 deleted.
 
