@@ -12,6 +12,8 @@ It is the third way to scan with EasyScanner, and **the one for those who like t
 | The PC's guided scan ([research/lines](../research/lines/README.md)) | A thing on the board, finer and in the dark | The same, a PC, the flash controller ([strobe/](../strobe/README.md)) |
 | **Scan Tool** | A room, to a centimetre or two | All of that, a graphics card or several, and a depth model you install |
 
+Nothing to lay out, or outdoors at night? It goes [without a board](#without-a-board) too, for reference and not for measuring.
+
 The program ships neither the model nor anything that runs on your graphics cards. This page is the instruction.
 
 > **The room flashes 30 times a second for minutes. Do not use it near anyone who may have photosensitive epilepsy**, and warn
@@ -19,8 +21,8 @@ The program ships neither the model nor anything that runs on your graphics card
 
 ## What you need
 
-- What the PC's guided scan needs, working: the phone with the app, the line laser, the flash controller, a printed ChArUco board,
-  and `easyscanner-host` built in WSL ([android/README.md](../android/README.md#the-host-on-a-pc)). Scan a small thing with
+- What the PC's guided scan needs, working: the phone with the app, the line laser, the flash controller, a printed ChArUco board
+  (for a walk without one too: the camera and the laser are calibrated on it, once), and `easyscanner-host` built in WSL ([android/README.md](../android/README.md#the-host-on-a-pc)). Scan a small thing with
   `research/lines/strobed.py` first. If that does not work, this will not.
 - An NVIDIA card in this PC with 8 GB free: about 4 for the model, the rest for the room. More cards, here or in other machines on
   the network, make it denser and need some 4 GB each. RTX 2060 SUPER and RTX 5060 Ti have been tried.
@@ -114,6 +116,65 @@ python scantool/scantool.py try CAPTURE --calibrations DIR --farm farm.json --gp
 
 Dark and shiny things, glass and mirrors come out badly or not at all. Turn monitors off: they outshine the flash.
 
+## Without a board
+
+"Without a board", under "Scan tool" on the start screen, is for where nothing can be laid out. In a walk the board gives the zero, the way up
+and the millimetres, and it is where drift is taken out and who is lost is found. Without it the accelerometer tells the way
+up, the laser the size, and what you have filmed already does the rest.
+
+**What comes out is for reference, not for measuring.** On the two walks tried a room was up to half a per cent too small, a
+centimetre in two metres, once it was put together; on the way a single stretch may be some per cent off, once it was ten. The larger the place, and the fewer places you came back to, the less
+exact it is; the more care you take, the better. For a thing on a table keep the board.
+
+The board is still needed once, at home: "Calibrate and scan". After that leave the focus and the laser on the phone exactly as they
+are. The laser's plane is the only ruler of such a walk, and nothing in it can tell that the ruler is wrong.
+
+1. **Begin** at something with a pattern on it, a metre or a metre and a half away, the laser's line on it. Hold the phone there until the
+   brightness is found, then move it slowly sideways by a hand's width. Turning is not enough: from one spot nobody can tell how far
+   off the things beside the line are. The screen says what is lacking, and when the walk has begun.
+2. **Lost?** Hold still a moment, then go slowly sideways again. A new stretch begins by itself within one to five seconds, with a size of its
+   own. Where it belongs is not known before it shows something you have filmed already, and until then it is not in the room:
+   the screen says so. Go past such a thing. What loses the way is a quick turn, or a blank wall close before the lens.
+3. **End** where you began. That takes out what has drifted.
+
+A stretch that never met the others is left out of the room, and the result says how much that is. The room's zero is where the camera was
+at first, its x where that looked. A film goes through it too: `scantool.py try CAPTURE --no-board …`, and the guide begins with
+it picked by `--no-board`.
+
+### Outdoors
+
+Nobody has done this yet; what follows is what the numbers of the rig say.
+
+**Only at night, or in deep dusk.** Each frame is exposed for 33 ms and the flash lights 2 of them: by day the sun has the other 31, the
+picture is white, blurred by your hand, and the line is not to be seen. The guide measures how much the flash outshines the rest and does
+not begin where that is too little. A street lamp above you is too much as well.
+
+**Only near and still things**: a wall, a boulder, a statue, a car, a tree's trunk, from half a metre to two and a half. The flash
+reaches no farther, so behind them the picture is black. Leaves, grass and people move, and what moves is not there twice. Wet, dark and
+shiny things give the laser's line badly. The room flashes 30 times a second, there too: mind who is about, and no line at the height
+of eyes.
+
+Your graphics cards may stay at home. A walk is filmed there and built later, with programs that exist:
+
+1. At home, once: calibrate for a room with the guide. Its folder `room/` in the calibrations is what counts from now on.
+2. Out there: a laptop with `easyscanner-host`, the phone and the flash controller in one Wi-Fi (the laptop's own hotspot will do), and 12 V
+   for the LEDs. This films a walk with the flashes in step, and needs no graphics card:
+
+   ```
+   python research/lines/room.py --from walk --phone http://PHONE:8080 --strobe http://BOARD --config engine.json --calibrations D:/scans/calibrations/room --out D:/scans/night
+   ```
+
+   It counts down eight seconds and films until you put a hand over the camera. It cannot tell whether you are lost, for nothing
+   follows you: go slowly, sideways, and come back to places often.
+3. At home: `CAPTURE` is the folder with `walk.json` in it that `room.py` named at its end.
+
+   ```
+   python scantool/scantool.py try CAPTURE --no-board --calibrations D:/scans/calibrations/room --farm farm.json --gpy PYTHON --host … --out D:/scans/now
+   ```
+
+`easyscanner-host record` will not do: it films on the phone, and knows nothing of the flashes. The walk of 2026-12-27 below was filmed by `room.py` and
+is built by the second command.
+
 ## How it works
 
 | | | Where |
@@ -129,6 +190,10 @@ Dark and shiny things, glass and mirrors come out badly or not at all. Turn moni
 | `settle.py` | Puts the room together anew along the mended way, each depth put right by all the laser's lines of the walk | this PC's card |
 | `build.py` | Runs all of it, and tells the guide's page of the room as it grows | this PC |
 | `scantool.py` | The mode in the guide, `check` and `try` | |
+
+With no board `easyscanner-host … --no-board` begins the way where the camera is. After a loss it goes on in a new part with a map and a size of
+its own, and tells its number with each frame; `places.py` finds what a part has in common with the others, and only then is it put into the
+room.
 
 The laser makes it. Of 110 frames of a walk, off the laser's own points that had no say, all over the picture:
 
@@ -179,10 +244,62 @@ What a card does, BASE, 504 x 378: RTX 5060 Ti 30 ms a picture with the card to 
 Tried and left out: stereo between the frames with the tracker's poses, to sharpen the net's depth. It made it worse, 29 mm
 off instead of 15: the poses of frames a second apart are not good to a pixel.
 
+### Without a board
+
+The same two rooms with the board painted out of the film from the first picture to the last, and nothing of it told to anybody: the walk of
+2026-12-27, and one filmed live on 2026-12-29 (221 s). The tracker alone, against the way that everything known gives together, the board included:
+
+| | 2026-12-27, 246 s | 2026-12-29, 221 s |
+|---|---|---|
+| The first pose | after 1.0 s | after 1.7 s |
+| Frames with a pose | 95 % | 98 % |
+| Times the way was lost for over half a second, the longest | 5, 4.8 s | 2, 0.8 s |
+| Stretches with a map of their own | 5 | 1 |
+| Each stretch: how far the camera is off, median | 1 to 3 mm | 6 mm |
+| … and its size | -1.4 to +0.1 % | -1.0 % |
+
+With the board that first walk was lost for good after two minutes when the board was not in its place. The room then, by the same film at
+15 pictures a second, the net's depths the same in both, put together on an RTX 2060 SUPER:
+
+| Median and 90 % | 2026-12-27, board | none | 2026-12-29, board | none |
+|---|---|---|---|---|
+| The camera from where it was, the walk mended | 5, 20 mm | 3, 17 mm | 2, 5 mm | 3, 6 mm |
+| The room's size | | -0.2 % | | -0.5 % |
+| The laser's points that were not used, from the surface | 9, 28 mm | 9, 24 mm | 8, 26 mm | 9, 25 mm |
+| Surface that stands there twice | 4.5 % | 4.5 % | 5.9 % | 6.4 % |
+| Up, off the board's | | 0.3 deg | | 0.3 deg |
+
+So a room comes out as well as with a board but for its size, and that is as good as the laser's calibration and no better. Do not read more
+into it: the ways with a board are those of an older tracker, the rules by which stretches are joined were tuned on the first walk, and both are the
+same workshop, full of things to go by.
+
+All stretches were joined during the walk, 1.3 to 2.1 s after enough of a common place was in sight.
+
+That was each piece by itself. The whole path as a phone would drive it, the host, the tracker, the guide and the room, both films played at the camera's
+pace, the depth from three RTX 2060 SUPER in two other machines, 15 pictures a second:
+
+| | 2026-12-27 | 2026-12-29 |
+|---|---|---|
+| Frames that the host could follow | 80 to 90 % | 70 to 90 % |
+| Points | 1.66 million | 1.51 million |
+| Left out of the room, for nothing in it was seen twice | 0.6 s | 0.8 s |
+| The laser's points that were not used, from the surface, median and 90 % | 10, 34 mm | 9, 34 mm |
+| Surface that stands there twice | 4.7 % | 6.1 % |
+| From a frame's coming to its being in the room | 0.6 s | 0.5 s |
+
+**It wants a PC with nothing else to do, more than with a board.** The same first film while other programs took the processor: for a minute the host
+followed one frame in three, the way broke into eleven stretches, and 112 seconds of it were left out. Even in the quiet run one
+stretch of 24 s came out 10 % too small.
+
+A map's size hangs on how it begins. Of 29 maps begun at places all over the two walks half were within 0.6 % and 28 within 2.1 %. **One came
+out 24 % too large**; the laser denied it nine seconds later, and a new one was begun. On a table film with the board
+masked, where the line fell on nothing with a pattern on it, one map of four was 11 % too large and stayed so. That is why the
+walk is to begin at something with a pattern on it.
+
 ## Not there yet
 
-- **A walk with a live phone.** All that comes after the phone has run from end to end, the guided walk with it, on a film played at
-  its own pace. Nobody has walked by it yet.
+- **A walk without a board with a live phone**, and any walk outdoors. With a board one was walked live, on 2026-12-29; without one all that comes after
+  the phone has run on films.
 - About a twentieth of the surface still stands there twice. Where a slip lies between two of the pictures that are compared, the few
   frames between them are moved by a guess; and where no line of the laser ever came the net alone tells the depth.
 - The splat, begun from this room and trained while the walk goes on.

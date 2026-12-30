@@ -17,6 +17,7 @@ FEWEST = 60  # points of the laser in a picture
 GRID = 7, 9, 5  # nodes across the shorter side of a picture, along the longer, and in depth: what is stretched, here and there, near and far
 MOST = 6000  # points for them
 OFF = 0.13  # of the depth: what is further off is behind something, or before it
+FRAMES = 1 << 40  # more than a walk has
 
 
 def between(R, t, w, R2, t2):
@@ -28,28 +29,47 @@ def between(R, t, w, R2, t2):
 
 class Mend:
     """What the tracker's poses are to be moved by, from one picture that was solved for to the next; after the last as that one.
-    `begins`: the frames at which the tracker began a map anew, at the board. What the map before was off by is none of its business."""
+    `begins`: the frames at which the tracker began a map anew, at the board. What the map before was off by is none of its business.
+    With no board it can also go back to an earlier map: `legs` has the map's number for each stretch, one more than `begins`; and a map of which
+    no picture was solved for lies as a whole where `lies` has it: {number: what its poses are to be moved by}."""
 
-    def __init__(self, n=(), told=(), new=(), begins=()):
-        self.n, self.begins = np.asarray(n, int), begins
+    def __init__(self, n=(), told=(), new=(), begins=(), legs=None, lies=None):
+        self.n, self.begins, self.legs, self.lies = np.asarray(n, int), begins, legs, lies or {}
         # `told` world to `new` world, seen from the camera: new = told @ by
         self.by = np.linalg.inv(np.asarray(told)) @ np.asarray(new) if len(self.n) else np.zeros((0, 4, 4))
 
+    def lying(self, lies, stay=None):
+        """The same with other places for the maps that no picture was solved for in. `stay`: only of these maps the solved pictures hold on: the others lie
+        elsewhere now, as a whole."""
+        m = Mend((), (), (), self.begins, self.legs, lies)
+        k = slice(None) if stay is None else np.isin(self.leg(self.n), list(stay))
+        m.n, m.by = self.n[k], self.by[k]
+        return m
+
+    def leg(self, n):
+        """The maps that the frames `n` are in."""
+        of = np.searchsorted(np.array(self.begins, int), n, "right")
+        return of if self.legs is None else np.array(self.legs, int)[of]
+
     def poses(self, n, told):
         told = np.asarray(told, float).reshape(-1, 4, 4)
+        n = np.asarray(n, int)
+        of = self.leg(n)
+        rest = np.array([t @ self.lies[k] if k in self.lies else t for t, k in zip(told, of.tolist())]).reshape(-1, 4, 4) if self.lies else told
         if not len(self.n):
-            return told.copy()
-        n, begins = np.asarray(n), np.array(self.begins, int)
-        of, maps = np.searchsorted(begins, n, "right"), np.searchsorted(begins, self.n, "right")
+            return rest.copy()
+        maps = self.leg(self.n)
+        o = np.lexsort((self.n, maps))
+        maps, at = maps[o], maps[o] * FRAMES + self.n[o]
         low, high = np.searchsorted(maps, of, "left"), np.searchsorted(maps, of, "right") - 1  # the pictures of the same map
-        j = np.clip(np.searchsorted(self.n, n), low, np.maximum(low, high))
+        j = np.clip(np.searchsorted(at, of * FRAMES + n), low, np.maximum(low, high))
         i, bare = np.maximum(j - 1, low), high < low
-        i, j = (np.where(bare, 0, k) for k in (i, j))
+        i, j = (o[np.where(bare, 0, k)] for k in (i, j))
         w = ((n - self.n[i]) / np.maximum(self.n[j] - self.n[i], 1)).clip(0, 1)
         a, b = told @ self.by[i], told @ self.by[j]
         out = np.tile(np.eye(4), (len(n), 1, 1))
         out[:, :3, :3], out[:, :3, 3] = between(a[:, :3, :3], a[:, :3, 3], w, b[:, :3, :3], b[:, :3, 3])
-        return np.where(bare[:, None, None], told, out)
+        return np.where(bare[:, None, None], rest, out)
 
     def pose(self, n, told):
         return self.poses([n], told)[0]

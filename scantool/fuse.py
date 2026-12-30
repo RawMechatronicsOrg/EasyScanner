@@ -8,22 +8,39 @@ NEAR, FAR = 0.25, 3.0  # m: nearer the lens is not sharp, further the depth is a
 MOST = 60.0  # of a cube's weight: what is seen later still counts
 NOBODY = 255
 BLOCK = 16  # cubes along a side of the pieces the room is drawn in
+SLAB = 64  # cubes along x that are looked through at once for the surface: of the whole grid it would take as much memory again
 
 
 class Room:
-    """`low`, `high`: the corners of the room, m; `size`: a cube's side."""
+    """`low`, `high`: the corners of the room, m; `size`: a cube's side; `kind`: of the numbers kept of each cube. It takes 15 bytes as they are
+    and 11 as torch.float16, which has the surface to a hundredth of a mm all the same."""
 
-    def __init__(self, low, high, size=0.02, device="cuda:0"):
+    def __init__(self, low, high, size=0.02, device="cuda:0", kind=torch.float32):
         self.corner = [float(a) for a in low]
         self.low, self.size, self.device = torch.tensor(low, dtype=torch.float32, device=device), size, device
         self.dim = [int(np.ceil((b - a) / size)) for a, b in zip(low, high)]
-        self.far = torch.ones(self.dim, device=device)  # to the surface, in units of `band`, before it positive
-        self.weight = torch.zeros(self.dim, device=device)
+        self.far = torch.ones(self.dim, dtype=kind, device=device)  # to the surface, in units of `band`, before it positive
+        self.weight = torch.zeros(self.dim, dtype=kind, device=device)
         self.colour = torch.zeros((*self.dim, 3), dtype=torch.float16, device=device)
         self.who = torch.full(self.dim, NOBODY, dtype=torch.uint8, device=device)
         self.band = 2.5 * size
         self.blocks = [-(-n // BLOCK) for n in self.dim]
         self.changed = torch.zeros(self.blocks, device=device)  # cubes near the surface that were told something new, by piece
+
+    def clear(self):
+        self.far.fill_(1)
+        self.who.fill_(NOBODY)
+        for a in (self.weight, self.colour, self.changed):
+            a.zero_()
+
+    @torch.inference_mode()
+    def at(self, X):
+        """What is known of the places X (n, 3), m: how far the surface is, as `far`, and the weight of that, 0 where nobody looked."""
+        i = torch.floor((torch.as_tensor(X, dtype=torch.float32, device=self.device) - self.low) / self.size).long()
+        dim = torch.tensor(self.dim, device=self.device)
+        ok = ((i >= 0) & (i < dim)).all(1)
+        i = tuple(i.clamp(min=0).minimum(dim - 1).T)
+        return self.far[i].float().cpu().numpy(), torch.where(ok, self.weight[i].float(), 0.0).cpu().numpy()
 
     @torch.inference_mode()
     def add(self, depth, sure, rgb, K, pose, who=0, trust=1.0, stain=None):
@@ -66,8 +83,8 @@ class Room:
         at = i // (ny * nz) + s[0].start, i // nz % ny + s[1].start, i % nz + s[2].start
         i = (at[0] * self.dim[1] + at[1]) * self.dim[2] + at[2]
         F, W, C, N = self.far.view(-1), self.weight.view(-1), self.colour.view(-1, 3), self.who.view(-1)
-        new, old = trust / D[p].clamp_min(0.4) ** 2, W[i]
-        F[i] = (F[i] * old + d * new) / (old + new)
+        new, old = trust / D[p].clamp_min(0.4) ** 2, W[i].float()
+        F[i] = ((F[i].float() * old + d * new) / (old + new)).to(F.dtype)
         near = d.abs() < 0.8
         b = (at[0] // BLOCK * self.blocks[1] + at[1] // BLOCK) * self.blocks[2] + at[2] // BLOCK
         self.changed.view(-1).index_add_(0, b, near.float())
@@ -76,7 +93,7 @@ class Room:
         k = torch.where(N[i] == NOBODY, 1.0, new / (old + new)) * near
         C[i] = torch.lerp(C[i].float(), tint[p], k[:, None]).half()
         N[i] = torch.where(near, torch.tensor(who, dtype=torch.uint8, device=dev), N[i])
-        W[i] = (old + new).clamp_max(MOST)
+        W[i] = (old + new).clamp_max(MOST).to(W.dtype)
         return len(i)
 
     @torch.inference_mode()
@@ -86,12 +103,19 @@ class Room:
         for axis in range(3):
             n = self.dim[axis]
             a, b = (self.far.narrow(axis, k, n - 1) for k in (0, 1))
-            w = torch.minimum(self.weight.narrow(axis, 0, n - 1), self.weight.narrow(axis, 1, n - 1))
-            i = torch.nonzero((a * b < 0) & (w > least) & (a.abs() + b.abs() < 1.5))
+            wa, wb = (self.weight.narrow(axis, k, n - 1) for k in (0, 1))
+            i = []
+            for x in range(0, len(a), SLAB):
+                p, q = (y[x:x + SLAB].float() for y in (a, b))
+                k = torch.nonzero((p * q < 0) & (torch.minimum(wa[x:x + SLAB], wb[x:x + SLAB]) > least) & (p.abs() + q.abs() < 1.5))
+                k[:, 0] += x
+                i.append(k)
+            i = torch.cat(i)
             if not len(i):
                 continue
             k = tuple(i.T)
-            f = a[k] / (a[k] - b[k])
+            p, q = a[k].float(), b[k].float()
+            f = p / (p - q)
             at = self.low + (i + 0.5) * self.size
             at[:, axis] += f * self.size
             P.append(at), C.append(self.colour.narrow(axis, 0, n - 1)[k].float()), N.append(self.who.narrow(axis, 0, n - 1)[k])

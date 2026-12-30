@@ -113,7 +113,7 @@ class Shelf:
             self.keep.mkdir(parents=True, exist_ok=True)
             to.write_bytes((folder / "room.jpg").read_bytes())
         return {"id": folder.name, "folder": str(folder), "name": "Room", "when": datetime.fromtimestamp((folder / "room.json").stat().st_mtime).astimezone().isoformat(timespec="minutes"), "size": r.get("size_mm"), "points": r["points"],
-                "mode": "tool", "model": False, "picture": to.is_file()}
+                "mode": "tool", "no_board": bool(r.get("no_board")), "model": False, "picture": to.is_file()}
 
     def _picture(self, capture, session):
         """Whether there is a small picture of it; it is taken from the film once."""

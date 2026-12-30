@@ -652,7 +652,7 @@ impl Replay<'_> {
             }
         }
         if self.view.asked() {
-            self.view.frame(ts_ns, (f.w, f.h), [&f.y[..], &f.u, &f.v].concat(), Colour::CAMERA, &out);
+            self.view.frame(ts_ns, (f.w, f.h), [&f.y[..], &f.u, &f.v].concat(), Colour::CAMERA, &out, self.follow.as_ref().and_then(Boardless::part));
         }
         self.engine.clear_events();
         let e = o[h::EVENTS] as u32;

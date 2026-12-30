@@ -1909,7 +1909,7 @@ impl Driver<'_> {
         self.followed(&f.frame(), &r, &mut out);
         lock(&self.sh.seen).header = out[..h::LEN].to_vec();
         if self.sh.view.asked() {
-            self.sh.view.frame(r.ts_ns, (r.f.w, r.f.h), r.f.planes.clone(), r.f.colour, &out);
+            self.sh.view.frame(r.ts_ns, (r.f.w, r.f.h), r.f.planes.clone(), r.f.colour, &out, self.follow.as_ref().and_then(Boardless::part));
         }
         let kept = self.refine.is_some().then(|| out.clone());
         let sent = self.sh.send(Message::Result(FrameOut { ts_ns: r.ts_ns, header_len: h::LEN as u32, floats: out }));
