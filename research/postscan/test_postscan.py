@@ -17,10 +17,12 @@ import gaps
 import join
 import laser
 import mesh
+import pair
 import passport
 import sofar
 import stages
 import thin
+import views
 import without
 from capture import Capture
 
@@ -91,14 +93,116 @@ class Films(unittest.TestCase):
                 Capture(b)
 
 
+    def two(self, d, rig=True, **k):
+        """A pair of such films: b's clock is another, its fifth frame is of a flash nobody knows, a's sixth is lost."""
+        d.mkdir()
+        turn = camera.rotation(np.radians([[-24.0, 0, 0]]))[0]
+        told = {"schema": "easyscanner.pair.v1", "b_in_a": {"r": turn.tolist(), "t_mm": [0, -176, 37]}, "sure": {"turn_deg": 0.01, "shift_mm": 0.05},
+                "laser": {"n": [0, -0.978, 0.208], "d": 90}, "a": {"width": 1440, "height": 1080, "fx": 1000.0}, "b": {"width": 1440, "height": 1080, "fx": 1100.0}}
+        (d / "pair.json").write_text(json.dumps({"schema": "easyscanner.pair_capture.v1", "eyes": [{"eye": e, "capture": e, "engine": f"{e}.engine"} for e in "ab"], "rig": told if rig else None}))
+        self.film(d / "a", 1000, fx=1000.0, tracked=True), self.film(d / "b", 777000, fx=1100.0, **k)
+        lines = [{"k": "flash", "eye": e, "ts_ns": first + i * 33, "n": i - 3, "t_ns": 1000 + i * 33} for i in range(12) for e, first, lost in (("a", 1000, 5), ("b", 777000, 4)) if i != lost]
+        (d / "pair.jsonl").write_text("\n".join(map(json.dumps, [{"k": "strobe", "overlap_ms": 20}, *lines])))
+        return d
+
+    def test_a_pair_is_one_scan_of_two_phones(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            c = Capture(self.two(t / "p"))
+            self.assertEqual((len(c), np.bincount(c.phone).tolist(), c.lens[:, 0].tolist()), (18, [9, 9], [1000.0, 1100.0]))
+            both = [c.phone[c.flash == f].tolist() for f in dict.fromkeys(c.flash.tolist())]
+            self.assertEqual(sorted(both), [[0], [0], [0, 1], [0, 1], [0, 1], [0, 1], [0, 1], [0, 1], [0, 1], [1], [1]])
+            self.assertTrue((c.own - c.ts == np.where(c.phone == 1, 776000, 0)).all())              # also of the one nobody knows
+            self.assertEqual((len(c.told), c.told_by), (1, [0]))
+            X = np.array([10.0, 0, 200])
+            X[1] = (90 - c.planes[0][[0, 2]] @ X[[0, 2]]) / c.planes[0][1]                          # on the sheet of light, in a's frame
+            self.assertLess(abs(c.planes[1][:3] @ ((X - c.rig.t) @ c.rig.r) - c.planes[1][3]), 1e-9)
+            few = Capture(t / "p", most=9)                                                          # what one flash lit stays together
+            self.assertEqual([few.own[few.flash == f].tolist() for f in dict.fromkeys(few.flash.tolist())], [c.own[c.flash == f].tolist() for f in dict.fromkeys(c.flash.tolist())][::3])
+            alone = Capture([t / "p", self.film(t / "later", 90000, fx=1100.0)])                    # b went on alone
+            self.assertEqual((np.bincount(alone.phone).tolist(), len(alone.lens)), ([9, 18], 2))
+            with self.assertRaises(SystemExit):
+                Capture([t / "p", self.film(t / "third", 95000, fx=1200.0)])                        # a phone that is neither
+            self.assertIsNone(Capture(self.two(t / "none", rig=False)).rig)
+
+
+class Two(unittest.TestCase):
+    """Two phones on one mount over a bent board: the corners each finds, a rig told a little wrong."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.layout = pair.charuco.Board(8, 10, 45.0, 33.3, 5)
+        cls.X0 = cls.layout.drawn()
+        cls.X = cls.X0 + np.c_[np.zeros((len(cls.X0), 2)), 1.5 * np.sin(cls.X0[:, 0] / 70) * np.cos(cls.X0[:, 1] / 90)]
+        cls.lens = np.stack([CAM, CAM + [40, 41, -30, 6, -0.02, 0.05, 0, 0, 0]])
+        cls.rig = pair.Rig(camera.rotation(np.radians([[-24.0, 1, -0.5]]))[0], [1.0, -176, 37])
+        cls.near = pair.Rig(camera.rotation(np.radians([[0.01, -0.01, 0.005]]))[0] @ cls.rig.r, cls.rig.t + [0.04, -0.05, 0.03], np.radians(0.01), 0.05)
+        n = 120
+        R, t = around(n, 330)
+        # a quarter turn about the view, for the other phone stands along the picture's y; and from the middle of the two to a
+        q = camera.rotation(np.radians([[-12.0, 0, 0]]))[0] @ camera.rotation(np.array([[0, 0, np.pi / 2]]))[0]
+        cls.R, cls.t = q @ R @ np.diag([1.0, -1, -1]), (t + R @ [0, 450.0, 0]) @ q.T + [0, -88.0, 0]  # from the print's frame, z into it
+        cls.flash, cls.phone = np.repeat(np.arange(n), 2), np.tile([0, 1], n)
+        cls.Rk, cls.tk = cls.rig.camera(cls.phone, np.repeat(cls.R, 2, 0), np.repeat(cls.t, 2, 0))
+
+    def seen(self, many=lambda flash, phone: 26, noise=0.12):
+        rng, out = np.random.default_rng(1), []
+        for f, k, R, t in zip(self.flash, self.phone, self.Rk, self.tk):
+            uv = camera.project(self.X @ R.T + t, self.lens[k])
+            i = np.where(((uv > 8) & (uv < [1431, 1071])).all(1))[0]
+            i = np.sort(rng.permutation(i)[:many(f, k)])
+            out.append((i, uv[i] + rng.normal(0, noise, (len(i), 2)), 0.1) if len(i) >= 4 else None)
+        return out
+
+    def solve(self, found, rig="near", flash=None):
+        cap, r = mock.MagicMock(board=self.layout, board_size=self.layout.size, lens=self.lens, phone=self.phone, flash=self.flash if flash is None else flash,
+                                rig=self.near if rig == "near" else rig), {}
+        cap.__len__.return_value = len(self.phone)
+        return board.solve(cap, found, r), r
+
+    def off(self, p):
+        """How far each pose puts the middle of the board from where it is in that camera, mm."""
+        mid = np.array([180.0, 225, 0])  # the same place in the print's frame and in the engine's
+        return np.linalg.norm(p.R @ mid + p.t - self.Rk[p.frame] @ mid - self.tk[p.frame], axis=1)
+
+    def test_what_one_of_them_sees_places_both(self):
+        found = self.seen(lambda f, k: 0 if f % 3 == k else 26)  # the board is in one's picture only, two flashes of three
+        p, r = self.solve(found)
+        self.assertEqual((len(p.frame), p.solid().all()), (240, True))
+        self.assertLess(np.percentile(self.off(p), 95), 0.35)
+        self.assertLess(np.degrees(np.linalg.norm(pair.log(p.placed().r @ self.rig.r.T))), 0.01)
+        self.assertLess(np.linalg.norm(p.placed().t - self.rig.t), 0.1)
+        self.assertEqual((p.own == 0).sum(), 80)
+
+    def test_the_mount_is_found_without_a_calibration_and_not_without_a_flash_both_saw(self):
+        p, _ = self.solve(self.seen(), None)
+        self.assertLess(np.degrees(np.linalg.norm(pair.log(p.placed().r @ self.rig.r.T))), 0.01)
+        with self.assertRaises(SystemExit):
+            self.solve(self.seen(lambda f, k: 26 * (f % 2 == k)), None)
+
+    def test_too_little_in_either_is_enough_in_both(self):
+        found = self.seen(lambda f, k: 7 if f % 2 else 26)
+        p, _ = self.solve(found)
+        self.assertEqual(p.solid().sum(), 240)
+        self.assertLess(np.percentile(self.off(p), 95), 0.5)
+
+    def test_a_flash_given_a_wrong_number_is_two(self):
+        flash = self.flash.copy()
+        late = np.arange(21, 240, 40)  # b's frames, each taken for the one before it and that for it
+        flash[late], flash[late - 2] = self.flash[late - 2], self.flash[late]
+        p, r = self.solve(self.seen(), flash=flash)
+        self.assertEqual(r["flashes_that_were_two"], 2 * len(late))
+        self.assertLess(np.percentile(self.off(p), 99), 0.5)
+
+
 class Without(unittest.TestCase):
     """The tracker's poses on a map that lies off the board and drifts, in the frames the board gives none of."""
 
-    def told(self, noise=0.05, slip=0.0, sway=0.0, moved=None, repeats=(), unsure=(), n=900):
+    def told(self, noise=0.05, slip=0.0, sway=0.0, moved=None, repeats=(), unsure=(), n=900, rig=None):
         """`repeats`: frames in which the tracker only repeats the board's pose; `unsure`: those it has no pose for; `sway`: mm its map goes to and fro by."""
         mid = np.array([180.0, 225, 0])
         rng = np.random.default_rng(3)
-        R, t = around(n)
+        R, t = around(n) if rig is None else rig.camera(np.ones(n), *around(n))  # of the other phone on the mount
         ts = 5_000_000_000 + np.arange(n, dtype=np.int64) * 33_333_333
         s = np.arange(n) / 30
         A = camera.rotation(np.c_[0.002 + 1e-4 * s, 0 * s, -0.003 + 0 * s])       # the map to the board
@@ -219,6 +323,36 @@ class Without(unittest.TestCase):
         self.assertGreater(r["board_in_doubt"], 70)
 
 
+    def test_of_two_trackers_a_flash_gets_one_pose_and_one_that_wanders_has_no_say(self):
+        rig = pair.Rig(camera.rotation(np.radians([[-24.0, 0, 0]]))[0], [0, -176.0, 37])
+        gone = np.zeros(900, bool)
+        gone[200:290] = gone[500:620] = True
+        ts, R, t, a = self.told()
+        phone, flash = np.tile([0, 1], 900), np.repeat(np.arange(900), 2)
+        R, t = rig.camera(phone, np.repeat(R, 2, 0), np.repeat(t, 2, 0))
+        seen = np.where(~gone[flash])[0]
+        p = board.Poses(frame=seen, R=R[seen], t=t[seen], phone=phone[seen], cam=np.stack([CAM, CAM]), rig=np.c_[rig.r, rig.t], corners=np.zeros((63, 3)), rms=np.full(len(seen), 0.2),
+                        seen=np.full(len(seen), 30))
+        cap = SimpleNamespace(own=np.repeat(ts, 2), phone=phone, flash=flash)
+        off = {}
+        for name, k in (("both", {}), ("wanders", {"slip": 0.3}), ("none", None)):
+            b, r = None if k is None else self.told(rig=rig, **k)[3], {}
+            f, Rn, tn, _ = without.fill_all(cap, [a, b], p, np.array([180.0, 225, 0]), r)
+            self.assertEqual((f.tolist(), r["without_board"]), (np.where(gone[flash])[0].tolist(), 420), r)
+            self.assertEqual(r["without_board_by_phone"].get("b"), {"both": 210, "wanders": 0, "none": None}[name])
+            off[name] = np.median(np.linalg.norm(camera.centres(Rn, tn) - camera.centres(R[f], t[f]), axis=1))
+        self.assertLess(off["both"], 0.2)
+        self.assertLess(off["wanders"], 0.35)
+        wanders = [self.told(slip=0.3)[3], self.told(rig=rig, slip=0.3)[3]]
+        self.assertEqual([len(v) for v in without.fill_all(cap, wanders, p, np.array([180.0, 225, 0]), {})], [0, 0, 0, 0])
+        other = np.where((phone == 1) & gone[flash])[0][:20]  # twenty flashes with a number that is another's: what their two frames say does not go together
+        cap.flash = flash.copy()
+        cap.flash[other] = flash[other + 40]
+        cap.flash[other + 40] = flash[other]
+        f, *_ = without.fill_all(cap, [a, self.told(rig=rig)[3]], p, np.array([180.0, 225, 0]), {})
+        self.assertFalse(np.isin(f, other).any())
+
+
 class Thing(unittest.TestCase):
     def test_what_reaches_in_from_beside_the_board_is_not_the_object(self):
         def slab(x, y, z, step=1.0):
@@ -241,6 +375,43 @@ class Laser(unittest.TestCase):
             P = P[P[:, 2] > 50]
             z = laser.Sheet.of_plane(np.r_[n, -83], standing).depth(P / P[:, 2:])
             self.assertLess(np.abs(z - P[:, 2]).max(), 1e-6)
+
+    def test_one_sheet_from_two_places(self):
+        """The line on a flat board as two phones see it, the plane told 0.6 mm off: found again, by both."""
+        rng, n, H = np.random.default_rng(0), 60, 1080
+        rig = pair.Rig(camera.rotation(np.radians([[-24.0, 0, 0]]))[0], [0, -176.0, 37])
+        R, t = around(n)
+        q = camera.rotation(np.radians([[-12.0, 0, 0]]))[0]
+        phone, cams = np.tile([0, 1], n), np.stack([CAM, CAM + [30, 30, -20, 5, 0, 0, 0, 0, 0]])
+        R, t = rig.camera(phone, np.repeat(q @ R, 2, 0), np.repeat(t @ q.T + [0, -88.0, 0], 2, 0))
+        plane = np.r_[0.01, -0.978, 0.2087, 90.0]
+        at = np.full((2 * n, 1440), np.nan, np.float32)
+        for k in range(2 * n):
+            own = rig.plane(phone[k], plane)
+            up = R[k][:, 2]
+            a, way = np.linalg.solve([own[:3], up, [1.0, 0, 0]], [own[3], up @ t[k], 0]), np.cross(own[:3], up)  # the line on the paper
+            X = a + np.linspace(-400, 400, 9000)[:, None] * way
+            X = X[X[:, 2] > 60]
+            uv = camera.project(X, cams[phone[k]])
+            uv = uv[((uv > 0) & (uv < [1439, H - 1])).all(1)]
+            if len(uv) > 50:
+                o = np.argsort(uv[:, 0])
+                u = np.arange(np.ceil(uv[o[0], 0]), uv[o[-1], 0]).astype(int)
+                at[k, u] = np.interp(u, uv[o, 0], uv[o, 1]) + rng.normal(0, 0.1, len(u))
+        ok = np.isfinite(at)
+        s = laser.Stripes(np.nan_to_num(at), ok * 50.0, ok * 0.0, ok * 2.0, False)
+        poses = board.Poses(frame=np.arange(2 * n), R=R, t=t, phone=phone, cam=cams, rig=np.c_[rig.r, rig.t], corners=np.zeros((63, 3)), known=np.ones(63, bool), rms=np.full(2 * n, 0.2),
+                            seen=np.full(2 * n, 30), sharp=np.ones(2 * n))
+        r = {}
+        got = laser.fit_sheet(SimpleNamespace(board_size=(360, 450), plane0=plane + [0, 0, 0, 0.6]), poses, s, lambda xy: np.zeros(len(xy)), r)
+        self.assertEqual(r["sheet"], "fitted on the board")
+        true = laser.Sheet.of_plane(plane, False, rig)
+        self.assertLess(np.abs((got.each - true.each) * [[1000], [1000], [1]]).max(), 0.15)
+        P = laser.Line(poses, s, got).points()
+        for k in (0, 1):
+            z = P[poses.phone[np.where(s.good())[0]] == k, 2]
+            self.assertGreater(len(z), 5000)
+            self.assertLess(abs(np.nanmedian(z)), 0.03)
 
     def test_the_line_is_found_on_a_thing_of_its_own_colour(self):
         im = np.full((400, 300, 3), 60, np.uint8)
@@ -379,6 +550,17 @@ class SoFar(unittest.TestCase):
             red = np.load(job.work / "open.npy")
             self.assertGreater(np.median(red[:, 0]), 180 + 25)
             self.assertEqual(sofar.look(self.points(None), job)["stand"], [])
+
+    def test_two_phones_look_past_what_hides_a_place_from_one_and_need_the_laser_between_them(self):
+        """A place low on a wall, and a post that stands before it."""
+        def look(x, y=60.0):
+            m = o3d.t.geometry.TriangleMesh.from_legacy(o3d.geometry.TriangleMesh.create_box(16, 8, 200).translate((x - 8, y, 0)))
+            s = o3d.t.geometry.RaycastingScene()
+            s.add_triangles(m)
+            return [bool(gaps.shown(s, np.array([[0, 0, 10.0]]), np.array([[0, 1.0, 0]]), np.array([0, 300.0, 100]), a)[0]) for a in (0, 180.0)]
+        self.assertEqual(look(200), [True, True])
+        self.assertEqual(look(18), [True, True])           # one of the two is behind the post
+        self.assertEqual(look(0), [False, False])          # both see it and the laser does not reach it
 
     def test_too_little_is_said(self):
         z = self.points(None)
@@ -541,6 +723,46 @@ class Thin(unittest.TestCase):
         self.assertLess(r["one_side_share"], 0.05)
 
 
+class Pictures(unittest.TestCase):
+    """Of two phones whose pictures are of two sizes and two colours."""
+
+    def test_a_smaller_picture_lies_in_a_corner_and_the_rest_is_masked(self):
+        cams = np.array([[300.0, 300, 160, 120, 0, 0, 0, 0, 0], [240.0, 240, 128, 96, 0, 0, 0, 0, 0]])
+        sizes = [(320, 240), (256, 192)]
+        R, t = np.stack([np.diag([1.0, -1, -1])] * 24), np.tile([0, 0, 300.0], (24, 1))
+        t[:, 0], t[:, 1] = 16 * (np.arange(24) % 12) - 88, 40 * (np.arange(24) // 12) - 20  # each apart from all others
+        phone = np.arange(24) % 2
+        poses = board.Poses(frame=np.arange(24), R=R, t=t, phone=phone, cam=cams, corners=np.zeros((63, 3)), rms=np.full(24, 0.2), seen=np.full(24, 30), sharp=np.where(phone == 0, 0.2, 0.1))
+        made = [np.full((h, w, 3), 90, np.uint8) for w, h in sizes]
+        cap = SimpleNamespace(size=sizes[0], sizes=sizes, colour="green", flash=np.arange(24) // 2, each=lambda work, frames, *a: [work(int(f), made[phone[f]], *a) for f in frames])
+        none = np.zeros((24, 320), np.float32)
+        body = mesh.Mesh(np.array([[-20.0, -10, 5], [20, -10, 5], [20, 10, 5], [-20, 10, 5]]), np.array([[0, 1, 2], [0, 2, 3]]), np.zeros(4), np.eye(3), np.zeros(3))
+        with tempfile.TemporaryDirectory() as d:
+            v = views.prepare(cap, poses, laser.Stripes(none, none, none, none, False), body, Path(d), {})
+            self.assertGreater(min(np.bincount(v.phone)), 5)  # the duller of the two is not left out for that
+            for k in range(len(v)):
+                w, h = sizes[v.phone[k]]
+                self.assertEqual((int(v.K[k, 0, 0]), bool(v.masked[k][5:h - 5, 5:w - 5].any()), bool(v.masked[k][h:].all()), bool(v.masked[k][:, w:].all())), (int(cams[v.phone[k], 0]), False, True, True))
+                self.assertEqual(int(v.pictures[k][h // 2, w // 2, 0]), 90)
+            v.pictures = v.masked = None  # let go of the files
+
+    def test_what_both_see_is_brought_to_one_colour(self):
+        import torch
+        import texture
+        phone = np.arange(40) % 2
+        T = torch.rand(9000, 3, dtype=torch.float64) * 0.5 + 0.1
+        white = np.array([[1.0, 1, 1], [0.7, 0.8, 1.1]])  # what each is taken to draw white as; in truth b's red is a tenth brighter
+
+        def average(of, *_):
+            k = int(phone[of[0]])
+            return T * torch.tensor([[1.0, 1, 1], [1.1, 1, 0.95]][k]) * torch.tensor(white[k] / b.light[of[0]][1]), torch.ones(9000)
+        b, r = SimpleNamespace(views=SimpleNamespace(phone=phone), light=[(None, white[k]) for k in phone], average=average), {}
+        texture.match(b, r)
+        (A, _), (B, _) = (average(np.where(phone == k)[0]) for k in (0, 1))
+        self.assertLess(float((torch.log(A) - torch.log(B)).abs().max()), 0.02)
+        self.assertAlmostEqual(r["phones_colours_apart"][0], 0.1, delta=0.01)
+
+
 class Steps(unittest.TestCase):
     def test_a_stopped_rerun_leaves_nothing_old_behind(self):
         with tempfile.TemporaryDirectory() as d:
@@ -614,6 +836,12 @@ class Words(unittest.TestCase):
         self.assertEqual(passport.verdict(self.but("mesh", guessed_share=0.2))[0], "more")
         self.assertEqual(passport.verdict(self.but("poses", kept_back_px=1.1))[0], "bad")
         self.assertEqual(passport.verdict(self.but("poses", posed=30))[0], "bad")
+        self.assertEqual(passport.verdict(self.but("surface", phones_apart_mm=-0.5))[0], "bad")
+
+    def test_of_two_phones_it_says_when_they_moved_on_the_mount(self):
+        flat = {"flashes": 100, "flashes_both_saw": 80, "placed_by_the_other": 30, "mount_off_calibration": [0.02, 0.1]}
+        self.assertEqual(len(passport.decisions(flat)), 1)
+        self.assertIn("calibrate them anew", passport.decisions({**flat, "mount_off_calibration": [0.4, 0.1]})[1])
 
     def test_advice(self):
         self.assertIn("taken away", gaps.advice(self.good["gaps"])[0])

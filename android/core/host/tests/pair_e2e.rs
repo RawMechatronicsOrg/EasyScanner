@@ -313,6 +313,8 @@ fn two_phones_share_the_flashes_and_the_replay_gives_the_joint_the_same() {
             if flashed.contains(&f["ts_ns"].as_i64().unwrap()) {
                 (f["flash_at_ns"], f["flash_ns"], f["laser"]) = (json!(31_000_000), json!(300_000), json!(true));
             }
+            // as a phone reports it wrong: pair.json has what the run went by
+            f["skew_ns"] = json!(9_000_000);
         }
         fs::write(&side, v.to_string()).unwrap();
     }
@@ -324,6 +326,7 @@ fn two_phones_share_the_flashes_and_the_replay_gives_the_joint_the_same() {
     let given: Vec<Value> = lines(&root.join("s/b/engine.jsonl")).into_iter().filter(|l| l["k"] == "frame").collect();
     let lit = given.iter().filter(|l| l["meta"]["flash_at_ns"] == 31_000_000 && l["meta"]["laser"] == true && l["meta"]["exposure_ns"] == 66_346_666).count();
     assert_eq!((given.len(), lit), (film, flashed.len()));
+    assert!(given.iter().all(|l| l["meta"]["skew_ns"] == 12_000_000));
 }
 
 #[test]
@@ -395,7 +398,7 @@ fn a_phone_that_does_not_open_leaves_the_other_closed_and_the_board_dark() {
     let (ok, _, log) = run(&b.url, &["--readout-ns", "29650000", "--readout-ns-b", "29650000"]);
     assert!(!ok && log.contains("phone b: POST /stream/open: no encoder takes the sensor's aspect"), "{log}");
     assert_eq!((a.closes(), b.closes()), (1, 0));
-    assert_eq!(a.opened()[0]["fps"], 14, "two A23 with a laser's pulse of 2.5 ms");
+    assert_eq!(a.opened()[0]["fps"], 15, "two A23 with a laser's pulse of 2.5 ms");
     assert_eq!(board.asked().iter().map(|a| a.1.as_str()).collect::<Vec<_>>(), ["/stop?"]);
     assert!(!out.exists(), "nothing was written");
     // one that is not there: nothing is opened at all

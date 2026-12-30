@@ -1,13 +1,13 @@
 # Two phones in one scan
 
 Two phones on one rigid mount, the line laser between them, both streaming to
-one PC. The scan on the PC ([research/lines](../research/lines/README.md)) and
-the [Scan Tool](../scantool/README.md) take one phone or two; with one nothing
-is different from before.
+one PC. The scan on the PC ([research/lines](../research/lines/README.md)) takes
+one phone or two; with one nothing is different from before. The
+[Scan Tool](../scantool/README.md) walks with one so far.
 
-This is the design, the numbers it stands on, and the formats. **State: being
-built, tried on rendered scenes only. No two phones have streamed together with
-the strobe yet.**
+This is the design, the numbers it stands on, and the formats. **State: tried on
+rendered scenes and with made-up phones only. No two phones have streamed
+together with the strobe yet**: [the first try](#the-first-try-with-two-real-phones).
 
 Words used here: the phones are **a** and **b**, seen from behind the scanner a
 is on the left. The **rig** is both of them; its pose is the pose of a's camera.
@@ -86,7 +86,8 @@ What it has to have:
 | A gyroscope and an accelerometer | The pose between pictures, and where the board is hidden | `stream.imu.kinds` holds 1 and 2 |
 | Android 10 or newer, arm64 | The app | it installs |
 | A hardware encoder for 1440x1080 | The stream | `stream` is not `null` |
-| A short readout, if there is a choice | The frame rate of both: the table above | [measured](../strobe/README.md#the-cameras-readout), not what the phone reports |
+| A lens that does not float | 0.05 deg between the cameras are 1.2 mm of depth ([cad/two-phones](../cad/two-phones/README.md#what-a-small-movement-costs)) | no `"ois": true` in the stream's camera block: the optical stabilisation is off |
+| A short readout, if there is a choice | The frame rate of both: the table above | measured by the flash (`easyscanner-host readout http://PHONE:8080 --strobe http://BOARD`), not what the phone reports: the A23 says 20.1 ms and takes 29.65 |
 
     python research/pair/phone_check.py http://PHONE:8080
 
@@ -99,6 +100,22 @@ the pair gets. Before anything is installed, over USB:
 The two phones need not be of one model: each has its lens, its readout and its
 exposure of its own. The two the old scanner was tried with do not do: neither
 the Galaxy M31 nor the A12 has manual exposure, and the A12 has no gyroscope.
+
+**What to look for.** The slower readout of the two decides. An A23 beside a quick
+phone still films at 17 to 21 frames a second; two quick ones, 15 ms or less each,
+at 26 to 30, and one that also streams 60 frames with manual exposure is worth
+most, to one phone alone too. The A23 streams 30 at most (31 to 120 are refused, at
+640 px too; Android's constrained high-speed mode opens at 120 and gives 10,
+2026-12-30). Whether a phone does 60:
+
+    easyscanner-probe hosted http://PHONE:8080 --fps 60 --exposure-ns 16000000 --iso 200 --seconds 5
+
+No list of readouts can be trusted. Published for Android phones at 30 frames a
+second are 28.9 (Galaxy S20 FE), 32.3 (Pixel 5) and about 33 ms (Pixel 3);
+under 15 ms there are only figures that users typed in, for phones of the Galaxy
+S23's class. By their makers' own declaration a Pixel 6a and 7a have manual
+exposure, times on the common clock and a gyroscope; their readout nobody
+published. A second A23 is the sure choice, and the slowest.
 
 ## Rigid or free
 
@@ -135,6 +152,7 @@ calibrations' folder. One phone's calibrations are not touched.
 
 ```
 two/pair.json
+two/guide.json        what the guide keeps: the brightness of each phone, which one is on the left
 two/a/  live_intrinsics.json  laser_plane.json  boardless.json
 two/b/  live_intrinsics.json  laser_plane.json  boardless.json
 ```
@@ -245,6 +263,67 @@ for twice as long.
 ## Measured
 
 To be measured.
+
+## The first try with two real phones
+
+Each step can fail by itself and says something without the next. Stop where one
+fails and keep its folder: a capture replays.
+
+**Before.** The mount printed and put together
+([cad/two-phones](../cad/two-phones/README.md)), nothing glued yet. The app on both
+phones, both in hosted mode, each with a number of its own (Settings; it is shown
+large). The strobe board's new firmware, sent twice
+([strobe](../strobe/README.md#firmware)). A room that is really dark: the pictures
+are exposed for twice as long as with one phone. Warn whoever is in it of the
+flashes.
+
+1. **Will the second phone do?**
+
+       python research/pair/phone_check.py http://PHONE:8080
+
+2. **Does the laser stay awake?** Without a camera. The first is expected to stay
+   dark, the second to flicker:
+
+       python strobe/strobe.py BOARD run --d 2500 --period-ns 66666667
+       python strobe/strobe.py BOARD run --d 2500 --keep 500 --period-ns 66666667
+
+   If the second is dark too, try `--keep 800`, then 1 kΩ across the laser's switch.
+   If it shows a second, fainter line on something that moves, take less.
+3. **How long does the second phone read out?** The phone still over the board, the
+   lights off:
+
+       easyscanner-host readout http://PHONE:8080 --strobe http://BOARD --lock
+
+   The A23 should say 29.65 ms.
+4. **Both at once**, a minute, nothing calibrated:
+
+       easyscanner-host pair http://LEFT:8080 http://RIGHT:8080 --out DIR --calibrations DIR --strobe http://BOARD --lock --iso 200 --readout-ns 29650000 --readout-ns-b N --seconds 60
+
+   It should say "flashing in step: both phones" and for how long every row of both
+   is open. To look at: `frames` near 15 a second for each, few "skipped by the
+   engine", no "the host fell behind"; and in the pictures of both no dark band at
+   the top or the bottom.
+5. **The guide**, "Two phones", "Calibrate and scan":
+
+       python research/lines/strobed.py --phone http://LEFT:8080 --phone http://RIGHT:8080 --readout-ns-b N --strobe http://BOARD --config engine.json --out DIR --open
+
+   To write down from its last screen: the two cameras' errors (under 0.7 px), how
+   far apart the laser's planes were (under 0.3 deg and 0.6 mm), the distance
+   between the cameras (about 180 mm: measure it with a ruler too).
+6. **The mount.** Calibrate once more without touching the phones, then once after
+   shaking the scanner as a scan does. The three distances and angles say what the
+   mount holds. Only then glue it.
+7. **One thing, with two phones and with one**, one with known sizes and a slot or a
+   step: once each, the same minute of movement. That is the comparison the
+   rendered scenes cannot give.
+8. **A phone that drops out**: switch the Wi-Fi of one off in the middle of a scan
+   and on again after ten seconds. The scan goes on, the screen says both.
+
+What only this can tell: whether the laser's driver takes the pulse that keeps it
+awake; whether both phones film evenly at 15 frames a second when exposed for
+66 ms, and with how much noise; whether Wi-Fi carries two streams; whether the PC
+keeps up; how still the mount holds; and how much of the light of one flash
+reaches both pictures.
 
 ## What was taken from the Normal Scanner
 

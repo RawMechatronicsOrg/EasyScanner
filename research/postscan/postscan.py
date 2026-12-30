@@ -14,6 +14,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("capture", nargs="+", help="several: scans that go on with each other, the board and the thing on it untouched in between")
     p.add_argument("--level", choices=("cloud", "model", "full"), default="model")
+    p.add_argument("--fill", action="store_true", help="at the level model: stereo, but only where the laser did not reach. A pair of phones is filled so by itself")
     p.add_argument("--out", help="default: <capture>.post beside the last")
     p.add_argument("--poses", metavar="boardless.jsonl", help="the tracker's poses, for frames without the board (default: the live run's own, <capture>.engine/boardless.jsonl)")
     p.add_argument("--seconds", nargs=2, type=float, metavar=("FROM", "TO"), help="this part of the film instead of the scan's own start and stop")
@@ -28,7 +29,7 @@ def main():
     name = Path(a.capture[-1]).name
     kind, why = passport.write(job, passport.newest(job), name)  # now already: what follows needs Blender and a free graphics card
     if a.level != "cloud":
-        M = make_model(cap, job, poses, stripes, s, ground, M, full=a.level == "full")
+        M = make_model(cap, job, poses, stripes, s, ground, M, full=a.level == "full", fill=a.fill or len(cap.lens) > 1)
         kind, why = passport.write(job, M, name)
     print("", passport.WORDS[kind], *why, job.out / "passport.html", sep="\n")
 
