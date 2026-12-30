@@ -603,7 +603,7 @@ class Sums(Grid):
         return self.corner + k.min(0) * SIDE * self.size, self.corner + (k.max(0) + 1) * SIDE * self.size
 
     @torch.inference_mode()
-    def ease(self, at_once=40000):
+    def ease(self, at_once=10000):
         """The laser's points, louder than the pictures about them, stand out of the finished room as ridges of 1 to 3 mm. So each cube near the surface is told, once, what those about
         it say of the plane through it, each by how sure it is, and only those that agree with it: another sheet, an edge or a thin thing has no say. -> how many cubes"""
         about = torch.from_numpy(_steps(2 * ABOUT + 1) - ABOUT).to(self.device)
