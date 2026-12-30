@@ -202,7 +202,8 @@ def run(views, mesh, laser, dv, report, only=None):
     if len(a) < 2000:
         report.update(stereo_points=len(a), stereo_used=False)
         return np.zeros((0, 3)), np.zeros((0, 3))
-    P, N, _ = voxel_mean(a[:, :3], 0.45, a[:, 3:6], least=5)
+    # by every second pixel of half as many views they lie thin: there one will do, five views agree on it already
+    P, N, _ = voxel_mean(a[:, :3], 0.45, a[:, 3:6], least=5 if only is None else 1)
     N /= np.linalg.norm(N, axis=1, keepdims=True)
     lo, hi = mesh.V.min(0) - 1.5, mesh.V.max(0) + 1.5
     ok = (P > lo).all(1) & (P < hi).all(1)

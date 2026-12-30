@@ -8,6 +8,7 @@ by a number measured on data kept back from it, and where a step does not help i
 gpy postscan.py <capture>                  the model: .blend, .glb, colours, cloud, passport
 gpy postscan.py <capture> --level cloud    the cloud, the map of gaps and the passport only
 gpy postscan.py <capture> --level full     stereo of the same frames too: fills what the laser missed, checks the rest
+gpy postscan.py <capture> --fill           stereo only where the laser did not reach: half a minute instead of ten
 gpy gaps.py <capture>                      in a minute or two: what was missed and where to stand to get it
 gpy sofar.py <folder>                      the same of a scan that still runs, from its live points: for the guide
 gpy postscan.py <capture> <capture>        scans that go on with each other, board and object untouched in between, as one
@@ -15,6 +16,8 @@ gpy join.py <A.post> <B.post> --out <dir>  two scans of an object, turned over i
 gpy join.py <part.post> <whole.post> --out <dir> --whole    a thin part and the whole thing it belongs to: the car's body alone from inside, the car from outside
 gpy passport.py <folder>                   the page again
 ```
+
+`<capture>` is one phone's or [a pair's](#two-phones).
 
 The board, the lens and the film are read and solved by [`../shared/`](../shared/__init__.py), as in the tracker's programs.
 [`../lines/strobed.py`](../lines/README.md) asks `sofar.py` during a scan, runs `gaps.py` after each and `postscan.py` when asked to.
@@ -68,6 +71,80 @@ They say how far the measurements agree with each other. Whether they agree with
 off by a percent makes a model off by a percent. The limits are in `passport.py`; they were set on two scans of one
 object (2026-12-28) and will want moving when there are more.
 
+## Two phones
+
+```
+gpy postscan.py <pair>       the folder with pair.json, a/ and b/ in it
+gpy postscan.py <pair>/a     one of the two alone: each is a capture of its own
+```
+
+Two phones on one mount, the laser between them, both lit by the same flashes ([docs/TWO_PHONES.md](../../docs/TWO_PHONES.md)). A pair's
+capture goes wherever one phone's does: to `gaps.py`, several after each other, one of the two phones going on alone among them. Each phone
+has its lens, its picture's size, its white and its tracker's log. **No pair of phones has been filmed yet: all of this ran on made up films only.**
+With one phone the results are what they were.
+
+| Step | With two |
+|---|---|
+| poses | A flash has one pose, from the corners in both pictures. One in which a single phone saw the board gives the other its place; seven corners in each are enough together. Where b's camera is in a's is solved along with it (`pair.py`), held by the calibration as far as that is sure of itself; without one (`"rig": null`) eight flashes in which both saw the board do. The lenses are refined for both or for neither |
+| | a flash given a wrong number, whose pose fits one of its two pictures only, is taken as two |
+| | the board in neither: each phone's tracker is judged against the board by itself, as with one phone, and what is left of the two is one pose, each weighed by how well it did |
+| surface | one sheet of light, fitted to what both see of it on the paper; the points of both in one cloud. How far one phone's surface lies from the other's stands in the passport: 0.4 mm and more is a lens or a mount that is wrong |
+| gaps | A place counts as seen when either saw it. The place to stand is for the middle between the phones, held side by side on a level: what either sees from there and the laser reaches |
+| stereo | at the level `model` already, but only where the laser did not reach (`--fill` does the same with one phone) |
+| colour | each phone's lamp and white from the paper in its own pictures; then both brought to one colour on what both see |
+
+Refused: two phones of which nothing tells how they stand to each other, and the laser's line lying across the pictures of the one and
+standing in the other's.
+
+### What it is worth
+
+Measured on `synth.py --pair` (2026-12-30): a plate of 100 x 70 mm with three posts on it, one round about it with 360 flashes, lenses, mount and laser
+calibrated a little wrong, two frames of a hundred lost and of as many the flash not known; the phones 160 mm apart.
+
+| | One phone, 360 frames | The two, 360 flashes | One at twice the frame rate, 720 frames |
+|---|---|---|---|
+| camera's place, median / 95 %, mm | 0.035 / 0.079 | 0.025 / 0.053 | |
+| frames placed where a picture shows 0 to 15 of the board's corners | 20 % | 62 % | |
+| of the body reached by the laser | 55 % and 56 % | 68 % | 74 % |
+| cloud off the body, median / 95 %, mm | 0.14 / 0.37 | 0.14 / 0.35 | 0.14 / 0.34 |
+
+**Two phones at 15 frames a second are no quicker than one at 30**: there is one line, and where it passes rarely twice as many of its passes beat a
+second look at each. What the second phone brings is what one camera cannot see from where the hand can be. By what is lit and in sight alone
+(`synth.py - --reach`, 900 flashes, the phones 180 mm apart), of the same body:
+
+| The way about it | One phone | Two | One at twice the frame rate |
+|---|---|---|---|
+| from one side | 47 % | 65 % | 48 % |
+| a quarter round | 65 % | 74 % | 67 % |
+| half round | 80 % | 84 % | 83 % |
+| all round | 93 % | 98 % | 100 % |
+
+An L-shaped bracket, which hides little of itself, a quarter round: 63 % each way.
+
+**The mount** by its calibration or by the film, from the same scan. The calibration was made with lenses that are a little off, as a real one is:
+
+| | b's place in a off by | Poses off at the object, median |
+|---|---|---|
+| held by the calibration as sure as it is, more loosely once the lenses are refined | 0.001°, 0.004 mm | 0.02 mm |
+| the same without the "more loosely" | 0.21°, 0.47 mm | 0.52 mm |
+| held fast at the calibration | 0.40°, 0.47 mm | 1.1 mm |
+| no calibration | 0.002°, 0.010 mm | 0.02 mm |
+| b saw the board in 12 flashes only: with the calibration / without | 0.010°, 0.05 mm / 0.013°, 0.07 mm | 0.04 / 0.06 mm |
+
+So the film finds the mount better than any calibration, as soon as a few flashes show the board to both; the calibration is for when they do not.
+The passport says when the phones have moved on the mount since.
+
+**Stereo.** The two pictures of one flash, put into every search beside those of other moments, changed nothing: as much reached, the same error. The poses are
+good to 0.02 mm already, so a distance known exactly adds nothing. Left out. What did help, with one phone as with two, is to search only where the laser did
+not reach, by every second pixel, in the few dozen views that show it:
+
+| | Time | Points added |
+|---|---|---|
+| a toy car, one phone, real film: `--level full` | 11 min | 1140 |
+| the same, `--fill` | 1.2 min | 1236 |
+
+The colours of the two, one drawing white as 0.86, 0.72, 0.6 of the other, came out within 1.3 % of each other by the paper alone, and are brought together from there.
+
 ## Checked on
 
 Bodies whose truth is known, scanned in the computer: a bent board, a lens and a laser calibration that are off, noise, a
@@ -117,7 +194,9 @@ film with the board really out of sight was tried.** The thing itself must still
 ```
 gpy test_postscan.py                        the parts, on known data; some five minutes
 gpy synth.py <dir> --body box --frames 800  a synthetic scan (`--down 180`: turned over)
+gpy synth.py <dir> --pair                   the same by two phones
 gpy synth.py <dir> --judge <dir>.post       what came out of it against the truth
+gpy synth.py - --reach --body posts         what one phone and what two can see of a body, nothing written
 ```
 
 ## Known to be weak
