@@ -1039,6 +1039,14 @@ mod tests {
                 let p = &self.phones[*eye];
                 let s = p.shutter;
                 let on_board = |ns: i64| p.board_ns((ts + ns) as f64) / 1000.0;
+                // a board that has stopped is found out when it is told again, twice a second: until then it is believed to flash
+                if self.restarts.is_some_and(|at| (at - 0.1..at + 0.7).contains(&(on_board(0) / 1e6 - 1.0))) {
+                    if let Some(n) = when.n {
+                        assert!(n > last[*eye], "the numbers grow");
+                        last[*eye] = n;
+                    }
+                    continue;
+                }
                 let (opens, over) = (on_board(0), on_board(s.skew_ns + s.exposure_ns));
                 let from = self.board.pulses.partition_point(|x| (x.1 as f64) < opens - 20_000.0);
                 let touch: Vec<&(char, i64, i64)> =
