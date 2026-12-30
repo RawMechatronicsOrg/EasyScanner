@@ -1,0 +1,25 @@
+Phone mount for the 25 x 25 mm tube, two-phone scanner
+
+A remix of Tripod Mobile Phone Clamp V2 by Stamos
+https://www.printables.com/model/25969-tripod-mobile-phone-clamp-v2
+https://www.printables.com/@Stamos
+
+Everything in this directory (the model in models/ and the printable parts in
+export/) is licensed under the Creative Commons Attribution-NonCommercial-
+ShareAlike 4.0 International License (CC BY-NC-SA 4.0):
+
+    https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+
+SPDX-License-Identifier: CC-BY-NC-SA-4.0
+
+Modified by the EasyScanner contributors, 2026: the clamp's lower part is cut
+at its sole; what is above it turns on a hinge with a lock, on a channel of its
+own for a 25 x 25 mm tube; see models/phone_mount.py and ../README.md.
+
+It also uses the profile snap-on channel from ../../models/profile_clip.py
+(CERN-OHL-S-2.0); as part of this remix it is additionally licensed under
+CC BY-NC-SA 4.0 by the same copyright holders. What the original model is
+itself a remix of is said in ../../phone-clamp/LICENSE.
+
+The material is provided as-is, without warranties of any kind; see section 5
+of the licence.

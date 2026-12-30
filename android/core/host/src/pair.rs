@@ -867,6 +867,8 @@ struct Known {
     at: [Vec<(i64, i64)>; 2],
     /// The flash of a frame by its record in the film: where in it, how long, and whether with the laser.
     records: [HashMap<i64, FrameMeta>; 2],
+    /// The readouts the run went by, in place of what the records say.
+    readout_ns: [Option<i64>; 2],
     /// b's camera clock to a's, where no flash tells.
     clocks: Option<[Fit; 2]>,
     /// A phone that dropped out or came back, and when, a's clock.
@@ -874,8 +876,9 @@ struct Known {
 }
 
 impl Known {
-    fn read(dir: &Path, captures: [&Capture; 2], notes: &mut Vec<String>) -> Result<Known, String> {
-        let mut k = Known { flashes: Default::default(), at: Default::default(), records: Default::default(), clocks: None, drops: Vec::new() };
+    fn read(dir: &Path, about: &Value, captures: [&Capture; 2], notes: &mut Vec<String>) -> Result<Known, String> {
+        let readout_ns = [A, B].map(|e| about["eyes"][e]["readout_ns"].as_i64());
+        let mut k = Known { flashes: Default::default(), at: Default::default(), records: Default::default(), readout_ns, clocks: None, drops: Vec::new() };
         // one flash is one moment
         let mut moments: BTreeMap<i64, i64> = BTreeMap::new();
         for l in jsonl(&dir.join(PAIR_LOG), notes)? {
@@ -1051,6 +1054,9 @@ impl InTurn for EyeTurn {
     }
 
     fn lit(&self, ts_ns: i64, meta: &mut FrameMeta) {
+        if meta.skew_ns.is_some() {
+            meta.skew_ns = self.known.readout_ns[self.tap.eye].or(meta.skew_ns);
+        }
         if let Some(m) = self.known.records[self.tap.eye].get(&ts_ns) {
             (meta.flash_at_ns, meta.flash_ns, meta.laser) = (m.flash_at_ns, m.flash_ns, m.laser);
         }
@@ -1090,7 +1096,7 @@ pub fn replay(o: &ReplayOptions) -> Result<ReplaySummary, String> {
     let dirs = EYES.map(|e| o.pair.join(e));
     let captures = [Capture::open(&dirs[A])?, Capture::open(&dirs[B])?];
     let mut notes = Vec::new();
-    let known = Arc::new(Known::read(&o.pair, [&captures[A], &captures[B]], &mut notes)?);
+    let known = Arc::new(Known::read(&o.pair, &about, [&captures[A], &captures[B]], &mut notes)?);
     if known.flashes.iter().any(HashMap::is_empty) {
         notes.push(format!("{PAIR_LOG} names no flash of one of the phones: nothing says which of their frames are of one moment"));
     }
@@ -1200,6 +1206,7 @@ mod tests {
             flashes: [HashMap::from([(100, f(7, 150))]), HashMap::from([(9_000, f(7, 150)), (9_200, f(9, 350))])],
             at: [vec![(100, 150)], vec![(9_000, 150), (9_200, 350)]],
             records: Default::default(),
+            readout_ns: [None; 2],
             clocks: None,
             drops: Vec::new(),
         };
