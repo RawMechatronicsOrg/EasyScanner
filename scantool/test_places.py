@@ -469,6 +469,44 @@ def test_what_the_tracker_lays_goes_from_the_film_to_the_places():
     assert abs(b.spent[0] - 0.8) < 1e-9 and abs(b.spent[1] - 0.5) < 1e-9  # a gap is no time in either
 
 
+def test_the_cards_are_not_asked_for_more_than_they_can_do():
+    import build
+    assert [build.every(rate) for rate in (30, 29, 22, 20, 15, 10, 7, 1)] == [1, 1, 2, 2, 2, 3, 4, 30]
+
+
+@pytest.mark.parametrize("how, alone", (("off", False), ("end", False), ("walk", False), ("walk", True)))
+def test_with_steady_every_line_is_taken_and_the_net_is_asked_only_for_what_is_kept(how, alone):
+    import walk
+    from lines import Lines
+    b, sent, asked = bare_build(), [], []
+    b.lines = Lines()
+    lens = walk.Lens({"fx": 330.0, "fy": 330.0, "cx": 239.5, "cy": 179.5, "dist": [0.0] * 5, "width": 480, "height": 360}, (480, 360))
+    line = np.c_[np.arange(480.0), np.full(480, 180.0), np.full(480, 1.5)]
+    away, back = {30, 31, 32}, 60  # lost for a moment; and the board begins the map anew, seen only between two pictures
+
+    def shots(start, until, step):
+        asked.append(step)
+        for n in range(0, 90, step):
+            yield walk.Shot(n, n / 30, None, looking([0.002 * n, 0, 0], [1.5, 0, 0]), line, n not in away and n != back - 1, b"", board=n == back - 1)
+    b.a, b.alone, b.walk = Namespace(new=1, rate=15, start=0, until=None, pace=1e9, live=None), alone, Namespace(lens=lens, shots=shots)
+    b.send = lambda batch: sent.append(batch[0][1])
+    if how != "off":
+        b.between = Past() if how == "end" else b.past
+    b.least = 3 if how == "walk" else 1
+    b.feed()
+    n, told = [s.n for s in sent], [a[0] for a in b.past.lines]
+    due = [i for i in range(0, 90, 3 if how == "walk" else 2) if i not in away]
+    assert asked == [2 if how == "off" else 1] and "broken" not in b.stats
+    assert len(b.held) == (3 if how == "walk" else 4) and set(told) >= set(n) and not set(told) & {s.n for s in b.held} and told == sorted(told)
+    assert set(due) == set(n) | {s.n for s in b.held}
+    rest = [i for i in range(90) if i % (3 if how == "walk" else 2) and i not in away and i != back - 1]
+    if how == "walk":  # they are there at once, each in its turn, and the time that passes is that of all frames
+        assert set(told) == set(n) | set(rest) and all(s.leg == (s.n >= back and not alone) for s in sent)
+        assert not alone or abs(b.spent[0] - 87 / 30) < 0.01
+    else:
+        assert told == n and (how == "off" or [a[0] for a in b.between.lines] == rest)
+
+
 def test_pictures_are_held_against_the_others_once_more_where_that_failed():
     import build
     b, came, linked = bare_build(), [["a", "b"], ["c"]], []
