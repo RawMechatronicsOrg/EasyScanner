@@ -158,12 +158,12 @@ itself: nothing of the one had a say in the other's. "Before" is the lens and th
 
 | | | Before | `calibrate.py` |
 |---|---|---|---|
-| The lens at four fifths of the way to the picture's corners, against the calibration by the other walk | both | 3 to 9 px | 1 px |
+| The lens at four fifths of the way to the picture's corners, against the calibration by the other walk | both | 2 to 9 px | 1.0 to 1.6 px |
 | The line's left end on flat walls, off straight | first walk | 3.8 px | 0.8 px |
 | | second | 1.7 px | 0.3 px |
-| Ranges at the outer parts of the line against the depth that later pictures alone give, median | first | 0.77 % | 0.55 %, change -0.21 [-0.32, -0.06] |
-| | second | 0.62 % | 0.50 %, change -0.12 [-0.22, +0.01] |
-| Facing walls, how much further apart the first walk has them than the second: 2.23, 3.58, 3.77, 3.46 m | both | +10, +28, +36, +35 mm | +2, -2, +11, +1 mm |
+| Ranges at the outer parts of the line against the depth that later pictures alone give, median | first | 0.77 % | 0.56 %, change -0.20 [-0.30, -0.06] |
+| | second | 0.62 % | 0.45 %, change -0.17 [-0.23, -0.02] |
+| Facing walls, how much further apart the first walk has them than the second: 2.23, 3.58, 3.77, 3.46 m | both | +10, +28, +36, +35 mm | +4, +7, +20, +10 mm |
 
 Rooms built with either (`--steady`, two parts of each kind held back; the laser held back is put right by the same numbers as the room, so it cannot tell which numbers are true, only which fit together):
 
@@ -184,7 +184,7 @@ pixels of the new one; what it would say to pictures without the new lens was no
 - **A print of the wrong size.** One that is a per cent larger than the settings say makes every room a per cent too small, and nothing in the film can tell. Measure the print with a ruler, over as many squares as there are: eight of 45 mm are 360 mm.
 - **A laser that moves after the film.** The walk of 2026-12-27 looks as if it had: before the walk there is no more than half of the lean that its walls ask for, and no calibration by the film before the walk takes that away.
   A move in the middle of the film is noticed when it is 4 px of the picture, a centimetre and a half at a metre; one of 2 px just so.
-- The outermost tenth of the picture, in the very corners: hardly anything is ever seen there, and two films had it 3 px apart.
+- The outermost tenth of the picture, in the very corners: hardly anything is ever seen there, and two films had it 4 to 5 px apart.
 
 ## Without a board
 
