@@ -61,8 +61,8 @@ static void forget(void)
 static strobe_train_t train(int64_t t0, int64_t hold)
 {
     strobe_train_t t = { .t0_us = t0, .period_ns = 33321484, .from_us = now, .until_us = now + hold };
-    t.ch[0] = (strobe_channel_t){ .width_us = 2000, .every = 1 };
-    t.ch[3] = (strobe_channel_t){ .width_us = 1500, .delay_us = 250, .every = 2 };
+    t.ch[0] = (strobe_channel_t){ .steps = 1, .width_us = { 2000 }, .every = 1 };
+    t.ch[3] = (strobe_channel_t){ .steps = 1, .width_us = { 1500 }, .delay_us = 250, .every = 2 };
     return t;
 }
 
@@ -98,12 +98,48 @@ int main(void)
     t0 = now + 1000, begun = now;
     while (now < begun + 1000 * FRAME) {
         t = train(t0, 60 * FRAME);
-        t.ch[3] = (strobe_channel_t){ .width_us = 1500, .delay_us = 250, .every = 1, .keep_us = 500 };
+        t.ch[3] = (strobe_channel_t){ .steps = 1, .width_us = { 1500 }, .delay_us = 250, .every = 1, .keep_us = 500 };
         outputs_run(&t);
         until(now + 20 * FRAME + rand() % FRAME, 40);
     }
     frames = (now - t0) / FRAME + 1;
     CHECK(llabs(rises[25] - frames) <= 1 && llabs(rises[33] - 2 * frames) <= 4);
+
+    /* a cycle asked for again at any moment, each time a little earlier or later as the clocks' fits have it, its lengths changed now and
+     * then: every frame has its flash, and that is as long as asked but where the train was asked for just then, or the one before was */
+    outputs_stop();
+    until(now + 100000, 0);
+    forget();
+    t0 = now + 1000, begun = now;
+    int64_t wander = 0, cut = 0, flashes = 0;
+    uint32_t base = 300;
+    int lost = 0;
+    for (int64_t k = 0; now < begun + 3000 * FRAME; k++) {
+        wander = rand() % 161 - 80;
+        if (k % 4 == 0) base = 200 + (uint32_t)rand() % 300;
+        t = train(t0 + wander, 60 * FRAME);
+        t.ch[0] = (strobe_channel_t){ .steps = 2, .width_us = { base, 4 * base }, .delay_us = 5000 - 2 * base, .every = 1 };
+        t.ch[3] = (strobe_channel_t){ .steps = 1, .width_us = { 2500 }, .delay_us = 3750, .every = 1 };
+        outputs_run(&t);
+        /* from the middle between two flashes to the next, one of each; those the train was asked for in are counted, not looked at */
+        int64_t f = (now - t0 - 5000 + FRAME / 2) * 1000 / 33321484 + 1;
+        until(t0 + f * 33321484 / 1000 + 5000 + FRAME / 2, 20);
+        for (int i = 0; i < 6; i++) {
+            int64_t was = rises[25], was_d = rises[33];
+            f++;
+            until(t0 + f * 33321484 / 1000 + 5000 + FRAME / 2, 20);
+            flashes++;
+            lost += rises[25] != was + 1 || rises[33] != was_d + 1;
+            cut += llabs(fell[25] - rose[25] - (f % 2 ? 4 : 1) * (int64_t)base) > 22;
+        }
+        /* every other time just as the laser's pulse is due */
+        until(k % 2 ? now + rand() % FRAME : t0 + (f + 1) * 33321484 / 1000 + 3650 + rand() % 200, 20);
+    }
+    int64_t due = (now - t0 - 5000) / FRAME + 1;
+    printf("a cycle asked for anew every 7 frames or so, at any moment: %d flashes in %lld frames, the laser %d\n", rises[25], (long long)due, rises[33]);
+    CHECK(flashes > 1500 && lost == 0 && cut == 0);
+    /* a flash shorter than the trains lie apart may still be over before it was asked for */
+    CHECK(llabs(rises[33] - due) <= 1 && llabs(rises[25] - due) <= 3);
 
     /* its phase moved about at random moments: never two flashes within half a frame, none longer than asked */
     int64_t last = fell[25], gap = INT64_MAX;
@@ -148,12 +184,56 @@ int main(void)
     until(now + 200000, 0);
     CHECK(!level[33] && alarm_at < 0);
 
+    /* the laser held on while an LED flashes, asked for again in the middle of that flash and for a millisecond or two only, over
+     * before the flash is; or for a little longer, over before the new train may begin: it goes out when its time is over */
+    for (int64_t hold = 1000; hold <= 40000; hold += 3000) {
+        outputs_stop();
+        until(now + 100000, 0);
+        t = (strobe_train_t){ .t0_us = now + 1000, .period_ns = 33321484, .from_us = now, .until_us = now + 2000000 };
+        t.ch[0] = (strobe_channel_t){ .steps = 1, .width_us = { 2500 }, .every = 1 };
+        t.ch[3] = (strobe_channel_t){ .steady = true };
+        outputs_run(&t);
+        until(now + 1100, 0);
+        CHECK(level[25] && level[33]);
+        t.from_us = now;
+        t.until_us = now + hold;
+        outputs_run(&t);
+        until(t.until_us > now + 2400 ? t.until_us - 5 : now + 2380, 0);
+        CHECK(level[33]);
+        until(now + 200, 0);
+        CHECK(!level[33] && !level[25] && alarm_at < 0 && !outputs_state().running);
+        until(now + 200000, 0);
+        CHECK(!level[33]);
+    }
+
+    /* asked for again in the middle of a pulse, for one that is due right after it: the LED rests for that pulse first, ten times as
+     * long as it was on */
+    for (int64_t after = 100; after < 2500; after += 200) {
+        outputs_stop();
+        until(now + 100000, 0);
+        strobe_train_t r = { .t0_us = now + 1000, .period_ns = 5000000, .from_us = now, .until_us = now + 2000000 };
+        r.ch[0] = (strobe_channel_t){ .steps = 1, .width_us = { 2500 }, .every = 10 };
+        CHECK(strobe_refuse(&r, OUTPUT_LIMITS) == NULL);
+        outputs_run(&r);
+        until(now + 1000 + after, 0);
+        CHECK(level[25]);
+        int64_t before = rose[25];
+        int n = rises[25];
+        r.t0_us += 5000;
+        r.from_us = now;
+        outputs_run(&r);
+        while (rises[25] == n && now < before + 400000) until(now + 50, 0);
+        CHECK(rises[25] == n + 1 && rose[25] - before >= 25000 - 250);
+    }
+
     /* trains asked for one after another, each within the limits, light an LED no more of the time than one does */
     until(now + 100000, 0);
     int64_t on = 0, from = now, lit = 0;
     for (int i = 0; i < 4000; i++) {
         strobe_train_t r = { .t0_us = now, .period_ns = 5000000, .from_us = now, .until_us = now + 2000000 };
-        r.ch[0] = (strobe_channel_t){ .width_us = 2500, .delay_us = (uint32_t)(rand() % 5000), .every = 10 };
+        r.ch[0] = (strobe_channel_t){ .steps = 1, .width_us = { 2500 }, .delay_us = (uint32_t)(rand() % 5000), .every = 10 };
+        /* and cycles with all of their light at the beginning */
+        if (i % 2) r.ch[0] = (strobe_channel_t){ .steps = 8, .width_us = { 2500, 1500 }, .delay_us = (uint32_t)(rand() % 2500), .every = 1 };
         CHECK(strobe_refuse(&r, OUTPUT_LIMITS) == NULL);
         outputs_run(&r);
         int64_t end = now + 1000 + rand() % 12000;
@@ -170,7 +250,7 @@ int main(void)
     /* a crash in the middle of a pulse */
     outputs_stop();
     until(now + 100000, 0);
-    outputs_run(&(strobe_train_t){ .t0_us = now, .period_ns = 33321484, .until_us = now + 900000, .ch = { [0] = { .width_us = 2000, .every = 1 }, [3] = { .steady = true } } });
+    outputs_run(&(strobe_train_t){ .t0_us = now, .period_ns = 33321484, .until_us = now + 900000, .ch = { [0] = { .steps = 1, .width_us = { 2000 }, .every = 1 }, [3] = { .steady = true } } });
     for (int i = 0; i < 1000 && !level[25]; i++) until(now + 100, 0);
     CHECK(level[25] && level[33]);
     __wrap_esp_panic_handler(NULL);

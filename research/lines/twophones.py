@@ -282,6 +282,7 @@ class Pair(st.Guide):
     """The guide with two phones. `at`: which of them the frame, the request or the word at hand is of."""
 
     HEADS = {2}
+    RATE = 15
     FLOWS = {"scan": ("dark", "scan", "result"), "calibrate": ("sharp", "light", "camera", "laser", "mount", "scan", "result")}
     TITLES = st.Guide.TITLES | {"camera": "Cameras", "mount": "Mount"}
 
@@ -597,14 +598,14 @@ class Pair(st.Guide):
         self.without = all(told)
         return ["--boardless", *(["--board-s", str(self.a.board_s)] if self.a.board_s else [])] if self.without else []
 
-    def start(self, name, *flashes):
+    def start(self, name, *flashes, more=()):
         """As with one phone. A flash is measured for the one and then for the other: it takes twice as long."""
         self.close()
         self.aim()
         k = self.kept() if self.kept().get("led_us") == self.a.led_us else {}
         self.isos = [iso or k.get(x) or self.ISO for iso, x in zip(self.isos, ("iso", "iso_b"))]
         self.begun, self.waved = time.monotonic(), False
-        self.run = Both(self, name, Path(self.a.calibrations).parent if name.startswith("scan") else self.new, "--iso", str(self.isos[0]), "--iso-b", str(self.isos[1]), "--adjust", "live", *self.beside(name), *(x for f in flashes for x in ("--flash", f)))
+        self.run = Both(self, name, Path(self.a.calibrations).parent if name.startswith("scan") else self.new, "--iso", str(self.isos[0]), "--iso-b", str(self.isos[1]), "--adjust", "live", *self.beside(name), *(x for f in flashes for x in ("--flash", f)), *more)
         self.show(text="Catching the flash for the one phone, then for the other. Hold them over the board and keep still for half a minute.", alert="", progress=0.02)
         ratio, lin = [None, None], lambda x: (x / 255) ** 2.2
         for h in self.frames(120):
@@ -663,6 +664,7 @@ class Pair(st.Guide):
 
     def light(self):
         """Each camera's brightness found, by the flash of the LEDs alone."""
+        self.warn("light")
         self.lights_out("light", "Now turn off the lights. The flashes will do.")
         self.pause(3)
         for i in range(12):
@@ -746,6 +748,7 @@ class Pair(st.Guide):
         films = [f for f in (self.kept().get("films") or [])[:1] if Path(f).is_dir()]
         if not films or not all((self.new / "two" / e / "live_intrinsics.json").is_file() for e in EYES):
             raise Missing("The cameras come before the laser", "The film of the board for the two cameras is not there.", ["Calibrate from the start: it is one go."])
+        self.warn("laser")
         self.show("laser", "Clear the board", "Nothing on it: the laser’s line is to lie on the board itself. Do not look into the beam.", say="Now the laser. Take everything off the board and point the line at it. The laser is about to come on.")
         self.pause(2)
         _, lit = self.start("plane", f"a={self.a.led_us}", f"d={self.a.laser_us}")
@@ -884,4 +887,5 @@ class Pair(st.Guide):
         two = lambda k, d=0: " / ".join(number(x[H[k]] if x is not None else None, d) for x in last)  # noqa: E731
         each = {"frames accepted": re.sub(r"(\d+)", r"\1%", two("accept")), "distance, mm": two("distance"), "corners": two("corners"), "corner error, px": two("rms", 2), "line, px": two("laser"), "points held": " / ".join(str(e.get("points", "-")) for e in eyes), "tracker, ms": " / ".join(number(e.get("ms"), 1) for e in eyes)}
         lit = s.get("strobe") or {}
+        each["flash, ms (burnt out)"] = " / ".join(self.flashed(lit.get(e)) for e in EYES)
         return [[k, each.get(k, v)] for k, v in rows] + ([["both open, ms", number(lit["overlap_ms"], 1)]] if lit.get("overlap_ms") is not None else [])

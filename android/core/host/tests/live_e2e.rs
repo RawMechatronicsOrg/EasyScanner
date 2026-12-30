@@ -1064,7 +1064,7 @@ fn hosted_the_laser_is_woken_again_after_a_hole_in_the_film() {
     if !ready() {
         return;
     }
-    let (board, asked) = board();
+    let (board, asked) = board(false);
     // 2.7 s without a frame: the board has gone dark by itself, and the laser's driver has gone to sleep
     let fake = FakeHosted::start(Plan { frames: Some(300), lost: 110..190, ..Plan::default() });
     let out = root("strobe-hole");
@@ -1082,8 +1082,8 @@ fn hosted_the_laser_is_woken_again_after_a_hole_in_the_film() {
 }
 
 /// A strobe's board on the synthetic camera's own clock, 5 s ahead of it,
-/// so that a train can be held against the frames to the microsecond.
-fn board() -> (Server, Arc<Mutex<Vec<(i64, String)>>>) {
+/// so that a train can be held against the frames to the microsecond. `cycle`: its firmware knows flashes of different lengths in turn.
+fn board(cycle: bool) -> (Server, Arc<Mutex<Vec<(i64, String)>>>) {
     let asked: Arc<Mutex<Vec<(i64, String)>>> = Arc::default();
     let log = asked.clone();
     let start = Instant::now();
@@ -1097,7 +1097,11 @@ fn board() -> (Server, Arc<Mutex<Vec<(i64, String)>>>) {
             log.lock().unwrap().push((now, format!("{}?{}", r.path, q.join("&"))));
         }
         let hold = r.query("hold_ms").and_then(|h| h.parse::<i64>().ok()).unwrap_or(0);
-        Answer::json(200, &json!({"device": "easyscanner-strobe", "version": 1, "boot": 77, "now_us": now, "until_us": now + hold * 1000}))
+        let mut state = json!({"device": "easyscanner-strobe", "version": 1, "boot": 77, "now_us": now, "until_us": now + hold * 1000});
+        if cycle {
+            state["cycle"] = json!(8);
+        }
+        Answer::json(200, &state)
     };
     (Server::start(TcpListener::bind("127.0.0.1:0").unwrap(), Arc::new(handler)).unwrap(), asked)
 }
@@ -1107,7 +1111,7 @@ fn hosted_a_strobe_is_run_in_step_with_the_frames() {
     if !ready() {
         return;
     }
-    let (board, asked) = board();
+    let (board, asked) = board(false);
     let fake = FakeHosted::start(Plan { frames: Some(330), ..Plan::default() });
     let out = root("strobe");
     let strobe = format!("http://{}", board.addr());
@@ -1164,4 +1168,54 @@ fn hosted_a_strobe_is_run_in_step_with_the_frames() {
     }
     eprintln!("{} lit frames, the pulses at most {worst:.0} us off the middle of the window; {} trains", lit.len(), trains.len());
     assert!(worst < 1000.0, "{worst} us");
+}
+
+/// A short and a long flash in turn, on a board that knows cycles and on one that does not: each frame's record has the length the board
+/// was told for that very frame. And where their lengths are to be found from the pictures of a film that is as bright whatever flashes,
+/// it is the room that lights it: that is said, and no frame has a flash any more.
+#[test]
+fn hosted_each_frame_has_the_length_of_its_own_flash() {
+    if !ready() {
+        return;
+    }
+    for (name, cycle, options) in [("strobe-two", true, &["a=300|1200"][..]), ("strobe-one", false, &["a=300|1200"]), ("strobe-lamp", true, &["a=1200", "--two-flashes", "4", "--auto-flash"])] {
+        let (board, asked) = board(cycle);
+        let fake = FakeHosted::start(Plan { frames: Some(330), ..Plan::default() });
+        let (out, url) = (root(name), format!("http://{}", board.addr()));
+        let mut args = vec!["live", &fake.url, "--out", out.to_str().unwrap(), "--lock", "--script", "none", "--seconds", "11", "--no-stdin", "--strobe", &url, "--no-measure", "--readout-ns", "29000000", "--flash", "d=2500", "--flash"];
+        args.extend(options);
+        let text = finish(host(&args));
+        assert!(text.contains("outcome done"), "{text}");
+        let (capture, _) = the_capture(&out);
+        let st = lines(&capture.join("stream.jsonl"));
+        let told = |what: &str| st.iter().any(|l| l["k"] == "strobe" && l["what"] == what);
+        assert_eq!((told("warning"), told("no cycle"), told("outshone")), (true, !cycle, name == "strobe-lamp"), "{st:?}");
+        let run: Value = serde_json::from_str(&fs::read_to_string(capture.join("run.json")).unwrap()).unwrap();
+        let xs = run["stream"]["last_status"]["clock"]["exchanges"].as_array().unwrap().clone();
+        let x = xs.iter().min_by_key(|x| x["t4_ns"].as_i64().unwrap() - x["t1_ns"].as_i64().unwrap()).unwrap();
+        let ahead_us = x["t2_us"].as_i64().unwrap() as f64 - (x["t1_ns"].as_i64().unwrap() + x["t4_ns"].as_i64().unwrap()) as f64 / 2000.0;
+        let asked = asked.lock().unwrap();
+        let trains: Vec<&(i64, String)> = asked.iter().filter(|a| a.1.contains("&a=")).collect();
+        let of = |t: &str, k: &str| -> String { t.split(['?', '&']).find_map(|p| p.strip_prefix(&format!("{k}="))).unwrap().to_string() };
+        let mut seen = BTreeMap::<i64, usize>::new();
+        for f in lines(&capture.join("engine.jsonl")).iter().filter(|l| l["k"] == "frame" && !l["meta"]["flash_ns"].is_null()) {
+            // the middle of the time every row is open, on the board's clock, and the train it ran then
+            let at = f["ts_ns"].as_i64().unwrap() as f64 / 1000.0 + ahead_us + 31_000.0;
+            let t = &trains.iter().rev().find(|t| (t.0 as f64) < at).unwrap().1;
+            let (t0, period): (f64, f64) = (of(t, "t0_us").parse().unwrap(), of(t, "period_ns").parse::<f64>().unwrap() / 1000.0);
+            let a = of(t, "a");
+            let widths: Vec<i64> = a.split(',').next().unwrap().split('|').map(|w| w.parse().unwrap()).collect();
+            let step = ((at - 31_000.0 - t0) / period).round() as i64;
+            let us = widths[step.rem_euclid(widths.len() as i64) as usize];
+            assert_eq!(f["meta"]["flash_ns"], json!(us * 1000), "{f} by {t}");
+            *seen.entry(us).or_default() += 1;
+        }
+        let of_us = |us: i64| seen.get(&us).copied().unwrap_or(0);
+        eprintln!("{name}: frames by the length of their flash, us: {seen:?}; {} trains", trains.len());
+        match name {
+            "strobe-two" => assert!(of_us(300) > 40 && of_us(1200) > 40 && seen.len() == 2, "{seen:?}"),
+            "strobe-one" => assert!(of_us(1200) > 80 && seen.len() == 1, "{seen:?}"),
+            _ => assert!(seen.values().sum::<usize>() < 40, "{seen:?}"),
+        }
+    }
 }

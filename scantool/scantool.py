@@ -362,7 +362,7 @@ class ScanTool(room.Room):
     def lit_again(self):
         """The stream anew, with the flashes in step: without them what is seen says nothing of the brightness."""
         for _ in range(4):
-            ratio, lit = self.start("room", f"a={self.a.led_us}", f"d={self.a.laser_us}")
+            ratio, lit = self.start("room", f"a={self.a.led_us}", f"d={self.a.laser_us}", more=self.lamps())
             if lit:
                 return
             self.still_bright(ratio)
@@ -665,7 +665,10 @@ class Trial(ScanTool):
     MODES, WAYS = {}, {}
     FLOWS = {"scan": ("walk", "room"), "calibrate": ("walk", "room")}
 
-    def start(self, name, *flashes):
+    def warn(self, step, scan=False):
+        """Nothing flashes: it is a film."""
+
+    def start(self, name, *flashes, more=()):
         self.close()
         at = Path(self.a.out) / time.strftime("film-%Y%m%d-%H%M%S")
         at.mkdir(parents=True)

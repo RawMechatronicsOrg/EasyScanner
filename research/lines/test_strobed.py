@@ -59,10 +59,13 @@ class Head:
 
     def status(self):
         ms = {"median": 5.0, "p95": 7.0}         # as `second` in android/core/host/src/live.rs has it
-        return {"boardless": self.boardless | self.SAYS, "numbers": {}, "last_second": {"frames_received": 900, "frames": 30, "bytes": 2_500_000, "latency_ms": ms, "decode_ms": ms, "engine_ms": ms, "result_ms": None}, "engine_dir": str(self.folder / "c.engine"), "capture_dir": str(self.folder / "c")}
+        return {"boardless": self.boardless | self.SAYS, "numbers": {}, "last_second": {"frames_received": 900, "frames": 30, "bytes": 2_500_000, "latency_ms": ms, "decode_ms": ms, "engine_ms": ms, "result_ms": None, "strobe": {"flash": {"us": [300, 1200], "lit": [{"us": 300, "burnt": 0.004, "dark": 0.2}, {"us": 1200, "burnt": 0.31, "dark": 0.0}]}}}, "engine_dir": str(self.folder / "c.engine"), "capture_dir": str(self.folder / "c")}
 
     def end(self):
         self.ended = True
+
+
+AGREE = st.Guide.agree
 
 
 class Made(unittest.TestCase):
@@ -71,12 +74,16 @@ class Made(unittest.TestCase):
         self.at = Path(self.folder.name)
         (self.at / "engine.json").write_text(json.dumps(CONFIG))
         (self.at / "cal").mkdir()
-        self.a = Namespace(phone="http://127.0.0.1:9", strobe="http://127.0.0.1:9", config=str(self.at / "engine.json"), out=str(self.at / "now" / "run"), calibrations=str(self.at / "cal"), iso=None, boardless=True, board_s=None, voice=False, start=None, show=None, led_us=1500, laser_us=2500, gpy="none")
+        self.a = Namespace(phone="http://127.0.0.1:9", strobe="http://127.0.0.1:9", config=str(self.at / "engine.json"), out=str(self.at / "now" / "run"), calibrations=str(self.at / "cal"), iso=None, boardless=True, board_s=None, voice=False, start=None, show=None, led_us=1500, laser_us=2500, auto_flash=False, two_flashes=None, gpy="none")
         Path(self.a.out).mkdir(parents=True)
         for name in ("Eyes", "Bench", "Voice"):          # they would ask for a phone, and speak
             p = mock.patch.object(getattr(st, name), "start", lambda self: None)
             p.start()
             self.addCleanup(p.stop)
+        p = mock.patch.object(st.Guide, "agree", lambda self: self.warned.append(dict(self.ui)))       # somebody who says to go on
+        st.Guide.warned = self.warned = []
+        p.start()
+        self.addCleanup(p.stop)
         self.addCleanup(self.folder.cleanup)
 
     def guide(self, kind=st.Guide):
@@ -297,8 +304,11 @@ class Scan(Made):
             self.assertIn("230 mm/s, the limit is 200", self.scan("world", fast).shown[-1]["small"])
 
     def test_what_the_stream_does_is_on_the_screen(self):
-        nums = dict(self.scan("world", [result()] * 5).shown[-1]["nums"])
+        shown = self.scan("world", [result()] * 5).shown[-1]
+        self.assertEqual(shown["alert"], "")
+        nums = dict(shown["nums"])
         self.assertEqual((nums["engine, ms"], nums["delay, ms"], nums["film, Mbit/s"]), ("5", "-", "20.0"))
+        self.assertEqual(nums["flash, ms (burnt out)"], "0.30 (0%), 1.20 (31%)")
         live = st.Live.__new__(st.Live)
         live.p, live.second, live.ask = Namespace(poll=lambda: None), {}, lambda line: Head(self.at).status()
         self.assertEqual(live.status()["last_second"]["frames"], 30)
@@ -465,6 +475,48 @@ class Phone(Made):
 
     def test_a_focus_left_by_another_guide_is_put_back(self):
         self.assertEqual(self.asked({"mode": "locked", "profile": {"focus_diopters": 0.7}})[0], [("POST", "/profile", {"focus_diopters": 2.0})])
+
+    def test_a_flash_that_is_not_to_stay_as_it_is_is_asked_for(self):
+        for auto, two, more in ((False, None, []), (True, None, ["--auto-flash"]), (True, 4.0, ["--auto-flash", "--two-flashes", "4"])):
+            g = self.guide()
+            g.a.auto_flash, g.a.two_flashes = auto, two
+            begun = []
+            with mock.patch.object(g, "aim"), mock.patch.object(g, "start", lambda name, *f, more=(): begun.append([*f, *more]) or (9.0, True)):
+                g.dark()
+            self.assertEqual(begun, [["a=1500", "d=2500", *more]])
+            # the laser's step leaves a stream without them: that is not a scan's
+            for args, same in (([], not more), (more, True)):
+                g.run = Namespace(p=Namespace(args=["wsl.exe", "-c", "exec host 'live' '--flash' 'd=2500' " + " ".join(f"'{x}'" for x in args)]))
+                self.assertEqual(g.lit_so(), same)
+            g.run = None
+            self.assertFalse(g.lit_so())
+
+    def test_before_the_leds_flicker_somebody_has_to_say_that_nobody_is_at_risk(self):
+        for rate, two, says in ((30, None, "30 times a second, and 15 times"), (30, 4.0, "15 times a second, all the time"), (15, None, "15 times a second, and 7 times"), (15, 4.0, "7 times a second, all the time")):
+            g = self.guide()
+            g.RATE, g.a.two_flashes = rate, two
+            begun = []
+            self.warned.clear()
+            with mock.patch.object(g, "aim"), mock.patch.object(st.time, "sleep"), mock.patch.object(g, "still_bright"), mock.patch.object(g, "start", lambda *f, more=(): begun.append(len(self.warned)) or (9.0, len(begun) > 1)):
+                g.dark()                    # begun twice, for it was too bright once
+            self.assertEqual((begun, len(self.warned)), ([1, 1], 1))
+            u = self.warned[0]
+            self.assertIn(says, u["text"])
+            self.assertIn("photosensitive epilepsy", u["text"])
+            self.assertEqual((u["path"][u["step"]], [b[0] for b in u["buttons"]]), ("Lights", ["next", "home"]))
+
+    def test_the_warning_waits_for_the_word_and_another_word_leaves_the_step(self):
+        g = self.guide()
+        agree = AGREE.__get__(g)
+        g.wish = "next"
+        agree()
+        g.wish = "home"
+        self.assertRaises(st.Stop, agree)
+
+    def test_a_lamp_that_is_switched_on_is_on_the_screen(self):
+        for strobe in ({"flash": {"outshone": True}}, {"a": {"flash": {"outshone": False}}, "b": {"flash": {"outshone": True}}}):
+            self.assertTrue(st.Guide.outshone({"last_second": {"strobe": strobe}}) and st.Guide.outshone({"strobe": strobe}))
+        self.assertFalse(st.Guide.outshone({}) or st.Guide.outshone({"strobe": {"flash": {}, "a": None}}))
 
     def test_no_flash_and_a_bright_room_are_told_apart(self):
         for level, said in ((12.0, st.Trouble), (180.0, False)):

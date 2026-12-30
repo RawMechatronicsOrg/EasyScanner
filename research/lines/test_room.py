@@ -84,8 +84,8 @@ def test_enough_keeps_the_plane():
         at = Path(d)
         (at / "engine.json").write_text(json.dumps({"board": {"squares_x": 8, "squares_y": 10, "square_mm": 45, "marker_mm": 33.3, "dict": 5}}))
         (at / "live_intrinsics.json").write_text(json.dumps({"fx": K[0, 0], "fy": K[1, 1], "cx": K[0, 2], "cy": K[1, 2], "dist": DIST.tolist(), "width": 1920, "height": 1440}))
-        a = Namespace(phone="", strobe="", config=str(at / "engine.json"), out=str(at / "out"), calibrations=d, iso=None, voice=False, led_us=1, laser_us=1, boardless=True)
-        with mock.patch.object(strobed.Eyes, "start"), mock.patch.object(strobed.Bench, "start"), mock.patch.object(strobed.Voice, "start"), mock.patch("time.sleep"):
+        a = Namespace(phone="", strobe="", config=str(at / "engine.json"), out=str(at / "out"), calibrations=d, iso=None, voice=False, led_us=1, laser_us=1, auto_flash=False, two_flashes=None, boardless=True)
+        with mock.patch.object(strobed.Eyes, "start"), mock.patch.object(strobed.Bench, "start"), mock.patch.object(strobed.Voice, "start"), mock.patch.object(strobed.Guide, "agree"), mock.patch("time.sleep"):
             g = Room(a)
             g.start, g.run, g.frames = lambda *x: (5.0, True), mock.Mock(), frames
             g.layer = lambda kind: now["corners"] if kind == 1 else now["line"] if kind == 9 else np.zeros((0, 2), np.float32)

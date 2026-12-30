@@ -29,11 +29,12 @@ for i, (name, rate) in enumerate((("one", 12.0), ("two", 0.0))):
 def guide(tmp_path, monkeypatch):
     for name in ("Eyes", "Bench", "Voice"):  # they would ask for a phone, and speak
         monkeypatch.setattr(getattr(st, name), "start", lambda self: None)
+    monkeypatch.setattr(st.Guide, "agree", lambda self: None)  # somebody who says to go on
     (tmp_path / "engine.json").write_text(json.dumps(CONFIG))
     (tmp_path / "cal").mkdir()
     (tmp_path / "out").mkdir()
     a = Namespace(phone="http://127.0.0.1:9", strobe="http://127.0.0.1:9", config=str(tmp_path / "engine.json"), out=str(tmp_path / "out"), calibrations=str(tmp_path / "cal"), iso=None, boardless=True, board_s=None, voice=False, start=None, show=None,
-                  led_us=1500, laser_us=2500, bitrate=None, gpy=sys.executable, farm=str(tmp_path / "farm.json"), mode=None, names=None, names_live=False, steady=False, firm=False)
+                  led_us=1500, laser_us=2500, auto_flash=False, two_flashes=None, bitrate=None, gpy=sys.executable, farm=str(tmp_path / "farm.json"), mode=None, names=None, names_live=False, steady=False, firm=False)
     return st.Guide(a)
 
 
@@ -298,7 +299,7 @@ def walk(guide, tmp_path, monkeypatch):
     g.mode, g.flow = "tool", "scan"
     monkeypatch.setattr(g, "told", lambda file: True)
 
-    def start(name, *flashes):
+    def start(name, *flashes, more=()):
         g.streams.append((g.beside(name), g.iso))
         g.run = Head()
         g.run.folder = tmp_path
@@ -601,10 +602,10 @@ def test_a_brightness_that_cannot_be_had_is_said(bare):
 def test_a_flash_out_of_step_is_no_brightness(bare, monkeypatch):
     bare.run, bare.without, bare.iso, told, begin = Head(), True, 100, [], bare.start
     monkeypatch.setattr(bare, "still_bright", told.append)
-    monkeypatch.setattr(bare, "start", lambda *a: (begin(*a)[0], len(bare.streams) > 2))
+    monkeypatch.setattr(bare, "start", lambda *a, **k: (begin(*a, **k)[0], len(bare.streams) > 2))
     bare.expose()
     assert [iso for _, iso in bare.streams] == [400] * 3 and len(told) == 2 and bare.kept()["iso_no_board"] == 400
-    monkeypatch.setattr(bare, "start", lambda *a: (begin(*a)[0], False))
+    monkeypatch.setattr(bare, "start", lambda *a, **k: (begin(*a, **k)[0], False))
     bare.iso = 100
     with pytest.raises(st.Trouble, match="dark enough"):
         bare.expose()
@@ -713,3 +714,25 @@ def test_the_guide_hands_the_builder_s_switches_on(walk, monkeypatch, said, pass
         walk.wake()
     assert [x for x in told if x in ("--steady", "--firm", "walk", "end")] == passed
     assert Path(told[1]).name == "build.py" and Path(told[1]).is_file()
+
+
+def test_a_walk_that_was_filmed_warns_of_no_flicker_and_one_with_the_leds_does(guide, monkeypatch):
+    asked = []
+    monkeypatch.setattr(st.Guide, "agree", lambda self: asked.append(self.ui["title"]))
+    scantool.ScanTool.warn(guide, "walk")
+    scantool.Trial.warn(guide, "walk")
+    assert asked == ["The LEDs are about to flicker"]
+
+
+def test_the_flash_s_options_go_with_every_stream_of_a_walk(bare, monkeypatch):
+    told, begin = [], bare.start
+    monkeypatch.setattr(bare, "start", lambda *a, more=(): told.append(list(more)) or begin(*a))
+    bare.run, bare.without, bare.iso, bare.now = Head(), True, 100, "walk"
+    bare.beside("room")
+    assert bare.walks()
+    bare.a.auto_flash, bare.a.two_flashes = True, 4.0
+    assert not bare.walks()  # the laser's step leaves a stream without them
+    bare.expose()  # too dark at first: begun once more
+    assert told == [["--auto-flash", "--two-flashes", "4"]]
+    second = {"strobe": {"flash": {"lit": [{"us": 300, "burnt": 0.004, "dark": 0.2}]}}}
+    assert dict(bare.numbers(np.zeros(78, np.float32), {"last_second": second}, {}))["flash, ms (burnt out)"] == "0.30 (0%)"

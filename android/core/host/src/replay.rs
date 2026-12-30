@@ -47,6 +47,7 @@ use serde_json::{Value, json};
 use crate::boardless::{self, Boardless};
 use crate::capture::{CAPTURE_JSON, Capture, LogCmd, LogFrame, LogLine, RUN_JSON};
 use crate::film::Film;
+use crate::flash::{self, Luma, Report};
 use crate::live::{Tap, Tapped, empties};
 use crate::refine::{Refiner, When};
 use crate::strobe::Moment;
@@ -123,6 +124,8 @@ pub struct Options {
     pub pace: bool,
     /// What is seen on this port of 127.0.0.1, as a live run gives it ([`crate::view`]).
     pub view: Option<u16>,
+    /// What each frame's flash made of its picture, and what `--auto-flash` would have asked for: `flash.jsonl`, and a line of it.
+    pub flash: bool,
 }
 
 /// How a replay of a log compares with it.
@@ -418,6 +421,7 @@ struct Replay<'a> {
     /// Paced: when the first frame was given, and its time.
     pace: Option<Option<(Instant, i64)>>,
     view: Arc<View>,
+    flash: Option<(BufWriter<File>, Report)>,
     s: Summary,
 }
 
@@ -540,6 +544,7 @@ pub(crate) fn run_in_turn(o: &Options, mut pair: Option<Box<dyn InTurn>>) -> Res
         release_due: false,
         pace: o.pace.then_some(None),
         view,
+        flash: o.flash.then(|| File::create(o.out.join("flash.jsonl")).map(|f| (BufWriter::new(f), Report::default()))).transpose().map_err(|e| format!("flash.jsonl: {e}"))?,
         s: Summary { capture: describe(&cap, &clock), clock, notes, out, ..Summary::default() },
         cap: &cap,
     };
@@ -557,6 +562,10 @@ pub(crate) fn run_in_turn(o: &Options, mut pair: Option<Box<dyn InTurn>>) -> Res
         r.s.notes.extend(f.notes);
     }
     r.results.flush().map_err(|e| e.to_string())?;
+    if let Some((mut f, told)) = r.flash.take() {
+        f.flush().map_err(|e| e.to_string())?;
+        r.s.notes.push(told.told().unwrap_or_else(|| "no frame is told of a flash".into()));
+    }
     r.s.notes.extend(r.clips.notes.iter().cloned());
     if let Some(f) = &r.film {
         r.s.notes.extend(f.notes.iter().cloned());
@@ -691,6 +700,10 @@ impl Replay<'_> {
             let b = self.follow.as_mut();
             let (parts, doubt, shape) = b.map(|b| (b.parts(), b.doubt(), b.shape().cloned())).unwrap_or_default();
             p.frame(Tapped { ts_ns, meta: *meta, flash: p.flash(ts_ns), out: &out, frame: &f.frame(), parts, doubt, shape });
+        }
+        if let (Some((file, told)), Some(ns)) = (&mut self.flash, meta.flash_ns) {
+            let line = told.frame(ts_ns, (ns / 1000) as u32, Luma { w: f.w, h: f.h, y: &f.y, limited: false }, flash::sight(&out, self.follow.as_ref()));
+            writeln!(file, "{line}").map_err(|e| e.to_string())?;
         }
         if self.view.asked() {
             self.view.frame(ts_ns, (f.w, f.h), [&f.y[..], &f.u, &f.v].concat(), Colour::CAMERA, &out, self.follow.as_ref().and_then(Boardless::part));

@@ -101,6 +101,10 @@ every frame.
                      looked for in a picture, 0 for all (default: 250 with
                      --room, where the time is short, else all)
   --view <port>      what is seen, for a program on this PC (docs/REMOTE.md)
+  --flash            with a log of a run with a strobe: how much of each picture
+                     its flash burnt out or left black, and how long a flash
+                     live's --auto-flash would have asked for: flash.jsonl and a
+                     line that sums it up
   --pace             with a log: each frame no sooner than it came to the
                      camera, and one let go when the next is there before its
                      turn, as a live run does: whether this PC keeps up
@@ -141,7 +145,19 @@ EXPORT_PLY <file>, … or its code), run by the host.
   --flash <o>=<us>[/<n>]
                      the pulse of an output, again for more: a, b, c LEDs, d
                      the laser; every n-th frame. Those not given stay dark.
-                     Default a=2000 b=2000 c=2000 d=1500/2
+                     Default a=2000 b=2000 c=2000 d=1500/2. Up to eight lengths
+                     with | between them (in quotes) come one after the other,
+                     0 for a frame without: a=300|1200, or light from three
+                     sides in turn with a=900|0|0 b=0|900|0 c=0|0|900
+  --auto-flash       the LEDs' pulses are what it begins with: how long they
+                     are is found from the pictures and the distance on the
+                     way, so that no more than 2 % of a picture is burnt out
+                     and the camera's motion does not smear it
+  --two-flashes <n>  a short flash (that of --flash) and one n times as long in
+                     turn, 4 to begin with: the short one for what is bright,
+                     the long one for what is dark. With --auto-flash up to n
+                     times. It flickers at half the frame rate: a danger for
+                     people with photosensitive epilepsy
   --no-measure       do not measure the flash's moment in the picture first
   --readout-ns <n>   from the first row of the shutter to the last, for the
                      engine and the strobe, in place of what the phone
@@ -210,6 +226,8 @@ end the scan, the other goes on. An engine command goes to both engines.
                      a's and b's; b's is a's where it is not given
   --flash <o>=<us>   as live's; the laser goes with every flash. Default a=300
                      b=300 c=300 d=2500
+  --auto-flash, --two-flashes <n>
+                     as live's: neither phone gets more light than suits it
   --no-measure       do not measure the flash's moment in the pictures first
   --script <steps>   scan (the default) or none: only commands typed
   --boardless        carry the scan on where the board is out of sight, by
@@ -432,6 +450,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         boardless: None,
         pace: false,
         view: None,
+        flash: false,
     };
     let (mut out, mut trial) = (None, Trial::default());
     let mut it = args.iter();
@@ -464,6 +483,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--boardless" => o.boardless = Some(boardless(value("--boardless")?, true)),
             "--board-s" => trial.board_s = Some(number("--board-s", value("--board-s")?)?),
             "--pace" => o.pace = true,
+            "--flash" => o.flash = true,
             "--room" => trial.room = true,
             "--no-board" => trial.no_board = true,
             "--best" => trial.best = Some(number("--best", value("--best")?)?),
@@ -608,6 +628,7 @@ fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions),
     let mut o = LiveOptions::new(PathBuf::new());
     let mut h = HostedOptions { lock: None, open: json!({}), seconds: None, stdin: true, control: None, view: None };
     let (mut strobe, mut pulses, mut measure) = (None::<String>, Vec::new(), true);
+    let (mut auto, mut two) = (false, None);
     let mut trial = Trial::default();
     let mut out = false;
     let mut it = args.iter();
@@ -643,6 +664,8 @@ fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions),
             "--strobe" => strobe = Some(value("--strobe")?),
             "--flash" => pulses.push(strobe::Pulse::parse(&value("--flash")?).map_err(|e| format!("--flash {e}"))?),
             "--no-measure" => measure = false,
+            "--auto-flash" => auto = true,
+            "--two-flashes" => two = Some(number("--two-flashes", value("--two-flashes")?)?),
             "--calibrations" => o.calibrations = Some(PathBuf::from(value("--calibrations")?)),
             "--readout-ns" => o.readout_ns = Some(number("--readout-ns", value("--readout-ns")?)?),
             "--control" => h.control = Some(number("--control", value("--control")?)?),
@@ -667,17 +690,10 @@ fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions),
     trial.of(&mut o.boardless)?;
     match strobe {
         Some(url) => {
-            let mut s = strobe::Options::new(&url);
-            s.measure = measure;
-            if !pulses.is_empty() {
-                if pulses.iter().enumerate().any(|(i, p)| pulses[..i].iter().any(|q| q.output == p.output)) {
-                    return Err("--flash: one pulse an output".into());
-                }
-                s.pulses = pulses;
-            }
-            o.strobe = Some(s);
+            let s = strobe::Options { measure, ..strobe::Options::new(&url) };
+            o.strobe = Some(s.with(pulses, auto, two)?);
         }
-        None if !pulses.is_empty() || !measure => return Err("--flash and --no-measure are for a --strobe".into()),
+        None if !pulses.is_empty() || !measure || auto || two.is_some() => return Err("--flash, --auto-flash, --two-flashes and --no-measure are for a --strobe".into()),
         None => {}
     }
     Ok((phone.ok_or("which phone? http://<ip>[:<port>]")?, o, h))
@@ -732,12 +748,13 @@ fn pair_boardless(wait: bool) -> boardless::Options {
 fn pair_options(args: &[String]) -> Result<([String; 2], pair::Options), String> {
     let mut phones: Vec<String> = Vec::new();
     let (mut strobe, mut pulses, mut measure) = (None::<String>, Vec::new(), true);
+    let (mut auto, mut two) = (false, None);
     let (mut trial, mut out, mut calibrations) = (Trial::default(), None, None);
-    let pulse = |output, width_us| strobe::Pulse { output, width_us, every: 1, phase: 0 };
+    let pulse = |output, us| strobe::Pulse { output, widths: strobe::Widths::one(us), every: 1, phase: 0 };
     let mut o = pair::Options {
         out: PathBuf::new(),
         calibrations: PathBuf::new(),
-        strobe: strobe::Options { url: String::new(), pulses: vec![pulse('a', 300), pulse('b', 300), pulse('c', 300), pulse('d', 2500)], measure: true },
+        strobe: strobe::Options { url: String::new(), pulses: vec![pulse('a', 300), pulse('b', 300), pulse('c', 300), pulse('d', 2500)], measure: true, auto: false, two: None },
         lock: None,
         open: json!({}),
         fps: None,
@@ -766,6 +783,8 @@ fn pair_options(args: &[String]) -> Result<([String; 2], pair::Options), String>
             "--strobe" => strobe = Some(value("--strobe")?),
             "--flash" => pulses.push(strobe::Pulse::parse(&value("--flash")?).map_err(|e| format!("--flash {e}"))?),
             "--no-measure" => measure = false,
+            "--auto-flash" => auto = true,
+            "--two-flashes" => two = Some(number("--two-flashes", value("--two-flashes")?)?),
             "--lock" => {
                 o.lock.get_or_insert_with(|| json!({}));
             }
@@ -808,12 +827,7 @@ fn pair_options(args: &[String]) -> Result<([String; 2], pair::Options), String>
         }
     }
     trial.of(&mut o.boardless)?;
-    if !pulses.is_empty() {
-        if pulses.iter().enumerate().any(|(i, p)| pulses[..i].iter().any(|q| q.output == p.output)) {
-            return Err("--flash: one pulse an output".into());
-        }
-        o.strobe.pulses = pulses;
-    }
+    o.strobe = o.strobe.with(pulses, auto, two)?;
     (o.strobe.url, o.strobe.measure) = (strobe.ok_or("--strobe: the board whose flashes the two phones share")?, measure);
     o.out = out.ok_or("--out: where the capture goes")?;
     o.calibrations = calibrations.ok_or("--calibrations: the folder whose two/ is the pair's")?;

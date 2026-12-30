@@ -297,6 +297,8 @@ pub struct Out {
     pub sure_mm: f64,
     /// How far the expected pose put the points from where they were found, px (median).
     pub expected_px: f64,
+    /// How far off the points found are, mm (median); 0 where too few are.
+    pub far_mm: f64,
     /// How many known points were looked for and found alike, and how far a coarse search went, in its pixels.
     pub looked: usize,
     pub found: usize,
@@ -2205,6 +2207,10 @@ impl Tracker {
             p.asked = self.keyframes.len();
         }
         let seen: Vec<Found> = found.into_iter().filter(|f| f.ok).collect();
+        let mut deep: Vec<f64> = seen.iter().map(|f| pose.to_cam(self.points[f.i].x)[2]).collect();
+        if deep.len() >= 8 {
+            out.far_mm = *deep.select_nth_unstable_by(seen.len() / 2, f64::total_cmp).1;
+        }
         // between two adjustments only the points still little seen are placed by the poses found
         let new: Vec<Found> = seen.iter().filter(|f| self.points[f.i].pics < 6).copied().collect();
         self.sight(&pose, &motion, &new);

@@ -13,6 +13,7 @@
 //!   flash joined (docs/TWO_PHONES.md);
 //! - [`pair`]: their two streams in one run, `easyscanner-host pair` and
 //!   `replay-pair`; [`pair_strobe`]: one strobe board for the shutters of both;
+//! - [`flash`]: how long the strobe board's LEDs flash, by what the pictures show;
 //! - [`readout`]: a camera's readout measured with the strobe board;
 //! - [`capture`]: a capture's files, read by the format's rules;
 //! - [`yuv`]: frames as the engine takes them, the colour conversion a
@@ -44,6 +45,7 @@ pub mod clock;
 pub mod control;
 pub mod decode;
 pub mod film;
+pub mod flash;
 pub mod hosted;
 pub mod http;
 pub mod joint;

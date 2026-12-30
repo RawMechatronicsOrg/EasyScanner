@@ -759,10 +759,16 @@ reconnection goes on in the same capture.
   frames missing by `frame_number`, the phone's `queue_ms`, and each
   connection, reconnection and `KEY_FRAME` asked. With a
   [strobe](../strobe/README.md), a `strobe` line for each thing it did:
-  `what` `measured` (`trim_us`), `not measured` (`why`) or `running`; `lit`,
+  `what` `measured` (`trim_us`), `not measured` (`why`), `flash` (the LEDs
+  flash for another time from now on: `us`, one or two in turn, `by` what, and
+  `of`, what the last pictures showed), `outshone` (`is`: the room gives more
+  light than the flash, or no longer; the frames then have no `flash_ns`; not
+  where the flash has one length that stays as it is),
+  `warning` or `running`; `lit`,
   whether the flash and not the room exposes the frames; and with `running`
   `period_ns` and the `laser`: the `ts_ns` of one frame it is on in, and that
-  it is on in every `every`-th from there.
+  it is on in every `every`-th from there; `pulses` has the lengths each output
+  takes in turn, and with more than one each frame's own is in `engine.jsonl`.
 - **`run.json`**, at the end: the keys of [CAPTURE.md](CAPTURE.md#runjson)
   (`film` holds each connection's stretch of frames written;
   `boot_minus_mono_ns_end` is the last `STATUS`'s), and `stream`:

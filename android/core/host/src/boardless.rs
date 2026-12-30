@@ -317,6 +317,11 @@ impl Boardless {
         }
     }
 
+    /// How far off what the last frame showed is, by the points found in it, mm.
+    pub fn far_mm(&self) -> Option<f64> {
+        self.follower.as_ref()?.far_mm
+    }
+
     /// The print's real shape, once found: where each corner is, by its number.
     pub fn shape(&self) -> Option<&Arc<Shape>> {
         self.follower.as_ref()?.shape.as_ref()
@@ -407,6 +412,7 @@ struct Follower {
     flash: Option<(i64, i64)>,
     /// The time of the last frame a flash was told of, ns.
     flash_ts: Option<i64>,
+    far_mm: Option<f64>,
     views: VecDeque<View>,
     new_views: usize,
     finding: Option<JoinHandle<Option<Shape>>>,
@@ -530,6 +536,7 @@ impl Follower {
             last_t: None,
             flash: None,
             flash_ts: None,
+            far_mm: None,
             views: VecDeque::new(),
             new_views: 0,
             finding: None,
@@ -847,6 +854,7 @@ impl Follower {
             (Some(p), None) if readout != 0.0 => tracker.moving(p, t, readout),
             _ => STILL,
         };
+        self.far_mm = Some(o.far_mm).filter(|v| *v > 0.0);
         let (points, known, _) = tracker.size();
         self.map = (points, known);
         self.lost = o.how == How::Lost;
