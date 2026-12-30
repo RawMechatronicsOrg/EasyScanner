@@ -554,8 +554,10 @@ fn smaller_pictures_are_measured_by_their_own_size() {
     assert_eq!(lines.len(), 8);
     for l in &lines {
         let line = &l["line"];
-        assert!(line["points"].as_u64().unwrap() > 150 && line["off_mm"].as_f64().unwrap().abs() < 0.05 && l["points"][1].as_u64().unwrap() > 50, "{l}");
+        assert!(line["points"].as_u64().unwrap() > 150 && line["off_mm"].as_f64().unwrap().abs() < 0.05, "{l}");
     }
+    // from some sides the line is beside the part
+    assert!([0, 1].iter().all(|i| lines.iter().map(|l| l["points"][i].as_u64().unwrap()).sum::<u64>() > 300), "{lines:?}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -688,6 +690,10 @@ fn a_pair_that_is_not_this_one_is_refused() {
     assert!(why.starts_with("phone b: its camera calibration is not the one"), "{why}");
     let why = new(bench.rig(), [engines[0].clone(), r.dir.join("nothing")]).unwrap_err();
     assert!(why.starts_with("phone b: no camera calibration"), "{why}");
+    // the same plane with its normal to the other side, as an engine writes it, is the same
+    let (n, d) = bench.rig().plane_of(B).unwrap();
+    config::save_plane(&engines[1], "0", &SavedPlane { n: scale(n, -1.0), d: -d, k: Some(bench.k[B]) }, 0.1, 10).unwrap();
+    assert_eq!(new(bench.rig(), engines.clone()), Ok(vec![]));
     // another plane than the pair's in a folder: the pair's is used, and that is said
     let (n, d) = bench.rig().plane_of(A).unwrap();
     config::save_plane(&engines[0], "0", &SavedPlane { n, d: d + 1.0, k: Some(bench.k[A]) }, 0.1, 10).unwrap();

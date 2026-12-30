@@ -427,7 +427,11 @@ impl Worker {
             }
             // one plane for both, to the last digit
             if let Some(p) = o.rig.plane_of(i) {
-                let far = |q: (V3, f64)| (dot(q.0, p.0).clamp(-1.0, 1.0).acos().to_degrees(), (q.1 - p.1).abs());
+                // one plane is written with its normal to either side
+                let far = |q: (V3, f64)| {
+                    let (side, along) = (dot(q.0, p.0).signum(), dot(q.0, p.0).abs());
+                    (along.min(1.0).acos().to_degrees(), (side * q.1 - p.1).abs())
+                };
                 if plane.map(far).is_some_and(|f| f.0 > 0.05 || f.1 > 0.2) {
                     e.notes.push("the laser plane in its folder is not the pair's: the pair's is used".into());
                 }
@@ -917,6 +921,8 @@ impl Worker {
     fn doubt(&mut self, eye: usize, since: i64) {
         // the second to say it says it of the same move
         self.stale[1 - eye] = !std::mem::take(&mut self.stale[eye]);
+        // what they contradicted each other by was the board
+        self.wrong = [false; 2];
         self.trusted();
         self.way.clear();
         self.ground = Ground::default();
