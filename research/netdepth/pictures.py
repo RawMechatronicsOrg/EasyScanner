@@ -27,7 +27,7 @@ def clear_of_line(scan, M, size, on_object=0.06):
     v = M.V[:: max(1, len(M.V) // 400)]
     size = np.array(size)
     Y = np.einsum("nij,mj->nmi", R, v) + t[:, None]
-    uv = project(Y, P.cam)
+    uv = project(Y, P.lens(np.arange(len(R)))[..., None])
     whole = ((uv > 12) & (uv < size - 13)).all(2).mean(1) > 0.97
     along = np.arange(st.at.shape[1])
     share = np.ones(len(R))
@@ -49,7 +49,7 @@ def line_on(scan, st, k, K, shape):
     """Where the line lies in the picture of pose k without the lens: only along what was found as the line. The mask of postscan's
     `frames` takes in all that is green, which here may be the object."""
     a = np.where((st.strength[k] > 7) & (st.rival[k] < 0.75 * st.strength[k]))[0]
-    q = rays(pixels(st, np.full(len(a), k), a), scan.poses.cam)[:, :2] * K[[0, 1], [0, 1]] + K[:2, 2]
+    q = rays(pixels(st, np.full(len(a), k), a), scan.poses.lens(k))[:, :2] * K[[0, 1], [0, 1]] + K[:2, 2]
     m = np.zeros(shape, np.uint8)
     for i in range(len(a) - 1):
         if a[i + 1] - a[i] < 25 and np.abs(q[i + 1] - q[i]).max() < 30:

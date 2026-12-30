@@ -76,7 +76,8 @@ class Scan:
         many, last = on[len(self.captures)], on[len(self.captures) + 2]
         for step in (1, 2, 3, 4, 5):
             if len(cap.ts[::step]) == many and cap.ts[::step][-1] == last:
-                cap.film, cap.chunk, cap.index, cap.ts, cap.laser = (a[::step] for a in (cap.film, cap.chunk, cap.index, cap.ts, cap.laser))
+                for of in ("film", "chunk", "index", "ts", "laser", "own", "phone", "flash"):
+                    setattr(cap, of, getattr(cap, of)[::step])
                 return cap
         raise SystemExit(f"{self.name}: the film is not the one the poses were made from: {on}")
 

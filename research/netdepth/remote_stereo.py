@@ -16,7 +16,7 @@ from wire import receive, send  # noqa: E402
 torch.set_num_threads(2)
 head, _ = receive(into)
 torch.cuda.set_per_process_memory_fraction(head["most_gb"] * 2**30 / torch.cuda.get_device_properties(0).total_memory)
-for name, has in (("camera", {"sigma": None}), ("cloud", {"voxel_mean": None}), ("open3d", {"core": types.SimpleNamespace(Tensor=lambda a: a)})):
+for name, has in (("camera", {"sigma": None}), ("cloud", {"voxel_mean": None}), ("views", {"each_sees": None}), ("open3d", {"core": types.SimpleNamespace(Tensor=lambda a: a)})):
     sys.modules[name] = types.ModuleType(name)
     sys.modules[name].__dict__.update(has)
 stereo = types.ModuleType("stereo")
