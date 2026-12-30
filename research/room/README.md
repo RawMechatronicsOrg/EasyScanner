@@ -73,7 +73,18 @@ rooms are no nearer to the laser by this.
 **A way that strays is not believed** (`ties.py`, `--firm`). Two faults of the mended way were found by playing the builder again and again. A piece of 40 s that never comes back to a place was bent by up to 0.28 m, each time, by a few
 matches found by chance between pictures 8 s apart: worse than today's 0.11 and the tracker's own 0.05. And once, in one play of 12-29, a way jumped by 0.3 m after a blank wall and was put right 40 s later; 219 further solves at such places
 did not show it again, so its cause is not known. Now a part of a new way that is further from the tracker's motion than six times its doubt stays with the tracker, unless two places known again, sharing no picture, say otherwise. The
-first fault is then 53 mm. Of faults put in, four in five of 1 degree and 30 mm are caught and nearly all of twice that; half a degree and 15 mm passes. In 66 ways solved from pieces of both walks it held back two pictures, and none was worse for it.
+first fault is then 53 mm, today's solve 106. Of faults put in, four in five of 1 degree and 30 mm are caught and nearly all of twice that; half a degree and 15 mm passes. In 66 ways solved from pieces of both walks it held back two pictures, and none was worse for it.
+
+**What the finished version did in the hands of those who tried to break it.** They played the builder itself at the camera's pace, with a net at work on the same card, one play of each kind and walk:
+
+- No cube of the finished room differed from a room made afresh, in 23 plays: also with slips, on a card of 3 GB, and without a board.
+- Two equal runs are not equal to the bit, for the pictures come at other moments: they lie 1.3 and 9.9 mm apart (50 and 90 %), two of today's 1.7 and 13.6.
+- From film to room, 50 and 90 %: 0.44 and 0.56 s against 0.43 and 6.4 on one machine; on a slower one 0.8 to 1.5 and 2.7 to 5.1 against 9.1 and 14.9.
+- A slip that is noticed later leaves nothing. With a slip in a piece that never comes back the new room is not surely better than today's.
+- With 3 GB of a card the room was the same, where today's builder could not finish (52.8 mm); with 2 GB it was full again and again, and the room stayed whole.
+- With all switches off each step gives the same to the bit, or as near as two runs of the version before. One thing is different by reading: a new room that cannot be judged is refused now.
+
+Their verdict: fit to be the default for walks with a board, if it is said plainly that what is carried away stays. It is left off until it has been walked live.
 
 **When each stops, and what it does with a wrong pose**
 
@@ -128,7 +139,6 @@ denser room. To be tried in the live path first.
 
 - A live walk with the phone: all of this was played from films. `--steady end` first, for it changes nothing while walking.
 - A third walk, another room, and a tape measure: two walks of one workshop chose the numbers and judged them.
-- `label.py` on a room that `--steady` built was tried only by the same calls, not on what a walk through the builder left.
 
 ## The files here
 

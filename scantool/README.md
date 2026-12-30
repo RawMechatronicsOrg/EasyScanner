@@ -237,6 +237,8 @@ names given, looked at 40 entries of each walk: 72 and 61 % right, but only 22 a
 - **Boxes and tubes** are fitted only where the name says so, and refused where they do not fit, with the reason in `refused`. In these walks most were: a side nobody saw,
   or a neighbour's points among theirs. On made-up rooms a box's sizes were 9 mm off at the median, 32 at 90 %; in the two walks 9 of 15 stood on the right thing with about its size. Since then a box of which
   only one size is known is refused, and `sure_mm` grows where something hides an end. Still: do not measure by them, and a size whose `sure_mm` is `null` is a guess.
+- **In a room that was built with [`--steady`](#a-room-that-is-put-right-all-the-time)** the names are as good (second walk, `--names-live`: 61 and 68 %), one thing is one in 92 %; but none of its boxes
+  was let through, for more of their hidden sides was seen to be empty.
 - **`moves`** says how likely such things are to be moved, not what becomes of yours. That small things are carried about within days comes from these two walks,
   two days apart: 20 of 36 stood elsewhere, of 17 large ones none. The other figures are from other people's tables.
 
@@ -301,8 +303,8 @@ after that run was only played on a card of the lab, with the depths of a record
   surely as true ones: no least weight tells them apart without losing more of the room than it clears.
   Specks in the air, heaps of fewer than 50 points, are taken out of the finished room; it had 12 thousand points in heaps of fewer than 100, now 6, about as many as without the switch. While you
   walk they are there. Of the points held back 0.05 to 0.2 % have no surface any more for it.
-- **A thing that is carried away during the walk stays.** The other grid forgets it by and by; this one forgets nothing. Of a made-up box of 25 cm up to 1275 of its 1660 points
-  were left, without the switch 94 at most.
+- **A thing that is carried away during the walk stays.** The other grid forgets it by and by; this one forgets nothing. A made-up box of 25 cm was put into six places and taken away: of its
+  1660 points 216 to 1244 were left, without the switch 0, 0, 0, 18, 48 and 312. Do not use it where things are moved while you walk.
 - **It keeps a third of the pictures**, not all of them: what was seen for a moment only may be missing.
 - **What waits to be put a little better grows with the walk**, and so does the time of a solve. A walk of 8.6 minutes was 1.4 s behind at 90 %; longer ones were not tried.
 - **It needs memory**: the card holds one room of 14 bytes a cube beside the net, and the computer up to 1.8 GB more at the walk's end.
