@@ -103,6 +103,7 @@ details summary { cursor: pointer; color: var(--soft); } details pre { margin: 1
 .tool { display: grid; gap: 12px; } .tool .screen { position: relative; height: 50px; overflow: hidden; border: 5px solid #2b2b2b; border-radius: 8px; background: hsl(200 70% 26%); animation: hue 9s linear infinite; } :root[data-room="dark"] .tool .screen { opacity: .6; }
 .tool .screen span { position: absolute; inset: 0 auto 0 0; display: grid; align-content: center; padding-left: 100%; white-space: nowrap; font-weight: 600; font-size: 24px; color: #fff; animation: run 5s linear infinite; } @keyframes hue { to { filter: hue-rotate(360deg); } } @keyframes run { to { transform: translateX(-100%); } }
 .cards { display: grid; gap: 6px; } .cards li { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: 4px 0 4px 14px; border-left: 5px solid var(--hue); line-height: 1.3; } .cards b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .cards .rate { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-size: 22px; font-weight: 600; } .cards small, .cards .soft { font-size: 15px; font-weight: 400; color: var(--soft); } .cards .off { opacity: .55; }
+.things { display: flex; flex-wrap: wrap; gap: 4px 6px; max-height: 190px; overflow-y: auto; } .things button { display: flex; align-items: baseline; gap: 6px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 6px; background: none; font-size: 15px; color: var(--soft); } .things button:hover { background: var(--raised); } .things [aria-pressed=true] { border-color: var(--amber); color: var(--text); } .things small { font-size: 13px; color: var(--quiet); }
 .looks { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 28px; } .looks label { display: flex; align-items: center; gap: 10px; min-height: 40px; color: var(--soft); white-space: nowrap; } .looks input { accent-color: var(--amber); } .looks [type=checkbox] { width: 20px; height: 20px; } .looks [type=range] { flex: 1; min-width: 60px; }
 #setup { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(340px, 1fr); gap: 56px; padding: 8px var(--gap) var(--gap); min-height: 0; overflow: auto; } #setup h1 { margin-bottom: 12px; font-size: 36px; line-height: 1.15; } #setup .lead { font-size: 20px; } #setup aside { display: flex; flex-direction: column; gap: 18px; align-self: start; position: sticky; top: 0; } #setup .kit { gap: 12px; } #setup .kit span { overflow-wrap: anywhere; } #setup a { color: var(--amber); }
 .steps { counter-reset: n; display: grid; gap: 22px; margin-top: 28px; } .steps > li { counter-increment: n; position: relative; padding-left: 44px; max-width: 48em; } .steps > li::before { content: counter(n); position: absolute; left: 0; top: 0; width: 28px; height: 28px; display: grid; place-content: center; border: 2px solid var(--line-strong); border-radius: 50%; font-weight: 600; font-size: 15px; } .steps b { font-weight: 600; } .steps p { color: var(--soft); }
@@ -148,7 +149,7 @@ details summary { cursor: pointer; color: var(--soft); } details pre { margin: 1
       <div id="tabs" hidden><button data-tab="model">Model</button><button data-tab="gaps">Gaps</button><button data-tab="points">Points</button></div><div id="pins"></div><div id="legend" hidden><i></i>not reached by the laser</div></div>
     <pre class="log" aria-label="Log"></pre></div>
   <div class="side"><div class="see" data-picture></div><h1 data-t="title"></h1><div id="sides"></div><p class="lead" data-t="text"></p><p class="error" data-t="error"></p><div class="holds" id="holds"></div>
-    <div class="long" data-bar><i></i></div><ol class="jobs" id="jobs"></ol><ol class="places" id="places"></ol><div class="chips" data-h="chips"></div><div class="nums" data-h="nums"></div><div class="tool" id="tool" hidden><div class="screen" aria-hidden="true"><span>Scan tool</span></div><ul class="cards" id="cards"></ul><div class="looks"><label><input type="checkbox" id="by-card">Colour by card</label><label>Cut the ceiling<input type="range" id="cut" min="0" max="85" value="28"></label></div></div><p class="quiet" id="foot"></p><div class="acts" data-h="buttons"></div></div>
+    <div class="long" data-bar><i></i></div><ol class="jobs" id="jobs"></ol><ol class="places" id="places"></ol><div class="chips" data-h="chips"></div><div class="nums" data-h="nums"></div><div class="tool" id="tool" hidden><div class="screen" aria-hidden="true"><span>Scan tool</span></div><ul class="cards" id="cards"></ul><div class="looks"><label><input type="checkbox" id="by-card">Colour by card</label><label>Cut the ceiling<input type="range" id="cut" min="0" max="85" value="28"></label><label id="for-things" hidden><input type="checkbox" id="by-thing">Colour by thing</label></div><ul class="things" id="things" hidden></ul></div><p class="quiet" id="foot"></p><div class="acts" data-h="buttons"></div></div>
 </main>
 
 <main id="setup" hidden>
@@ -270,16 +271,32 @@ function arrow(o, from, to, r, k) {      // round the board, the way it is to be
 /* ── a room: m in the engine's board frame, in pieces, each point of a piece with two bytes a side for its place, two for where its
    surface looks, three for its colour, one for the card that worked it out ── */
 const HUES = ["#4c9be8", "#f2a541", "#5fc27e", "#e0657a", "#a98be0", "#58c4c4"], hue = i => HUES[i % HUES.length];
-const ROOM = program(`layout(location=0) in vec3 p; layout(location=1) in vec2 n; layout(location=2) in vec4 k; uniform mat4 m; uniform vec3 o, from, hues[6]; uniform float span, size, top, card, dim, tall; out vec3 c;
+const ROOM = program(`layout(location=0) in vec3 p; layout(location=1) in vec2 n; layout(location=2) in vec4 k; layout(location=3) in vec4 t; uniform mat4 m; uniform vec3 o, from, hues[6]; uniform float span, size, top, card, thing, dim, tall; out vec3 c;
   void main() { vec3 q = vec3(0., tall, 0.) + 1000. * (o + p * span) * vec3(1., -1., -1.); vec2 f = n * 2. - 1.; vec3 d = vec3(f, 1. - abs(f.x) - abs(f.y)); if (d.z < 0.) d.xy = (1. - abs(d.yx)) * vec2(d.x < 0. ? -1. : 1., d.y < 0. ? -1. : 1.);
   if (q.z > top || dot(d * vec3(1., -1., -1.), from - q) < 0.) { gl_Position = vec4(9., 9., 9., 1.); gl_PointSize = 1.; c = vec3(0.); return; }
-  gl_Position = m * vec4(q, 1.); gl_PointSize = clamp(size / gl_Position.w, 1., 24.); c = dim * mix(k.rgb, hues[int(k.w * 255. + .5) % 6] * (.35 + .8 * dot(k.rgb, vec3(.33))), card); }`, `in vec3 c; out vec4 o; void main() { o = vec4(c, 1.); }`);
+  gl_Position = m * vec4(q, 1.); gl_PointSize = clamp(size / gl_Position.w, 1., 24.); float lit = .35 + .8 * dot(k.rgb, vec3(.33)); c = dim * mix(mix(k.rgb, hues[int(k.w * 255. + .5) % 6] * lit, card), t.rgb * lit, thing); }`, `in vec3 c; out vec4 o; void main() { o = vec4(c, 1.); }`);
 const A = { pieces: new Map(), version: 0, out: null, state: null, low: 0, high: 3000, middle: null };
+/* what the things of a finished room are (scantool/THINGS.md): `of` has each point's, in the order the points come in when all come at once; `pick`: the one name that is shown */
+const T = { list: null, of: null, order: [], pick: null };
+const shade = t => { if (!t || T.pick && t.name !== T.pick) return [38, 38, 38, 255]; if (t.group === "fixed") return [150, 150, 158, 255]; const h = t.id * 137.508 % 360, f = n => { const k = (n + h / 60) % 6; return Math.round(255 * (.92 - .62 * Math.max(0, Math.min(k, 4 - k, 1)))); }; return [f(5), f(3), f(1), 255]; };      // neighbours in number are far apart in hue
+async function loadThings() {
+  const j = await fetch("/room/things"), t = await j.text(), b = t && await (await fetch("/room/things.bin")).arrayBuffer(); if (!t || b.byteLength !== 2 * T.order.reduce((n, [, m]) => n + m, 0)) return;
+  T.list = JSON.parse(t).things; T.of = new Uint16Array(b); paint();
+}
+function paint() {
+  if (!T.of) return; const by = new Map(T.list.map(t => [t.id, shade(t)])), none = shade(null); let i = 0;
+  for (const [id, n] of T.order) { const q = A.pieces.get(id), c = new Uint8Array(4 * n); for (let k = 0; k < n; k++) c.set(by.get(T.of[i + k]) || none, 4 * k); i += n; q.things ||= gl.createBuffer(); gl.bindVertexArray(q.vao); gl.bindBuffer(gl.ARRAY_BUFFER, q.things); gl.bufferData(gl.ARRAY_BUFFER, c, gl.STATIC_DRAW); attr(3, 4, gl.UNSIGNED_BYTE, true); }
+  gl.bindVertexArray(null);
+  const names = new Map(); for (const t of T.list) { const n = names.get(t.name) || { many: 0, size: 0 }; n.many++; n.size += t.count; names.set(t.name, n); }
+  put($("things"), [...names].sort((a, b) => b[1].size - a[1].size).map(([n, v]) => `<li><button data-thing="${safe(n)}" aria-pressed="${T.pick === n}">${safe(n)}${v.many > 1 ? ` <small>${v.many}</small>` : ""}</button></li>`).join(""));
+}
+$("things").addEventListener("click", e => { const b = e.target.closest("[data-thing]"); if (b) { T.pick = T.pick === b.dataset.thing ? null : b.dataset.thing; paint(); } });
+$("by-thing").addEventListener("change", e => { if (e.target.checked) $("by-card").checked = false; }); $("by-card").addEventListener("change", e => { if (e.target.checked) $("by-thing").checked = false; });
 const placed = p => [1000 * p[0], B[1] * B[2] - 1000 * p[1], -1000 * p[2]];
 function drawRoom(k) {
   const g = A.state?.grid, dark = live.dim;
   if (g) {
-    gl.useProgram(ROOM.p); const u = ROOM.u, cut = +$("cut").value; gl.uniformMatrix4fv(u.m, false, M); gl.uniform1f(u.span, g.span); gl.uniform1f(u.size, 1000 * g.step * HH * k * 2.1); gl.uniform1f(u.top, cut ? A.high - (A.high - A.low) * cut / 100 : 1e6); gl.uniform1f(u.card, $("by-card").checked ? .9 : 0); gl.uniform1f(u.dim, dark ? .8 : 1); gl.uniform1f(u.tall, B[1] * B[2]); gl.uniform3fv(u.from, eye);
+    gl.useProgram(ROOM.p); const u = ROOM.u, cut = +$("cut").value; gl.uniformMatrix4fv(u.m, false, M); gl.uniform1f(u.span, g.span); gl.uniform1f(u.size, 1000 * g.step * HH * k * 2.1); gl.uniform1f(u.top, cut ? A.high - (A.high - A.low) * cut / 100 : 1e6); gl.uniform1f(u.card, $("by-card").checked ? .9 : 0); gl.uniform1f(u.thing, T.of && $("by-thing").checked ? .9 : 0); gl.uniform1f(u.dim, dark ? .8 : 1); gl.uniform1f(u.tall, B[1] * B[2]); gl.uniform3fv(u.from, eye);
     gl.uniform3fv(u["hues[0]"], HUES.flatMap(h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255)));
     for (const q of A.pieces.values()) {      // what is behind the eye or beside the stage is not drawn
       if (!q.n) continue; const w = M[3] * q.mid[0] + M[7] * q.mid[1] + M[11] * q.mid[2] + M[15], r = 1000 * g.side; if (w < -r) continue;
@@ -297,20 +314,24 @@ function drawRoom(k) {
 }
 async function loadRoom() {
   const s = await (await fetch("/room/state")).json();
-  if (A.out !== s.out) { for (const q of A.pieces.values()) { gl.deleteBuffer(q.buffer); gl.deleteVertexArray(q.vao); } A.pieces.clear(); A.version = 0; A.out = s.out; A.state = A.middle = null; }
+  if (A.out !== s.out || s.things && !T.asked && A.version) {      // another room; or this one's things are known now, and are told in the order of all its points
+    const middle = A.out === s.out ? A.middle : null; for (const q of A.pieces.values()) { gl.deleteBuffer(q.buffer); if (q.things) gl.deleteBuffer(q.things); gl.deleteVertexArray(q.vao); } A.pieces.clear(); A.version = 0; A.out = s.out; A.state = null; A.middle = middle; T.list = T.of = T.pick = null; T.order = []; T.asked = false;
+  }
   if (!s.grid) return false; A.state = s; if (s.version <= A.version) return false;
   const b = await (await fetch("/room/cloud?have=" + A.version)).arrayBuffer(); if (b.byteLength < 9) return false; const f = new DataView(b), [, ny, nz] = s.grid.pieces, side = s.grid.side;
-  A.version = Number(f.getBigInt64(0, true));
+  const all = !A.version; A.version = Number(f.getBigInt64(0, true));
   for (let i = 8; i < b.byteLength;) {
     const id = f.getInt32(i, true), n = f.getInt32(i + 4, true); i += 8; let q = A.pieces.get(id);
     if (!q) { const at = [Math.floor(id / (ny * nz)), Math.floor(id / nz) % ny, id % nz].map((v, a) => s.grid.low[a] + v * side - s.grid.cube); q = { at, mid: placed(at.map(v => v + side / 2 + s.grid.cube)), buffer: gl.createBuffer() }; q.vao = vao(() => { gl.bindBuffer(gl.ARRAY_BUFFER, q.buffer); attr(0, 3, gl.UNSIGNED_SHORT, true, 12, 0); attr(1, 2, gl.UNSIGNED_BYTE, true, 12, 6); attr(2, 4, gl.UNSIGNED_BYTE, true, 12, 8); }); A.pieces.set(id, q); }
-    q.n = n; gl.bindBuffer(gl.ARRAY_BUFFER, q.buffer); gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(b, i, n * 12), gl.STATIC_DRAW); i += n * 12;
+    q.n = n; gl.bindBuffer(gl.ARRAY_BUFFER, q.buffer); gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(b, i, n * 12), gl.STATIC_DRAW); i += n * 12; if (all) T.order.push([id, n]);
   }
+  if (all && s.things) { T.asked = true; loadThings().catch(console.error); }
   const full = [...A.pieces.values()].filter(q => q.n > 300);      // the few points far out are no part of what is looked at
   if (full.length > 8) { const part = (a, t) => { const v = full.map(q => q.mid[a]).sort((p, q) => p - q); return v[Math.floor(v.length * t)]; }; A.low = part(2, .01) - 200; A.high = part(2, .99) + 200; const first = !A.middle; A.middle = [0, 1, 2].map(a => (part(a, .03) + part(a, .97)) / 2); if (!held && ui.view === "room") { goal.at = A.middle; if (first) goal.r = VIEW.room[2]; } }
   return true;
 }
 function tool() {      // who builds it
+  $("for-things").hidden = !T.of; $("things").hidden = !(T.of && $("by-thing").checked);
   put($("cards"), (A.state?.workers || []).map((w, i) => `<li style="--hue:${hue(i)}" class="${w.state === "ready" || ui.done ? "" : "off"}"><b>${safe(w.name)}</b><span class="soft">${safe(w.card || "")}${w.state === "ready" || w.state === "ended" ? "" : ` ${safe(w.state)}`}</span><span class="rate">${ui.done ? w.pictures.toLocaleString("en-US") : w.a_second.toFixed(1)} <small>pictures${ui.done ? "" : "/s"}</small></span></li>`).join(""));
 }
 async function room() {

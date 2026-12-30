@@ -174,7 +174,7 @@ def test_another_room_s_page_is_not_taken_for_this_one_s(tmp_path, monkeypatch):
 
 
 def test_the_page_gets_the_room_through_the_guide(guide, tmp_path):
-    _, body = left(tmp_path)
+    folder, body = left(tmp_path)
     guide.shelf.look()
     stage = st.Stage(guide)
     stage.over("tool", "room-1")
@@ -187,6 +187,11 @@ def test_the_page_gets_the_room_through_the_guide(guide, tmp_path):
             assert r.read() == body
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/room/state") as r:
             assert json.loads(r.read())["points"] == 3
+        asked = lambda what: urllib.request.urlopen(f"http://127.0.0.1:{port}/room/{what}").read()  # noqa: E731
+        assert asked("things") == asked("things.bin") == b""  # nobody has looked for them
+        (folder / "things.json").write_text('{"things": []}')
+        (folder / "things.bin").write_bytes(b"\1\0" * 3)
+        assert json.loads(asked("things")) == {"things": []} and asked("things.bin") == b"\1\0" * 3
     finally:
         s.shutdown()
         s.server_close()

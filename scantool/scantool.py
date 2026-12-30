@@ -539,6 +539,9 @@ class ScanTool(room.Room):
                 return json.dumps({"out": str(self.built.folder)} | self.built.state()).encode(), "application/json"
             if path == "/room/cloud":
                 return self.built.cloud(asked.get("have", 0)), "application/octet-stream"
+            if path in ("/room/things", "/room/things.bin"):
+                f = self.built.folder / ("things.json" if path == "/room/things" else "things.bin")
+                return f.read_bytes() if f.is_file() else b"", "application/json" if path == "/room/things" else "application/octet-stream"
         except (OSError, http.client.HTTPException):  # it comes up, or ends just now
             return b"", "application/octet-stream"
 
