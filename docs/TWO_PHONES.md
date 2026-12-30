@@ -23,16 +23,17 @@ frames a second that is 3.4 ms of 33.3. A second phone runs at a phase nobody
 chose, and slides against the first by the difference of two crystals.
 
 One flash serves both phones where the two stretches overlap by the pulse and by
-what its moment may be off (0.65 ms either way). `python strobe/two.py`: in how
-many of all phases that is so, %, for LEDs of 0.3 ms / the laser of 2.5 ms:
+what its moment may be off (0.4 ms either way; it wanders by 0.3 rms, and at most
+by 0.65). `python strobe/two.py`: in how many of all phases that is so, %, for LEDs
+of 0.3 ms / the laser of 2.5 ms:
 
 | Readouts, ms | 30 fps | 24 fps | 20 fps | 16 fps | 15 fps | In any phase from |
 |---|---|---|---|---|---|---|
-| 29.65 + 29.65 (two A23) | 11 / 0 | 48 / 38 | 74 / 65 | 99 / 92 | 100 / 99 | 15 / 14 fps |
-| 29.65 + 20 | 40 / 0 | 72 / 61 | 93 / 84 | 100 / 100 | 100 / 100 | 18 / 17 fps |
-| 29.65 + 15 | 55 / 0 | 84 / 73 | 100 / 94 | 100 / 100 | 100 / 100 | 20 / 18 fps |
-| 29.65 + 10 | 70 / 0 | 96 / 85 | 100 / 100 | 100 / 100 | 100 / 100 | 22 / 20 fps |
-| 15 + 15 | 98 / 85 | 100 / 100 | 100 / 100 | 100 / 100 | 100 / 100 | 29 / 26 fps |
+| 29.65 + 29.65 (two A23) | 14 / 0 | 51 / 40 | 76 / 67 | 100 / 94 | 100 / 100 | 16 / 15 fps |
+| 29.65 + 20 | 43 / 29 | 74 / 63 | 95 / 86 | 100 / 100 | 100 / 100 | 19 / 17 fps |
+| 29.65 + 15 | 58 / 44 | 86 / 75 | 100 / 96 | 100 / 100 | 100 / 100 | 21 / 19 fps |
+| 29.65 + 10 | 73 / 59 | 98 / 87 | 100 / 100 | 100 / 100 | 100 / 100 | 23 / 21 fps |
+| 15 + 15 | 100 / 88 | 100 / 100 | 100 / 100 | 100 / 100 | 100 / 100 | 30 / 26 fps |
 
 **So the two phones film slower, and need not be held in step.** Once the period
 is longer than both readouts and twice the pulse, there is always a moment at
