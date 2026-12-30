@@ -143,7 +143,7 @@ class Light(unittest.TestCase):
             self.assertEqual(at, (black / 255, white / 255))
             e = exposure.Exposure([0.3, 0.3], exposure.Curve(ends=at), True)
             burnt = e.sound(0, torch.tensor(np.full((1, 3, 9, 9), white / 255.0)))
-            self.assertEqual((float(burnt.max()), e.report([im, im])["burnt_views"]), (0, 1))
+            self.assertEqual((float(burnt.max()), e.report([im, im], at)["burnt_views"]), (0, 1))
 
     def test_one_length_is_as_it_was(self):
         e = exposure.Exposure([0.3, 0.3, np.nan])

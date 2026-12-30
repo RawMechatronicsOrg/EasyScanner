@@ -191,7 +191,7 @@ def make_model(cap, job, poses, stripes, s, ground, M, full=False, curve=None, w
         dv = texture.card()
         uv = texture.unwrap(M)
         ms, bend = cap.flash_ms()[V.frame], curve and exposure.Curve.load(curve)
-        several = exposure.Exposure(ms).several
+        several, ends = exposure.Exposure(ms).several, exposure.film_ends(cap)
         if several and not curve:  # then the film itself tells it
             r["camera_curve"] = c = {}
             try:
@@ -199,9 +199,9 @@ def make_model(cap, job, poses, stripes, s, ground, M, full=False, curve=None, w
             except ValueError as e:
                 c["not_found"] = str(e)
         if not bend and (several or weigh):  # else all is as it was before there was any of this
-            bend = exposure.Curve(ends=exposure.ends(sum(exposure.luma(p[::4, ::4]) for p in V.pictures)))
+            bend = exposure.Curve(ends=ends)
         V.exposure = exposure.Exposure(ms, bend, weigh or None)
-        r.update(V.exposure.report(V.pictures))
+        r.update(V.exposure.report(V.pictures, ends))
         lamp, white = texture.find_lamp(cap, V, M, ground.height, r)
         np.savez(w / "lamp.npz", p=lamp.p, white=white)
         light = [(lamp.lit(ms), white) for ms in V.exposure.ms]

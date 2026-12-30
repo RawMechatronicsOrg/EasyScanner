@@ -22,16 +22,28 @@ def linear(x):
 
 def ends(count):
     """The film's black and white, 0..1, by how often each luma 0..255 comes (256). A phone may write 16 to 235 and call it the full
-    range; then nothing opens it out, white is never more than 235, and what waits for 255 to call a pixel burnt waits for ever."""
+    range; then nothing opens it out, white is never more than 235, and what waits for 255 to call a pixel burnt waits for ever. Told by
+    a sharp edge at 16 or at 235 with next to nothing beyond, the codec's ringing; a film without either is taken at its word."""
     count = np.asarray(count, float)
     beyond, within = count[:13].sum() + count[240:].sum(), count[16:25].sum() + count[228:237].sum()
-    return (16 / 255, 235 / 255) if beyond < 0.3 * within else (0.0, 1.0)
+    edge = count[16:20].sum() > 4 * count[12:16].sum() or count[232:236].sum() > 4 * count[237:241].sum()
+    least = 1e-3 * count.sum()  # fewer are no evidence
+    return (16 / 255, 235 / 255) if edge and within > least and beyond < 0.3 * within else (0.0, 1.0)
 
 
 def luma(bgr):
     """How often each comes in a picture."""
     y = np.asarray(bgr).reshape(-1, 3) @ np.array([0.114, 0.587, 0.299])
     return np.bincount((y + 0.5).astype(int), minlength=256)
+
+
+def _luma(n, im):
+    return luma(im[::4, ::4])
+
+
+def film_ends(cap):
+    """Of a capture, by the film's own frames: without the lens a picture has corners of nothing, and rings."""
+    return ends(sum(cap.each(_luma, np.unique(np.linspace(0, len(cap) - 1, 48).astype(int)))))
 
 
 class Curve:
@@ -127,10 +139,9 @@ class Exposure:
         rough = self.curves[k].steep(F.avg_pool2d(x, 5, 1, 2).movedim(1, -1)) * NOISE
         return (1 / (1 + (rough / SURE) ** 2)).mean(-1)[:, None]
 
-    def report(self, pictures):
-        """What is said of it. burnt_views: the share of the pictures with more than 2 % of them burnt out (over 230 where white is 235)."""
-        n = [luma(np.asarray(p)[::4, ::4]) for p in pictures]
-        black, white = (255 * v for v in ends(sum(n)))
-        burnt = [v[int(np.ceil(black + (230 - 16) / 219 * (white - black))):].sum() > 0.02 * v.sum() for v in n]
+    def report(self, pictures, ends=(0.0, 1.0)):
+        """What is said of it. ends: the film's black and white. burnt_views: the share of the pictures with more than 2 % of them burnt out (over 230 where white is 235)."""
+        black, white = (255 * v for v in ends)
+        burnt = [v[int(np.ceil(black + (230 - 16) / 219 * (white - black))):].sum() > 0.02 * v.sum() for v in (luma(np.asarray(p)[::4, ::4]) for p in pictures)]
         return dict(flash_ms=[round(float(v), 3) for v in np.percentile(self.ms, [0, 50, 100])] if self.told else None,
                     curve=self.curves[0].of, black_white=[round(black), round(white)], by_exposure=self.weigh, burnt_views=float(np.mean(burnt)))
