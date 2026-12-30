@@ -605,7 +605,7 @@ def test_a_whole_walk_is_mended_while_it_goes_on_and_once_more_at_its_end(firm):
     film, cards = Film({"fx": 330.0, "fy": 330.0, "cx": 239.5, "cy": 179.5, "dist": [0.0] * 5, "width": 480, "height": 360}), Cards()
     cards.film = film
     with tempfile.TemporaryDirectory() as out, mock.patch.multiple(build, Walk=lambda *_: film, Farm=lambda *_: cards, cards=lambda *_: [], AGAIN_S=0.5):
-        a = Namespace(live=None, capture="", way="", walk="", farm="", out=out, rate=30, new=3, pace=1000.0, start=0, until=None, voxel=0.02, low=(-2, -2, -1.6), high=(2, 2, 1.6), pictures=150, no_board=False, firm=firm)
+        a = Namespace(live=None, capture="", way="", walk="", farm="", out=out, rate=30, new=3, pace=1000.0, start=0, until=None, voxel=0.02, low=(-2, -2, -1.6), high=(2, 2, 1.6), pictures=150, no_board=False, firm=firm, seen=True)
         b = film.built = build.Build(a)
         rooms, was = [b.room], b.turn_to
         b.turn_to = lambda mend, room, depths=None: (rooms.append(room), was(mend, room, depths))
@@ -613,6 +613,12 @@ def test_a_whole_walk_is_mended_while_it_goes_on_and_once_more_at_its_end(firm):
         b.log.close()
         s = json.loads((Path(out) / "room.json").read_text())
         assert (Path(out) / "room.ply").stat().st_size > 100_000
+        # and what label.py needs later: a picture for every 0.4 s, and the points in one order in both files
+        import label
+        from shared import ply
+        n = len(np.load(Path(out) / "seen.npz")["n"])
+        assert 100 < n <= 190 * 0.25 / label.EACH_S + 1  # 190 frames, a quarter of a second apart; one in ten is held back
+        assert np.abs(ply.read(Path(out) / "room.ply") * [1, -1, -1] - label.points(out)).max() < 1e-3
     assert not s.get("broken") and not s.get("unsettled") and s["known_again"] > 10, s
     assert len(rooms) >= 3 and b.skin.room is b.room is rooms[-1]  # while it went on, and at its end
 
@@ -672,7 +678,7 @@ def test_what_lies_apart_waits_till_it_is_known_where():
     film, cards = Parts({"fx": 330.0, "fy": 330.0, "cx": 239.5, "cy": 179.5, "dist": [0.0] * 5, "width": 480, "height": 360}), OtherCards()
     cards.film, cards.boxes = film, (Box(), Box(7))
     with tempfile.TemporaryDirectory() as out, mock.patch.multiple(build, Walk=lambda *_: film, Farm=lambda *_: cards, cards=lambda *_: [], AGAIN_S=0.5):
-        a = Namespace(live=None, capture="", way="", walk="", farm="", out=out, rate=30, new=3, pace=1000.0, start=0, until=None, voxel=0.02, low=(-2, -2, -1.6), high=(2, 2, 1.6), pictures=150, no_board=True, firm=False)
+        a = Namespace(live=None, capture="", way="", walk="", farm="", out=out, rate=30, new=3, pace=1000.0, start=0, until=None, voxel=0.02, low=(-2, -2, -1.6), high=(2, 2, 1.6), pictures=150, no_board=True, firm=False, seen=False)
         b = film.built = build.Build(a)
         b.run()
         b.log.close()

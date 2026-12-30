@@ -131,6 +131,10 @@ class Build:
         # the last picture that places were looked for in, those since then, with their depths, and when its leg began; those not yet held against the legs that
         # lie apart, and those not yet against their own
         self.asked, self.newest, self.began, self.unseen, self.unlinked = None, deque(maxlen=CLOSE), 0.0, [], []
+        self.album = None
+        if a.seen:
+            from label import Album
+            self.album = Album()
         self.mend, self.world = Mend(begins=self.begins, legs=self.legs), threading.Lock()  # held while legs are laid into it, or it is put in the place of another
 
     def empty(self, device=None):
@@ -289,6 +293,8 @@ class Build:
             self.meets(shot.t)
         colours = well and got[1] < 0.03 and (self.last is None or np.linalg.norm(self.last[1] - at) > 0.10 or self.last[0].pose[2, :3] @ shot.pose[2, :3] < np.cos(np.radians(8)))
         self.past.put(f, always=colours)
+        if self.album and self.past.frames and self.past.frames[-1] is f:
+            self.album.put(f.n, f.t, shot.filmed)
         if not well:
             self.stats["poor"] += 1
             return
@@ -660,6 +666,8 @@ class Build:
         while self.skin.update(all_of_it=True):
             pass
         s, out = self.state(), Path(self.a.out)
+        if self.album:  # who looks for things tells them in the order of room.ply, and the page has the points in that of room.bin
+            self.skin.pieces = dict(sorted(self.skin.pieces.items(), key=lambda p: p[1][0]))
         P, C = self.skin.cloud()
         ply.write(out / "room.ply", P * [1, -1, -1], C)
         (out / "room.bin").write_bytes(self.cloud(-1, 1 << 62))
@@ -672,9 +680,23 @@ class Build:
         s["took_s"], s["judged"] = round(took, 1), self.judge(self.room, self.mend, self.inside)
         if self.alone and (out_of_it := set(self.legs) - self.inside):
             s["left_out"] = {"stretches": len(out_of_it), "seconds": round(sum(self.spent.get(k, 0) for k in out_of_it), 1)}
+        if self.album:
+            try:
+                self.leave()
+            except Exception as e:  # the room is there without
+                print("! what stands in the room cannot be looked for later:", repr(e), flush=True)
+                traceback.print_exc()
         (out / "room.new").write_text(json.dumps(s, indent=1))
         os.replace(out / "room.new", out / "room.json")  # the last: whoever waits for it finds all of it
         print(json.dumps(s, indent=1), flush=True)
+
+
+    def leave(self):
+        """What label.py needs, to say what stands in the room."""
+        from label import keep
+        held = [(h.n, h.t, before(h.line, self.walk.lens.K), h.pose) for h in self.held if len(h.line)]
+        frames, held = ([a for a, k in zip(some, self.within([n(a) for a in some], self.inside)) if k] for some, n in ((self.past.frames, lambda f: f.n), (held, lambda a: a[0])))
+        keep(self.a.out, self.room, frames, self.album.all(), self.mend, self.lines_of(self.inside), held, self.walk.told["lens"])
 
 
 def serve(build, port):
@@ -728,6 +750,7 @@ def parser():
     p.add_argument("--low", type=float, nargs=3, metavar=("X", "Y", "Z"), help="the room's corner in the board's frame, m, z down; with --no-board from where the camera began, x ahead")
     p.add_argument("--high", type=float, nargs=3, metavar=("X", "Y", "Z"))
     p.add_argument("--pictures", type=int, default=420, help="full pictures kept on the card for the colours, 5 MB each")
+    p.add_argument("--seen", action="store_true", help="leaves what label.py needs beside the room, some 0.3 GB for four minutes")
     p.add_argument("--firm", action="store_true", help="where nothing is known again the mended way keeps to the tracker's, and it does not hang on a map that did not last")
     p.add_argument("--port", type=int, default=8772)
     p.add_argument("--led", action="store_true", help="with --live: the walk is over once the standard input is; so it does not outlive who started it")
