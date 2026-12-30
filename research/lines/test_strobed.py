@@ -116,6 +116,15 @@ class Start(Made):
         g.pick("another")
         self.assertEqual((g.mode, self.guide().mode), ("world", "world"))
 
+    def test_only_the_scan_tool_can_go_without_a_board(self):
+        g = self.guide()
+        g.choose("without")
+        self.assertEqual((g.way, g.start_screen()["ways"], g.start_screen()["way"], g.kept()), (None, [], None, {}))
+        ask = ["--phone", "", "--strobe", "", "--config", "", "--out", ""]
+        a = st.parser("").parse_args([*ask, "--no-board"])
+        self.assertEqual((a.no_board, a.boardless, st.parser("").parse_args([*ask, "--no-boardless"]).no_board), (True, True, False))
+        self.assertIn("hold the phone over the board", g.word("catch"))
+
     def test_the_voice_is_off_until_asked_for(self):
         self.assertTrue(self.guide().voice.muted)
 

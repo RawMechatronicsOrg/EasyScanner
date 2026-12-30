@@ -11,7 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from walk import SIZE, Lens, Rays, Shot
+from walk import SIZE, Lens, Rays, Shot, motion
 
 # of the result's header (android/core/engine/src/frame_out.rs)
 DETECTED, CAMERA, EULER, UNSURE, BY_MAP = 2, 4, 7, 72, 73
@@ -97,4 +97,5 @@ class Live:
                 yield Shot(n, (ts - first) / 1e9, None, np.eye(4), np.zeros((0, 3)), False, board=bool(head[DETECTED] == 1 and head[BY_MAP] != 1))
                 continue
             im = bgr(memoryview(b)[at + 4 * j["floats"]:], j["w"], j["h"], j.get("full_range", False))
-            yield Shot(n, (ts - first) / 1e9, self.lens(im), pose_of(head), self.line(layers(floats[j["header"]:], LASER)), True, im, unsure=float(np.nan_to_num(head[UNSURE], nan=9.0)))
+            yield Shot(n, (ts - first) / 1e9, self.lens(im), pose_of(head), self.line(layers(floats[j["header"]:], LASER)), True, im, unsure=float(np.nan_to_num(head[UNSURE], nan=9.0)),
+                       part=j.get("part", 0), laid=tuple((k["part"], motion(k["r"], k["t"])) for k in j.get("laid", ())), down=np.array(j["down"], float) if j.get("down") else None)

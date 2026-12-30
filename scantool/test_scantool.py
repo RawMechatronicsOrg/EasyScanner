@@ -84,8 +84,9 @@ def test_a_line_is_where_it_was_seen_from_and_is_forgotten():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a graphics card")
-def test_a_wall_seen_from_two_places_stands_where_it_is():
-    room, rng = Room((-1, 0, -1), (1, 2.5, 1), 0.02), np.random.default_rng(0)
+@pytest.mark.parametrize("kind", (torch.float32, torch.float16))
+def test_a_wall_seen_from_two_places_stands_where_it_is(kind):
+    room, rng = Room((-1, 0, -1), (1, 2.5, 1), 0.02, kind=kind), np.random.default_rng(0)
     K = np.array([[190.0, 0, 94], [0, 190, 126], [0, 0, 1]])
     for x in (-0.2, 0.2):
         pose = np.eye(4)
@@ -98,6 +99,10 @@ def test_a_wall_seen_from_two_places_stands_where_it_is():
     P, C, who = room.surface()
     assert len(P) > 2000 and np.median(np.abs(P[:, 1] - 1.5)) < 0.004 and np.percentile(np.abs(P[:, 1] - 1.5), 95) < 0.02
     assert np.abs(C.astype(int) - 200).max() < 3 and (who == 3).all()
+    far, weight = room.at([[0, 1.5, 0], [0, 1.2, 0], [0, 2.2, 0], [5, 1.5, 0]])  # on it, before it, behind it, outside
+    assert abs(far[0]) < 0.5 and far[1] == 1 and (weight[:2] > 0).all() and (weight[2:] == 0).all()
+    room.clear()
+    assert not len(room.surface()[0]) and not room.changed.any()
 
 
 # ── the farm ──

@@ -22,6 +22,12 @@ from strobed import H, Pose, Trouble, note, number
 FOCUS = 0.7                 # diopters, 1.43 m: 1.3 px of blur or less from 0.8 m on
 SPREAD = (4.0, 1200.0)      # the plane is good when it is sure to so many mm at so many mm
 ENOUGH = 25                 # lines on the board, for one who will not go on
+ISOS = 100, 3200             # the camera's least and most
+# Of 255, how bright things a metre away are by `bright`, where there is no white of a print to go by: the middle of two walks of four minutes
+# that went well (ISO 177, 2 ms of flash; 126 and 117 in their pictures from 0.6 to 1.6 m, brought to one)
+NEAR = 120
+UNLIT = 12                  # of 255: so dark is what the flash does not reach
+DROWNED = 0.2               # of what is near: with more of it white nobody knows by how much it is too bright
 FILMED = dict(led_us=2000, bitrate=30_000_000)      # a room is far, and dark: how it is lit and filmed unless told otherwise
 
 
@@ -68,10 +74,44 @@ def ranges(px, plane, k, d):
     return p[(p[:, 2] > 150) & (p[:, 2] < 8000)]
 
 
+def from_above(p, far=4000):
+    """The points of the line in the camera's frame, mm, for the page's view `range`."""
+    return {"far": far, "points": [[float(np.hypot(v[0], v[1]) * np.sign(v[0])), float(v[2])] for v in p[:: max(1, len(p) // 160)]]}
+
+
+def bright(picture, line):
+    """How bright the things near by are in a picture, of 255, and how much of them is white and nothing else. `line`: the laser's points, px of
+    `picture`; its stripe is left out, and all that stays dark: outdoors that is most of it, and would have what is near drown in light."""
+    g = cv2.cvtColor(picture, cv2.COLOR_BGR2GRAY)
+    w, stripe, about = g.shape[1], np.zeros_like(g), np.zeros_like(g)
+    for i, (u, v) in enumerate(np.asarray(line).astype(int).tolist()):
+        cv2.circle(stripe, (u, v), max(1, w // 120), 255, -1)
+        if i % 6 == 0:
+            cv2.circle(about, (u, v), w // 10, 255, -1)
+    x = g[stripe == 0]
+    seen = x[x > UNLIT]
+    if len(seen) < 0.03 * len(x):
+        seen = np.sort(x)[-max(1, int(0.03 * len(x))):]
+    beside = g[(stripe == 0) & (about > 0)]         # what the laser lies on is near for sure
+    level = max(float(np.quantile(q, 0.9)) for q in (seen, beside) if len(q) > 50 or q is seen)
+    return level, float((seen >= 250).mean())
+
+
+def exposed(iso, level, white, far):
+    """The ISO that `bright` asks for, though the camera may not have it. `far`: how far off the laser's line lies, mm, nan where it is not
+    seen: things twice as far get a quarter of the flash. At most four times as much or as little at once."""
+    if white > DROWNED:
+        return iso / 3
+    z = np.clip(far / 1000, 0.6, 1.5) if np.isfinite(far) else 1.0
+    return float(iso * np.clip((NEAR / max(level, 1)) ** 2.2 / z**2, 0.25, 4))
+
+
 class Room(strobed.Guide):
     STEPS = ["Focus", "Lights", "Camera", "Laser", "Walk", "Film"]
     ORDER = ["sharp", "light", "camera", "laser", "walk", "done"]
     LED_US, ISO, WHITE = FILMED["led_us"], 1600, 185
+    WORDS = strobed.Guide.WORDS | {"walk": "Walk slowly, sideways, along the walls. See every place from more than one side. Put a hand over the camera to finish."}
+    HAND = 1.6                  # s of darkness that are a hand over the camera
 
     def sharp(self):
         super().sharp()
@@ -183,14 +223,15 @@ class Room(strobed.Guide):
         k, dist, _ = self.lens_file()
         j = json.loads(Path(self.a.calibrations, "laser_plane.json").read_text(encoding="utf8"))
         plane = np.array(j["n"]), j["d"]
-        if not self.run or "d=" not in " ".join(map(str, self.run.p.args)):
+        if not self.walks():
             self.show("walk", "Hold the phone still", "Something is to be in front of it, a metre or a metre and a half away.", say="Hold the phone still. The flashes are made ready.")
             self.start("room", f"a={self.a.led_us}", f"d={self.a.laser_us}")
         self.dim = True
+        self.expose()
         self.wake()
-        self.run.ask("PLANE_STOP")          # from here on the tracker may begin its map
+        self.run.ask("PLANE_STOP")          # with a board the tracker may begin its map from here on
         self.ready()
-        self.voice.say("Walk slowly, sideways, along the walls. See every place from more than one side. Put a hand over the camera to finish.")
+        self.voice.say(self.word("walk"))
         t0, dark, old, slow, ends = time.monotonic(), None, None, 0.0, 0
         first = last = None
         try:
@@ -200,7 +241,7 @@ class Room(strobed.Guide):
                 ts = self.eyes.ts
                 first, last = first or ts, ts
                 g = cv2.resize(cv2.cvtColor(self.eyes.picture, cv2.COLOR_BGR2GRAY), (180, 135), interpolation=cv2.INTER_AREA).astype(np.float32)
-                level = float(np.median(g))
+                level = self.level(g)
                 move = 0.0
                 if old is not None and ts > old[0]:
                     (dx, dy), sure = cv2.phaseCorrelate(old[1], g, cv2.createHanningWindow((180, 135), cv2.CV_32F))
@@ -210,11 +251,12 @@ class Room(strobed.Guide):
                 p = ranges(self.layer(9), plane, k, dist)
                 s = time.monotonic() - t0
                 dark = (dark or time.monotonic()) if level < 5 and s > 4 else None
-                if dark and time.monotonic() - dark > 1.6:
+                unseen = time.monotonic() - dark if dark else 0.0
+                if unseen > self.HAND:
                     break
-                tone, title, small = self.amiss(h) or (("slow", "Slow down", "") if slow > 45 else ("board", "Too dark, go nearer", "") if 5 < level < 22 else ("ok", "Steady", ""))
+                tone, title, small = self.amiss(h, unseen) or (("slow", "Slow down", "") if slow > 45 else ("board", "Too dark, go nearer", "") if 5 < level < 22 else ("ok", "Steady", ""))
                 if tone != "ok":
-                    self.voice.say(title, every=7)
+                    self.voice.say(self.aloud(title, small), every=7)
                 self.walking(tone, title, small, s, p, [["time", f"{int(s) // 60}:{int(s) % 60:02d}"], ["to the wall, m", f"{np.median(p[:, 2]) / 1000:.2f}" if len(p) > 20 else "-"], ["speed, %/s", f"{slow:.0f}"]])
                 if int(s) // 30 > ends:
                     ends = int(s) // 30
@@ -231,6 +273,21 @@ class Room(strobed.Guide):
                                                            "lens": json.loads(Path(self.a.calibrations, "live_intrinsics.json").read_text(encoding="utf8")), "laser_plane": j, "size": size}, indent=2))
         note(f"walk: {self.capture} {(last - first) / 1e9 if first else 0:.0f} s")
 
+    def walks(self):
+        """Whether the stream that runs will do for the walk."""
+        return bool(self.run) and "d=" in " ".join(map(str, self.run.p.args))
+
+    def expose(self):
+        """The brightness looked at once more, by what the walk begins with."""
+
+    def level(self, g):
+        """How bright a picture of the walk is, of 255: under 22 it is too dark to go by, under 5 a hand is over the camera."""
+        return float(np.median(g))
+
+    def aloud(self, title, small):
+        """What the voice says of what is amiss."""
+        return title
+
     def wake(self):
         """What takes its time before the walk, the stream running."""
 
@@ -244,13 +301,13 @@ class Room(strobed.Guide):
                 raise
         self.show(text="Slowly, sideways along the walls. To finish: a hand over the camera.", buttons=[["next", "Finish the walk"]])
 
-    def amiss(self, h):
-        """What is wrong with the frame of the result `h`, for the person who walks: (tone, title, more of it), or None."""
+    def amiss(self, h, unseen):
+        """What is wrong with the frame of the result `h`, for the person who walks: (tone, title, more of it), or None. `unseen`: s since
+        there was anything but darkness."""
 
     def walking(self, tone, title, small, s, p, nums):
         """The screen of a moment of the walk, `s` seconds after its beginning; `p`: what the line lies on, the camera's frame, mm."""
-        q = p[:: max(1, len(p) // 160)]
-        self.show(title="Walk through the room" if tone == "ok" else title, alert="" if tone == "ok" else title, progress=s / self.a.seconds, nums=nums, range={"far": 4000, "points": [[float(np.hypot(v[0], v[1]) * np.sign(v[0])), float(v[2])] for v in q]})
+        self.show(title="Walk through the room" if tone == "ok" else title, alert="" if tone == "ok" else title, progress=s / self.a.seconds, nums=nums, range=from_above(p))
 
     def done(self):
         self.show("done", "The film is ready", "The lights and the laser are off. The poses and the splat are worked out from it by the programs in research/splat.", view="none", nums=[["film", self.capture.name]],

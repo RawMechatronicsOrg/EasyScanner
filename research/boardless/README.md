@@ -23,8 +23,10 @@ The object and everything about it stand still; the phone moves.
 | `lens.py` | The camera's calibration from the recordings' own views of the board |
 | `board.py`, `geom.py`, `sequence.py` | The board's pose, the rolling shutter, a capture as the tracker takes it |
 | [`../shared/`](../shared/__init__.py) | What the other programs here have too: the lens, the board's corners and the solve of all poses with the print's real shape, a capture's files. `python research/shared/test_shared.py` |
+| `walk.py`, `walk_check.py`, `walk_alone.py` | The way through a room of a walk that began at the board, and that way against the splat's cameras and the board; the way of a walk with no board against a reference: its losses, parts, size and drift |
 | `synth.py` | Recordings with a known trajectory (GPU) |
 | `test_boardless.py` | The parts and the tracker on exactly known data |
+| `test_walk_alone.py` | The judge of a walk with no board, on a way whose errors are known |
 
 ```
 python research/boardless/cache.py <capture> <cache>                     # about 60 MB a second of film
@@ -76,6 +78,14 @@ numpy, scipy and opencv-python (4.11 or later); `synth.py` needs torch, and a GP
    it is asked in the picture itself: the old map's points are looked for where that would put them. Three such
    findings from two places at least must agree within 4 mm. Then the two maps are one, and the poses told
    in the part are moved with it.
+10. **With no board at all** (`alone`, the Rust tracker only; for a walk through a room, [`../../scantool`](../../scantool/README.md#without-a-board)) the first
+   map begins with the first picture that shows the laser's line: up by the accelerometer, zero where the camera is. The laser gives
+   every map its size as long as it lasts, and is asked whether the map has it: each point that the line passed is placed anew by the camera's
+   shift alone, and its depth divided by the line's. No map tells poses before that is right to 3 % in three kept pictures in a row by twenty points at
+   least; before that a map is put right by it. (The mapped points themselves are as deep as they were lit in every map, right or not: they
+   passed one that was 45 % too large.) After a third of a second without a pose, where few points agree and those badly for a second, or where
+   the map is over 6 % off by that word and nothing says otherwise for thirty kept pictures, the next part begins; after fifteen no pose is told. These parts are not
+   laid by the tracker: `meet.rs` draws a table seen from above, and a room has walls. `scantool/places.py` does that.
 
 When a sensor stops, hangs or loses samples the last speed takes the accelerometer's
 place, and the last turn the gyroscope's, until both tell again. Through a rolling
@@ -284,7 +294,7 @@ the gap and laid 1.4 s later, and its frames are in the fitted cloud. A frame to
 
 What is not proven or not good yet:
 
-- **Every one of these parts began after a map with the board.** None began with no board before it at all.
+- Every one of these parts began after a map with the board. Those of a walk with no board at all are judged by `walk_alone.py`, below.
 - A part nobody could lay is left out of the scan. The first seconds of one, before it has its size, are too.
 - A part laid is moved as a whole. What it bent within itself stays, but for the pictures adjusted together a little later.
 - Once laid nothing asks again whether that was right; only the board would show it.
@@ -432,4 +442,4 @@ Worth going on with when, on every take but `close`, 95 % of the frames are
 within 1.2 mm (the number of the scan gate's limit, `gate.max_sigma_mm`, though that is a sigma and this the worst of 27 points) half a minute after
 the board was last used, and `leave` comes back within the same.
 
-Next: a live scan with the board really taken away; a part begun with no board at all.
+Next: a live scan with the board really taken away.
