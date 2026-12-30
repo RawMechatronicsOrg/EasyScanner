@@ -49,6 +49,45 @@ static void walk(void)
     CHECK(n[0] == 1801 && n[3] == 901);
 }
 
+/* A laser flashed 15 times a second: a second pulse halfway, that is told from the first. */
+static void keep_awake(void)
+{
+    strobe_train_t t = { .t0_us = 1000000, .period_ns = 66666667, .from_us = 1000000, .keep_from_us = 1000000, .until_us = 1000000 + 10 * 1000000LL };
+    t.ch[0] = (strobe_channel_t){ .width_us = 300, .delay_us = 1100, .every = 1 };
+    t.ch[3] = (strobe_channel_t){ .width_us = 2500, .every = 1, .keep_us = 500 };
+    CHECK(strobe_refuse(&t, LIMITS) == NULL);
+    int64_t at = 0, fell = 0, dark = 0;
+    int lit = 0, kept = 0;
+    uint8_t was = 0;
+    while ((at = strobe_next_edge(&t, at)) != STROBE_NEVER) {
+        uint8_t is = strobe_level(&t, at);
+        if ((is & 8) && !(was & 8)) {
+            if (fell && at - fell > dark) dark = at - fell;
+            if (strobe_keeping(&t, at)) {
+                CHECK(strobe_keeping(&t, at) == 8 && !(is & 1));
+                kept++;
+            } else {
+                lit++;
+            }
+        }
+        if (!(is & 8) && (was & 8)) fell = at;
+        was = is;
+    }
+    CHECK(lit == 150 && kept == 150);
+    CHECK(dark == (66667 - 2500 - 500 + 1) / 2);
+    t.ch[0].keep_us = 100;
+    CHECK(strobe_refuse(&t, LIMITS) != NULL);
+    t.ch[0].keep_us = 0;
+    t.ch[3].keep_us = STROBE_KEEP_MAX_US + 1;
+    CHECK(strobe_refuse(&t, LIMITS) != NULL);
+    t.ch[3].keep_us = 500;
+    t.ch[3].every = 2;
+    CHECK(strobe_refuse(&t, LIMITS) != NULL);
+    t.ch[3].every = 1;
+    t.period_ns = 7000000;
+    CHECK(strobe_refuse(&t, LIMITS) != NULL);
+}
+
 /* level() and next_edge() agree at every microsecond, whatever the train and wherever t0 lies. */
 static void every_microsecond(void)
 {
@@ -56,6 +95,7 @@ static void every_microsecond(void)
     for (int k = 0; k < 300; k++) {
         strobe_train_t t = { .t0_us = rand() % 400000 - 200000, .period_ns = 5000000u + (uint32_t)rand() % 9000000u };
         t.from_us = rand() % 30000;
+        t.keep_from_us = rand() % 30000;
         t.until_us = 30000 + rand() % 60000;
         for (int i = 0; i < STROBE_CHANNELS; i++) {
             uint16_t every = (uint16_t)(1 + rand() % 3);
@@ -63,6 +103,13 @@ static void every_microsecond(void)
                                           .every = every, .phase = (uint16_t)(rand() % every) };
         }
         t.ch[2].steady = k % 5 == 0;
+        if (k % 3 == 0) {
+            t.ch[3].width_us %= 1000;
+            t.ch[3].every = 1;
+            t.ch[3].phase = 0;
+            t.ch[3].keep_us = 1 + (uint32_t)rand() % 500;
+            if (t.ch[3].width_us == 0) t.ch[3].keep_us = 0;
+        }
         int64_t next = strobe_next_edge(&t, -1);
         uint8_t was = strobe_level(&t, -1);
         for (int64_t at = 0; at < 100000; at++) {
@@ -70,7 +117,7 @@ static void every_microsecond(void)
             CHECK((is != was) ? at == next : true);
             if (at == next) next = strobe_next_edge(&t, at);
             CHECK(next > at);
-            CHECK(is == 0 || (at >= t.from_us && at < t.until_us));
+            CHECK(is == 0 || (at >= (strobe_keeping(&t, at) == is ? t.keep_from_us : t.from_us) && at < t.until_us));
             was = is;
             if (failed > 10) return;
         }
@@ -127,6 +174,7 @@ static void parsing(void)
 int main(void)
 {
     walk();
+    keep_awake();
     every_microsecond();
     retune();
     refusals();

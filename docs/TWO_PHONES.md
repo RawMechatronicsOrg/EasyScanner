@@ -61,7 +61,7 @@ The ways not taken:
 | | Why not |
 |---|---|
 | A flash for each phone in its own time | At an exposure as long as the frame every row is open at almost every moment, so each phone's flash is in the other's picture too, cut at some row: each frame is lit twice, up to half a period apart. Taking turns, every second flash, leaves the same cut in every second frame |
-| Shifting one camera's phase by a few longer frames (`SENSOR_FRAME_DURATION`; Google's software sync) | It works with manual exposure, and would give 30 frames a second for LEDs and a laser pulse of 1.5 ms. It needs a change in the app, and a correction again and again as the phases drift. Prepared for: the host knows both phases to a tenth of a millisecond. Left to the owner's decision |
+| Shifting one camera's phase | One frame with a longer exposure put between the others moves all that follow: [Google's software sync](https://github.com/google-research/libsoftwaresync) brings phones to 0.1 ms of each other in 3 s with 4 to 7 such frames ([Ansari et al. 2019](https://arxiv.org/abs/1812.09366)). It would give two A23 their 30 frames a second, with LEDs of 0.3 ms and a laser pulse of 1.5. Then the phases drift, up to 1.2 ms a minute, against a window of 3.4 ms: again every minute or so. It needs a change in the app, for the stills it takes during a stream have the stream's own exposure. Prepared for: the host knows both phases to a tenth of a millisecond. Left to the owner's decision |
 | Opening one stream again and again until the phases happen to fit | At 24 frames a second 4 of 10 tries fit. Two phones of one model then stay so for minutes. Possible without a change in the app; not built |
 
 ### The clocks
@@ -140,9 +140,9 @@ two/b/  live_intrinsics.json  laser_plane.json  boardless.json
 
 ```json
 {"schema": "easyscanner.pair.v1", "made_utc": "2026-12-30T12:00:00Z",
- "b_in_a": {"r": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "t_mm": [150, 0, 0]},
- "sure": {"turn_deg": 0.01, "shift_mm": 0.05}, "baseline_mm": 150.0,
- "laser": {"n": [1, 0, 0], "d": 75.0, "rms_mm": 0.1, "apart_deg": 0.02, "apart_mm": 0.05},
+ "b_in_a": {"r": [[1, 0, 0], [0, 0.9, 0.436], [0, -0.436, 0.9]], "t_mm": [0, -156.1, 35.0]},
+ "sure": {"turn_deg": 0.01, "shift_mm": 0.05}, "baseline_mm": 160.0,
+ "laser": {"n": [0, -0.976, -0.219], "d": 0.0, "rms_mm": 0.1, "apart_deg": 0.02, "apart_mm": 0.05},
  "views": 120, "held_out_px": 0.3,
  "a": {"width": 1440, "height": 1080, "fx": 1094.0, "phone_number": 1},
  "b": {"width": 1440, "height": 1080, "fx": 1101.0, "phone_number": 2}}
@@ -150,7 +150,7 @@ two/b/  live_intrinsics.json  laser_plane.json  boardless.json
 
 | Key | |
 |---|---|
-| `b_in_a` | A point of b's camera frame in a's: `x_a = r · x_b + t_mm`. Camera frames as OpenCV's: x right, y down, z forward |
+| `b_in_a` | A point of b's camera frame in a's: `x_a = r · x_b + t_mm`. Camera frames as OpenCV's: x right, y down, z forward, of the picture as the sensor gives it. The phones stand upright on the mount and the sensor lies a quarter turn in them, so the line between the cameras runs along y of the pictures and the laser's line along x. Nothing may count on that: the numbers say it |
 | `sure` | How well that is known, 1 sigma |
 | `laser` | The one plane of light, `n · x = d` in a's camera frame, mm, fitted to both cameras' views of it. `two/a/laser_plane.json` and `two/b/laser_plane.json` are this plane in each camera's own frame. `apart_*`: how far apart the two were when each was fitted alone |
 | `views`, `held_out_px` | Flashes both saw the board in, and the corners' error in those kept back |

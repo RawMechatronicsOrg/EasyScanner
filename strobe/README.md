@@ -134,6 +134,9 @@ times a second shows a drop that blinks in one place.
 - `a`, `b`, `c` (LEDs) and `d` (laser): `width[,delay[,every[,phase]]]`, the
   first two in µs. The output fires on the frames `n` with `n % every == phase`.
   `d=steady` keeps the laser on.
+- `keep` (µs, up to 2000, default 0) switches the laser's output on once more
+  halfway between two of its pulses, for a [driver that goes to sleep](#the-laser-module).
+  Only for a laser lit in every frame. `"keep": true` in `GET /strobe` says that the firmware knows it.
 - `owner` (default 0) names who asks: another one is answered `409` until the
   train running has ended.
 - `hold_ms` (default 2000, at most 10000): the board goes dark by itself this
@@ -224,6 +227,17 @@ It goes out at once. So the driver stays awake for 41 ms without its supply,
 not for 64. To try: 1 kΩ across the laser's switch, which should keep the
 driver supplied with less than the laser needs to light; or a module with a
 modulation input.
+
+[Two phones](../docs/TWO_PHONES.md) film at 15 frames a second or so, and a
+laser lit once a frame is then off for 64 ms: that module would sleep through
+every flash. Since it lights 1 ms late even when awake, a signal of 0.5 ms should feed its
+driver and give no light: `keep=500` sends one halfway between two flashes. **Not
+tried with the module yet.** To see it, without a camera:
+
+    python strobe.py 192.168.0.50 run --d 2500 --period-ns 66666667               # by the table: dark
+    python strobe.py 192.168.0.50 run --d 2500 --keep 500 --period-ns 66666667    # it should flicker
+
+A module that lights at once draws a second, faint line with it: leave `keep` out there.
 
 ### How well it holds
 
