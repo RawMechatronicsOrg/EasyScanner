@@ -96,15 +96,28 @@ def cloud(Q, surface):
 
 
 def told(folder):
-    """[(ns of a's camera, R, t or None)] of a run: board to camera, the engine's board frame."""
+    """[(ns of a's camera, R, t or None)] of a run: board to camera, the engine's board frame. After a loss the tracker of one phone
+    goes on in a part of the way of its own ("apart"): its poses are the board's once it is laid on the map, by where it was laid,
+    and none before or if it never was."""
     f = next((x for x in (Path(folder, "joint.jsonl"), Path(folder, "boardless.jsonl"), Path(folder, "engine", "boardless.jsonl")) if x.is_file()), None)
     if f is None:
         return None
-    out = []
+    out, parts = [], {}
     for r in objects(f):
+        if r.get("event") == "joined":
+            A, b = np.array(r["r"], float), np.array(r["t"], float)  # map = A part + b
+            for i, R, t in parts.pop(r["part"], []):
+                out[i] = out[i][0], R @ A.T, t - R @ A.T @ b
+        elif "given up" in r.get("event", ""):
+            parts.clear()
         ts = r.get("t_ns", r.get("ts_ns"))
-        if ts is not None:
-            out.append((int(ts), np.array(r["r"], float), np.array(r["t"], float)) if r.get("r") and r.get("t") else (int(ts), None, None))
+        if ts is None or "event" in r:
+            continue
+        R, t = (np.array(r[k], float) for k in ("r", "t")) if r.get("r") and r.get("t") else (None, None)
+        if R is not None and r.get("pose") == "apart":
+            parts.setdefault(r["part"], []).append((len(out), R, t))
+            R = t = None
+        out.append((int(ts), R, t))
     return out
 
 
@@ -151,7 +164,7 @@ ROWS = (
     ("the same laid on the truth: median", lambda r: f"{r['body_laid']['median']:.3f} mm"), ("  95 % within", lambda r: f"{r['body_laid']['p95']:.2f} mm"), ("  over 1 mm", lambda r: f"{100 * r['body_laid']['over_1mm']:.1f} %"),
     ("  moved for that by", lambda r: f"{r['moved_mm']:.2f} mm, {r['moved_deg']:.2f} deg"), ("off the body: median", lambda r: f"{r['rest']['median']:.3f} mm"), ("  95 % within", lambda r: f"{r['rest']['p95']:.2f} mm"),
     ("a point within 1, 2 mm: of what the laser reached", lambda r: "{:.1f}, {:.1f} %".format(*(100 * x for x in r["of_lit"]))), ("  of all that a camera saw", lambda r: "{:.1f}, {:.1f} %".format(*(100 * x for x in r["of_seen"]))),
-    ("poses told", lambda r: f"{r['poses']['frames'] - r['poses']['without']:,}"), ("  frames without one", lambda r: f"{r['poses']['without']:,}"),
+    ("poses told", lambda r: f"{r['poses']['frames'] - r['poses']['without']:,}"), ("  frames without one", lambda r: f"{r['poses']['without']:,} ({100 * r['poses']['without'] / r['poses']['frames']:.1f} %)"),
     ("  the camera's place: median, 95 %", lambda r: "{median:.2f}, {p95:.2f} mm".format(**r["poses"]["place_mm"])), ("  its turn: median, 95 %", lambda r: "{median:.3f}, {p95:.3f} deg".format(**r["poses"]["turn_deg"])),
     ("  the body by it: median, 95 %, most", lambda r: "{median:.2f}, {p95:.2f}, {most:.2f} mm".format(**r["poses"]["body_mm"])))
 
@@ -163,7 +176,7 @@ def table(results):
         for r in results.values():
             try:
                 said = say(r)
-            except (KeyError, TypeError):
+            except (KeyError, TypeError, ZeroDivisionError):
                 said = "-"
             row.append("-" if "nan" in said else said)
         cells.append(row)

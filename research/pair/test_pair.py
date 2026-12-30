@@ -34,6 +34,8 @@ from shared.space import exp, log  # noqa: E402
 DOC = Path(__file__).resolve().parents[2] / "docs" / "TWO_PHONES.md"
 # the mount as it is drawn, and one with nothing alike on both sides and the phones on their long side
 MOUNTS = {"drawn": {}, "other": dict(baseline=160, turn_in=9, ahead=-6, laser_off=24, lying=True)}
+# their films, s and from when on with the laser: all in one, and two as the guide makes them, the laser's the longer one
+FILMS = {"drawn": [(50, 36)], "other": [(45, 1e9), (60, 1e-3)]}
 
 
 class NoFilm:
@@ -106,9 +108,8 @@ def drawn(R, t, lens, sheet, w, h, rng, noise):
     return along, np.interp(along, uv[ok, k][o], uv[ok, 1 - k][o]) + rng.normal(0, 1.5 * noise, len(along))
 
 
-def film(name, tmp_path_factory):
-    """(capture, its truth, what is seen in it, whether the line stands) of a calibration's film."""
-    out = tmp_path_factory.mktemp(name) / "film"
+def undrawn(out, **k):
+    """A capture as synth.py makes it, but for the pictures."""
     with pytest.MonkeyPatch.context() as m:
         m.setattr(synth, "Films", NoFilm)
         m.setattr(synth, "Scene", NoScene)
@@ -116,10 +117,20 @@ def film(name, tmp_path_factory):
         m.setattr(synth, "yuv", lambda x: x)
         m.setattr(synth.Filming, "picture", lambda *a: None)
         m.setattr(synth, "reached", lambda *a: {})
-        synth.make(out, what="calib", seconds=50, laser_from=36, mount=MOUNTS[name], seed=3, device="cpu", say=lambda *a, **k: None)
-    truth = dict(np.load(out / "truth.npz"))
+        return synth.make(out, device="cpu", say=lambda *a, **k: None, **k)
+
+
+def film(name, tmp_path_factory):
+    """(captures, the first one's truth, what is seen in them, whether the line stands) of a calibration's films."""
+    outs, found, truths, rng = [], {}, [], np.random.default_rng(5)
+    for k, (seconds, laser_from) in enumerate(FILMS[name]):
+        outs.append(undrawn(tmp_path_factory.mktemp(name) / f"film{k}", what="calib", seconds=seconds, laser_from=laser_from, mount=MOUNTS[name], seed=3))
+        truths.append(dict(np.load(outs[k] / "truth.npz")))
+        for e, v in seen(outs[k], truths[k], rng).items():
+            # while the laser is filmed on its own, the board is hardly ever seen well
+            found[k, e] = v if not k else {ts: (c if i % 3 == 0 else None, line) for i, (ts, (c, line)) in enumerate(v.items())}
     stands = bool(MOUNTS[name].get("lying"))
-    return out, truth, seen(out, truth, np.random.default_rng(5)), {"a": stands, "b": stands}
+    return outs, truths[0], found, {"a": stands, "b": stands}
 
 
 @pytest.fixture(scope="module")
@@ -138,7 +149,7 @@ class Told:
     kept = {}
 
     def __init__(self, m, found, stands, name):
-        m.setattr(calibrate, "look", lambda *a: ({(0, e): v for e, v in found.items()}, stands))
+        m.setattr(calibrate, "look", lambda *a: (found, stands))
         real = calibrate.alone
 
         def once(*a):
@@ -151,12 +162,16 @@ class Told:
 
 @pytest.mark.parametrize("which", ["drawn_mount", "other_mount"])
 def test_the_calibration_finds_the_mount(which, request, monkeypatch, tmp_path):
-    film, truth, found, stands = request.getfixturevalue(which)
-    Told(monkeypatch, found, stands, film.parent.name)
+    films, truth, found, stands = request.getfixturevalue(which)
+    Told(monkeypatch, found, stands, which)
     said = []
-    got = calibrate.calibrate(film, tmp_path / "two", log=said.append)
+    got = calibrate.calibrate(films, tmp_path / "two", log=said.append)
     print("\n".join(said))
-    off = evaluate.calibration(tmp_path / "two", film / "two")
+    if len(films) > 1:
+        # the laser's film has more pictures, and too few of the board to find a lens by
+        assert len(found[1, "a"]) > len(found[0, "a"]) and sum(c is not None for c, _ in found[1, "a"].values()) < 600
+        assert any("the lenses from film0:" in s for s in said)
+    off = evaluate.calibration(tmp_path / "two", films[0] / "two")
     print(off, "sure to", got["sure"])
     turn, shift = off["turn_deg"], off["shift_mm"]
     assert turn < 0.02 and shift < 0.15 and abs(off["size"]) < 1e-4 and off["shape_mm"] < 0.02
@@ -182,12 +197,11 @@ def refused(film):
 
 
 def test_a_film_that_is_no_good_is_refused_with_a_reason(drawn_mount, monkeypatch):
-    film, truth, found, stands = drawn_mount
-    name = film.parent.name
+    (film,), truth, found, stands = drawn_mount
 
     def tried(change):
         with monkeypatch.context() as m:
-            Told(m, change(found), stands, name)
+            Told(m, {(0, e): v for e, v in change({e: found[0, e] for e in "ab"}).items()}, stands, "drawn_mount")
             return refused(film)
 
     # one phone looked past the board
@@ -228,7 +242,7 @@ def examples():
 
 
 def test_the_files_are_as_the_design_says(drawn_mount):
-    film = drawn_mount[0]
+    film = drawn_mount[0][0]
     doc = examples()
     two = json.loads((film / "two" / "pair.json").read_text())
     assert shape(two) == shape(doc["easyscanner.pair.v1"])
@@ -328,6 +342,51 @@ def test_the_poses_are_held_against_the_same_moments(tmp_path):
     (tmp_path / "joint.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     got = evaluate.poses(evaluate.told(tmp_path), tmp_path, True)
     assert got["frames"] == 50 and got["without"] == 5 and abs(got["place_mm"]["median"] - 1) < 1e-6 and got["turn_deg"]["most"] < 1e-4 and abs(got["body_mm"]["p95"] - 1) < 1e-6
+
+
+def test_a_pose_of_a_part_counts_once_the_part_is_laid(tmp_path):
+    ns = 10**12 + 33_000_000 * np.arange(40)
+    R, t = np.array([exp([0.1 * k / 40, 0.2, 0]) for k in range(40)]), np.tile([-170.0, -220, 380], (40, 1))
+    np.savez(tmp_path / "truth.npz", t_ns=ns, ts_a=ns, R=R, t=t)
+    A, b = exp([0.3, -0.2, 0.5]), np.array([40.0, -10, 25])  # map = A part + b
+    row = lambda k, pose, R, t, **more: dict(ts_ns=int(ns[k]), t_s=k / 30, pose=pose, r=R.tolist(), t=t.tolist(), **more)  # noqa: E731
+    apart = lambda k, n: row(k, "apart", R[k] @ A, t[k] + R[k] @ b, part=n)  # noqa: E731
+    lines = [row(k, "map", R[k], t[k]) for k in range(20)] + [apart(k, 1) for k in range(20, 30)] + [dict(t_s=1.0, event="joined", part=1, r=A.tolist(), t=b.tolist())]
+    lines += [apart(k, 2) for k in range(30, 40)]  # never laid
+    (tmp_path / "boardless.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+    got = evaluate.poses(evaluate.told(tmp_path), tmp_path, False)
+    assert got["frames"] == 40 and got["without"] == 10 and got["place_mm"]["most"] < 1e-6 and got["turn_deg"]["most"] < 1e-4
+    assert "10 (25.0 %)" in evaluate.table({"one": {"poses": got}})
+
+
+def test_the_room_is_as_bright_for_one_phone_as_for_two(monkeypatch):
+    seen = []
+
+    class Meter(NoScene):
+        ambient = lambda self, R, C, light: seen.append(light.room) or 0
+        flash = lambda self, R, t, light: 0
+        develop = lambda self, im: im
+
+    monkeypatch.setattr(synth, "Scene", NoScene)
+    monkeypatch.setattr(synth, "Eye", Meter)
+    for fps, eyes in ((30, "a"), (15, "ab")):
+        f = synth.Filming(seconds=1, fps=fps, eyes=eyes, device="cpu")
+        f.picture(f.phones[0], 3, f.shots[3][0])
+    assert abs(seen[0] - 0.1) < 0.002 and abs(seen[1] / seen[0] - 2) < 0.02
+
+
+def test_a_phone_that_drops_out_is_told_with_its_time(tmp_path):
+    out = undrawn(tmp_path / "film", seconds=9, gone=("b", 3.0, 2.0))
+    truth, rows = np.load(out / "truth.npz"), [json.loads(x) for x in (out / "pair.jsonl").read_text().splitlines()]
+    gone, back = (next(r for r in rows if r["k"] == k) for k in ("gone", "back"))
+    a, b = ([r["t_ns"] for r in rows if r["k"] == "flash" and r["eye"] == e] for e in "ab")
+    assert gone["eye"] == back["eye"] == "b" and 1.99e9 < back["t_ns"] - gone["t_ns"] < 2.01e9
+    # on the clock of the flashes: b's stop there and begin there, a's go on
+    assert not [t for t in b if gone["t_ns"] < t < back["t_ns"]] and 28 < len([t for t in a if gone["t_ns"] < t < back["t_ns"]]) < 32
+    assert min(back["t_ns"] - t for t in b if t < gone["t_ns"]) < 2.2e9 and [r["k"] for r in rows if r["k"] != "flash"] == ["strobe", "gone", "back"]
+    assert (truth["ts_b"] < 0).sum() >= 30
+    # the true calibration does not say that it is perfect: nought is taken for not told
+    assert json.loads((out / "pair.json").read_text())["rig"]["sure"] == {"turn_deg": 0.01, "shift_mm": 0.05}
 
 
 STATUS = {"app": "easyscanner", "protocol": "easyscanner.hosted", "protocol_version": 1, "app_version": "0.7.0", "state": "ready", "last_error": None, "device": {"manufacturer": "samsung", "model": "SM-A236B", "sdk_int": 34, "thermal": "none"}}

@@ -577,8 +577,14 @@ def calibrate(captures, out=None, log=print, workers=WORKERS):
 
     step(2)
     X0 = board.drawn()
-    longest = max(range(len(pairs)), key=lambda k: min(len(found[k, e]) for e in EYES))
-    phones = alone(pairs[longest], {e: found[longest, e] for e in EYES}, log)
+    # a lens comes from one film: the one in which both phones saw the most of the board alone. That of the laser may be longer
+    def shown(k, bare):
+        return min(sum(c is not None and len(c[0]) >= 12 and not (bare and pairs[k].eyes[e].metas[ts].get("laser")) for ts, (c, _) in found[k, e].items()) for e in EYES)
+
+    best = max(range(len(pairs)), key=lambda k: (shown(k, True), shown(k, False)))
+    if len(pairs) > 1:
+        log(f"  the lenses from {pairs[best].folder.name}: the board alone in {shown(best, True)} of its pictures")
+    phones = alone(pairs[best], {e: found[best, e] for e in EYES}, log)
 
     step(3)
     seen = {}
@@ -591,7 +597,7 @@ def calibrate(captures, out=None, log=print, workers=WORKERS):
     views = Views(seen, phones, X0)
     # before anything is solved with them: are the pictures taken for one moment's of one moment?
     phones["a"]["turn"], phones["b"]["turn"] = np.eye(3), views.r
-    ms = ticks(pairs[longest], phones)
+    ms = ticks(pairs[best], phones)
     if ms is None:
         log("  the clocks: the phones turned too little for the gyroscopes to say")
     else:

@@ -77,8 +77,8 @@ of [`cad/two-phones`](../../cad/two-phones): 180 mm between the lenses, each tur
 part a little off, by the seed. The lenses are two A23's. The hand goes round the body once in 80 s, a little slower than in the recorded
 scans (32 mm/s and 8 deg/s at the median, for 45 and 10), with quick moves in between and a tremor.
 
-A frame is lit by one flash of 0.3 ms: one moment for all rows. The room's light, a tenth of the flash's, is smeared over the
-exposure and the rolling shutter. The laser's line is as thick and as bright as in the recorded films, grainy, and hidden where
+A frame is lit by one flash of 0.3 ms: one moment for all rows. The room is as bright for all: a tenth of the flash's light in the 33 ms that one
+phone at 30 frames a second is open, a fifth in the 66 of the pair. It is smeared over the exposure and the rolling shutter. The laser's line is as thick and as bright as in the recorded films, grainy, and hidden where
 the body shades it from the laser or from the camera. Corners found in rendered pictures are 0.12 px off at the median, in
 the recorded ones too; without the room's light 0.04. The films are H.264 with as many bits a picture as the phone's.
 

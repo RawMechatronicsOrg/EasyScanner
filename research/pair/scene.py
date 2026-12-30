@@ -357,7 +357,7 @@ class Light:
     laser: np.ndarray
     sheet: tuple | None
     reach: float = 150.0
-    room: float = 0.1  # the room's light against the flash's
+    room: float = 0.1  # the room's light against the flash's, over the whole exposure
 
 
 class Eye:

@@ -8,8 +8,8 @@
   --one   the same way filmed by phone a alone at 30 frames a second beside it, OUT-one, an ordinary capture (docs/CAPTURE.md)
   --two   the calibration the captures carry: a folder of calibrate.py; without it the true one
 
-Every frame is lit by one flash, so all its rows are of one moment; the room's light, a tenth of it, is smeared over the whole
-exposure and the rolling shutter. The truth: truth.npz (the rig's pose at each flash, the engine's board frame), truth.ply (the
+Every frame is lit by one flash, so all its rows are of one moment; the room's light, a tenth of it in the 33 ms of one phone at 30
+frames a second and so a fifth in the pair's 66, is smeared over the whole exposure and the rolling shutter. The truth: truth.npz (the rig's pose at each flash, the engine's board frame), truth.ply (the
 surface, and what of it the cameras and the laser could reach), two/ (the calibration as it is). Rendering wants torch, and a
 card to be quick.
 """
@@ -39,9 +39,11 @@ EYES = "a", "b"
 LENS = {"a": [1078.71, 1078.59, 746.26, 544.71, 0.2276, -1.0287, -0.00048, 0.00031, 1.3843], "b": [1089.42, 1089.17, 731.84, 536.12, 0.2107, -0.9554, 0.00062, -0.00041, 1.2618]}
 PERIOD = 0.99965  # an A23 films a little faster than it says
 TOLD_READOUT = 20087867  # ns, what the phone says of its shutter; it is not so
+ROOM = 0.1 / 0.033  # the room's light against the flash's, for each second that the shutter is open
 LEAD = 50_000_000  # ns of the sensors that a phone has sent when a frame is worked off
 RATE = 209.3  # samples a second
 IDS = {"scan": "scan1", "room": "scan1"}
+SURE = 0.01, 0.05  # deg, mm: what a good calibration says of itself. The true one knows better, but nought is no answer for who reads it
 UTC = "2026-12-30T12:00:00Z"
 GUESS = dict(fx=3125, fy=3125, cx=2040, cy=1530, dist=[0, 0, 0, 0, 0], width=4080, height=3060)
 # the settings of the scan on the PC (research/lines)
@@ -426,7 +428,7 @@ def pair_files(out, rig, phones, rows, shots, away, fps, least):
     lines = [(shots[n][0], dict(k="flash", eye=p.eye, ts_ns=r["ts_ns"], n=1000 + n, t_ns=int(a.ns(shots[n][0])))) for p in phones for r, n in rows[p.eye] if n is not None]
     lines.append((min(x[0] for x in lines) - 1e-3, dict(k="strobe", what="running", lit=True, period_ns=1e9 * a.T, overlap_ms=round(1000 * least, 2))))
     if away:
-        lines += [(away[1], dict(k="gone", eye=away[0], why="the phone does not answer")), (away[2], dict(k="back", eye=away[0]))]
+        lines += [(away[1], dict(k="gone", eye=away[0], why="the phone does not answer", t_ns=int(a.ns(away[1])))), (away[2], dict(k="back", eye=away[0], t_ns=int(a.ns(away[2]))))]
     (out / "pair.jsonl").write_text("".join(json.dumps(x) + "\n" for _, x in sorted(lines, key=lambda x: (x[0], x[1].get("eye", "")))), encoding="utf8")
 
 
@@ -531,7 +533,7 @@ class Filming:
         when = begin + p.readout * self.knots[None] / H + (np.arange(many)[:, None] + 0.5) / many * p.exposure
         R, C = self.poses(p.eye, when.ravel())
         R, C = R.reshape(many, -1, 3, 3), C.reshape(many, -1, 3)
-        light = self.rig.light(p.eye, t is not None and t >= self.laser_from, begin >= self.slip_at, **self.carries)
+        light = self.rig.light(p.eye, t is not None and t >= self.laser_from, begin >= self.slip_at, room=ROOM * p.exposure, **self.carries)
         im = self.cams[p.eye].ambient(R[:, a] * (1 - w[..., None]) + R[:, a + 1] * w[..., None], C[:, a] * (1 - w) + C[:, a + 1] * w, light)
         if t is not None:
             (R,), (C,) = self.poses(p.eye, t)
@@ -575,7 +577,7 @@ def make(out, bitrate=None, two=None, dark=0.5, size=1, say=print, **filming):
 
     # the calibration as it is, and the one the captures carry
     phone = lambda p: dict(lens=p.lens, size=(W, H), phone_number=p.number, camera_id="0", focus=1.862, gyro=(p.axes, p.late, p.bias), acc=(p.felt, p.lever, p.felt_late), corners=corners(), rms_px=0.1)  # noqa: E731
-    true = two_files({p.eye: phone(p) for p in phones}, BOARD, rig.b_in_a(), rig.plane("a"), made_utc=UTC, film="synth.py", sure=(0.0, 0.0), rms_mm=0.0, points=0, apart=(0.0, 0.0), views=len(shots), held_out_px=0.0)
+    true = two_files({p.eye: phone(p) for p in phones}, BOARD, rig.b_in_a(), rig.plane("a"), made_utc=UTC, film="synth.py", sure=SURE, rms_mm=0.0, points=0, apart=(0.0, 0.0), views=len(shots), held_out_px=0.0)
     given = true if two is None else {x.relative_to(two).as_posix(): json.loads(x.read_text(encoding="utf8")) for x in Path(two).rglob("*.json")}
     for p in phones:
         folder, told = folders[p.eye], [r for r, _ in rows[p.eye]]
