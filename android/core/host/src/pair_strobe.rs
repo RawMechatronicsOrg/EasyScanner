@@ -762,11 +762,13 @@ mod tests {
         told: Vec<(usize, i64, FrameMeta, Option<Flash>)>,
         said: Vec<(Option<usize>, Option<String>, Value)>,
         problems: Vec<String>,
+        /// A laser's pulse that is not whole is counted, not refused.
+        may_cut: bool,
     }
 
     impl World {
         fn new(phones: [Phone; 2], seed: u64) -> World {
-            World { phones, board: TheBoard::default(), random: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, told: Vec::new(), said: Vec::new(), problems: Vec::new() }
+            World { phones, board: TheBoard::default(), random: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, told: Vec::new(), said: Vec::new(), problems: Vec::new(), may_cut: false }
         }
 
         fn uniform(&mut self) -> f64 {
@@ -943,7 +945,8 @@ mod tests {
                 let d = of('d');
                 assert_eq!(d.len(), 1);
                 let edge = (d[0].1 as f64 + late - on_board(s.skew_ns)).min(on_board(s.exposure_ns) - (d[0].2 as f64 + late));
-                assert!(edge >= 0.0, "{}'s frame at {ts}: the laser {edge} us from the edge", EYES[*eye]);
+                assert!(edge >= 0.0 || self.may_cut, "{}'s frame at {ts}: the laser {edge} us from the edge", EYES[*eye]);
+                t.cut += usize::from(edge < 0.0);
                 t.least_ns = t.least_ns.min(edge * 1000.0);
                 let at = p.camera_ns((a + b) as f64 * 500.0) + LED_LATE_NS as f64 - *ts as f64;
                 t.worst_ns = t.worst_ns.max((at - m.flash_at_ns.unwrap() as f64).abs());
@@ -972,6 +975,8 @@ mod tests {
         /// The flash from where it is said to be, and the least a laser's pulse was from the edge of the time every row is open.
         worst_ns: f64,
         least_ns: f64,
+        /// Frames of whose laser's pulse some row missed a part.
+        cut: usize,
     }
 
     /// Two phones at `fps`, b's frames `phase` of a period after a's and `ppm` longer.
@@ -1034,6 +1039,34 @@ mod tests {
             );
             assert!(worst < 700_000.0, "{worst}");
         }
+    }
+
+    /// Two A23 at 15 frames a second, held where both overlaps are equally short, 3.4 ms: forty runs, and a laser's pulse of 2.5 ms
+    /// is 0.1 ms and more inside the time every row is open. Over Wi-Fi a flash was once 0.65 ms off (strobe/README.md): one of
+    /// 1.8 ms bears that too.
+    #[test]
+    fn at_the_worst_phase_the_lasers_pulse_is_whole() {
+        let mut least = Vec::new();
+        for width in [2500, 1800] {
+            let (mut inside, mut frames, mut lit, mut cut) = (f64::INFINITY, 0, 0, 0);
+            for seed in 1..=40 {
+                let clocks = [(seed as f64 - 20.0) * 3e-6, (seed as f64 * 7.0 % 40.0 - 20.0) * 3e-6];
+                let mut w = World::new(phones(15.0, [29.65, 29.65], 0.5, 0.0, clocks), seed);
+                w.may_cut = true;
+                let mut c = Pair::new(&pulses(&["a=300", &format!("d={width}")]), true, true);
+                w.play(&mut c, 80.0);
+                let t = w.check();
+                inside = inside.min(t.least_ns / 1e6);
+                cut += t.cut;
+                frames += t.frames[A] + t.frames[B];
+                lit += t.lit[A] + t.lit[B];
+            }
+            // one that is not told of has not passed
+            assert!(frames > 40_000 && lit * 100 >= frames * 95, "{width} us: {lit} of {frames}");
+            eprintln!("a pulse of {width} us: {inside:.2} ms inside at the least, {cut} of {lit} frames cut, {lit} of {frames} told lit");
+            least.push((width, inside, cut));
+        }
+        assert!(least[0].1 > 0.1 && least[1].1 > 0.4 && least.iter().all(|l| l.2 == 0), "{least:?}");
     }
 
     /// The cameras' periods 500 ppm apart: in four minutes the phase goes round, and the flash from one overlap to the other.
