@@ -242,9 +242,10 @@ impl Options {
     }
 
     /// The same with no board anywhere. After a loss the way goes on at once in a new part: carried on by the sensors the map bends, and no
-    /// board comes to put it right. How the parts lie to each other is not looked for here.
+    /// board comes to put it right. How the parts lie to each other is not looked for here. A pose that the sensors contradict is taken before
+    /// that: they are not always right, and what led them astray went on into the next part, up to thirty times in a row.
     pub fn alone() -> Options {
-        Options { alone: true, bridge: 0, anew: 10, ..Options::room() }
+        Options { alone: true, bridge: 0, anew: 10, adrift: 5, ..Options::room() }
     }
 }
 
@@ -2845,6 +2846,31 @@ mod tests {
         assert!(parts.len() >= 2 && told.len() > 40, "{parts:?}, {} told", told.len());
         let (size, _) = against_truth(&told);
         assert!((size - 1.0).abs() < 0.015, "{size:.3}");
+    }
+
+    /// The sensors have it that the camera is elsewhere, and are sure: the map is right, and is not given up for that.
+    #[test]
+    fn with_no_board_the_map_is_believed_before_it_is_given_up() {
+        let scene = blots();
+        for mm in [10.0, 20.0] {
+            let mut k = alone(6.0);
+            k.opt.adrift = Options::alone().adrift;
+            let mut told = Vec::new();
+            for i in 0..125 {
+                let t = 1.0 + i as f64 / 30.0;
+                if i == 90 {
+                    let (p, v, w) = (k.pose.unwrap(), k.speed, k.rate(k.t));
+                    let i = k.inertia.as_mut().unwrap();
+                    i.again(&Pose { r: p.r, t: add(p.t, [mm, 0.0, 0.0]) }, i.t().unwrap(), &doubt(0.01, 0.1), Some((v, w)));
+                }
+                let mut f = filmed(&scene, &hand, t, 0.0);
+                f.laser = line(t, 0.0);
+                let o = k.step(f, None, None);
+                assert_eq!(o.part, 0, "{mm} mm: given up at {t:.2} s");
+                told.push(o.pose.is_some());
+            }
+            assert!(told[90..100].iter().any(|t| !t) && told[105..].iter().all(|t| *t), "{mm} mm: {:?}", &told[88..]);
+        }
     }
 
     /// Lost, it goes on at once in a new part whose size is the laser's too; that is laid nowhere, and says so.
