@@ -54,6 +54,21 @@ How it knows whether it is any good, and what is refused, always with a sentence
 | `sure`: solved again with each eighth of the film left out; the spread, 1 sigma, all three directions together | over 0.05 deg or 0.4 mm |
 | The laser's line | one phone hardly sees it; all at one distance; not one plane; the two phones' own planes over 0.3 deg or 0.6 mm apart (`apart_*`, in mm in the middle of where the line was drawn) |
 
+How good it is, on a rendered film of 60 s (`synth.py calib --what calib --seconds 60`, 40 s of the board and 20 s of the line; the room's light a tenth of the
+flash's), against the truth (`evaluate.py calib --two <its result>`). **No real pair has been calibrated yet.**
+
+| | Off by | It says of itself |
+|---|---|---|
+| b in a, turn | 0.024 deg | `sure` 0.010 |
+| b in a, shift | 0.05 mm | `sure` 0.04 |
+| The distance between the cameras | +0.024 mm of 179.5 | |
+| The laser's plane at 350 mm | 0.001 mm, 0.003 deg | `rms_mm` 0.07, `apart_*` 0.011 deg, 0.05 mm |
+| Points by both phones' rays, among each other | 0.007 mm, the size 0.003 % | `held_out_px` 0.20 |
+
+The turn is off by twice what `sure` says: b's turn and the middle of its lens stand in for each other, and what is wrong with both is nearly gone in
+the points. What is left comes from the room's light, which smears each corner a little to one side as the hand moves. It took 54 s
+with four processes.
+
 ## The rendered scene
 
 The board is the one of the recorded scans, bent by a millimetre and more; on it a body with two steps, a slot 12 mm wide and
