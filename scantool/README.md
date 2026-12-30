@@ -93,7 +93,7 @@ outside this repository: it is a film of your home. Without `--farm` the list of
 
 The start screen says what is there and what is not; "Set up" beside the graphics cards leads to this instruction in short and to the
 check. The first time, "Calibrate and scan" sets the focus, the flash, the camera and the laser's plane on the board; a room has
-calibrations of its own, in `room/` of the guide's folder, for its focus is another. Then
+calibrations of its own, in `room/` of the guide's folder, for its focus is another. (Better ones come [from a walk](#calibrate-for-a-room).) Then
 
 1. it wakes the cards;
 2. you move the phone over the board for some fifteen seconds: the board gives the room its size, and the tracker learns what stands
@@ -115,6 +115,76 @@ python scantool/scantool.py try CAPTURE --calibrations DIR --farm farm.json --gp
 `DIR` holds the `live_intrinsics.json`, `laser_plane.json` and `boardless.json` of that walk.
 
 Dark and shiny things, glass and mirrors come out badly or not at all. Turn monitors off: they outshine the flash.
+
+## Calibrate for a room
+
+"Calibrate and scan" goes by the board alone. That hardly reaches the corners of the picture, and it is near. A room fills the corners, and is a metre away: in the two walks
+measured below the laser was 2 to 3 % out at the left end of its line, and what lay in the last fifth of the picture before its corners was 3 to 40 px from where the lens had it.
+`calibrate.py` does it anew from a film of the room itself: where everything stands, by what the pictures have in common; with it the lens, all nine numbers; the metre from the board
+among it; then the laser's plane, by where the line lay on the board and on other flat things, near and far.
+
+**The film.** Do "Calibrate and scan" once, as ever; it is what this begins with. Then take a walk of two and a half to four minutes for it, with the board, where shelves, boxes, books or posters stand:
+
+| | What to do | How long |
+|---|---|---|
+| 1 | The board lies flat. Hold the phone 30 to 50 cm above it and bring the board, or whatever lies around it, into each of the four corners of the picture, tilted a little each time | 30 s |
+| 2 | Go back until the board is a metre away, and turn round it, tilting the phone | 20 s |
+| 3 | Slowly sideways along the shelves, the line on flat things with a pattern on them: some half a metre away, most of them a metre to a metre and a half. Turn the phone so that also the ends of the line lie on such things | 60 s and more |
+| 4 | Come back to the board every half minute, for some seconds | |
+
+No blank walls: before one nobody can tell where the camera was, and what comes after it is of no use until something known is in view again. Nothing may be moved, and **the laser must sit
+firmly**: if it moves by as much as a tenth of a degree afterwards, all this is in vain.
+
+Under the finished room there is a button, **"Calibrate by this walk"**. By hand:
+
+```
+python scantool/calibrate.py CAPTURE --calibrations D:/scans/calibrations/room --out D:/scans/calibrations/room
+```
+
+`CAPTURE` is the walk's folder, the one with `walk.json` in it. It needs OpenCV 4.8 or newer and SciPy, and no card. A walk of four minutes takes some ten minutes on six cores, one of two and a half minutes six. The rooms after it have the new files; the room of that walk
+itself can be built again with them by `scantool.py try`. What lay in `--out` before is kept there in `before-DATE`.
+
+**It says how good it is**, by what had no say in it: every other ten seconds of the film alone, against the rest; the line on flat things, which must be straight. `calibration.json` has these numbers. And where the
+film does not tell enough it says what is missing, and writes nothing:
+
+```
+Not good enough, and nothing was changed. What is missing:
+- Too little came into the upper right corner of the picture as it is filmed (8 pictures, 10 are needed): bring the board there, near, or anything with a pattern.
+- The line lay on something flat with a pattern in 7 pictures only, 10 are needed, that was further away than 1 m: lead it over things a metre to a metre and a half away.
+```
+
+**What came of it**, on the two workshop walks, two days apart, the laser a centimetre elsewhere on the phone. The first was calibrated by its first 126 s (72 of them over the desk), the second by its first 150 s, each by
+itself. "Before" is the lens and the plane those walks were built with; what is compared had no say in the calibration, or comes from the later part of the walks.
+
+| | | Before | `calibrate.py` |
+|---|---|---|---|
+| The lens at four fifths of the way to the picture's corners, against the calibration by the other walk | both | 3 to 9 px | 1 px |
+| The line's left end on flat walls, off straight | first walk | 3.8 px | 0.8 px |
+| | second | 1.7 px | 0.3 px |
+| Ranges at the outer parts of the line against the depth that later pictures alone give, median | first | 0.77 % | 0.55 %, change -0.21 [-0.32, -0.06] |
+| | second | 0.62 % | 0.50 %, change -0.12 [-0.22, +0.01] |
+| Facing walls, how much further apart the first walk has them than the second: 2.23, 3.58, 3.77, 3.46 m | both | +10, +28, +36, +35 mm | +2, -2, +11, +1 mm |
+
+Rooms built with either (`--steady`, two parts of each kind held back; the laser held back is put right by the same numbers as the room, so it cannot tell which numbers are true, only which fit together):
+
+| Held back | | First walk | Second walk |
+|---|---|---|---|
+| Whole cells of 40 cm | from the surface, median, mm | 11.3 → 10.1, -1.1 [-1.9, -0.3] | 10.6 → 9.9, -0.6 [-2.3, +0.3] |
+| | 90 %, mm | 41 → 39, -3 [-7, +2] | 40 → 39, -1 [-8, +7] |
+| | first surface along the light over 30 mm off, or none, % | 26.3 → 23.8, -2.5 [-4.8, -0.1] | 23.3 → 21.2, -2.1 [-6.1, +0.6] |
+| Whole visits of 20 s | from the surface, median, mm | 14.8 → 11.3, -3.5 [-4.8, -1.7] | 8.2 → 7.9, -0.3 [-0.8, -0.1] |
+| | 90 %, mm | 72 → 66, -6 [-15, +1] | 39 → 39, 0 [-6, +9] |
+| | first surface along the light over 30 mm off, or none, % | 35.5 → 26.9, -8.6 [-13.8, -3.0] | 13.0 → 11.7, -1.3 [-2.9, -0.1] |
+
+By the places that the pictures alone have, without laser or net, neither room is nearer at the median but for one case (first walk, visits, 9.5 → 8.7 mm). The rooms have 0 to 2 % fewer points. The net's depths were those of the old lens, moved to the
+pixels of the new one; what it would say to pictures without the new lens was not tried, nor was the tracker run with it.
+
+**What it cannot see**
+
+- **A print of the wrong size.** One that is a per cent larger than the settings say makes every room a per cent too small, and nothing in the film can tell. Measure it: eight squares of the default board are 360 mm.
+- **A laser that moves after the film.** The walk of 2026-12-27 looks as if it had: before the walk there is no more than half of the lean that its walls ask for, and no calibration by the film before the walk takes that away.
+  A move in the middle of the film is noticed when it is 4 px of the picture, a centimetre and a half at a metre; one of 2 px just so.
+- The outermost tenth of the picture, in the very corners: hardly anything is ever seen there, and two films had it 3 px apart.
 
 ## Without a board
 
@@ -336,6 +406,7 @@ after that run was only played on a card of the lab, with the depths of a record
 | `label.py` | What stands in a finished room | this PC's card |
 | `names.py`, `things.py` | A picture's pieces and what each may be called, by four models; the pieces of all pictures joined to things | this PC's card, this PC |
 | `planes.py`, `bodies.py` | Floor, walls and planes with their outlines; a box or a tube where one fits | this PC's card |
+| `calibrate.py` | The lens and the laser's plane by a film of a room | this PC, no card |
 | `scantool.py` | The mode in the guide, `check` and `try` | |
 
 With no board `easyscanner-host … --no-board` begins the way where the camera is. After a loss it goes on in a new part with a map and a size of
