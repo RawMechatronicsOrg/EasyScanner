@@ -1,0 +1,30 @@
+# The host with a room's twin on FAF, the author's engine. A workspace of its own, so that nothing in ../core asks for FAF: cargo loads
+# the dependencies that are optional too. FAF is not public yet; its folder is looked for beside this repository's (README.md).
+[package]
+name = "easyscanner-twin"
+version = "0.1.0"
+edition = "2024"
+description = "What the camera should see in a room that is known: planes, boxes, cylinders and the room's surface, asked by rays through faf-sight, inside easyscanner-host"
+
+[workspace]
+
+[dependencies]
+easyscanner-host = { path = "../core/host" }
+easyscanner-track = { path = "../core/track" }
+scan-algo = { path = "../core/algo" }
+faf-sight = { path = "../../../FAF/engine/crates/faf-sight" }
+glam = "0.32"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# what ../core/host/src/main.rs names
+easyscanner-stream = { path = "../core/stream" }
+log = "0.4"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"
+
+[profile.test]
+opt-level = 2

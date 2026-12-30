@@ -1444,6 +1444,11 @@ the map has grown, which takes some steps aside: from a turn alone no depth is k
 `boardless.jsonl`, 0 being the first, with the way down in its frame, `"down"`; where the parts lie to each other is not found out here. What a program is told of
 it: [docs/REMOTE.md](../docs/REMOTE.md#a-walk-with-no-board).
 
+`--twin <file>` asks a model of a room that is known already, in every frame, what the camera should see: which points something
+hides, and where the laser's line should fall. `boardless.jsonl` says how that agrees with what is seen (`twin`, `twin_line`), and the poses stay to the last bit what they
+are; with `--twin-helps` what is hidden is not looked for either. The host built here has no such model and says so: it is the one of [`twin/`](twin/README.md), a
+workspace of its own as long as the engine under it is not public.
+
 `replay --view <port>` gives a program on the PC what is seen, as a live run does ([docs/REMOTE.md](../docs/REMOTE.md)). `replay --pace` gives the
 frames as the camera did and lets go those that come too fast: whether the PC
 keeps up.

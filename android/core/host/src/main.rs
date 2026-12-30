@@ -91,6 +91,13 @@ every frame.
   --no-board         with --boardless and --room: there is no board anywhere.
                      The walk begins where the phone is, and the laser's line
                      tells its size, by the laser_plane.json beside <file>
+  --twin <file>      with --boardless: a model of the room, its things.json or
+                     room.ply, is asked in every frame what the camera should
+                     see, and boardless.jsonl says how that agrees with what it
+                     does. The poses stay as they are. The board lies where it
+                     lay when the room was built. This program has no such
+                     model of its own: build android/twin
+  --twin-helps       and what the room hides is not looked for
   --view <port>      what is seen, for a program on this PC (docs/REMOTE.md)
   --pace             with a log: each frame no sooner than it came to the
                      camera, and one let go when the next is there before its
@@ -167,7 +174,8 @@ live and serve:
   --quiet            no line a second
   --adjust <when>    as replay's; live also sends the phone the fitted
                      cloud's preview in place of the engine's
-  --boardless <file>, --board-s <s>, --room, --no-board
+  --boardless <file>, --board-s <s>, --room, --no-board, --twin <file>,
+  --twin-helps
                      as replay's; with --no-board live wants --script none,
                      for its steps need the board
 
@@ -191,7 +199,8 @@ impl log::Log for StderrLog {
     fn flush(&self) {}
 }
 
-fn main() -> ExitCode {
+/// `android/twin` runs it too.
+pub fn main() -> ExitCode {
     let level = match std::env::var("EASYSCANNER_LOG").as_deref() {
         Ok("error") => log::LevelFilter::Error,
         Ok("info") => log::LevelFilter::Info,
@@ -344,6 +353,8 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--pace" => o.pace = true,
             "--room" => trial.room = true,
             "--no-board" => trial.no_board = true,
+            "--twin" => trial.twin = Some(value("--twin")?),
+            "--twin-helps" => trial.twin_helps = true,
             "--view" => o.view = Some(number("--view", value("--view")?)?),
             s if s.starts_with("--") => return Err(format!("no option {s}")),
             s if capture.is_none() => capture = Some(PathBuf::from(s)),
@@ -406,7 +417,7 @@ fn record_options(args: &[String]) -> Result<RecordOptions, String> {
 }
 
 fn boardless(phone: String, wait: bool) -> boardless::Options {
-    boardless::Options { phone: PathBuf::from(phone), board_s: None, room: false, no_board: false, wait }
+    boardless::Options { phone: PathBuf::from(phone), board_s: None, room: false, no_board: false, twin: None, wait }
 }
 
 /// What is given with `--boardless`, before it or after.
@@ -415,6 +426,8 @@ struct Trial {
     board_s: Option<f64>,
     room: bool,
     no_board: bool,
+    twin: Option<String>,
+    twin_helps: bool,
 }
 
 impl Trial {
@@ -424,6 +437,8 @@ impl Trial {
                 Trial { no_board: true, .. } => Err("--no-board is for a --boardless with --room".into()),
                 Trial { room: true, .. } => Err("--room is for a --boardless".into()),
                 Trial { board_s: Some(_), .. } => Err("--board-s is for a --boardless".into()),
+                Trial { twin: Some(_), .. } => Err("--twin is for a --boardless".into()),
+                Trial { twin_helps: true, .. } => Err("--twin-helps is for a --twin".into()),
                 _ => Ok(()),
             };
         };
@@ -436,6 +451,15 @@ impl Trial {
         if let Some(s) = self.board_s.filter(|s| !(s.is_finite() && *s > 0.0)) {
             return Err(format!("--board-s {s}: a time above 0"));
         }
+        o.twin = match &self.twin {
+            None if self.twin_helps => return Err("--twin-helps is for a --twin".into()),
+            None => None,
+            Some(_) if self.no_board => return Err("--twin is in the board's frame, and by --no-board there is none".into()),
+            Some(file) => {
+                let open = boardless::OPEN_TWIN.get().ok_or("--twin: this program has no model of a room to ask; android/twin/README.md says which one has")?;
+                Some(boardless::Room { sight: open(std::path::Path::new(file))?, helps: self.twin_helps })
+            }
+        };
         (o.board_s, o.room, o.no_board) = (self.board_s, self.room, self.no_board);
         Ok(())
     }
@@ -459,6 +483,8 @@ fn common(a: &str, value: &mut dyn FnMut(&str) -> Result<String, String>, o: &mu
         "--board-s" => trial.board_s = Some(number("--board-s", value("--board-s")?)?),
         "--room" => trial.room = true,
         "--no-board" => trial.no_board = true,
+        "--twin" => trial.twin = Some(value("--twin")?),
+        "--twin-helps" => trial.twin_helps = true,
         "--config" => {
             let p = value("--config")?;
             let text = std::fs::read_to_string(&p).map_err(|e| format!("{p}: {e}"))?;
@@ -629,6 +655,10 @@ mod tests {
                 ("--boardless b --board-s 0", "above 0"),
                 ("--room", "--room is for"),
                 ("--board-s 5", "--board-s is for"),
+                ("--twin r", "--twin is for"),
+                ("--boardless b --twin-helps", "--twin-helps is for"),
+                ("--boardless b --room --no-board --twin r", "--no-board"),
+                ("--boardless b --room --twin r --twin-helps", "android/twin"),
             ] {
                 assert!(given(of, wrong).unwrap_err().contains(why), "{of} {wrong}");
             }

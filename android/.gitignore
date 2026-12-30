@@ -9,6 +9,7 @@ captures/
 
 # Rust build output
 core/target/
+twin/target/
 
 # Local machine config (SDK path, libclang) — generated per machine
 local.properties
