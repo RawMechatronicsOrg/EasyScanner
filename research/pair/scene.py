@@ -10,8 +10,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
-import torch
-import torch.nn.functional as F
+
+try:
+    import torch
+    import torch.nn.functional as F
+except ImportError:  # only what is drawn needs it; the board, the mount and the hand's way do not
+    torch = None
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 from shared.charuco import Board  # noqa: E402
@@ -31,7 +35,7 @@ def to_engine(R, t):
 
 
 def _bend(x, y):
-    m = torch if torch.is_tensor(x) else np
+    m = torch if torch and torch.is_tensor(x) else np
     return 1.15 * m.sin(x / 95 + 0.4) * m.cos(y / 120) + 0.35 * m.sin(y / 60 + x / 210)
 
 

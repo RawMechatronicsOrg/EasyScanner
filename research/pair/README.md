@@ -12,7 +12,7 @@ python evaluate.py <folder> "two phones=<folder>.replay/joint" "one phone=<folde
 python -m pytest test_pair.py
 ```
 
-numpy, scipy and opencv-python; `synth.py` and the tests want torch and imageio-ffmpeg (or ffmpeg on the PATH) too. `gpy` is
+numpy, scipy and opencv-python; `synth.py` wants torch and imageio-ffmpeg (or ffmpeg on the PATH) too, the tests only without `-k "not rendered"`. `gpy` is
 any Python with torch for the graphics card; without a card a picture takes seconds.
 
 ## What is here

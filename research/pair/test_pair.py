@@ -1,7 +1,8 @@
 """The pair's tools on exactly known data. `python -m pytest research/pair/test_pair.py`, or the file by itself.
 
-The calibration is tried on what a film of 75 s would show, worked out and not rendered: corners and lines with the errors that
-rendered films have. A film of half a second is rendered too, to see that what is in it is where it should be.
+The calibration is tried on what a film of 50 s would show, worked out and not rendered: corners and lines with the errors that
+rendered films have. A film of half a second is rendered too, to see that what is in it is where it should be. Only these want
+torch: `-k "not rendered"` does without.
 """
 
 import json
@@ -48,6 +49,16 @@ class NoFilm:
         for k in range(0, len(self.rows), self.per):
             self.chunk += 1
             (self.folder / f"video_{self.chunk:04d}.json").write_text(json.dumps({"chunk": self.chunk, "frames": self.rows[k : k + self.per]}))
+
+
+class NoScene:
+    """In place of synth.Scene and synth.Eye: nothing is drawn."""
+
+    def __init__(self, *a):
+        pass
+
+    def surface(self, *a):
+        return np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0, np.uint8), np.zeros(0)
 
 
 def seen(folder, truth, rng, noise=0.12):
@@ -100,10 +111,12 @@ def film(name, tmp_path_factory):
     out = tmp_path_factory.mktemp(name) / "film"
     with pytest.MonkeyPatch.context() as m:
         m.setattr(synth, "Films", NoFilm)
+        m.setattr(synth, "Scene", NoScene)
+        m.setattr(synth, "Eye", NoScene)
         m.setattr(synth, "yuv", lambda x: x)
         m.setattr(synth.Filming, "picture", lambda *a: None)
         m.setattr(synth, "reached", lambda *a: {})
-        synth.make(out, what="calib", seconds=75, laser_from=55, mount=MOUNTS[name], seed=3, device="cpu", tile=64, size=8, say=lambda *a, **k: None)
+        synth.make(out, what="calib", seconds=50, laser_from=36, mount=MOUNTS[name], seed=3, device="cpu", say=lambda *a, **k: None)
     truth = dict(np.load(out / "truth.npz"))
     stands = bool(MOUNTS[name].get("lying"))
     return out, truth, seen(out, truth, np.random.default_rng(5)), {"a": stands, "b": stands}
@@ -226,7 +239,7 @@ def test_the_files_are_as_the_design_says(drawn_mount):
     assert all(set(r) == {"k", "eye", "ts_ns", "n", "t_ns"} for r in flash)
     for e in "ab":
         n = [r["n"] for r in flash if r["eye"] == e]
-        assert n == list(range(n[0], n[0] + len(n))) and len(n) > 1100
+        assert n == list(range(n[0], n[0] + len(n))) and len(n) > 700
         assert {p.name for p in (film / "two" / e).iterdir()} == {"live_intrinsics.json", "laser_plane.json", "boardless.json"}
 
 
@@ -286,7 +299,7 @@ def test_what_is_rendered_is_where_it_should_be(tmp_path):
     assert lit >= 6
 
 
-def test_a_cloud_is_judged_by_what_is_wrong_with_it(tmp_path):
+def test_a_cloud_of_the_rendered_scene_is_judged_by_what_is_wrong_with_it(tmp_path):
     s = scene.Scene("desk", device="cpu", tile=64)
     P, N, part, mm2 = s.surface((3.0, 1.2, 12.0), 480)
     assert np.abs(s.distance(P)).max() < 1e-3 and (s.distance(P + 0.5 * N) > 0.2).mean() > 0.99

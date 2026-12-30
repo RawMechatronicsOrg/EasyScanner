@@ -25,12 +25,11 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import torch
 from scipy.interpolate import CubicSpline
 
 from calibrate import two_files, write
 from phone_check import two as shutters  # strobe/two.py
-from scene import BOARD, Eye, Light, Scene, corners, to_engine, yuv
+from scene import BOARD, Eye, Light, Scene, corners, to_engine, torch, yuv
 from shared.film import IMU
 from shared.space import exp, log
 
