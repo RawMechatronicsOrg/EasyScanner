@@ -30,10 +30,12 @@ slow to start.
 > whoever is in the room and keep the light out of your eyes. The laser is as
 > dangerous flashing as steady.
 >
-> A short and a long flash in turn (`--two-flashes`) flicker at half the frame
-> rate, 15 times a second at 30 frames, and light from several sides more slowly
-> still. **15 Hz is worse than 30 for those people**: nobody who has it may be
-> in the room.
+> **15 Hz is worse than 30 for those people**: nobody who may have it may be in
+> the room. The LEDs flash 15 times a second for some seconds at every start, while
+> the flash's moment is measured; all the time with a short and a long flash in turn
+> (`--two-flashes`) and with two phones; and more slowly still with both, or with
+> light from several sides. The host warns of it, and the scan guide goes on only
+> once somebody has said that nobody is at risk.
 
 ## Outputs
 
@@ -155,6 +157,7 @@ times a second shows a drop that blinks in one place.
   train running has ended.
 - `hold_ms` (default 2000, at most 10000): the board goes dark by itself this
   long after the request. Whoever drives it asks again in time.
+- Nothing is on after the end of its train, whatever comes when.
 - A new train waits for the pulse under way and begins half a frame after it at
   the earliest, so no frame is lit twice. A pulse of it that was due up to 1 ms
   before it came is on for what is left of it.
@@ -239,8 +242,12 @@ By default it stays as `--flash` says. `--auto-flash` regulates it:
 - **Shorter at once, longer twice a second** and by no more than double each time.
   Differences under 13 % are left alone. A change may cost the one frame whose
   flash is due within a millisecond of it.
-- **It takes all light for the flash's.** With a lamp on, the flash goes down to
-  0.1 ms. The room has to be as dark as before.
+- **The room has to be as dark as before.** With a lamp on, the flash goes down to
+  0.1 ms. How bright the room is without a flash is measured at the start; later two
+  flashes of different lengths, one right after the other, show it, or a picture that
+  is too bright by the shortest one. A frame whose flash gives less light than some
+  3.6 times that of the room has no `flash_ns`: it is the room's picture, exposed for
+  as long as the shutter was open. The host says when that begins and ends.
 
 `--two-flashes 4` takes a short and a long flash in turn, the long one four times
 as long: white things show in the one and black things in the other, and the

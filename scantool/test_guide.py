@@ -29,6 +29,7 @@ for i, (name, rate) in enumerate((("one", 12.0), ("two", 0.0))):
 def guide(tmp_path, monkeypatch):
     for name in ("Eyes", "Bench", "Voice"):  # they would ask for a phone, and speak
         monkeypatch.setattr(getattr(st, name), "start", lambda self: None)
+    monkeypatch.setattr(st.Guide, "agree", lambda self: None)  # somebody who says to go on
     (tmp_path / "engine.json").write_text(json.dumps(CONFIG))
     (tmp_path / "cal").mkdir()
     (tmp_path / "out").mkdir()

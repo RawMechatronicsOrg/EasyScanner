@@ -266,6 +266,7 @@ class Pair(st.Guide):
     """The guide with two phones. `at`: which of them the frame, the request or the word at hand is of."""
 
     HEADS = {2}
+    RATE = 15
     FLOWS = {"scan": ("dark", "scan", "result"), "calibrate": ("sharp", "light", "camera", "laser", "mount", "scan", "result")}
     TITLES = st.Guide.TITLES | {"camera": "Cameras", "mount": "Mount"}
 
@@ -614,6 +615,7 @@ class Pair(st.Guide):
 
     def light(self):
         """Each camera's brightness found, by the flash of the LEDs alone."""
+        self.warn("light")
         self.lights_out("light", "Now turn off the lights. The flashes will do.")
         self.pause(3)
         for i in range(12):
@@ -697,6 +699,7 @@ class Pair(st.Guide):
         films = [f for f in (self.kept().get("films") or [])[:1] if Path(f).is_dir()]
         if not films or not all((self.new / "two" / e / "live_intrinsics.json").is_file() for e in EYES):
             raise Missing("The cameras come before the laser", "The film of the board for the two cameras is not there.", ["Calibrate from the start: it is one go."])
+        self.warn("laser")
         self.show("laser", "Clear the board", "Nothing on it: the laser’s line is to lie on the board itself. Do not look into the beam.", say="Now the laser. Take everything off the board and point the line at it. The laser is about to come on.")
         self.pause(2)
         _, lit = self.start("plane", f"a={self.a.led_us}", f"d={self.a.laser_us}")

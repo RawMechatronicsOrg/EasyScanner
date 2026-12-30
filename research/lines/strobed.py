@@ -449,6 +449,7 @@ class Guide:
     LEADS = {"board", "world"}      # the modes that are this guide's own
     WISHES = set()                  # what else than its steps a button may ask for
     HEADS = {1}                     # with how many phones it scans
+    RATE = 30                       # pictures a second, and flashes
     # how bright the print's white is to be, of 255, and the ISO tried first. A white thing stands nearer to the LEDs than the print and
     # is brighter, and the laser's line comes on top of it: brighter than this it drowns
     WHITE, ISO = 150, 200
@@ -703,12 +704,34 @@ class Guide:
         return Trouble("The camera can’t see the flash", "The controller answers, but no flash shows up in the pictures. Check in this order:",
                        ["Is the 12 V supply to the controller on?", "Do the LEDs point at the board, not past it?", "Are the room lights on? They may outshine the flash."], self.run.text()[-500:] if self.run else "")
 
+    def warn(self, step, scan=False):
+        """A screen of its own before the LEDs begin, each time: they flicker, and it goes on only once somebody says that nobody is at
+        risk. `scan`: with the options of a scan."""
+        n = self.RATE
+        how = f"A short and a long flash take turns: that is a flicker of {n // 2} times a second, all the time." if scan and self.a.two_flashes else f"They flash {n} times a second, and {n // 2} times while the flash is timed, for some seconds at each start."
+        self.show(step, "The LEDs are about to flicker", f"{how} Such light can trigger a seizure in people with photosensitive epilepsy, also in somebody who has never had one.", view="warning",
+                  checks=["Nobody who may have it is in the room, or can come in or look in.", "Do not look into the LEDs, nor into the laser."], buttons=[["next", "Nobody is at risk, go on"], ["home", "Back to the start"]],
+                  say="The lights are about to flicker. Is anybody here who may have epilepsy? Then stop now.")
+        self.agree()
+
+    def agree(self):
+        """Until the person says to go on; anything else they say leaves the step."""
+        try:
+            while True:
+                self.check()
+                time.sleep(0.1)
+        except Stop as s:
+            if str(s) != "next":
+                raise
+
     def lamps(self):
-        """How the flash goes in a scan where it is not to stay as it is: the host's options, and a warning first."""
-        if self.a.two_flashes:
-            self.show(alert="A short and a long flash in turn flicker 15 times a second, or fewer with two phones. That can trigger a seizure in people with photosensitive epilepsy: nobody who has it may be in the room.")
-            self.pause(6)
+        """How the flash goes in a scan where it is not to stay as it is: the host's options."""
         return [*(["--auto-flash"] if self.a.auto_flash else []), *(["--two-flashes", f"{self.a.two_flashes:g}"] if self.a.two_flashes else [])]
+
+    def lit_so(self):
+        """Whether a stream runs with the laser and with the flash as a scan has it: the laser's step has it without the options."""
+        said = " ".join(map(str, self.run.p.args)) if self.run else ""
+        return "d=" in said and " ".join(f"'{x}'" for x in self.lamps()) in said
 
     def start(self, name, *flashes, more=()):
         """A stream with the flashes in step; how many times the flash outshines the room, and whether the engine may go by it."""
@@ -789,6 +812,7 @@ class Guide:
     def light(self):
         """The camera's brightness found, by the flash of the LEDs alone."""
         self.iso = self.iso or self.ISO
+        self.warn("light")
         self.lights_out("light", "Now turn off the lights. The flashes will do.")
         time.sleep(3)
         for i in range(12):
@@ -811,12 +835,12 @@ class Guide:
     def dark(self):
         """The room dark, the flashes and the laser in step: what a scan begins with."""
         self.close()
+        self.warn("dark", scan=True)
         self.show("dark", "Hold the phone over the board", "The lights still on: the camera is made ready.")
         self.aim()
         self.lights_out("dark", "Turn off the lights.")
-        more = self.lamps()
         for _ in range(12):
-            ratio, lit = self.start("scan", f"a={self.a.led_us}", f"d={self.a.laser_us}", more=more)
+            ratio, lit = self.start("scan", f"a={self.a.led_us}", f"d={self.a.laser_us}", more=self.lamps())
             self.dim = lit
             if lit:
                 self.show(title="Dark enough", text="", ratio=ratio)
@@ -963,6 +987,7 @@ class Guide:
         time.sleep(2)
 
     def laser(self):
+        self.warn("laser")
         self.show("laser", "Clear the board", "Nothing on it: the laser’s line is to lie on the board itself. Do not look into the beam.", say="Now the laser. Take everything off the board and point the line at it. The laser is about to come on.")
         time.sleep(2)
         _, lit = self.start("scan", f"a={self.a.led_us}", f"d={self.a.laser_us}")
@@ -1046,6 +1071,12 @@ class Guide:
         return ["the board and what lies around" if self.mode == "board" else "everything in sight", f"{b.get('points') or 0} points held" + (f", {seen}" if self.mode == "board" else ", the board may leave the picture"), False]
 
     @staticmethod
+    def outshone(s):
+        """Whether the host says that the room is brighter than the flash: of either phone, where there are two."""
+        x = (s.get("last_second") or {}).get("strobe") or s.get("strobe") or {}
+        return any(((e or {}).get("flash") or {}).get("outshone") for e in (x, x.get("a"), x.get("b")))
+
+    @staticmethod
     def lit(strobe):
         """How long the last flashes were, and how much of the picture each burnt out."""
         return ", ".join(f"{f['us'] / 1000:.2f} ({100 * f['burnt']:.0f}%)" for f in ((strobe or {}).get("flash") or {}).get("lit") or []) or "-"
@@ -1060,7 +1091,7 @@ class Guide:
                 ["engine, ms", mid("engine_ms")], ["delay, ms", mid("result_ms")], ["film, Mbit/s", number(x.get("bytes", 0) * 8e-6, 1)], ["flash, ms (burnt out)", self.lit(x.get("strobe"))], ["passes apart, mm", number(fit.get("visits_apart_after_mm"), 2)]]
 
     def scan(self):
-        if not self.run or "d=" not in " ".join(map(str, self.run.p.args)):
+        if not self.lit_so():
             self.dark()
         self.eyes.kept, self.eyes.dots = False, b""
         more = self.more             # until this one is there: broken off and begun again it still goes on with the others
@@ -1186,6 +1217,7 @@ class Guide:
                 elif seen:
                     way = "Looking for what was missed. Go on."
                 self.show(tone=tone, title=title, small=small, text=way if tone in ("ok", "slow", "board") else "", scan=stage | {"sides": sides, "to": to}, holds=None if asking else self.held(h, b, free, stuck), progress=sum(sides) / 8,
+                          alert="Is a lamp on? It is brighter than the flash" if self.outshone(s) else "",
                           nums=[] if asking else [*([["still to scan, cm²", number(cov.missed)]] if cov and cov.missed is not None else []), *self.numbers(h, s, b)],
                           buttons=[["stay", "Go on from here", "Keep the board in view until its new place is learnt."], ["turn", "Switch to board-driven", "Then the board may be turned at will."], ["next", "Finish scan"]] if asking else [["next", "Finish scan"]])
                 whole = whole + 1 if seen and not asking and (not cov or cov.done(now, since)) else 0

@@ -95,6 +95,7 @@ class Room(strobed.Guide):
             raise
 
     def plane(self):
+        self.warn("laser")
         self.show("laser", "Clear the board", "Nothing on it: the laser’s line is to lie on the board itself, seen from 70 cm to 1.6 m. Do not look into the beam.",
                   say="Now the laser. Take everything off the board and point the line at it. The laser is about to come on.")
         time.sleep(2)
@@ -184,7 +185,8 @@ class Room(strobed.Guide):
         k, dist, _ = self.lens_file()
         j = json.loads(Path(self.a.calibrations, "laser_plane.json").read_text(encoding="utf8"))
         plane = np.array(j["n"]), j["d"]
-        if not self.run or "d=" not in " ".join(map(str, self.run.p.args)):
+        if not self.lit_so():
+            self.warn("walk", scan=True)
             self.show("walk", "Hold the phone still", "Something is to be in front of it, a metre or a metre and a half away.", say="Hold the phone still. The flashes are made ready.")
             self.start("room", f"a={self.a.led_us}", f"d={self.a.laser_us}", more=self.lamps())
         self.dim = True

@@ -98,6 +98,7 @@ def main():
         outputs = {k: getattr(a, k) for k in "abcd" if getattr(a, k)}
         if not outputs:
             p.error("run: which output? --a, --b, --c or --d")
+        print("The LEDs flicker. That can trigger a seizure in people with photosensitive epilepsy: nobody who may have it may be in the room.")
         run(a.board, outputs | ({"keep": a.keep} if a.keep else {}), a.period_ns, a.seconds)
 
 

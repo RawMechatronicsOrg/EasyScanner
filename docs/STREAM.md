@@ -761,7 +761,9 @@ reconnection goes on in the same capture.
   [strobe](../strobe/README.md), a `strobe` line for each thing it did:
   `what` `measured` (`trim_us`), `not measured` (`why`), `flash` (the LEDs
   flash for another time from now on: `us`, one or two in turn, `by` what, and
-  `of`, what the last pictures showed) or `running`; `lit`,
+  `of`, what the last pictures showed), `outshone` (`is`: the room gives more
+  light than the flash, or no longer; the frames then have no `flash_ns`),
+  `warning` or `running`; `lit`,
   whether the flash and not the room exposes the frames; and with `running`
   `period_ns` and the `laser`: the `ts_ns` of one frame it is on in, and that
   it is on in every `every`-th from there; `pulses` has the lengths each output
