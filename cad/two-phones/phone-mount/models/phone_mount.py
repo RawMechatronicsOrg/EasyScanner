@@ -15,8 +15,8 @@ in two at its sole, joined by a hinge that sets the phones' convergence.
     walls; the two lock arms (below), each tied by a gusset under the phone to
     the slide's side and the fixed jaw; and an outrigger on each side of the
     slide's inner end. Four pads, on the gussets and the outriggers, carry the
-    phone's screen: without them it lies on the sliding jaw's bar alone, 26 mm
-    wide, and that bar moves.
+    phone's screen: without them it lies on the slide, the rails and the jaw's
+    bar, a strip 25 mm wide, and the jaws' lips press it down outside that.
 
 At the body's inner end (away from the knurled head) an M5 x 40 DIN 912 screw
 runs across, through both walls and the block, its head on +X in a spot-faced
@@ -77,7 +77,7 @@ PARAMS = {
     'wall': {'default': 3.2, 'min': 2.4, 'max': 4.5, 'step': 0.1},
     'bulge': {'default': 0.8, 'min': 0.0, 'max': 2.5, 'step': 0.1},
     'hook': {'default': 1.2, 'min': 0.6, 'max': 2.0, 'step': 0.1},
-    'pads': {'default': 0.15, 'min': 0.0, 'max': 1.0, 'step': 0.05},          # the pads above the sliding jaw's bar
+    'pads': {'default': 0.15, 'min': 0.0, 'max': 1.0, 'step': 0.05},          # the pads above the slide
 }
 GAP = 10.5                  # the sole above the tube's face
 PLATE = 2.0                 # the base's plate on the tube
@@ -111,7 +111,7 @@ WEB_X, WEB_TOP = 15.8, 2.0
 # arm's outer face, and runs into the fixed jaw (the ear holding the phone's edge) from GUSSET_Y on, tying the arm,
 # the slide's side and the ear together. ARM_FOOT: the arm's bottom cut flat, to stand on the bed.
 GUSSET_TOP, GUSSET_EAR, ARM_FOOT = 9.0, 31.0, -26.0
-# The pads: the sliding jaw's bar is BAR_Z above the sole. Each pad PAD_LONG along x and PAD_WIDE along y, about
+# The pads: the slide, rails and bar, is BAR_Z above the sole. Each pad PAD_LONG along x and PAD_WIDE along y, about
 # (+-PAD_AT, y); the outriggers under the inner two, OUT_Z and up, run in to the slide's rails at RAIL_X.
 BAR_Z, PAD_LONG, PAD_WIDE, PAD_AT = 10.0, 7.0, 8.0, 23.5
 OUTER_PAD_Y, INNER_PAD_Y, OUT_Z, RAIL_X = 24.5, -23.5, 3.2, 12.6
