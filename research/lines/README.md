@@ -85,7 +85,9 @@ with the calibration it always had. The scan tool walks with one. `--readout-ns`
 cannot stream, has no gyroscope, or its app is too old for the flash. "Swap left and right" where they stand the other way round. As long as anything is
 missing there is no start.
 
-**Both pictures** are on every screen that has one, with a mark on the phone that sees no board, no line, has lost its way or is gone.
+**Both pictures** are on every screen that has one, with a mark on the phone that sees no board, no line, has lost its way or is gone. The phones stand on the
+mount, so the pictures, the calibration's maps and the phones on the stage are turned upright (`sensor_orientation` of `/capabilities`): what the hand does to
+the left is to the left there too. That is for the screen alone; everything that is computed is in the sensor's own picture.
 
 The calibration of the two is one of their own, in `calibrations/two`; it is made in one go, and one phone's is left alone:
 
