@@ -286,6 +286,35 @@ def test_a_card_that_is_full_keeps_the_room_and_what_was_left_out_comes_in_later
     assert filled(loop).unlike(loop.room) == 0
 
 
+def test_a_card_with_no_space_for_the_light_keeps_the_room_too(walk):
+    frames, lines, _ = walk
+    with mock.patch.multiple(sums, REGIONS=1):
+        loop = Swap(Sums(*CORNERS, SIZE, DEV))
+    pool, most = loop.room.light, [20]
+    grow = pool._grow
+
+    def full(spare):
+        if len(pool.parts) >= most[0]:
+            pool.full = sums.time.monotonic()
+            return False
+        return grow(spare)
+    with mock.patch.object(pool, "_grow", full):
+        for i in range(0, len(frames), 5):
+            loop.heard(lines[i:i + 5])
+            [loop.put(f) for f in frames[i:i + 5]]
+            loop.step(frames[min(i + 4, len(frames) - 1)].t)
+        rest(loop)
+        assert not loop.half_done and loop.f.there.all() and loop.f.lacks.any() and loop.l.lacks.any() and (loop.l.loud > 0).all()
+        P = loop.room.surface(least=0.5)[0]
+        assert len(P) > 1000 and np.median(np.abs(np.abs(P) - [1.5, 1.5, 1.2]).min(1)) < 0.006
+        most[0], pool.full = 99, -np.inf
+        rest(loop)
+        while loop._lines():
+            pass
+        assert not loop.f.lacks.any() and not loop.l.lacks.any()
+    assert filled(loop).unlike(loop.room) == 0  # what could not be told was not taken back either
+
+
 def test_what_was_kept_comes_back_though_the_room_has_grown_since(walk):
     frames, lines, poses = walk
     with mock.patch.multiple(sums, PIECES=256):
@@ -546,6 +575,49 @@ def test_a_ridge_of_the_loud_laser_has_no_steps_any_more_and_the_plane_stays(way
     (many, was), _, (still, now) = across(), room.ease(), across()
     assert np.abs(np.diff(was)).max() > 1.8 and np.abs(np.diff(now)).max() < 0.6 * np.abs(np.diff(was)).max()
     assert np.abs(now[[0, 1, 2, -3, -2, -1]]).max() < 0.05 and np.abs(now).max() <= np.abs(was).max() and abs(still / many - 1) < 0.04
+
+
+@pytest.mark.parametrize("steep", [1.0, 1.5, 2.5])
+def test_a_wall_seen_at_a_slant_is_not_made_rough(steep):
+    """Its distances are told along the light, and grow faster than those to the wall."""
+    n = torch.tensor([0.3, -0.5, 0.8]) / np.linalg.norm([0.3, -0.5, 0.8])
+    room = told_as(lambda X: steep * ((X - 0.48) @ n), lambda X: torch.full(X.shape[:3], float(COUNT)))
+    room.ease()
+    P = room.surface()[0]
+    off = 1000 * np.abs((P[(np.abs(P - 0.48) < 0.36).all(1)] - 0.48) @ n.numpy())
+    assert len(off) > 1000 and np.quantile(off, 0.99) < 0.3
+
+
+def test_what_is_written_is_written_whole_or_not_at_all():
+    with mock.patch.multiple(sums, PIECES=100):
+        room = Sums((0, 0, 0), (0.96, 0.96, 0.96), 0.02, DEV)
+        room.fine.take([np.arange(len(room.fine.row))])
+
+    class Full(list):
+        def __iter__(self):
+            yield self[0]
+            raise torch.OutOfMemoryError("for a moment")
+    q = torch.stack(torch.meshgrid(*[torch.arange(n, device=DEV) for n in room.dim], indexing="ij"), -1).view(-1, 3)
+    some, whole = torch.ones(len(q), dtype=torch.long, device=DEV), room.fine.parts
+    assert len(whole) > 2
+    room.fine.parts = Full(whole)
+    with pytest.raises(torch.OutOfMemoryError):
+        room.write(q, both=some)
+    room.fine.parts = whole
+    assert not both(room).any()  # who tries again does not begin on what was half done
+    room.write(q, both=some)
+    assert (both(room) == 1).all()
+
+
+def test_what_is_gone_goes_from_the_finished_page_too():
+    from skin import Pictures, Skin
+    room = told_as(lambda X: X[..., 2] - 0.48, lambda X: torch.full(X.shape[:3], float(COUNT)))
+    skin = Skin(room, Pictures((64, 48), (4, 4), 1, DEV))
+    skin.finish()
+    assert skin.points > 1000
+    room.clear()  # and nobody says where something was
+    skin.finish()
+    assert skin.points == 0
 
 
 def test_easing_leaves_a_corner_and_a_board_as_they_are():

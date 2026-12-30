@@ -3,6 +3,7 @@
 import json
 import sys
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -137,6 +138,14 @@ def test_the_lens_and_the_plane_come_out_over_the_whole_line_and_in_the_corners(
     assert np.abs(report["bent_px"]).max() < 0.4 < np.abs(report["bent_px_before"]).max()
 
 
+def test_an_end_of_the_line_that_stays_bent_is_said(whole):
+    s, line, report, _ = whole
+    assert not any("off straight" in x for x in report["notes"])
+    with mock.patch.object(C, "straight", lambda *_: (np.array([[0.2, -1.9], [3.0, 2.0]]), np.array([40, 12]))):
+        report, lacks = C.judged(s, line, ROUGH, LEANS, lambda x: None)
+    assert lacks == [] and ["right end" in x and "1.9 px" in x and "12 pictures" in x for x in report["notes"] if "off straight" in x] == [True]
+
+
 def test_what_the_film_lacks_is_said():
     lacks = calibrated(film("near"))[3]
     assert any("further away" in x for x in lacks)
@@ -161,6 +170,24 @@ def test_a_place_that_only_looks_alike_is_not_believed_against_the_gyroscope():
 
     s.gyro = Still()
     assert s.turns_so(2, exp(np.radians([0, 2.0, 0]))) and not s.turns_so(2, exp(np.radians([0, 9.0, 0])))
+
+
+def test_all_of_the_files_or_none(tmp_path):
+    (tmp_path / "a.json").write_text("old a"), (tmp_path / "b.json").write_text("old b")
+    replace, done = Path.replace, []
+
+    def held(self, to):
+        if done:
+            raise PermissionError("another program reads it")
+        done.append(to)
+        return replace(self, to)
+    with mock.patch.object(Path, "replace", held), pytest.raises(PermissionError):
+        C.keep(tmp_path, {"c.json": 1, "a.json": 2, "b.json": 3})
+    assert done == [tmp_path / "c.json"]
+    done.clear()
+    with mock.patch.object(Path, "replace", held), pytest.raises(PermissionError):
+        C.keep(tmp_path, {"a.json": 2, "b.json": 3, "c.json": 1})
+    assert {f.name: f.read_text() for f in tmp_path.glob("*.*") if f.is_file()} == {"a.json": "old a", "b.json": "old b"}
 
 
 def test_the_files_belong_together_and_the_old_ones_are_kept(whole, tmp_path):

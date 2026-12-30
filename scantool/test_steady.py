@@ -382,6 +382,22 @@ def test_at_the_end_only_the_room_is_put_together_as_sums():
     film = Film(LENS)
     b, s = walked(film, Cards(), steady="end", of=steady.AtTheEnd)
     assert isinstance(b.room, Sums) and b.skin.room is b.room and s["specks"] is not None and s["known_again"] > 10 and not s.get("unsettled") and not s.get("fell_back") and off(b.room.surface()[0]) < 0.02, s
+    assert s["room"]["full"] == 0 and s["room"]["mb"] > 0
+
+
+@cuda
+def test_at_the_end_a_room_with_holes_does_not_take_the_place_of_a_whole_one():
+    import steady
+    from fuse import Room
+    of_sums = steady.AtTheEnd.of_sums
+
+    def full(self, *x):
+        loop, depths = of_sums(self, *x)
+        loop.f.lacks[3] = True  # the card had no space for all of one picture
+        return loop, depths
+    with mock.patch.object(steady.AtTheEnd, "of_sums", full):
+        b, s = walked(Film(LENS), Cards(), steady="end", of=steady.AtTheEnd)
+    assert s["fell_back"] and isinstance(b.room, Room) and off(b.room.surface()[0]) < 0.02, s
 
 
 @cuda

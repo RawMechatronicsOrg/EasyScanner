@@ -218,6 +218,8 @@ class Skin:
         with self.drawing:
             some = self.room.drawn() if hasattr(self.room, "drawn") else slice(None)  # a room that is mostly air says where there is something: to look through the air takes minutes
             self.room.changed.view(-1)[some] += 1
+            if self.pieces:  # and what was drawn once and may be gone since
+                self.room.changed.view(-1)[torch.tensor(list(self.pieces), device=self.room.device)] += 1
         while self.update(all_of_it=True):
             pass
 

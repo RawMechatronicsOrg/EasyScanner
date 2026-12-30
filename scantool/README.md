@@ -152,17 +152,22 @@ Not good enough, and nothing was changed. What is missing:
 - The line lay on something flat with a pattern in 7 pictures only, 10 are needed, that was further away than 1 m: lead it over things a metre to a metre and a half away.
 ```
 
+How much is enough was set by judgement after these two films had been seen, and no third has tried it. The two halves of a film may have the lens 3 px apart at the rim: it was 1.5 at first, and that refused the first walk's, which has 2.2. An end of the line that stays bent on flat things by more than 1.5 px
+is said, but is no reason to refuse.
+
 **What came of it**, on the two workshop walks, two days apart, the laser a centimetre elsewhere on the phone. The first was calibrated by its first 126 s (72 of them over the desk), the second by its first 150 s, each by
-itself: nothing of the one had a say in the other's. "Before" is the lens and the plane those walks were built with. The ranges are judged by what came later in the same walk, the walls and the rooms by the whole of it.
+itself: nothing of the one had a say in the other's. "Before" is the lens and the plane those walks were built with. The line's left end was measured with calibrations by the whole of each film. The ranges are judged by what came later in the same walk, the walls and the rooms by the whole of it.
 
 | | | Before | `calibrate.py` |
 |---|---|---|---|
 | The lens at four fifths of the way to the picture's corners, against the calibration by the other walk | both | 2 to 9 px | 1.0 to 1.6 px |
 | The line's left end on flat walls, off straight | first walk | 3.8 px | 0.8 px |
 | | second | 1.7 px | 0.3 px |
+| The line's right end | first walk | 0.1 px | 0.1 px |
+| | second | 2.1 px | **1.9 px**: hardly mended, by 11 pictures; the program says so |
 | Ranges at the outer parts of the line against the depth that later pictures alone give, median | first | 0.77 % | 0.56 %, change -0.20 [-0.30, -0.06] |
 | | second | 0.62 % | 0.45 %, change -0.17 [-0.23, -0.02] |
-| Facing walls, how much further apart the first walk has them than the second: 2.23, 3.58, 3.77, 3.46 m | both | +10, +28, +36, +35 mm | +4, +7, +20, +10 mm |
+| Facing walls, how much further apart the first walk has them than the second: 2.23, 3.58, 3.77, 3.57, 3.46 m | both | +10, +28, +36, +39, +35 mm | +4, +7, +20, +19, +10 mm |
 
 Rooms built with either (`--steady`, two parts of each kind held back; the laser held back is put right by the same numbers as the room, so it cannot tell which numbers are true, only which fit together):
 
@@ -181,7 +186,9 @@ with the new lens taken out was not tried, nor was the tracker run with it.
 
 **What it cannot see**
 
-- **A print of the wrong size.** One that is a per cent larger than the settings say makes every room a per cent too small, and nothing in the film can tell. Measure the print with a ruler, over as many squares as there are: eight of 45 mm are 360 mm.
+- **A print of the wrong size.** Of one that is a per cent smaller than the settings say every room comes out a per cent too large, and nothing this program looks at can tell. Measure the print with a ruler, over as many squares as there are: eight of 45 mm are 360 mm.
+  It happens: the board of all the walks in this file measured 2.7 % less than it was drawn, which was found out only after them. So every length here is 2.7 % too long; shares, and what is held against what, stay. The phone's accelerometer had said 2 % on both walks. It is
+  good to a per cent or so, and is not asked yet.
 - **A laser that moves after the film.** The walk of 2026-12-27 looks as if it had: before the walk there is no more than half of the lean that its walls ask for, and no calibration by the film before the walk takes that away.
   A move in the middle of the film is noticed when it is 4 px of the picture, a centimetre and a half at a metre; one of 2 px just so.
 - The outermost tenth of the picture, in the very corners: hardly anything is ever seen there, and two films had it 4 to 5 px apart.
@@ -319,7 +326,8 @@ python scantool/build.py … --steady end
 python scantool/build.py … --steady
 ```
 
-Three switches of `build.py`, all off by default. Without them everything is as it was. The guide takes the same ones and hands them on: `scantool.py … --steady end`.
+Three switches of `build.py`, all off by default. Without them everything is as it was, but for three small things: a `--rate` over 20 and up to 27 means 15 a second and no longer 30; once more pictures were kept in full than `--pictures`
+allows, others of them are let go; and what is kept for the names (`seen.npz`) is laid out anew, which older versions cannot read. The guide takes the same ones and hands them on: `scantool.py … --steady end`.
 
 - **`--firm`** is for the solve of the way. Where nothing is known again for a while the way keeps to the tracker's motion instead of being bent by a few wrong matches, and
   the walk no longer hangs on a map of the tracker that was lost after a picture or two. Solved every 15 s with what there was till then, 90 % of the cameras of the first walk
@@ -366,7 +374,8 @@ rougher than without the switch, though truer. So each cube near the surface is 
 | First walk, second walk, mm | 1.1, 1.5 | 1.8, 2.1 | 1.1, 1.3 |
 
 It costs something: the first surface along the light is over 30 mm off, or missing, at 0.3 to 0.6 % more of the points held back (with whole cells of the second walk at 0.1 % fewer), 0.1 to 0.7 % where they lie on edges and thin or bent things, and the surface has 6 to 8 % fewer
-points. It takes 2 to 3 s and 0.4 GB of the card. The tables above were made without it. Making the lines less loud instead cost more and helped less. While you walk the ridges are there.
+points. **Thin things pay most**: in a made-up scene with noise like the net's, boards of 10 and 18 mm standing free had no surface near them at 11 to 12 and 6 to 8 % of their places in place of 9 to 10 and 3 to 4; bars of 12 and 20 mm
+were gone before that already. It takes 2 to 3 s and 0.4 GB of the card. The tables above were made without it. Making the lines less loud instead cost more and helped less. While you walk the ridges are there.
 
 **The pace**, at the camera's speed; the first two through this PC and three cards of others, one run each on 2026-12-30:
 

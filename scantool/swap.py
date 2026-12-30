@@ -236,7 +236,7 @@ class Swap:
     def _to_do(self, now):
         """How much each picture is in want of a new depth, and of being moved, m. Nobody waits for the one to have the other."""
         moved, depth = self.wrong(now)
-        if self.room.fine.roomy():
+        if self.room.roomy():
             moved = np.where(self.f.lacks, np.maximum(moved, LACKS), moved)  # out and in again as it lies, and all of it this time
         return np.where(self.f.there, depth, moved + depth), np.where(self.f.there, moved, 0)
 
@@ -345,7 +345,7 @@ class Swap:
         r = self.l
         two = (r.loud > 0) & (r.worth > 0)  # it is in the room and should be
         anew = np.abs(np.log2(np.where(two, r.worth, 1) / np.where(two, r.loud, 1))) > LOUDER
-        moved = np.where(r.lacks & self.room.fine.roomy(), np.maximum(r.moved, LACKS), r.moved)
+        moved = np.where(r.lacks & self.room.roomy(), np.maximum(r.moved, LACKS), r.moved)
         wrong = np.where(two, np.where(anew, 1.0, moved), (r.loud > 0) != (r.worth > 0))
         k = np.argsort(-wrong, kind="stable")[:most]
         k = k[wrong[k] > rests]

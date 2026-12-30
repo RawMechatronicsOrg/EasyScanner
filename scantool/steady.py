@@ -58,7 +58,11 @@ def patiently(what):
 class AtTheEnd(build.Build):
     """While you walk as ever; when the walk is over the room is put together as sums, beside the one that is seen."""
 
+    WHOLE = True  # only a room with all that was seen takes the place of the one before
+    loop = None
+
     def __init__(self, a):
+        self.told = set()  # what was said once already
         a.firm = True
         super().__init__(a)
 
@@ -80,7 +84,12 @@ class AtTheEnd(build.Build):
     def together(self, mend, inside, got):
         best, was = self.best(mend, got), self.tried(lambda: self.judge(self.room, self.mend, self.inside))
         self.stats["judged_before"] = was
-        if new := self.tried(lambda: self.of_sums(best, inside)):
+        new = self.tried(lambda: self.of_sums(best, inside))
+        if new and self.WHOLE and (new[0].f.lacks.any() or new[0].l.lacks.any()):  # the judge does not see it: the laser's lines come first, and it asks along them
+            print("! the card is too full for all of the room as sums", flush=True)
+            new = None
+            torch.cuda.empty_cache()
+        if new:
             loop, depths = new
             now, self.stats["settled"] = self.tried(lambda: self.judge(loop.room, best, inside)), sum(p is not None for p in loop.puts)
             if not build.poorer(now, was, inside is None or inside >= self.inside):
@@ -96,6 +105,17 @@ class AtTheEnd(build.Build):
             self.empty = lambda device=None: build.Build.empty(self, device)
             torch.cuda.empty_cache()
             super().together(mend, inside, got)
+
+    def state(self):
+        s = super().state()
+        if isinstance(self.room, Sums) and self.loop:
+            outside, full = (sum(bool(k) for k in x) for x in zip(*[(p.outside > OUTSIDE, p.lacks) for p in list(self.loop.puts) if p] or [(0, 0)]))
+            s["room"] = {"mb": round(self.room.bytes() / 1e6), "outside": outside, "full": full}
+            for k, n, word in (("outside", outside, "lies outside the room and is left out: --low and --high say how large it is"), ("full", full, "is left out, for the card is full: the room that is there stays")):
+                if n and k not in self.told:
+                    self.told.add(k)
+                    print(f"! at {s['t']:.0f} s: some of what is seen {word}", flush=True)
+        return s
 
     def so_long(self, s):
         return s * max(1.0, len(self.past.frames) / FOUR_MINUTES)
@@ -133,6 +153,8 @@ class AtTheEnd(build.Build):
 class Steady(AtTheEnd):
     """One room from the first picture on."""
 
+    WHOLE = False  # there is no other: what found no space on the card is left out, and that is said
+
     def __init__(self, a):
         super().__init__(a)
         self.loop, self.waits, self.taken = Swap(self.room), ([], []), [0, 0]  # what lies in legs that are not in the room; how much of the walk was looked through
@@ -143,7 +165,6 @@ class Steady(AtTheEnd):
         # what the live path has put in, by the frame's number, and how many of the pictures it is done with. grid: held while it puts one in and says so, and while the room
         # is emptied or another way or other legs hold from now on; never while something else is waited for. spoiled: it broke off, and what is in the room nobody knows
         self.arrived, self.done_with, self.grid, self.spoiled = {}, 0, threading.Lock(), False
-        self.told = set()  # what was said once already
         self.old = None  # the room as it was, while another is put together in its place
         self.may, self.was, self.steps, self.beside = 0.0, time.monotonic(), [], None  # how many pictures may be asked for, and since when; of each step how long it took, ms, and for how many; the loop's thread
 
@@ -197,17 +218,6 @@ class Steady(AtTheEnd):
 
     def late(self):
         return self.farm.answers.qsize() > 2 or len(self.behind) > 5 and np.median(list(self.behind)[-15:]) > BEHIND_MS
-
-    def state(self):
-        s = super().state()
-        if isinstance(self.room, Sums):
-            outside, full = (sum(bool(k) for k in x) for x in zip(*[(p.outside > OUTSIDE, p.lacks) for p in list(self.loop.puts) if p] or [(0, 0)]))
-            s["room"] = {"mb": round(self.room.bytes() / 1e6), "outside": outside, "full": full}
-            for k, n, word in (("outside", outside, "lies outside the room and is left out: --low and --high say how large it is"), ("full", full, "is left out, for the card is full: the room that is there stays")):
-                if n and k not in self.told:
-                    self.told.add(k)
-                    print(f"! at {s['t']:.0f} s: some of what is seen {word}", flush=True)
-        return s
 
     # ── the way ──
 

@@ -47,6 +47,7 @@ AT_ONCE = 6000  # pieces: 3 million cubes, some ms of the card, then others may 
 METRE = 4000  # of a kept depth
 ABOUT, AGREE = 2, 0.010  # cubes to every side that a cube of the finished room is eased by, where they say the same of the surface to so many m
 FEW = 50  # points of the surface: what hangs together in fewer is a speck
+DARK = np.array([-1], np.int32)  # behind the pieces of a line whose light was not told: the card had no space for all of it
 AIR = (BAND << LOW) + 1  # what one count of light says of a cube: a band and more before the surface
 
 
@@ -391,9 +392,12 @@ class Sums(Grid):
         new = [p for p, s in zip(puts, signs) if s > 0]
         with self.lock:
             if new:
-                self._light(self._region(np.concatenate([p.clear for p in new])))
+                lit = self._light(self._region(np.concatenate([p.clear for p in new])))
                 for p, k in zip(new, self.fine.take([p.near for p in new], SPARE_GB)):
                     p.near, p.lacks = k, len(k) < len(p.near)
+                    if not lit:  # what it could not tell now it must not take back later, when there may be a row
+                        there = self.light.row[self._region(p.clear)] >= 0
+                        p.clear, p.lacks = p.clear[there], p.lacks or not there.all()
             near, clear = list(self.fine.pairs([p.near for p in puts])), list(self.light.pairs([p.clear for p in puts], self._region))
             keys = _up(np.concatenate([p.near.astype(np.int64) + i * len(self.fine.row) for i, p in enumerate(puts)]), dev), _up(self.fine.row[np.concatenate([p.near for p in puts])], dev)
         D, V, tint = (_up(np.stack(x), dev) for x in ([p.depth for p in puts], [p.worth for p in puts], [tint_of(f) for f in frames]))
@@ -442,10 +446,14 @@ class Sums(Grid):
         return (b // (ny * nz) % REGION * REGION + b // nz % ny % REGION) * REGION + b % nz % REGION
 
     def _light(self, regions):
-        """The cells of these regions are there from now on. They are few: they stay, and nobody counts who tells them."""
+        """The cells of these regions are there from now on. They are few: they stay, and nobody counts who tells them. -> whether all of them are; else the card is full"""
         k = np.unique(regions)
-        if len(k := k[self.light.row[k] < 0]) and len(self.light.take([k])[0]) < len(k):
-            raise torch.OutOfMemoryError("no room for the light")  # nothing is told yet
+        k = k[self.light.row[k] < 0]
+        return not len(k) or len(self.light.take([k])[0]) == len(k)
+
+    def roomy(self):
+        """Whether it is worth it to try again what the card had no space for."""
+        return self.fine.roomy() and self.light.roomy()
 
     def _found(self, keys, which, x, y, z):
         """Among the pairs of who tells and the piece it tells, `keys` (the pairs in turn, the piece's row): the row of the piece in which each of these places (in pieces) is, and whether it is told."""
@@ -526,16 +534,21 @@ class Sums(Grid):
             for i, k in zip(todo, some):
                 near[i] = k
         with self.lock:
-            if len(todo):
-                self._light(regions)
-            new, lacks = np.flatnonzero(signs > 0), np.zeros(len(signs), bool)
+            if len(todo) and not self._light(regions):  # it says where the surface is all the same. That its light was not told is kept with it: nor is it to be taken back
+                for i in todo:
+                    if (self.light.row[self._along([points[i]], np.asarray(poses)[[i]])[1]] < 0).any():
+                        near[i] = np.r_[near[i], DARK]
+            dark = np.array([len(k) > 0 and k[-1] < 0 for k in near], bool)
+            told, new, lacks = [k[:-1] if x else k for k, x in zip(near, dark)], np.flatnonzero(signs > 0), dark & (signs > 0)
             if len(new):
-                for i, k in zip(new, self.fine.take([near[i] for i in new], SPARE_GB)):
-                    near[i], lacks[i] = k, len(k) < len(near[i])
-            every, which = np.concatenate(near), np.repeat(np.arange(len(near), dtype=np.int64), [len(k) for k in near])
+                for i, k in zip(new, self.fine.take([told[i] for i in new], SPARE_GB)):
+                    lacks[i] |= len(k) < len(told[i])
+                    told[i], near[i] = k, np.r_[k, DARK] if dark[i] else k
+            every, which = np.concatenate(told), np.repeat(np.arange(len(told), dtype=np.int64), [len(k) for k in told])
             keys = _up(which * len(self.fine.row) + every.astype(np.int64), dev), _up(self.fine.row[every], dev)
         P, z, sign = _card(poses, dev)[of], Y[:, 2], _up(signs, dev)[of]
         count = (COUNT * _card(loud, dev)[of] * (ONE / laser(z)) ** 2 * (z * apart / (focal * self.size)).clamp(max=1) / 2).round().clamp_min(1).int() * sign
+        bright = _up(~dark, dev)[of][:, None]
 
         # each point's ray and eye in the room, from its corner; how deep its places are before the camera
         ray, eye = (torch.stack(_turn(a, P[:, :3, :3].transpose(-1, -2)), -1)[:, None] for a in (Y / z[:, None], -P[:, :3, 3]))
@@ -560,21 +573,21 @@ class Sums(Grid):
         until, half = int(np.ceil(2 * clear / self.size)), self.size / 2  # half a cube at a time
         for s in torch.arange(-5, until + 1, device=dev).mul(half).split(8):
             x, y, k, d, ok = along(s, 1)
-            row, told = self._found(keys, of[:, None], x // SIDE, y // SIDE, k // SIDE)
-            cube, told = (x % SIDE * SIDE + y % SIDE) * SIDE + k % SIDE, ok & told & (d > -1)
+            row, found = self._found(keys, of[:, None], x // SIDE, y // SIDE, k // SIDE)
+            cube, found = (x % SIDE * SIDE + y % SIDE) * SIDE + k % SIDE, ok & found & (d > -1)
             for p, part in enumerate(list(self.fine.parts)):
-                here = told & (row // self.fine.step == p)
+                here = found & (row // self.fine.step == p)
                 part["both"].view(-1).index_add_(0, (torch.where(here, row - p * self.fine.step, self.fine.step) * CUBES + cube).view(-1), _both(count[:, None] * here, d.clamp(-1, 1)).view(-1))
         for s in torch.arange(until - 3, int(round(5 * self.before)) + 1, 2, device=dev).mul(half).split(8):  # a whole one here, that counts twice
             x, y, k, d, ok = along(s, CELL)
             region, cell = self._lit(x, y, k)
-            row, told = self.light.on_card[region].long(), ok & (d > clear / self.band)
+            row, ok = self.light.on_card[region].long(), ok & (d > clear / self.band) & bright
             for p, part in enumerate(list(self.light.parts)):
-                here = told & (row // self.light.step == p)
+                here = ok & (row // self.light.step == p)
                 part["sure"].view(-1).index_add_(0, (torch.where(here, row - p * self.light.step, self.light.step) * REGION**3 * CELLS + cell).view(-1), (2 * count[:, None] * here).view(-1))
         if (signs < 0).any():
             with self.lock:
-                self.fine.leave([k for k, x in zip(near, signs) if x < 0])
+                self.fine.leave([k for k, x in zip(told, signs) if x < 0])
         q = torch.floor((torch.stack(_turn(Y - P[:, :3, 3], P[:, :3, :3].transpose(-1, -2)), -1) - self.low) / self.size).long().unbind(-1)
         ok = self._inside(*q)
         self._change(*(torch.where(ok, a, 0) // BLOCK for a in q), ok)
@@ -629,7 +642,9 @@ class Sums(Grid):
             d = o - ((w[..., None] * o).sum(1) / n)[:, None]
             A = torch.einsum("nk,nki,nkj->nij", w, d, d) / n[..., None] + 0.05 * torch.eye(3, device=self.device)
             s = torch.linalg.solve(A, torch.einsum("nk,nki,nk->ni", w, d, far - (w * far).sum(1, keepdim=True) / n) / n)
-            here = far - s / s.norm(dim=1, keepdim=True).clamp_min(1e-6) @ o.T * slope  # how far the surface is from the middle one, by each
+            # how far the surface is from the middle one, by each. They count along the light that told them: of a wall seen at a slant the distance grows faster than to the wall itself
+            steep = s.norm(dim=1, keepdim=True).clamp_min(1e-6)
+            here = far - s / steep @ o.T * steep.clamp(slope, 3 * slope)
             w = sure * near * (ok & ((here - far[:, middle, None]).abs() < agree))
             new = ((w * here).sum(1) / w.sum(1).clamp_min(1e-6)).clamp(-1, 1)
             of = both[:, middle] & (1 << LOW) - 1
@@ -665,11 +680,14 @@ class Sums(Grid):
         x, y, z = torch.where(ok[:, None], q, 0).unbind(-1)
         row, cube = torch.where(ok, self.fine.on_card[self.piece(x // SIDE, y // SIDE, z // SIDE)], -1).long(), (x % SIDE * SIDE + y % SIDE) * SIDE + z % SIDE
         sure, seen = self.light.read(*self._lit(x // CELL, y // CELL, z // CELL), "sure", "looked")
+        told = []
         for p, part in enumerate(self.fine.parts):
             here = row // self.fine.step == p
             for name, new, light in (("both", both, sure.long() * AIR), ("looked", looked, seen)):
                 if new is not None:
-                    part[name][row[here] - p * self.fine.step, cube[here]] = (new - light)[here]
+                    told.append((part[name], (row[here] - p * self.fine.step, cube[here]), (new - light)[here]))
+        for a, i, new in told:  # all of it is worked out before: should the card be full, nothing was told yet
+            a[i] = new
         return row >= 0
 
     def unlike(self, other):

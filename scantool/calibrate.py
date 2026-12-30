@@ -656,6 +656,7 @@ def apart(a, b, size):
 ENOUGH = 10  # pictures: that show the board well; that have something in a corner of the picture; that have an end of the line on something flat
 NEAR, FAR = 0.6, 1.0  # m: the line was so near and so far
 UNSURE, SLIP = 0.005, 0.015  # the most that the ranges at 1 m may be unsure, of 1; that the second half of the film may have them off the first
+BENT = 1.5  # px that an end of the line may be off straight before it is said. By itself it is no reason to refuse: with a right lens it is 1.5 to 2 in up to four of ten films
 HALVES, LENS = 0.01, 3.0  # that every other 10 s of the film may have them off the rest, and the lens, px: all of it together is unsure by about half of that
 
 
@@ -719,6 +720,9 @@ def judged(s, line, old_lens, old_a, log=print):
             lacks.append(f"The two halves of the film have the lens {out['lens_halves_px'].max():.1f} px apart at the picture's rim: bring the board or a pattern into all its corners.")
     bend, n = straight(s.P, line.a, [s.lens, old_lens])
     out |= {"bent_px": bend[0], "bent_px_before": bend[1], "bent_pictures": n}
+    for word, e, m in zip(words, bend[0], n):
+        if abs(e) > BENT:
+            notes.append(f"On flat things the {word} end of the line is still {abs(e):.1f} px off straight, by {so_many(m)}: what it says is less sure there. More of the film with that end on something flat makes it better.")
     out |= {"lens_moved_px": apart(old_lens, s.lens, size)}
     gone = np.flatnonzero(~s.there)
     for k in np.split(gone, np.flatnonzero(np.diff(gone) > 1) + 1):
@@ -756,8 +760,17 @@ def keep(out, what):
             shutil.copy2(out / n, kept / n)
     for n, x in what.items():
         (out / n).with_suffix(".new").write_text(json.dumps(x, indent=1, default=lambda v: v.tolist()) + "\n", encoding="utf8")
-    for n in what:  # all of them at once, or none: they belong together
-        (out / n).with_suffix(".new").replace(out / n)
+    try:
+        for n in what:
+            (out / n).with_suffix(".new").replace(out / n)
+    except OSError:  # another program holds one of them open. They belong together: all of them or none
+        for n in what:
+            (out / n).with_suffix(".new").unlink(missing_ok=True)
+            if n in old and (out / n).read_bytes() != (kept / n).read_bytes():
+                shutil.copy2(kept / n, out / n)
+            elif n not in old:
+                (out / n).unlink(missing_ok=True)
+        raise
     return kept
 
 
@@ -794,7 +807,10 @@ def main():
             print("-", x)
         if not (a.anyway and what):
             raise SystemExit(1)
-    kept = keep(a.out, what | {"calibration.json": report | {"missing": lacks, "film": a.capture.name}})
+    try:
+        kept = keep(a.out, what | {"calibration.json": report | {"missing": lacks, "film": a.capture.name}})
+    except OSError as e:
+        raise SystemExit(f"Another program holds one of the files in {a.out}, and nothing was changed: {e}")
     print(f"\nWritten to {a.out}" + (f"; what was there is in {kept.name}" if kept else ""))
 
 

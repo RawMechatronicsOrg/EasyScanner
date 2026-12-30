@@ -133,8 +133,8 @@ Three of what stood here as worth building next, each by a line of its own, then
 | | What came of it | Where |
 |---|---|---|
 | METRIC-LARGE in place of BASE | A third of the time. One RTX 2060 SUPER does the net and the room, and no mend is lost for want of memory. The finished room is as good, with a larger picture better where whole cells were held back; worse in one case far from any laser | [Which model](../../scantool/README.md#which-model) |
-| Cubes only near surfaces | 0.15 to 0.27 GB of the card in place of 1.0, for a room that may be as large as a house; the same to the last bit in whatever order things come. The light that went through is told in cells of 3 cm, which costs less than a tenth of a per cent | [A larger room](../../scantool/README.md#a-larger-room) |
-| The lens and the laser's plane by a film of the room | The lens 1.0 to 1.6 px from that of the other film in place of 2 to 9, the end of the laser's line straight, facing walls of the two walks 4 to 20 mm apart in place of 10 to 36 | [Calibrate for a room](../../scantool/README.md#calibrate-for-a-room) |
+| Cubes only near surfaces | 0.15 to 0.31 GB of the card in place of 1.0, for a room that may be as large as a house; the same to the last bit in whatever order things come. The light that went through is told in cells of 3 cm, which costs less than a tenth of a per cent | [A larger room](../../scantool/README.md#a-larger-room) |
+| The lens and the laser's plane by a film of the room | The lens 1.0 to 1.6 px from that of the other film in place of 2 to 9, the left end of the laser's line straight (the right end of one walk hardly mended), facing walls of the two walks 4 to 20 mm apart in place of 10 to 39 | [Calibrate for a room](../../scantool/README.md#calibrate-for-a-room) |
 
 Two things came out by the way:
 
