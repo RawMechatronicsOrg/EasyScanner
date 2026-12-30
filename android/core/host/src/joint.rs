@@ -283,7 +283,8 @@ impl Joint {
         (c.0 != have).then(|| c.clone())
     }
 
-    /// How it goes, for a program that watches.
+    /// How it goes, for a program that watches. `watch`: what is wrong with the mount, in words, while something is; `mount`: the
+    /// numbers behind that; `adjust`: the fit, as [`Refiner::status`] has it.
     pub fn status(&self) -> Value {
         lock(&self.shared.status).clone()
     }
@@ -938,7 +939,7 @@ impl Worker {
             "flashes": c.flashes, "by": by(c.by), "last": {"flashes": c.recent.len(), "ab": last[0], "a": last[1], "b": last[2], "none": last[3]},
             "apart_mm": mid(&|a| a.0), "apart_deg": mid(&|a| a.1), "points": c.points, "late": c.late,
             "left_out": self.shared.dropped.load(Ordering::Relaxed),
-            "watch": self.watch.status(),
+            "watch": self.watch.why(), "mount": self.watch.status(),
             "adjust": self.scan.status((self.scan.shots.len() + self.waiting.len() - aside, self.held.len() + aside)),
         })
     }

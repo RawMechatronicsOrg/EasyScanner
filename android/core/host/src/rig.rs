@@ -78,7 +78,8 @@ pub struct Rig {
     pub sure: Sure,
     /// Its normal is of length 1.
     pub laser: Option<Plane>,
-    lens: [Option<Lens>; 2],
+    pub a: Option<Lens>,
+    pub b: Option<Lens>,
 }
 
 #[derive(Deserialize)]
@@ -159,7 +160,7 @@ impl TryFrom<File> for Rig {
                 Some(Plane { n, d: p.d / norm(p.n), ..p })
             }
         };
-        Ok(Rig { b_in_a: Pose { r: turn, t }, sure: f.sure, laser, lens: [f.a, f.b] })
+        Ok(Rig { b_in_a: Pose { r: turn, t }, sure: f.sure, laser, a: f.a, b: f.b })
     }
 }
 
@@ -171,7 +172,12 @@ impl Rig {
 
     /// Whether it was made with the lens an eye has now: `k`.
     pub fn fits(&self, eye: usize, k: &Intrinsics) -> bool {
-        self.lens[eye].is_none_or(|l| l.width == k.width && l.height == k.height && (l.fx - k.fx).abs() <= 0.002 * k.fx)
+        [self.a, self.b][eye].is_none_or(|l| l.width == k.width && l.height == k.height && (l.fx - k.fx).abs() <= 0.002 * k.fx)
+    }
+
+    /// Between the two lenses, mm.
+    pub fn baseline_mm(&self) -> f64 {
+        norm(self.b_in_a.t)
     }
 
     /// `x_a = b_in_a().to_cam(x_b)`.

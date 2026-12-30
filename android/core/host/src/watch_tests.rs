@@ -197,13 +197,13 @@ fn a_warning_is_taken_back_when_it_is_over_and_a_new_clock_begins_anew() {
     assert!(w.status()["state"] == "holds" && w.said().is_empty());
     run(&mut w, 400, 800, 0.3);
     assert_eq!((w.status()["state"].as_str(), w.said().len()), (Some("moved"), 1));
-    assert!(w.status()["why"].as_str().unwrap().contains("1.2 mm off"), "{}", w.status());
+    assert!(w.why().unwrap().contains("1.2 mm off"), "{:?}", w.why());
     // it stays so, is not said again, and holds a while after the line is right again
     run(&mut w, 800, 900, 0.3);
     run(&mut w, 900, 950, 0.0);
     assert!(w.status()["state"] == "moved" && w.said().is_empty());
     run(&mut w, 950, 1400, 0.0);
-    assert!(w.status()["state"] == "holds" && w.status()["why"].is_null());
+    assert!(w.status()["state"] == "holds" && w.why().is_none());
     // the clock went back
     run(&mut w, 0, 3, 0.3);
     assert_eq!(w.status()["state"], "unknown");

@@ -477,7 +477,9 @@ impl Stereo {
         let mut alike = vec![0f32; n * (2 * reach + 1)];
         let (mut sum, mut sq, mut by) = (vec![0f32; cols], vec![0f32; cols], vec![0f32; n]);
         for (shift, out) in alike.chunks_exact_mut(n).enumerate() {
-            (sum.fill(0.0), sq.fill(0.0), by.fill(0.0));
+            sum.fill(0.0);
+            sq.fill(0.0);
+            by.fill(0.0);
             for (j, line) in t.as_chunks::<SIDE>().0.iter().enumerate().step_by(2) {
                 let row = &px[(j + shift) * cols..][..cols];
                 for ((s, q), v) in sum.iter_mut().zip(&mut sq).zip(row) {

@@ -292,7 +292,7 @@ impl Bench {
                 .filter_map(|i| {
                     let x = [36.0 * (1 + i % 7) as f64, 36.0 * (1 + i / 7) as f64, 0.0];
                     let q = self.pixel(eye, pose.to_cam(x)).filter(|_| self.sees(c, x))?;
-                    (q[0] > 12.0 && q[1] > 12.0 && q[0] < k.width - 13.0 && q[1] < k.height - 13.0).then(|| (x, q))
+                    (q[0] > 12.0 && q[1] > 12.0 && q[0] < k.width - 13.0 && q[1] < k.height - 13.0).then_some((x, q))
                 })
                 .collect();
             Look { line, corners }
