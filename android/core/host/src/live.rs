@@ -52,6 +52,7 @@ use easyscanner_stream::hello::{self, Expect, HandshakeError, Hello};
 use easyscanner_stream::life::{self, KeyFrameGate, Liveness};
 use easyscanner_stream::link::{self, Event, HostLink};
 use easyscanner_stream::message::{CALIBRATION_FILES, Cloud, Dot, Frame, FrameOut, ImuSample, Json, Message, Side, ty, valid_stream_id};
+use scan_algo::geom::Pose;
 use serde_json::{Map, Value, json};
 
 use crate::annexb::{self, Codec, ParamSets, Picture};
@@ -158,6 +159,10 @@ pub trait Tap: Send {
     fn after(&mut self, code: i32, arg: &str, answer: &str);
     /// The cloud to draw, by level, and how many times it has changed; `None`: the engine's own.
     fn preview(&self) -> Option<(u64, &[Vec<[f32; 3]>])>;
+    /// Where this camera was at the last frame given, by the other phone, and how far off that may be, mm.
+    fn elsewhere(&self) -> Option<(Pose, f64)> {
+        None
+    }
 }
 
 /// A frame as a [`Tap`] gets it.
@@ -1965,7 +1970,7 @@ impl Driver<'_> {
         self.followed(&f.frame(), &r, &mut out);
         lock(&self.sh.seen).header = out[..h::LEN].to_vec();
         if self.sh.view.asked() {
-            self.sh.view.frame(r.ts_ns, (r.f.w, r.f.h), r.f.planes.clone(), r.f.colour, &out);
+            self.sh.view.frame(r.ts_ns, (r.f.w, r.f.h), r.f.planes.clone(), r.f.colour, &out, self.follow.as_ref().and_then(Boardless::part));
         }
         let kept = (self.refine.is_some() || self.tap.is_some()).then(|| out.clone());
         let sent = self.sh.send(Message::Result(FrameOut { ts_ns: r.ts_ns, header_len: h::LEN as u32, floats: out }));
@@ -2096,6 +2101,9 @@ impl Driver<'_> {
         let Some(b) = &mut self.follow else { return };
         let joined = || self.tap.as_ref().and_then(|t| t.preview());
         let dots = self.refine.as_ref().and_then(Refiner::preview).or_else(joined).map_or_else(|| self.e.cloud_preview().1, |p| p.1);
+        if b.is_lost() && let Some((pose, mm)) = self.tap.as_ref().and_then(|t| t.elsewhere()) {
+            b.guess(&pose, mm);
+        }
         b.frame(f, r.ts_ns, &r.meta, dots, self.refine.as_ref().and_then(Refiner::confirmed), out);
         for n in b.notes.drain(..) {
             eprintln!("{n}");

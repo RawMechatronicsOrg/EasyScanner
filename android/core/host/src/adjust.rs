@@ -26,7 +26,15 @@
 //! frees the plane too, and only where the surface faces enough different
 //! ways ([`MIN_FACING`]): on a flat part the plane could go anywhere.
 //!
-//! Frames: the board's (mm) and the camera's (OpenCV's), as `scan_algo`'s.
+//! Two cameras on one mount see one moment: that is one pose for both
+//! ([`Both`]), and what the second saw is placed through where it sits. Its
+//! line in a cell is a look of its own at the surface, and no frame of its
+//! own: it shares the pose. Freed, the laser plane is one for both, each
+//! meeting it along its own rays. A scan of one camera goes the same way
+//! with nothing in the second one's place, and gives what it always gave.
+//!
+//! Frames: the board's (mm) and the camera's (OpenCV's), as `scan_algo`'s;
+//! with two cameras the pose is the first one's.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -39,6 +47,8 @@ use scan_algo::geom::{
 use scan_algo::imu::q_log;
 use scan_algo::rolling::{Motion, pose_after};
 use serde::Serialize;
+
+use crate::rig::{carried, seen_from};
 
 /// A corner is this well located (px, one coordinate): its noise, the lens
 /// and the paper together.
@@ -137,6 +147,135 @@ pub struct Shot {
     pub points: Vec<StripePoint>,
 }
 
+/// What the second camera of a mount saw of a moment.
+#[derive(Clone, Debug)]
+pub struct Look {
+    pub f: f64,
+    pub corners: Vec<Corner>,
+    /// In its own frame, as its points.
+    pub plane: (V3, f64),
+    pub points: Vec<StripePoint>,
+}
+
+/// One moment of a scan: one pose, and what a camera saw then, or two on one mount.
+pub trait Moment: Clone + Send + Sync + 'static {
+    /// The moment, and what the first camera saw.
+    fn shot(&self) -> &Shot;
+    /// What the second one saw, and where it sits: `x_first = at.to_cam(x)`.
+    fn second(&self) -> Option<(&Look, &Pose)>;
+    /// The pose it is held to and how well, mm, where that did not come from the corners it has.
+    fn held(&self) -> Option<(&Pose, f64)>;
+    /// The one before it is gone, or another: how the camera turned since is not known.
+    fn forget_turn(&mut self);
+}
+
+impl Moment for Shot {
+    fn shot(&self) -> &Shot {
+        self
+    }
+
+    fn second(&self) -> Option<(&Look, &Pose)> {
+        None
+    }
+
+    fn held(&self) -> Option<(&Pose, f64)> {
+        // a pose of the ring markers: held to where the engine had it
+        (self.corners.len() < 4).then(|| (&self.pose, self.sigma_mm.unwrap_or(1.0)))
+    }
+
+    fn forget_turn(&mut self) {
+        self.turn = None;
+    }
+}
+
+impl Moment for Arc<Shot> {
+    fn shot(&self) -> &Shot {
+        self
+    }
+
+    fn second(&self) -> Option<(&Look, &Pose)> {
+        None
+    }
+
+    fn held(&self) -> Option<(&Pose, f64)> {
+        (**self).held()
+    }
+
+    fn forget_turn(&mut self) {
+        Arc::make_mut(self).turn = None;
+    }
+}
+
+/// A moment of two cameras on one mount.
+#[derive(Clone, Debug)]
+pub struct Both {
+    /// Its pose is the first camera's, whoever told it; of what was seen, it holds what that camera saw.
+    pub shot: Arc<Shot>,
+    pub second: Option<Arc<Look>>,
+    /// Where the second one sits.
+    pub at: Arc<Pose>,
+    /// Each one's own time of its frame.
+    pub ts: [Option<i64>; 2],
+    /// The pose came from a map, or in part.
+    pub by_map: bool,
+}
+
+impl Moment for Both {
+    fn shot(&self) -> &Shot {
+        &self.shot
+    }
+
+    fn second(&self) -> Option<(&Look, &Pose)> {
+        self.second.as_deref().map(|l| (l, &*self.at))
+    }
+
+    fn held(&self) -> Option<(&Pose, f64)> {
+        let few = self.shot.corners.len() + self.second.as_ref().map_or(0, |l| l.corners.len()) < 4;
+        (self.by_map || few).then(|| (&self.shot.pose, self.shot.sigma_mm.unwrap_or(1.0)))
+    }
+
+    fn forget_turn(&mut self) {
+        self.shot.forget_turn();
+    }
+}
+
+/// What one camera saw of a moment, and where it sits when it is the second.
+struct Sight<'a> {
+    f: f64,
+    corners: &'a [Corner],
+    points: &'a [StripePoint],
+    at: Option<&'a Pose>,
+}
+
+fn sights<M: Moment>(m: &M) -> impl Iterator<Item = Sight<'_>> {
+    let s = m.shot();
+    let second = m.second().map(|(l, at)| Sight { f: l.f, corners: &l.corners, points: &l.points, at: Some(at) });
+    std::iter::once(Sight { f: s.f, corners: &s.corners, points: &s.points, at: None }).chain(second)
+}
+
+/// The one plane all points of a scan were made with, in the first camera's frame.
+pub fn one_plane<M: Moment>(shots: &[M]) -> Option<(V3, f64)> {
+    let first = shots.first()?.shot().plane;
+    let same = |m: &M| {
+        m.shot().plane == first
+            && m.second().is_none_or(|(l, at)| {
+                // carried over it is rounded
+                let (n, d) = carried(at, first);
+                norm(sub(n, l.plane.0)) < 1e-5 && (d - l.plane.1).abs() < 1e-2
+            })
+    };
+    shots.iter().all(same).then_some(first)
+}
+
+/// The middle one of a moment's points, in the first camera's frame.
+fn middle_point<M: Moment>(m: &M) -> Option<V3> {
+    sights(m).find_map(|s| s.points.get(s.points.len() / 2).map(|q| in_first(s.at, q.x.map(f64::from))))
+}
+
+fn in_first(at: Option<&Pose>, x: V3) -> V3 {
+    at.map_or(x, |a| a.to_cam(x))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Options {
     /// Free the laser plane too, where the surface allows it.
@@ -179,23 +318,37 @@ pub struct Fit {
 impl Fit {
     /// Shot `i`'s points in the board's frame, in order.
     pub fn place<'a>(&'a self, i: usize, shot: &'a Shot) -> impl Iterator<Item = V3> + 'a {
-        let place = Placer { pose: self.poses[i], motion: self.motions[i], plane: self.plane };
+        let place = Placer::new(self.poses[i], self.motions[i], self.plane, None);
         shot.points.iter().map(move |p| place.point(p))
+    }
+
+    /// What the second camera, at `at`, saw of moment `i`.
+    pub fn place_second<'a>(&'a self, i: usize, look: &'a Look, at: &'a Pose) -> impl Iterator<Item = V3> + 'a {
+        let place = Placer::new(self.poses[i], self.motions[i], self.plane, Some(at));
+        look.points.iter().map(move |p| place.point(p))
     }
 }
 
 /// Puts a frame's laser points where a pose says.
-struct Placer {
+struct Placer<'a> {
     pose: Pose,
     motion: Motion,
+    /// In the frame of the camera that saw them.
     plane: Option<(V3, f64)>,
+    at: Option<&'a Pose>,
 }
 
-impl Placer {
+impl<'a> Placer<'a> {
+    /// `plane`: in the first camera's frame.
+    fn new(pose: Pose, motion: Motion, plane: Option<(V3, f64)>, at: Option<&'a Pose>) -> Placer<'a> {
+        Placer { pose, motion, plane: plane.map(|p| at.map_or(p, |a| carried(a, p))), at }
+    }
+
+    /// In the first camera's frame.
     fn in_camera(&self, p: &StripePoint) -> V3 {
         let x = p.x.map(f64::from);
         // the same ray, met by the plane in use
-        self.plane.map_or(x, |(n, d)| scale(x, d / dot(n, x)))
+        in_first(self.at, self.plane.map_or(x, |(n, d)| scale(x, d / dot(n, x))))
     }
 
     fn point(&self, p: &StripePoint) -> V3 {
@@ -206,7 +359,7 @@ impl Placer {
 
 /// A turn `w` (rad) about `about` and a move `v` (mm) of what a pose sees,
 /// in the board's frame.
-fn moved(p: &Pose, w: V3, v: V3, about: V3) -> Pose {
+pub(crate) fn moved(p: &Pose, w: V3, v: V3, about: V3) -> Pose {
     let turn = rodrigues(w);
     let r = mat_mul(&p.r, &transpose(&turn));
     let c = add(add(mat_vec(&turn, sub(p.camera_position(), about)), about), v);
@@ -230,14 +383,15 @@ fn neighbours(a: &Shot, b: &Shot) -> bool {
 
 /// Each frame's motion: the gyroscope's turn, else the poses', and the
 /// velocity between the neighbours on either side.
-fn motions(shots: &[Arc<Shot>], poses: &[Pose]) -> Vec<Motion> {
+fn motions<M: Moment>(shots: &[M], poses: &[Pose]) -> Vec<Motion> {
+    let of = |i: usize| shots[i].shot();
     (0..shots.len())
         .into_par_iter()
         .map(|i| {
-            let a = if i > 0 && neighbours(&shots[i - 1], &shots[i]) { i - 1 } else { i };
-            let b = if i + 1 < shots.len() && neighbours(&shots[i], &shots[i + 1]) { i + 1 } else { i };
-            let track = Motion::between(&poses[a], &poses[b], (shots[b].t_ns - shots[a].t_ns) as f64 * 1e-9).unwrap_or_default();
-            Motion { omega: shots[i].omega.unwrap_or(track.omega), velocity: track.velocity }
+            let a = if i > 0 && neighbours(of(i - 1), of(i)) { i - 1 } else { i };
+            let b = if i + 1 < shots.len() && neighbours(of(i), of(i + 1)) { i + 1 } else { i };
+            let track = Motion::between(&poses[a], &poses[b], (of(b).t_ns - of(a).t_ns) as f64 * 1e-9).unwrap_or_default();
+            Motion { omega: of(i).omega.unwrap_or(track.omega), velocity: track.velocity }
         })
         .collect()
 }
@@ -264,34 +418,57 @@ fn corner_rows(c: &Corner, f: f64, row: &Pose, about: V3) -> Option<[([f64; 6], 
     Some(out)
 }
 
+/// What holds a pose to `to`, known to `sigma` mm: the residuals (in sigmas)
+/// and what a [`moved`] of the pose changes of them.
+fn held_rows(to: &Pose, sigma: f64, pose: &Pose, about: V3) -> [([f64; 6], f64); 6] {
+    let sigma = sigma.max(0.1);
+    let turn = log(&mat_mul(&transpose(&to.r), &pose.r));
+    let shift = sub(moved(pose, turn, [0.0; 3], about).camera_position(), to.camera_position());
+    std::array::from_fn(|a| {
+        let mut j = [0.0; 6];
+        // the turn as far as it moves something 100 mm away
+        j[a] = if a < 3 { 100.0 } else { 1.0 } / sigma;
+        (j, if a < 3 { turn[a] * 100.0 / sigma } else { -shift[a - 3] / sigma })
+    })
+}
+
 /// The pose a frame's corners alone give, from `start`, and its sum of
 /// squares (px², the outliers held down). `motion`: seen through the shutter.
-fn from_corners(shot: &Shot, start: &Pose, motion: Option<&Motion>) -> (Pose, f64) {
-    let about = shot.corners.iter().fold([0.0; 3], |s, c| add(s, c.x.map(f64::from)));
-    let about = scale(about, 1.0 / shot.corners.len().max(1) as f64);
+/// The corners of two cameras give one pose; where one of the two went by its
+/// map, that holds it too.
+fn from_corners<M: Moment>(m: &M, start: &Pose, motion: Option<&Motion>) -> (Pose, f64) {
+    let count: usize = sights(m).map(|s| s.corners.len()).sum();
+    let about = sights(m).flat_map(|s| s.corners).fold([0.0; 3], |s, c| add(s, c.x.map(f64::from)));
+    let about = scale(about, 1.0 / count.max(1) as f64);
     let cost_at = |p: &Pose, sys: Option<(&mut [[f64; 6]; 6], &mut [f64; 6])>| -> f64 {
         let mut cost = 0.0;
         let mut sys = sys;
-        for c in &shot.corners {
-            let row = motion.map_or(*p, |m| pose_after(p, m, c.dt_s as f64));
-            let Some(rows) = corner_rows(c, shot.f, &row, about) else { return f64::INFINITY };
-            for (j, r) in rows {
-                let w = huber(r / CORNER_PX, CORNER_HUBER);
-                // Huber's cost: quadratic near, linear beyond
-                cost += r * r * w * (2.0 - w);
-                if let Some((a, b)) = sys.as_mut() {
-                    for i in 0..6 {
-                        b[i] += w * j[i] * r;
-                        for k in 0..6 {
-                            a[i][k] += w * j[i] * j[k];
-                        }
+        let mut take = |j: [f64; 6], r: f64, w: f64| {
+            // Huber's cost: quadratic near, linear beyond
+            cost += r * r * w * (2.0 - w);
+            if let Some((a, b)) = sys.as_mut() {
+                for i in 0..6 {
+                    b[i] += w * j[i] * r;
+                    for k in 0..6 {
+                        a[i][k] += w * j[i] * j[k];
                     }
                 }
             }
+        };
+        for s in sights(m) {
+            for c in s.corners {
+                let row = motion.map_or(*p, |m| pose_after(p, m, c.dt_s as f64));
+                let row = s.at.map_or(row, |a| seen_from(a, &row));
+                let Some(rows) = corner_rows(c, s.f, &row, about) else { return f64::INFINITY };
+                rows.into_iter().for_each(|(j, r)| take(j, r, huber(r / CORNER_PX, CORNER_HUBER)));
+            }
+        }
+        if let Some((to, sigma)) = m.held() {
+            held_rows(to, sigma, p, about).into_iter().for_each(|(j, r)| take(j.map(|v| v * CORNER_PX), r * CORNER_PX, 1.0));
         }
         cost
     };
-    if shot.corners.len() < 4 {
+    if count < 4 {
         return (*start, 0.0);
     }
     let (mut pose, mut lambda) = (*start, 1e-4);
@@ -332,15 +509,15 @@ fn from_corners(shot: &Shot, start: &Pose, motion: Option<&Motion>) -> (Pose, f6
 /// engine takes the planar solver's answer as it is, and joins the shutter
 /// to it only on frames where that shows clearly. Whether the shutter is as
 /// reported is decided for the whole scan.
-fn on_their_own(shots: &[Arc<Shot>]) -> (Vec<Pose>, bool) {
+fn on_their_own<M: Moment>(shots: &[M]) -> (Vec<Pose>, bool) {
     let alone = |starts: &[Pose], m: Option<&[Motion]>| -> (Vec<Pose>, f64) {
         let v: Vec<(Pose, f64)> =
             shots.par_iter().enumerate().map(|(i, s)| from_corners(s, &starts[i], m.map(|m| &m[i]))).collect();
         (v.iter().map(|p| p.0).collect(), v.iter().map(|p| p.1).sum())
     };
-    let engine: Vec<Pose> = shots.iter().map(|s| s.pose).collect();
+    let engine: Vec<Pose> = shots.iter().map(|s| s.shot().pose).collect();
     let (flat, flat_cost) = alone(&engine, None);
-    if shots.iter().all(|s| s.points.iter().all(|p| p.dt_s == 0.0)) {
+    if shots.iter().flat_map(sights).all(|s| s.points.iter().all(|p| p.dt_s == 0.0)) {
         return (flat, false);
     }
     let (bent, _) = alone(&flat, Some(&motions(shots, &flat)));
@@ -350,16 +527,17 @@ fn on_their_own(shots: &[Arc<Shot>]) -> (Vec<Pose>, bool) {
 
 // ── the surface ─────────────────────────────────────────────────────────────
 
-/// One frame's points in one cell.
+/// One frame's points in one cell: of a moment of two cameras, each one's.
 #[derive(Clone, Copy)]
 struct Bin {
     key: u64,
     shot: u32,
+    second: bool,
     n: u32,
     /// From the cell's corner: the sum, and the products' sums (xx xy xz yy yz zz).
     sum: V3,
     sq: [f64; 6],
-    /// In the camera's frame, the sum.
+    /// In the (first) camera's frame, the sum.
     cam: V3,
 }
 
@@ -382,7 +560,7 @@ impl Surface {
     /// (of a cell): a face that happens to lie on the cubes' boundary falls
     /// into two halves that cannot see each other, and moving the grid from
     /// step to step keeps that from mattering.
-    fn cut(shots: &[Arc<Shot>], poses: &[Pose], motions: &[Motion], plane: Option<(V3, f64)>, size: f64, shift: V3) -> Surface {
+    fn cut<M: Moment>(shots: &[M], poses: &[Pose], motions: &[Motion], plane: Option<(V3, f64)>, size: f64, shift: V3) -> Surface {
         let key_of = |p: V3| {
             let c = [0, 1, 2].map(|a| ((p[a] / size + shift[a]).floor() as i64 + (1 << 20)).clamp(0, (1 << 21) - 1) as u64);
             (c[0] << 42) | (c[1] << 21) | c[2]
@@ -391,48 +569,45 @@ impl Surface {
             let c = [k >> 42, (k >> 21) & 0x1f_ffff, k & 0x1f_ffff];
             [0, 1, 2].map(|a| (c[a] as f64 - (1u64 << 20) as f64 - shift[a]) * size)
         };
-        let per_shot: Vec<Vec<Bin>> = shots
-            .par_iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let place = Placer { pose: poses[i], motion: motions[i], plane };
-                let mut bins: Vec<Bin> = Vec::new();
-                let mut corner = [0.0; 3];
-                for p in &s.points {
-                    let (b, x) = (place.point(p), place.in_camera(p));
-                    if !b.iter().all(|c| c.is_finite()) {
-                        continue;
-                    }
-                    let key = key_of(b);
-                    // consecutive points along a stripe share a cell
-                    if bins.last().is_none_or(|l| l.key != key) {
-                        corner = corner_of(key);
-                        bins.push(Bin { key, shot: i as u32, n: 0, sum: [0.0; 3], sq: [0.0; 6], cam: [0.0; 3] });
-                    }
-                    let q = sub(b, corner);
-                    let bin = bins.last_mut().expect("just made");
-                    bin.n += 1;
-                    bin.sum = add(bin.sum, q);
-                    bin.cam = add(bin.cam, x);
-                    for (s, v) in bin.sq.iter_mut().zip([q[0] * q[0], q[0] * q[1], q[0] * q[2], q[1] * q[1], q[1] * q[2], q[2] * q[2]]) {
-                        *s += v;
-                    }
+        let of_sight = |i: usize, s: Sight| {
+            let place = Placer::new(poses[i], motions[i], plane, s.at);
+            let mut bins: Vec<Bin> = Vec::new();
+            let mut corner = [0.0; 3];
+            for p in s.points {
+                let (b, x) = (place.point(p), place.in_camera(p));
+                if !b.iter().all(|c| c.is_finite()) {
+                    continue;
                 }
-                // a stripe that leaves a cell and comes back
-                bins.sort_by_key(|b| b.key);
-                bins.dedup_by(|b, a| {
-                    let same = a.key == b.key;
-                    if same {
-                        a.n += b.n;
-                        a.sum = add(a.sum, b.sum);
-                        a.cam = add(a.cam, b.cam);
-                        a.sq.iter_mut().zip(b.sq).for_each(|(x, y)| *x += y);
-                    }
-                    same
-                });
-                bins
-            })
-            .collect();
+                let key = key_of(b);
+                // consecutive points along a stripe share a cell
+                if bins.last().is_none_or(|l| l.key != key) {
+                    corner = corner_of(key);
+                    bins.push(Bin { key, shot: i as u32, second: s.at.is_some(), n: 0, sum: [0.0; 3], sq: [0.0; 6], cam: [0.0; 3] });
+                }
+                let q = sub(b, corner);
+                let bin = bins.last_mut().expect("just made");
+                bin.n += 1;
+                bin.sum = add(bin.sum, q);
+                bin.cam = add(bin.cam, x);
+                for (s, v) in bin.sq.iter_mut().zip([q[0] * q[0], q[0] * q[1], q[0] * q[2], q[1] * q[1], q[1] * q[2], q[2] * q[2]]) {
+                    *s += v;
+                }
+            }
+            // a stripe that leaves a cell and comes back
+            bins.sort_by_key(|b| b.key);
+            bins.dedup_by(|b, a| {
+                let same = a.key == b.key;
+                if same {
+                    a.n += b.n;
+                    a.sum = add(a.sum, b.sum);
+                    a.cam = add(a.cam, b.cam);
+                    a.sq.iter_mut().zip(b.sq).for_each(|(x, y)| *x += y);
+                }
+                same
+            });
+            bins
+        };
+        let per_shot: Vec<Vec<Bin>> = shots.par_iter().enumerate().map(|(i, m)| sights(m).flat_map(|s| of_sight(i, s)).collect()).collect();
         let mut bins: Vec<Bin> = per_shot.into_iter().flatten().collect();
         // stable, so a cell's bins stay in the frames' order
         bins.par_sort_by_key(|b| b.key);
@@ -451,7 +626,7 @@ impl Surface {
     fn cell(bins: &[Bin], range: Range<usize>, corner: V3, size: f64) -> Option<Cell> {
         let of = &bins[range.clone()];
         let n: u32 = of.iter().map(|b| b.n).sum();
-        if of.len() < CELL_FRAMES || n < CELL_POINTS {
+        if moments(of.iter().map(|b| b.shot as usize)) < CELL_FRAMES || n < CELL_POINTS {
             return None;
         }
         let inv = 1.0 / n as f64;
@@ -481,13 +656,13 @@ impl Surface {
 
     /// How far apart the visits to one place lie, rms over the cells that
     /// had more than one (mm).
-    fn visits_apart(&self, shots: &[Arc<Shot>]) -> Option<f64> {
+    fn visits_apart<M: Moment>(&self, shots: &[M]) -> Option<f64> {
         let (mut ss, mut n) = (0.0, 0usize);
         for c in &self.cells {
             let mut visits: Vec<(f64, f64)> = Vec::new();
             let mut last = i64::MIN;
             for b in &self.bins[c.bins.clone()] {
-                let t = shots[b.shot as usize].t_ns;
+                let t = shots[b.shot as usize].shot().t_ns;
                 if visits.is_empty() || t.saturating_sub(last) > VISIT_NS {
                     visits.push((0.0, 0.0));
                 }
@@ -506,6 +681,12 @@ impl Surface {
         }
         (n > 0).then(|| (ss / n as f64).sqrt())
     }
+}
+
+/// How many moments those of a cell are, in order: the looks of two cameras at one share its pose, and count once.
+fn moments(shots: impl Iterator<Item = usize>) -> usize {
+    let mut last = usize::MAX;
+    shots.filter(|&s| std::mem::replace(&mut last, s) != s).count()
 }
 
 // ── the equations ───────────────────────────────────────────────────────────
@@ -733,34 +914,28 @@ impl System {
 }
 
 /// The equations of everything but the stripes, about the poses as they are.
-fn chain(shots: &[Arc<Shot>], poses: &[Pose], motions: &[Motion], rolling: bool, about: V3) -> (Band, Vec<f64>) {
+fn chain<M: Moment>(shots: &[M], poses: &[Pose], motions: &[Motion], rolling: bool, about: V3) -> (Band, Vec<f64>) {
     let mut band = Band::new(6 * shots.len());
     let mut rhs = vec![0.0; 6 * shots.len()];
     // each frame's corners: made in parallel, added in order
     let blocks: Vec<Vec<([f64; 6], f64)>> = shots
         .par_iter()
         .enumerate()
-        .map(|(i, s)| {
-            if s.corners.len() < 4 {
-                // a pose of the ring markers: held to where the engine had it
-                let sigma = s.sigma_mm.unwrap_or(1.0).max(0.1);
-                let turn = log(&mat_mul(&transpose(&s.pose.r), &poses[i].r));
-                let shift = sub(moved(&poses[i], turn, [0.0; 3], about).camera_position(), s.pose.camera_position());
-                return (0..6)
-                    .map(|a| {
-                        let mut j = [0.0; 6];
-                        // the turn as far as it moves something 100 mm away
-                        j[a] = if a < 3 { 100.0 } else { 1.0 } / sigma;
-                        (j, if a < 3 { turn[a] * 100.0 / sigma } else { -shift[a - 3] / sigma })
-                    })
-                    .collect();
+        .map(|(i, m)| {
+            let mut out = m.held().map_or_else(Vec::new, |(to, sigma)| held_rows(to, sigma, &poses[i], about).to_vec());
+            let count: usize = sights(m).map(|s| s.corners.len()).sum();
+            if count < 4 {
+                return out;
             }
-            let mut out = Vec::with_capacity(2 * s.corners.len());
-            for c in &s.corners {
-                let row = if rolling { pose_after(&poses[i], &motions[i], c.dt_s as f64) } else { poses[i] };
-                for (j, r) in corner_rows(c, s.f, &row, about).into_iter().flatten() {
-                    let w = huber(r / CORNER_PX, CORNER_HUBER).sqrt() / CORNER_PX;
-                    out.push((j.map(|v| v * w), r * w));
+            out.reserve(2 * count);
+            for s in sights(m) {
+                for c in s.corners {
+                    let row = if rolling { pose_after(&poses[i], &motions[i], c.dt_s as f64) } else { poses[i] };
+                    let row = s.at.map_or(row, |a| seen_from(a, &row));
+                    for (j, r) in corner_rows(c, s.f, &row, about).into_iter().flatten() {
+                        let w = huber(r / CORNER_PX, CORNER_HUBER).sqrt() / CORNER_PX;
+                        out.push((j.map(|v| v * w), r * w));
+                    }
                 }
             }
             out
@@ -775,12 +950,13 @@ fn chain(shots: &[Arc<Shot>], poses: &[Pose], motions: &[Motion], rolling: bool,
             band.a[6 * i + a][0] += 1e-6;
         }
     }
+    let of = |i: usize| shots[i].shot();
     for i in 1..shots.len() {
-        if !neighbours(&shots[i - 1], &shots[i]) {
+        if !neighbours(of(i - 1), of(i)) {
             continue;
         }
-        let dt = (shots[i].t_ns - shots[i - 1].t_ns) as f64 * 1e-9;
-        if let Some(turn) = &shots[i].turn {
+        let dt = (of(i).t_ns - of(i - 1).t_ns) as f64 * 1e-9;
+        if let Some(turn) = &of(i).turn {
             // camera → board of this frame, by the frame before and the gyroscope
             let by_gyro = mat_mul(&transpose(&poses[i - 1].r), turn);
             let e = log(&mat_mul(&by_gyro, &poses[i].r));
@@ -791,8 +967,8 @@ fn chain(shots: &[Arc<Shot>], poses: &[Pose], motions: &[Motion], rolling: bool,
                 band.equation(6 * (i - 1), &j, e[a] * s, &mut rhs);
             }
         }
-        if i >= 2 && neighbours(&shots[i - 2], &shots[i - 1]) {
-            let before = (shots[i - 1].t_ns - shots[i - 2].t_ns) as f64 * 1e-9;
+        if i >= 2 && neighbours(of(i - 2), of(i - 1)) {
+            let before = (of(i - 1).t_ns - of(i - 2).t_ns) as f64 * 1e-9;
             let c = [i - 2, i - 1, i].map(|k| poses[k].camera_position());
             let k = [1.0 / before, -1.0 / before - 1.0 / dt, 1.0 / dt];
             let s = 1.0 / (HAND_MM_S2 * 0.5 * (before + dt));
@@ -833,7 +1009,7 @@ fn plane_at(start: (V3, f64), tilt: V3) -> (V3, f64) {
 
 /// One Gauss–Newton step from `poses`: the move of each frame, and of the
 /// laser plane.
-fn step(shots: &[Arc<Shot>], poses: &[Pose], motions: &[Motion], rolling: bool, surface: &Surface, about: V3, laser: Option<((V3, f64), V3)>) -> Option<Vec<f64>> {
+fn step<M: Moment>(shots: &[M], poses: &[Pose], motions: &[Motion], rolling: bool, surface: &Surface, about: V3, laser: Option<((V3, f64), V3)>) -> Option<Vec<f64>> {
     let (chain, rhs) = chain(shots, poses, motions, rolling, about);
     let tilts = laser.map(|(start, tilt)| (across(start.0), plane_at(start, tilt)));
     let (mut rows, mut cells) = (Vec::new(), Vec::with_capacity(surface.cells.len()));
@@ -845,15 +1021,18 @@ fn step(shots: &[Arc<Shot>], poses: &[Pose], motions: &[Motion], rolling: bool, 
             let s = huber(r / STRIPE_MM, STRIPE_HUBER).sqrt() / STRIPE_MM;
             let t = cross(sub(x, about), c.normal);
             let j = [t[0], t[1], t[2], c.normal[0], c.normal[1], c.normal[2]].map(|v| v * s);
-            let l = tilts.map_or([0.0; 3], |(axes, (_, d))| {
-                // along its ray a point follows the plane: −x(x·dn)/d for a turn, x/d for a shift
+            let l = tilts.map_or([0.0; 3], |(axes, (n, d))| {
+                // along its ray a point follows the plane: −x(x·dn)/d for a turn, x/d for a shift; the ray begins where the camera
+                // is that saw it, and the plane's distance is that from there
                 let cam = scale(b.cam, 1.0 / b.n as f64);
-                let along = dot(c.normal, mat_t_vec(&poses[b.shot as usize].r, cam)) / d * s;
+                let from = shots[b.shot as usize].second().filter(|_| b.second).map(|(_, at)| at.t);
+                let (ray, d) = from.map_or((cam, d), |c| (sub(cam, c), d - dot(n, c)));
+                let along = dot(c.normal, mat_t_vec(&poses[b.shot as usize].r, ray)) / d * s;
                 [-along * dot(cam, axes[0]), -along * dot(cam, axes[1]), along]
             });
             rows.push(StripeRow { shot: b.shot as usize, j, l, s, b: r * s });
         }
-        if rows.len() - from >= CELL_FRAMES {
+        if moments(rows[from..].iter().map(|r: &StripeRow| r.shot)) >= CELL_FRAMES {
             cells.push(from..rows.len());
         } else {
             rows.truncate(from);
@@ -867,11 +1046,11 @@ fn step(shots: &[Arc<Shot>], poses: &[Pose], motions: &[Motion], rolling: bool, 
 }
 
 /// The middle of the scan as `poses` place it: what the frames turn about.
-fn middle(shots: &[Arc<Shot>], poses: &[Pose]) -> V3 {
+fn middle<M: Moment>(shots: &[M], poses: &[Pose]) -> V3 {
     let (mut sum, mut n) = ([0.0; 3], 0.0);
     for (s, p) in shots.iter().zip(poses) {
-        if let Some(q) = s.points.get(s.points.len() / 2) {
-            sum = add(sum, p.to_board(q.x.map(f64::from)));
+        if let Some(q) = middle_point(s) {
+            sum = add(sum, p.to_board(q));
             n += 1.0;
         }
     }
@@ -879,15 +1058,15 @@ fn middle(shots: &[Arc<Shot>], poses: &[Pose]) -> V3 {
 }
 
 /// The frames as the engine placed them: what a fit is compared with.
-pub fn as_solved(shots: &[Arc<Shot>]) -> Fit {
-    let poses: Vec<Pose> = shots.iter().map(|s| s.pose).collect();
+pub fn as_solved<M: Moment>(shots: &[M]) -> Fit {
+    let poses: Vec<Pose> = shots.iter().map(|s| s.shot().pose).collect();
     Fit { motions: vec![Motion::default(); shots.len()], poses, plane: None, report: Report::default() }
 }
 
 /// The frames of a scan fitted to each other. `warm`: an earlier fit of the
 /// first of them, to go on from. The answer depends on the shots alone (and
 /// on `warm`), not on the machine's threads.
-pub fn fit(shots: &[Arc<Shot>], warm: Option<&Fit>, o: &Options) -> Fit {
+pub fn fit<M: Moment>(shots: &[M], warm: Option<&Fit>, o: &Options) -> Fit {
     let t0 = Instant::now();
     let (own, rolling) = on_their_own(shots);
     let mut poses = own.clone();
@@ -898,10 +1077,9 @@ pub fn fit(shots: &[Arc<Shot>], warm: Option<&Fit>, o: &Options) -> Fit {
     let still = vec![Motion::default(); shots.len()];
     let motions_of = |p: &[Pose]| if rolling { motions(shots, p) } else { still.clone() };
     let about = middle(shots, &poses);
-    let same_plane = shots.windows(2).all(|w| w[0].plane == w[1].plane);
-    let start = shots.first().map(|s| s.plane).filter(|_| o.laser_plane && same_plane);
+    let start = one_plane(shots).filter(|_| o.laser_plane);
     let (mut tilt, mut freed) = ([0.0; 3], false);
-    let mut report = Report { frames: shots.len(), points: shots.iter().map(|s| s.points.len()).sum(), rolling_shutter: rolling, ..Report::default() };
+    let mut report = Report { frames: shots.len(), points: shots.iter().flat_map(sights).map(|s| s.points.len()).sum(), rolling_shutter: rolling, ..Report::default() };
 
     let first = if warm.is_some() { CELLS_MM.len() - WARM_STEPS } else { 0 };
     for (i, &size) in CELLS_MM.iter().enumerate().skip(first) {
@@ -937,14 +1115,13 @@ pub fn fit(shots: &[Arc<Shot>], warm: Option<&Fit>, o: &Options) -> Fit {
     let motions = motions_of(&poses);
     let plane = start.filter(|_| freed).map(|s| plane_at(s, tilt));
     let apart = |p: &[Pose], m: &[Motion], plane| Surface::cut(shots, p, m, plane, 4.0, [0.31, 0.47, 0.23]).visits_apart(shots);
-    let engine: Vec<Pose> = shots.iter().map(|s| s.pose).collect();
+    let engine: Vec<Pose> = shots.iter().map(|s| s.shot().pose).collect();
     report.visits_apart_before_mm = apart(&engine, &motions_of(&engine), None);
     report.visits_apart_after_mm = apart(&poses, &motions, plane);
     let mut moves: Vec<f64> = shots
         .iter()
         .zip(&poses)
-        .filter_map(|(s, p)| s.points.get(s.points.len() / 2).map(|q| (s, p, q.x.map(f64::from))))
-        .map(|(s, p, x)| norm(sub(p.to_board(x), s.pose.to_board(x))))
+        .filter_map(|(s, p)| middle_point(s).map(|x| norm(sub(p.to_board(x), s.shot().pose.to_board(x)))))
         .collect();
     moves.sort_by(f64::total_cmp);
     report.moved_median_mm = moves.get(moves.len() / 2).copied().unwrap_or(0.0);
@@ -960,14 +1137,14 @@ pub fn fit(shots: &[Arc<Shot>], warm: Option<&Fit>, o: &Options) -> Fit {
 /// fitted. The pieces themselves are placed by their corners alone both
 /// times, so a surface nearer to them is nearer to the truth, not only more
 /// at one with itself. `None` when the pieces share too little.
-pub fn held_out(shots: &[Arc<Shot>], o: &Options) -> Option<(f64, f64)> {
+pub fn held_out<M: Moment>(shots: &[M], o: &Options) -> Option<(f64, f64)> {
     let (own, rolling) = on_their_own(shots);
-    let begun = shots.first()?.t_ns;
-    let piece = |s: &Shot| ((s.t_ns - begun).max(0) / PIECE_NS) as usize;
+    let begun = shots.first()?.shot().t_ns;
+    let piece = |s: &M| ((s.shot().t_ns - begun).max(0) / PIECE_NS) as usize;
     let (back, rest): (Vec<usize>, Vec<usize>) = (0..shots.len()).partition(|&i| piece(&shots[i]) % KEEP_BACK == KEEP_BACK - 1);
-    let of = |ids: &[usize]| -> (Vec<Arc<Shot>>, Vec<Pose>) { (ids.iter().map(|&i| shots[i].clone()).collect(), ids.iter().map(|&i| own[i]).collect()) };
+    let of = |ids: &[usize]| -> (Vec<M>, Vec<Pose>) { (ids.iter().map(|&i| shots[i].clone()).collect(), ids.iter().map(|&i| own[i]).collect()) };
     let ((back, back_poses), (rest, rest_poses)) = (of(&back), of(&rest));
-    let motions_of = |s: &[Arc<Shot>], p: &[Pose]| if rolling { motions(s, p) } else { vec![Motion::default(); s.len()] };
+    let motions_of = |s: &[M], p: &[Pose]| if rolling { motions(s, p) } else { vec![Motion::default(); s.len()] };
     let back_motions = motions_of(&back, &back_poses);
     let (size, shift) = (4.0, [0.31, 0.47, 0.23]);
     let off = |poses: &[Pose], motions: &[Motion], plane: Option<(V3, f64)>| -> Option<f64> {
@@ -994,3 +1171,7 @@ pub fn held_out(shots: &[Arc<Shot>], o: &Options) -> Option<(f64, f64)> {
 #[cfg(test)]
 #[path = "adjust_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "adjust_both_tests.rs"]
+pub(crate) mod both_tests;

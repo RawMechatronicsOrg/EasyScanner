@@ -195,22 +195,55 @@ two/b/  live_intrinsics.json  laser_plane.json  boardless.json
  "rig": {"…": "the calibration above, or null"}}
 ```
 
-`pair.jsonl`, a JSON object a line:
+`pair.jsonl`, a JSON object a line, each with `t_host_us`, this PC's clock:
 
 | `k` | |
 |---|---|
 | `flash` | `eye`, `ts_ns` (its camera's clock), `n`: the number of the flash that lit it, the same for both phones' frames of one moment; `t_ns`: that moment on a's camera clock. Only frames whose flash is known |
-| `strobe` | What the strobe did, as in `stream.jsonl`, with `eye` where it is of one; `overlap_ms` once both are lit together |
-| `gone`, `back` | `eye`, `why`: a phone dropped out, or is there again |
+| `strobe` | `what` it did: `measured` or `not measured` (of one `eye`); `running` with `by` (`"ab"`, `"a"`, `"b"`), `period_ns`, `overlap_ms`, `trim_us` and `lit` of a and of b, and the `laser` (`every`, `phase`, counted by `n`); `moved`: the flash went to the shutters' other overlap; `no keep`: the board cannot keep the laser's driver awake |
+| `gone`, `back` | `eye`, `why`: a phone dropped out, or is there again; `t_ns`: the latest flash before it |
 | `cmd` | `name`, `arg`: a command given to both engines |
 
 `joint/joint.jsonl`, a line for each flash of the scan: `n`, `t_ns`, `by` (`"ab"`, `"a"`, `"b"` or `null`: whose
-pose it is), `r`, `t` (the rig's pose, board to a's camera, in the engine's board frame), `apart_mm` and `apart_deg`
-(how far b's pose carried over is from a's), `points` (`[a, b]`), `line` (what the line seen by both says of the laser's
-plane: `points`, `off_mm`), `depths` (points found by stereo). `joint/sessions/<id>/` holds `scan_adjusted.ply`,
-`scan_adjusted_laser.ply` and `adjust.json` as one phone's scan has them ([CAPTURE.md](CAPTURE.md)).
+pose it is), `how` (`[a's, b's]`: `board`, `map`, …, `null` without a frame), `r`, `t` (the rig's pose, board to a's camera, in the
+engine's board frame), `apart_mm` and `apart_deg` (how far b's pose carried over is from a's), `points` (`[a, b]`), `line`
+(what the line seen by both says of the laser's plane: `points`, `off_mm`; `null` unless both saw one, `points` 0 where it
+does not agree with itself), `depths` (points found by stereo; `null` where they were not looked for, which is in four of five).
+A frame later than two flashes joins the scan without a line of its own. `joint/sessions/<id>/` holds `scan_adjusted.ply`,
+`scan_adjusted_laser.ply` and `adjust.json` as one phone's scan has them ([CAPTURE.md](CAPTURE.md)), `joint/exports/` an
+export's clouds. **`scan_adjusted_laser.ply`, the laser's plane fitted too, is a pair's file to use**: [why](#the-plane-of-light).
+
+`a.engine/` and `b.engine/` hold a copy of each phone's `boardless.json` where the run had `--boardless`, so that a capture
+replays without the calibrations' folder. `joint/` is there only when `two/pair.json` was. `n` can jump after a pause of the
+flashes; it never goes back.
 
 The rest of the tools read `a` and `b` as the captures they are.
+
+## The plane of light
+
+On the mount the light meets each camera's line of sight at 12 to 14 deg only, so
+a plane 1 mm off puts the surface 5 mm off along the sight. A plane 0.08 deg and
+0.1 mm wrong, which a calibration may leave, moved the surface of a made-up scan
+by 1.9 mm. Fitted along with the poses it was 0.25 mm, the noise. Two cameras on
+both sides of the light are what makes that fit firm: an error of the plane moves
+a's points one way and b's the other.
+
+The plane in `pair.json` is taken for both phones, whatever their own files hold;
+where those say otherwise, that is said.
+
+**Has anything moved?** (`watch.rs`) The line seen by both is found in space
+without the plane, and texture seen by both tells whether the lines of sight still
+meet. On made-up scans:
+
+| | |
+|---|---|
+| Against the calibration it speaks when the scan would be wrong by | about 1.3 mm. A calibration good to 0.01 deg and 0.05 mm explains 0.3 already, and at most 1.0. b turned by 0.06 deg was told in 24 of 30 scans, by 0.08 in all |
+| Against the scan's own first minute | 0.4 mm, some 50 s after a knock of 0.02 deg or 0.15 mm |
+| False alarms | none in 200 scans of 150 s, half of them of a shiny part |
+
+The line cannot tell a shifted plane from a b that came nearer to a, nor a plane
+tilted ahead from a b turned in. The distance between the lenses nothing here can
+tell: that is what the calibration is for.
 
 ## Inside the host
 
@@ -221,9 +254,11 @@ The rest of the tools read `a` and `b` as the captures they are.
 |---|---|
 | `core/host/src/pair_strobe.rs` | One board for two streams: measures the flash for each, then finds the moment both shutters are open, and says which flash lit which frame |
 | `core/host/src/pair.rs` | Two `Stream`s in one capture, the commands to both, a phone that drops out |
-| `core/host/src/rig.rs` | The fixed pose between the cameras; one pose from two; when they disagree |
+| `core/host/src/rig.rs` | The fixed pose between the cameras; one pose from two, each phone counting most where its camera sees best; whose it is when they contradict each other |
 | `core/host/src/joint.rs` | What both saw of one flash joined, and given to the fit |
 | `core/host/src/stereo.rs` | The line and the texture found in both pictures |
+| `core/host/src/watch.rs` | Whether the laser's plane and the mount are still where the calibration has them |
+| `core/host/src/readout.rs` | A camera's readout measured with the board, `easyscanner-host readout` |
 
 Each phone's stream stays what it is with one phone: its own capture, engine and tracker. That is on purpose. Either can
 go on alone, each capture is whole, and nothing of the one-phone path is another when there is no pair. What joins them

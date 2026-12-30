@@ -17,7 +17,8 @@
 //! It writes beside the engine's own files, never over them, and only where
 //! the engine wrote a scan itself, or where frames without the board are in it
 //! ([`crate::boardless`]); at a pause on a thread of its own, so the stream
-//! goes on:
+//! goes on. Two phones on one mount have one scan, kept by the same rules
+//! ([`Scan`]) and written into a folder of its own by [`crate::joint`]:
 //!
 //! ```text
 //! scan_adjusted.ply        the frames fitted, the laser plane as calibrated
@@ -30,6 +31,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -39,14 +41,15 @@ use easyscanner_track::board::Shape;
 use easyscanner_track::tracker::Joined;
 use scan_algo::cloud::PointCloud;
 use scan_algo::config::{self, Config};
-use scan_algo::geom::{FaceOutFrame, Intrinsics, Pose, V3, add, mat_mul, mat_vec, ray_plane, rodrigues, scale, sub, transpose};
+use scan_algo::geom::{FaceOutFrame, Intrinsics, M3, Pose, V3, add, mat_mul, mat_vec, ray_plane, rodrigues, scale, sub, transpose};
 use scan_algo::imu::{BoardObs, Inertial};
 use scan_algo::volume::Volume;
 use scan_algo::voxel::LEVELS;
 use serde_json::{Value, json};
 
-use crate::adjust::{self, Corner, Fit, Options, Shot, StripePoint};
+use crate::adjust::{self, Corner, Fit, Moment, Options, Shot, StripePoint};
 use crate::boardless::{Held, Parts};
+use crate::rig::seen_from;
 
 pub const ADJUSTED_PLY: &str = "scan_adjusted.ply";
 pub const ADJUSTED_LASER_PLY: &str = "scan_adjusted_laser.ply";
@@ -113,6 +116,13 @@ struct Fitted {
     confirmed: usize,
 }
 
+impl Fitted {
+    /// The shots only laid where they were told to be: there are too few to fit, or none are to be yet.
+    fn as_told(&self) -> bool {
+        self.fit.report.steps == 0
+    }
+}
+
 /// A shot waiting for the gyroscope: its time and the one's before it, on
 /// the clock [`Inertial`] takes.
 struct Waiting {
@@ -124,9 +134,18 @@ struct Waiting {
 
 /// Of a shot of a part of the way that is not laid on the board's map: the part, and where its points are in the frame's camera,
 /// mm. Which of them are in the working volume is not known yet.
-struct Aside {
+pub(crate) struct Aside {
     part: usize,
-    at: Vec<V3>,
+    pub at: Vec<V3>,
+}
+
+/// What a frame gives a scan.
+pub(crate) struct Taken {
+    /// Its moment on the clock the gyroscope is asked by.
+    pub t: i64,
+    /// The engine's cloud holds nothing of the frames before it.
+    pub emptied: bool,
+    pub shot: Option<(Shot, Option<Aside>)>,
 }
 
 /// A session's files being written on a thread of their own.
@@ -136,19 +155,44 @@ struct Saving {
     work: JoinHandle<Result<String, String>>,
 }
 
-pub struct Refiner {
+/// A scan being put together: its shots, the fit on the way, and the files of its sessions.
+pub struct Scan<M> {
     /// Fit on the way too.
     live: bool,
+    /// Its picture is shown from the first shots on, laid where they were told to be until there is a fit: nobody else has one.
+    pub(crate) shown: bool,
+    pub(crate) cfg: Config,
+    pub(crate) shots: Vec<M>,
+    /// Half the machine: the decoder and the engine have a frame to keep up with.
+    pool: Arc<rayon::ThreadPool>,
+    job: Option<JoinHandle<Fitted>>,
+    fitted: Option<Arc<Fitted>>,
+    /// How many shots the last fit had, and how many times the preview changed.
+    fitted_shots: usize,
+    serial: u64,
+    /// Frames the engine had no pose for may be among the shots ([`crate::boardless`]), or those of two phones: it is a scan
+    /// whether the engine has one or not.
+    pub(crate) own: bool,
+    /// The engine's open session.
+    pub(crate) session: Option<PathBuf>,
+    saving: Option<Saving>,
+    /// The session whose files are written last, and how many shots they hold.
+    saved: Option<(PathBuf, usize)>,
+    pub(crate) notes: Vec<String>,
+}
+
+/// What an engine's results give a scan, and the scan made of it. With two phones each has one for what its frames give, and the
+/// scan is [`crate::joint`]'s.
+pub struct Refiner {
+    scan: Scan<Arc<Shot>>,
     /// The engine's folder: its calibrations.
     dir: PathBuf,
-    cfg: Config,
     /// The camera model and the laser plane as the engine has them now.
     k: Option<Intrinsics>,
     plane: Option<(V3, f64)>,
     imu: Inertial,
     meta: FrameMeta,
     size: (usize, usize),
-    shots: Vec<Arc<Shot>>,
     waiting: VecDeque<Waiting>,
     /// The time of the last shot, and the part of the way it is of, where that is not laid.
     last_t: Option<i64>,
@@ -158,33 +202,39 @@ pub struct Refiner {
     hold: Option<Held>,
     /// Raw points the engine's cloud held after the last frame.
     cloud_raw: usize,
-    /// Half the machine: the decoder and the engine have a frame to keep up with.
-    pool: Arc<rayon::ThreadPool>,
-    job: Option<JoinHandle<Fitted>>,
-    fitted: Option<Arc<Fitted>>,
-    /// How many shots the last fit had, and how many times the preview changed.
-    fitted_shots: usize,
-    serial: u64,
     /// The print's real shape, when [`crate::boardless`] has found it.
     print: Option<Arc<Shape>>,
-    /// Frames the engine had no pose for may be among the shots ([`crate::boardless`]): it is a scan whether the engine has one
-    /// or not.
-    own: bool,
-    /// The engine's open session.
-    session: Option<PathBuf>,
-    saving: Option<Saving>,
-    /// The session whose files are written last, and how many shots they hold.
-    saved: Option<(PathBuf, usize)>,
     pub notes: Vec<String>,
+}
+
+impl Deref for Refiner {
+    type Target = Scan<Arc<Shot>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.scan
+    }
+}
+
+impl DerefMut for Refiner {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.scan
+    }
+}
+
+/// Half the machine for the fits.
+pub(crate) fn pool() -> Result<Arc<rayon::ThreadPool>, String> {
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).max(1);
+    rayon::ThreadPoolBuilder::new().num_threads(threads).build().map(Arc::new).map_err(|e| format!("adjust: {e}"))
 }
 
 impl Refiner {
     /// For an engine whose folder is `dir`, configured with `config`; `None`
     /// when nothing is to be fitted.
     pub fn new(when: When, dir: &Path, config: &Value) -> Result<Option<Refiner>, String> {
-        if when == When::Off {
-            return Ok(None);
-        }
+        if when == When::Off { Ok(None) } else { Refiner::with(pool()?, when, dir, config).map(Some) }
+    }
+
+    pub(crate) fn with(pool: Arc<rayon::ThreadPool>, when: When, dir: &Path, config: &Value) -> Result<Refiner, String> {
         // the gyroscope's calibration is this one's own copy: two may not write one file
         let own = dir.join("adjust");
         fs::create_dir_all(&own).map_err(|e| format!("{}: {e}", own.display()))?;
@@ -192,41 +242,28 @@ impl Refiner {
         if dir.join(name).exists() {
             fs::copy(dir.join(name), own.join(name)).map_err(|e| format!("{name}: {e}"))?;
         }
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).max(1);
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().map_err(|e| format!("adjust: {e}"))?;
         let mut r = Refiner {
-            live: when == When::Live,
+            scan: Scan::new(pool, when),
             dir: dir.to_path_buf(),
-            cfg: Config::default(),
             k: None,
             plane: None,
             imu: Inertial::new(),
             meta: FrameMeta::default(),
             size: (0, 0),
-            shots: Vec::new(),
             waiting: VecDeque::new(),
             last_t: None,
             last_part: None,
             held: BTreeMap::new(),
             hold: None,
             cloud_raw: 0,
-            pool: Arc::new(pool),
-            job: None,
-            fitted: None,
-            fitted_shots: 0,
-            serial: 0,
             print: None,
-            own: false,
-            session: None,
-            saving: None,
-            saved: None,
             notes: Vec::new(),
         };
         // a phone that leads configures the engine later: until then there is no camera to load for
         if config.as_object().is_some_and(|c| !c.is_empty()) {
             r.configure(config);
         }
-        Ok(Some(r))
+        Ok(r)
     }
 
     /// What the engine's configuration must say for a fit: the board's
@@ -244,29 +281,35 @@ impl Refiner {
         match serde_json::from_value::<Config>(config.clone()) {
             Ok(c) => {
                 self.imu.configure(&self.dir.join("adjust"), &c.camera.id, &c.camera.timestamp_source, &c.imu);
-                if c.camera.id != self.cfg.camera.id {
+                if c.camera.id != self.scan.cfg.camera.id {
                     self.meta = FrameMeta::default();
                 }
-                self.cfg = c;
+                self.scan.cfg = c;
                 self.reload();
             }
             Err(e) => self.note(format!("the configuration: {e}")),
         }
     }
 
-    /// Said once, however often it comes up.
     fn note(&mut self, s: String) {
-        let s = format!("adjust: {s}");
-        if self.notes.len() < 32 && !self.notes.contains(&s) {
-            self.notes.push(s);
-        }
+        note(&mut self.notes, s);
     }
 
     /// The calibrations from the engine's folder, as it loads them itself.
     fn reload(&mut self) {
-        let id = &self.cfg.camera.id;
-        self.k = config::load_intrinsics(&self.dir, id).map(|f| f.intrinsics()).or(self.cfg.camera.guess.map(Into::into));
+        let id = &self.scan.cfg.camera.id;
+        self.k = config::load_intrinsics(&self.dir, id).map(|f| f.intrinsics()).or(self.scan.cfg.camera.guess.map(Into::into));
         self.plane = config::load_plane(&self.dir, id).map(|p| (p.n, p.d));
+    }
+
+    /// Its points are made with this plane from here on, whatever the engine's folder holds.
+    pub(crate) fn set_plane(&mut self, plane: (V3, f64)) {
+        self.plane = Some(plane);
+    }
+
+    /// The camera model and the laser plane, as the engine has them.
+    pub(crate) fn calibrated(&self) -> (Option<Intrinsics>, Option<(V3, f64)>) {
+        (self.k, self.plane)
     }
 
     pub fn imu(&mut self, kind: i32, ts: &[i64], xyz: &[f32]) {
@@ -281,7 +324,31 @@ impl Refiner {
     /// A frame the engine processed: `out` is its whole result.
     pub fn frame(&mut self, f: &YuvFrame, ts_ns: i64, given: &FrameMeta, out: &[f32]) {
         let held = self.hold.take();
-        let Some(head) = out.get(..h::LEN) else { return };
+        let Some(over) = self.heard(f, given, out) else { return };
+        if over && let Some(said) = self.close() {
+            // a calibration made anew, another board
+            self.notes.push(said);
+        }
+        let taken = self.read(f, ts_ns, out, held, false);
+        if taken.emptied {
+            self.clear();
+        }
+        if let Some((shot, aside)) = taken.shot {
+            self.scan.own |= self.print.is_some();
+            // between two parts no turn is told: what is of the one may never be a neighbour of the other
+            let part = aside.as_ref().map(|a| a.part);
+            let same = std::mem::replace(&mut self.last_part, part) == part;
+            self.waiting.push_back(Waiting { shot, t: taken.t, before: self.last_t.replace(taken.t).filter(|_| same), aside });
+        }
+        self.settle(Some(taken.t));
+        self.scan.follow();
+        self.notes.append(&mut self.scan.notes);
+    }
+
+    /// Takes in what a result says of the engine and of the camera: whether the engine closed its session by itself. `None`: it is
+    /// no result.
+    pub(crate) fn heard(&mut self, f: &YuvFrame, given: &FrameMeta, out: &[f32]) -> Option<bool> {
+        let head = out.get(..h::LEN)?;
         if self.size != (f.width, f.height) {
             (self.size, self.meta) = ((f.width, f.height), FrameMeta::default());
         }
@@ -289,7 +356,6 @@ impl Refiner {
         if !given.is_empty() {
             self.meta = *given;
         }
-        let num = |i: usize| head[i] as f64;
         let events = head[h::EVENTS] as u32;
         if events & (ev::INTRINSICS_SAVED | ev::PLANE_SAVED) != 0 {
             let before = self.plane;
@@ -300,12 +366,14 @@ impl Refiner {
                 self.note("the laser plane just calibrated is not in the engine's folder: the scan is not fitted".into());
             }
         }
-        if head[h::PHOTO_STATE] as f64 == photo_state::OFF {
-            // the engine closed its session by itself: a calibration made anew, another board
-            if let Some(said) = self.close() {
-                self.notes.push(said);
-            }
-        }
+        Some(head[h::PHOTO_STATE] as f64 == photo_state::OFF)
+    }
+
+    /// The shot of a frame whose result was [heard](Refiner::heard). `held`: it is of a part of the way that is not laid. `bare`: the
+    /// board's corners are wanted where no point was kept, too.
+    pub(crate) fn read(&mut self, f: &YuvFrame, ts_ns: i64, out: &[f32], held: Option<Held>, bare: bool) -> Taken {
+        let head = &out[..h::LEN];
+        let num = |i: usize| head[i] as f64;
         let points = |kind: f32| layer_points(out, kind);
         let detected = head[h::DETECTED] == 1.0;
         let from_board = detected && head[h::POSE_FROM_MARKERS] != 1.0;
@@ -315,7 +383,7 @@ impl Refiner {
         let mid_exposure = self.meta.row_time_ns(ts_ns, y_ref, f.height);
         let t = self.imu.frame_time(ts_ns, mid_exposure);
         let pose = detected.then(|| pose_of(head));
-        let b = self.cfg.board;
+        let b = self.scan.cfg.board;
         let obs = pose.filter(|_| from_board).map(|p| BoardObs {
             r: p.r,
             reproj_rms: num(h::REPROJ_RMS),
@@ -330,9 +398,7 @@ impl Refiner {
         // the engine's cloud holds less than before this frame's points: it was emptied
         // the count comes as an f32: whole up to 2^24, then in steps of 2, 4, …
         let step = raw >> 23;
-        if raw + step < self.cloud_raw || (raw + step < self.cloud_raw + kept.len() && head[h::CLOUD_FULL] != 1.0) {
-            self.clear();
-        }
+        let emptied = raw + step < self.cloud_raw || (raw + step < self.cloud_raw + kept.len() && head[h::CLOUD_FULL] != 1.0);
         self.cloud_raw = raw;
         let sigma_mm = Some(num(h::POSE_SIGMA_MM)).filter(|s| s.is_finite());
         let (kept, pose, sigma_mm, mut aside) = match held {
@@ -342,10 +408,11 @@ impl Refiner {
             }
             _ => (kept, pose, sigma_mm, None),
         };
-        let k = if kept.is_empty() { None } else { self.camera(head, f.width, f.height) };
+        let k = if kept.is_empty() && !(bare && from_board) { None } else { self.camera(head, f.width, f.height) };
         if !kept.is_empty() && self.plane.is_none() {
             self.note("no laser plane in the engine's folder: the scan is not fitted".into());
         }
+        let mut taken = Taken { t, emptied, shot: None };
         if let (Some(k), Some(pose), Some(plane)) = (k, pose, self.plane) {
             let from_board = from_board && aside.is_none();
             if let Some(a) = &mut aside {
@@ -359,7 +426,7 @@ impl Refiner {
                 t_ns: mid_exposure.unwrap_or(ts_ns),
                 pose,
                 f: 0.5 * (k.fx + k.fy),
-                corners: if from_board { matched(&k, &pose, &corners, &self.cfg, self.print.as_deref(), row) } else { Vec::new() },
+                corners: if from_board { matched(&k, &pose, &corners, &self.scan.cfg, self.print.as_deref(), row) } else { Vec::new() },
                 sigma_mm,
                 omega: None,
                 turn: None,
@@ -373,17 +440,23 @@ impl Refiner {
                     })
                     .collect(),
             };
-            if from_board && shot.corners.len() < 4 && self.shots.is_empty() && self.waiting.is_empty() {
+            if from_board && shot.corners.len() < 4 && (emptied || self.is_empty()) {
                 self.note("the engine's results hold no board corners (draw.corners is off?): the frames cannot be fitted to the board".into());
             }
-            self.own |= self.print.is_some();
-            // between two parts no turn is told: what is of the one may never be a neighbour of the other
-            let part = aside.as_ref().map(|a| a.part);
-            let same = std::mem::replace(&mut self.last_part, part) == part;
-            self.waiting.push_back(Waiting { shot, t, before: self.last_t.replace(t).filter(|_| same), aside });
+            taken.shot = Some((shot, aside));
         }
-        self.settle(Some(t));
-        self.follow();
+        taken
+    }
+
+    /// How the camera turned (rad/s) at `t`, and since `before` where that is near enough to ask (its vectors now to its vectors
+    /// then): by the gyroscope, once its samples are there.
+    pub(crate) fn turns(&self, t: i64, before: Option<i64>) -> (Option<V3>, Option<M3>) {
+        let half = self.meta.skew().map_or(0, |s| s / 2).max(5_000_000);
+        let turn = before.and_then(|b| {
+            let dt = t - b;
+            self.imu.angular_velocity(b + dt / 2, dt / 2).map(|o| rodrigues(scale(o, dt as f64 * 1e-9)))
+        });
+        (self.imu.angular_velocity(t, half), turn)
     }
 
     /// The camera model the engine used for this frame: its numbers are in the
@@ -405,21 +478,19 @@ impl Refiner {
     /// The shots whose turns the gyroscope can tell by now join the others;
     /// without `now`, all do.
     fn settle(&mut self, now: Option<i64>) {
-        while let Some(w) = self.waiting.front_mut() {
-            let half = self.meta.skew().map_or(0, |s| s / 2).max(5_000_000);
-            w.shot.omega = w.shot.omega.or_else(|| self.imu.angular_velocity(w.t, half));
-            let near = w.before.filter(|b| (1..=TURN_NS).contains(&(w.t - b)));
-            if let (None, Some(b)) = (&w.shot.turn, near) {
-                let dt = w.t - b;
-                w.shot.turn = self.imu.angular_velocity(b + dt / 2, dt / 2).map(|o| rodrigues(scale(o, dt as f64 * 1e-9)));
-            }
+        while let Some(w) = self.waiting.front() {
+            let near = w.before.filter(|b| near_enough(w.t - b));
+            let (omega, turn) = self.turns(w.t, near);
+            let w = self.waiting.front_mut().expect("just seen");
+            w.shot.omega = w.shot.omega.or(omega);
+            w.shot.turn = w.shot.turn.or(turn);
             let known = w.shot.omega.is_some() && (near.is_none() || w.shot.turn.is_some());
-            if !known && now.is_some_and(|n| (0..GYRO_WAIT_NS).contains(&(n - w.t))) {
+            if !known && now.is_some_and(|n| waits(n - w.t)) {
                 return;
             }
             let w = self.waiting.pop_front().expect("just seen");
             match w.aside {
-                None => self.shots.push(Arc::new(w.shot)),
+                None => self.scan.shots.push(Arc::new(w.shot)),
                 Some(a) => self.held.entry(a.part).or_default().push_back((w.shot, a)),
             }
         }
@@ -445,7 +516,7 @@ impl Refiner {
     /// The part is laid: its shots join the others where they belong in time, with those of their points that are in the working
     /// volume.
     fn join(&mut self, j: &Joined) {
-        let vol = volume(&self.cfg);
+        let vol = volume(&self.scan.cfg);
         // a shot that has none is no shot, and the next one's turn was told from it
         let mut skipped = false;
         let mut lay = |shot: &mut Shot, a: &Aside| {
@@ -480,21 +551,7 @@ impl Refiner {
             self.last_part = None;
             self.last_t = self.last_t.filter(|_| !skipped);
         }
-        // the way may have been in the part more than once, and elsewhere in between
-        while let Some(first) = shots.first_mut() {
-            let at = self.shots.iter().rposition(|s| s.ts_ns < first.ts_ns).map_or(0, |i| i + 1);
-            let mut n = shots.len();
-            if let Some(next) = self.shots.get_mut(at) {
-                n = shots.partition_point(|s| s.ts_ns < next.ts_ns).max(1);
-                Arc::make_mut(next).turn = None;
-                // a fit's poses are told by their order
-                (self.job, self.fitted, self.fitted_shots) = (None, None, 0);
-            }
-            self.shots.splice(at..at, shots.drain(..n));
-            if let Some(later) = shots.first_mut() {
-                Arc::make_mut(later).turn = None;
-            }
-        }
+        self.scan.insert(shots);
     }
 
     /// The parts not laid on the map never will be.
@@ -507,128 +564,76 @@ impl Refiner {
     /// How many shots there are, those that wait for the gyroscope among them; and how many of parts not laid on the map.
     fn frames(&self) -> (usize, usize) {
         let aside = self.waiting.iter().filter(|w| w.aside.is_some()).count();
-        (self.shots.len() + self.waiting.len() - aside, self.held.values().map(VecDeque::len).sum::<usize>() + aside)
+        (self.scan.shots.len() + self.waiting.len() - aside, self.held.values().map(VecDeque::len).sum::<usize>() + aside)
     }
 
     fn clear(&mut self) {
-        self.shots.clear();
+        self.scan.clear();
+        self.scan.own = false;
         self.waiting.clear();
-        self.own = false;
         self.give_up();
         self.last_t = None;
-        // a fit under way is of the old scan: left to finish, its answer dropped
-        self.job = None;
-        self.fitted = None;
-        self.fitted_shots = 0;
-        self.saved = None;
     }
 
     /// The board was moved some time after the frame at `since`, and nobody knows when: the frames after it are left out. What
     /// that means for the scan, for the user.
     pub fn doubt(&mut self, since: i64) -> Option<String> {
         self.give_up();
-        let before = self.shots.len() + self.waiting.len();
+        let before = self.scan.shots.len() + self.waiting.len();
         // by their order: a camera's clock may have begun anew since the first of them
         if let Some(i) = self.waiting.iter().rposition(|w| w.shot.ts_ns <= since) {
             self.waiting.truncate(i + 1);
         } else {
             self.waiting.clear();
-            self.shots.truncate(self.shots.iter().rposition(|s| s.ts_ns <= since).map_or(0, |i| i + 1));
+            let left = self.scan.shots.iter().rposition(|s| s.ts_ns <= since).map_or(0, |i| i + 1);
+            self.scan.shots.truncate(left);
         }
-        let left = self.shots.len() + self.waiting.len();
+        let left = self.scan.shots.len() + self.waiting.len();
         if left == before {
             return None;
         }
         // the next frame's turn would be told from one that is here no more
         self.last_t = None;
-        // a fit of theirs goes no further
-        (self.job, self.fitted, self.fitted_shots) = (None, None, 0);
-        let closed = self.session.is_none() && self.saved.as_ref().is_some_and(|s| s.1 == before);
-        let what = format!("adjust: the board was moved: the {} frames since it was last seen in its place", before - left);
-        if closed {
-            // its files stay as they are, and it is written all the same: the next scan begins without it
-            self.saved = self.saved.take().map(|s| (s.0, left));
-            return Some(format!("{what} may be wrong, and the files of the scan just closed hold them"));
-        }
-        // no file written so far holds the frames there are now
-        let paused = self.session.is_some() && self.session.as_ref() == self.saving.as_ref().map(|s| &s.dir).or(self.saved.as_ref().map(|s| &s.0));
-        self.saved = None;
-        if let Some(s) = &mut self.saving {
-            s.shots = usize::MAX;
-        }
-        let few = if left < 2 && paused { ": what was written at a pause still holds them" } else { "" };
-        Some(format!("{what} are left out of the scan, {left} are kept{few}"))
-    }
-
-    /// On the way: takes a finished fit up, begins the next.
-    fn follow(&mut self) {
-        if !self.live {
-            return;
-        }
-        if self.job.as_ref().is_some_and(|j| j.is_finished()) {
-            match self.job.take().expect("just seen").join() {
-                Ok(f) => {
-                    self.fitted = Some(Arc::new(f));
-                    self.serial += 1;
-                }
-                Err(_) => {
-                    // the preview is the engine's again
-                    (self.live, self.fitted) = (false, None);
-                    return self.note("a fit on the way failed: none until the scan is over".into());
-                }
-            }
-        }
-        let next = if self.fitted.is_some() { self.fitted_shots + NEXT_FIT } else { FIRST_FIT };
-        if self.job.is_none() && self.shots.len() >= next {
-            self.fitted_shots = self.shots.len();
-            let (shots, warm, cfg, pool) = (self.shots.clone(), self.fitted.clone(), self.cfg.clone(), self.pool.clone());
-            let work = move || {
-                pool.install(|| {
-                    let fit = adjust::fit(&shots, warm.as_ref().map(|w| &w.fit), &Options::default());
-                    let cloud = Cloud::of(&shots, &fit, &cfg);
-                    Fitted { levels: cloud.preview(), confirmed: cloud.points.confirmed_len(), fit }
-                })
-            };
-            self.job = std::thread::Builder::new().name("adjust".into()).spawn(work).ok();
-        }
+        Some(self.scan.doubted(before, left))
     }
 
     /// How many points of the fitted cloud are confirmed, where there is a fit on the way.
     pub fn confirmed(&self) -> Option<usize> {
-        self.fitted.as_ref().map(|f| f.confirmed)
+        self.scan.confirmed()
     }
 
     /// The fitted scan's preview and how many times it has changed; `None`
     /// before the first fit of a scan.
     pub fn preview(&self) -> Option<(u64, &[Vec<[f32; 3]>])> {
-        self.fitted.as_ref().map(|f| (self.serial, &f.levels[..]))
+        self.scan.preview()
     }
 
     /// How the last fit on the way went, for a program that watches.
     pub fn status(&self) -> Value {
-        let (frames, held) = self.frames();
-        match &self.fitted {
-            None => json!({"frames": frames, "held": held}),
-            Some(f) => json!({"frames": frames, "held": held, "confirmed": f.confirmed, "fit": f.fit.report}),
-        }
+        self.scan.status(self.frames())
     }
 
     /// A command the engine ran, as it was given it: at the end of a scan and
     /// at an export the fitted cloud is written beside the engine's. What was
     /// done, for the user.
     pub fn after(&mut self, code: i32, arg: &str, answer: &str) -> Option<String> {
+        let said = self.ran(code, arg, answer);
+        self.notes.append(&mut self.scan.notes);
+        said
+    }
+
+    fn ran(&mut self, code: i32, arg: &str, answer: &str) -> Option<String> {
         match code {
             cmd::PHOTOS_START if answer.starts_with("photos on") => {
                 // the engine closed the one before it, if it was open
                 let said = self.close();
                 let a = serde_json::from_str::<PhotosStartArg>(arg).ok();
-                let written = self.saved.as_ref().is_some_and(|s| s.1 == self.shots.len());
-                if self.own && written && a.as_ref().is_some_and(|a| a.fresh) {
+                if self.scan.own && self.scan.written() && a.as_ref().is_some_and(|a| a.fresh) {
                     // the engine may keep points it never confirmed, and so never wrote: the scan they are of is written here
                     self.clear();
                     self.cloud_raw = 0;
                 }
-                self.session = a.map(|a| a.dir);
+                self.scan.session = a.map(|a| a.dir);
                 said
             }
             cmd::CLOUD_CLEAR => {
@@ -643,17 +648,14 @@ impl Refiner {
             }
             // the scan may go on at once, and the frames do not wait
             cmd::SCAN_STOP | cmd::CHECKPOINT => {
-                let dir = self.session.clone()?;
-                self.save(dir);
-                self.saving.as_ref().map(|s| format!("adjusting {} frames", s.shots))
+                self.scan.session.as_ref()?;
+                self.settle(None);
+                self.scan.pause()
             }
             cmd::PHOTOS_STOP => self.close(),
-            cmd::EXPORT_PLY if answer.starts_with("exported") || self.own => {
+            cmd::EXPORT_PLY if answer.starts_with("exported") || self.scan.own => {
                 self.settle(None);
-                let path = Path::new(arg);
-                let names = exported(path);
-                let dir = path.parent()?;
-                Some(self.pool.install(|| write(&self.shots, &self.cfg, dir, &names)).unwrap_or_else(|e| e))
+                self.scan.export(Path::new(arg))
             }
             _ => None,
         }
@@ -662,9 +664,197 @@ impl Refiner {
     /// The engine's session is over: its files written, all of them, before
     /// anything else happens. What was done.
     pub fn close(&mut self) -> Option<String> {
-        let dir = self.session.take()?;
+        let dir = self.scan.session.take()?;
         let held = self.frames().1;
         self.give_up();
+        self.settle(None);
+        let said = self.scan.close(dir, held);
+        self.notes.append(&mut self.scan.notes);
+        said
+    }
+
+    #[cfg(test)]
+    pub(crate) fn times(&self) -> Vec<i64> {
+        self.poses().iter().map(|s| s.0).collect()
+    }
+
+    /// Of the shots in the scan: their times and poses, and where their points are on the board.
+    #[cfg(test)]
+    pub(crate) fn poses(&self) -> Vec<(i64, Pose, Vec<V3>)> {
+        let of = |s: &Shot| (s.ts_ns, s.pose, s.points.iter().map(|p| s.pose.to_board(p.x.map(f64::from))).collect());
+        self.scan.shots.iter().map(|s| of(s)).chain(self.waiting.iter().filter(|w| w.aside.is_none()).map(|w| of(&w.shot))).collect()
+    }
+
+    /// It holds no frame.
+    pub fn is_empty(&self) -> bool {
+        self.scan.shots.is_empty() && self.waiting.is_empty()
+    }
+}
+
+/// Whether a frame so long after another is asked how the camera turned between them.
+pub(crate) fn near_enough(ns: i64) -> bool {
+    (1..=TURN_NS).contains(&ns)
+}
+
+/// Whether a frame so old still waits for the gyroscope's samples.
+pub(crate) fn waits(ns: i64) -> bool {
+    (0..GYRO_WAIT_NS).contains(&ns)
+}
+
+/// Said once, however often it comes up.
+fn note(notes: &mut Vec<String>, s: String) {
+    let s = format!("adjust: {s}");
+    if notes.len() < 32 && !notes.contains(&s) {
+        notes.push(s);
+    }
+}
+
+impl<M: Moment> Scan<M> {
+    pub(crate) fn new(pool: Arc<rayon::ThreadPool>, when: When) -> Scan<M> {
+        Scan {
+            live: when == When::Live,
+            shown: false,
+            cfg: Config::default(),
+            shots: Vec::new(),
+            pool,
+            job: None,
+            fitted: None,
+            fitted_shots: 0,
+            serial: 0,
+            own: false,
+            session: None,
+            saving: None,
+            saved: None,
+            notes: Vec::new(),
+        }
+    }
+
+    pub(crate) fn note(&mut self, s: String) {
+        note(&mut self.notes, s);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.shots.clear();
+        // a fit under way is of the old scan: left to finish, its answer dropped
+        self.job = None;
+        self.fitted = None;
+        self.fitted_shots = 0;
+        self.saved = None;
+    }
+
+    /// Shots of a while ago, in order: each goes where it belongs in time.
+    pub(crate) fn insert(&mut self, mut shots: Vec<M>) {
+        // the way may have been in the part more than once, and elsewhere in between
+        while let Some(first) = shots.first() {
+            let (first, ts) = (first.shot().ts_ns, |m: &M| m.shot().ts_ns);
+            let at = self.shots.iter().rposition(|s| ts(s) < first).map_or(0, |i| i + 1);
+            let mut n = shots.len();
+            if let Some(next) = self.shots.get_mut(at) {
+                n = shots.partition_point(|s| ts(s) < ts(next)).max(1);
+                next.forget_turn();
+                // a fit's poses are told by their order
+                (self.job, self.fitted, self.fitted_shots) = (None, None, 0);
+            }
+            self.shots.splice(at..at, shots.drain(..n));
+            if let Some(later) = shots.first_mut() {
+                later.forget_turn();
+            }
+        }
+    }
+
+    /// The board was moved: of the `before` shots only the first `left` are kept. What that means, for the user.
+    pub(crate) fn doubted(&mut self, before: usize, left: usize) -> String {
+        // a fit of theirs goes no further
+        (self.job, self.fitted, self.fitted_shots) = (None, None, 0);
+        let closed = self.session.is_none() && self.saved.as_ref().is_some_and(|s| s.1 == before);
+        let what = format!("adjust: the board was moved: the {} frames since it was last seen in its place", before - left);
+        if closed {
+            // its files stay as they are, and it is written all the same: the next scan begins without it
+            self.saved = self.saved.take().map(|s| (s.0, left));
+            return format!("{what} may be wrong, and the files of the scan just closed hold them");
+        }
+        // no file written so far holds the frames there are now
+        let paused = self.session.is_some() && self.session.as_ref() == self.saving.as_ref().map(|s| &s.dir).or(self.saved.as_ref().map(|s| &s.0));
+        self.saved = None;
+        if let Some(s) = &mut self.saving {
+            s.shots = usize::MAX;
+        }
+        let few = if left < 2 && paused { ": what was written at a pause still holds them" } else { "" };
+        format!("{what} are left out of the scan, {left} are kept{few}")
+    }
+
+    /// On the way: takes a finished fit up, begins the next.
+    pub(crate) fn follow(&mut self) {
+        if !(self.live || self.shown) {
+            return;
+        }
+        if self.job.as_ref().is_some_and(|j| j.is_finished()) {
+            match self.job.take().expect("just seen").join() {
+                Ok(f) => {
+                    self.fitted = Some(Arc::new(f));
+                    self.serial += 1;
+                }
+                Err(_) => {
+                    // the preview is the engine's again
+                    (self.live, self.shown, self.fitted) = (false, false, None);
+                    return self.note("a fit on the way failed: none until the scan is over".into());
+                }
+            }
+        }
+        let next = if self.fitted.is_some() || self.shown { self.fitted_shots + NEXT_FIT } else { FIRST_FIT };
+        if self.job.is_none() && self.shots.len() >= next {
+            self.fitted_shots = self.shots.len();
+            let (shots, warm, cfg, pool) = (self.shots.clone(), self.fitted.clone().filter(|f| !f.as_told()), self.cfg.clone(), self.pool.clone());
+            let fits = self.live && shots.len() >= FIRST_FIT;
+            let work = move || {
+                pool.install(|| {
+                    let fit = if fits { adjust::fit(&shots, warm.as_ref().map(|w| &w.fit), &Options::default()) } else { adjust::as_solved(&shots) };
+                    let cloud = Cloud::of(&shots, &fit, &cfg);
+                    Fitted { levels: cloud.preview(), confirmed: cloud.points.confirmed_len(), fit }
+                })
+            };
+            self.job = std::thread::Builder::new().name("adjust".into()).spawn(work).ok();
+        }
+    }
+
+    pub(crate) fn confirmed(&self) -> Option<usize> {
+        self.fitted.as_ref().map(|f| f.confirmed)
+    }
+
+    pub(crate) fn preview(&self) -> Option<(u64, &[Vec<[f32; 3]>])> {
+        self.fitted.as_ref().map(|f| (self.serial, &f.levels[..]))
+    }
+
+    /// `frames`: how many there are, and how many more of parts not laid on the map.
+    pub(crate) fn status(&self, (frames, held): (usize, usize)) -> Value {
+        match &self.fitted {
+            None => json!({"frames": frames, "held": held}),
+            Some(f) if f.as_told() => json!({"frames": frames, "held": held, "confirmed": f.confirmed}),
+            Some(f) => json!({"frames": frames, "held": held, "confirmed": f.confirmed, "fit": f.fit.report}),
+        }
+    }
+
+    /// Whether the last session's files hold all there is.
+    pub(crate) fn written(&self) -> bool {
+        self.saved.as_ref().is_some_and(|s| s.1 == self.shots.len())
+    }
+
+    /// The scan pauses: the open session's files are written on the side.
+    pub(crate) fn pause(&mut self) -> Option<String> {
+        let dir = self.session.clone()?;
+        self.save(dir);
+        self.saving.as_ref().map(|s| format!("adjusting {} frames", s.shots))
+    }
+
+    /// The fitted clouds beside an export of the engine's.
+    pub(crate) fn export(&self, path: &Path) -> Option<String> {
+        let names = exported(path);
+        let dir = path.parent()?;
+        Some(self.pool.install(|| write(&self.shots, &self.cfg, dir, &names)).unwrap_or_else(|e| e))
+    }
+
+    /// The session whose folder is `dir` is over. `held`: so many frames of it were never laid on the map.
+    pub(crate) fn close(&mut self, dir: PathBuf, held: usize) -> Option<String> {
         let said = self.write_session(dir);
         if held == 0 {
             return said;
@@ -685,26 +875,8 @@ impl Refiner {
         self.finish()
     }
 
-    #[cfg(test)]
-    pub(crate) fn times(&self) -> Vec<i64> {
-        self.poses().iter().map(|s| s.0).collect()
-    }
-
-    /// Of the shots in the scan: their times and poses, and where their points are on the board.
-    #[cfg(test)]
-    pub(crate) fn poses(&self) -> Vec<(i64, Pose, Vec<V3>)> {
-        let of = |s: &Shot| (s.ts_ns, s.pose, s.points.iter().map(|p| s.pose.to_board(p.x.map(f64::from))).collect());
-        self.shots.iter().map(|s| of(s)).chain(self.waiting.iter().filter(|w| w.aside.is_none()).map(|w| of(&w.shot))).collect()
-    }
-
-    /// It holds no frame.
-    pub fn is_empty(&self) -> bool {
-        self.shots.is_empty() && self.waiting.is_empty()
-    }
-
     /// Begins to write the session's files, unless they hold these shots already.
     fn save(&mut self, dir: PathBuf) {
-        self.settle(None);
         let done = |s: &Option<(PathBuf, usize)>, n: usize| s.as_ref().is_some_and(|s| s.0 == dir && s.1 == n);
         if self.saving.as_ref().is_some_and(|s| s.dir == dir && s.shots == self.shots.len()) || done(&self.saved, self.shots.len()) {
             return;
@@ -751,7 +923,7 @@ pub(crate) fn exported(path: &Path) -> [String; 3] {
 
 /// The scan fitted from the start, with the laser plane as it is and fitted
 /// too, into `dir`.
-fn write(shots: &[Arc<Shot>], cfg: &Config, dir: &Path, [ply, laser_ply, report]: &[String; 3]) -> Result<String, String> {
+fn write<M: Moment>(shots: &[M], cfg: &Config, dir: &Path, [ply, laser_ply, report]: &[String; 3]) -> Result<String, String> {
     if shots.len() < 2 {
         return Err("nothing to adjust".into());
     }
@@ -770,7 +942,7 @@ fn write(shots: &[Arc<Shot>], cfg: &Config, dir: &Path, [ply, laser_ply, report]
         };
         if laser_plane && fit.plane.is_none() {
             stale()?;
-            let why = if shots.windows(2).any(|w| w[0].plane != w[1].plane) {
+            let why = if adjust::one_plane(shots).is_none() {
                 "the laser plane was calibrated anew during the scan"
             } else {
                 "the part does not face enough ways to fit the laser plane"
@@ -816,21 +988,28 @@ struct Cloud {
 }
 
 impl Cloud {
-    fn of(shots: &[Arc<Shot>], fit: &Fit, cfg: &Config) -> Cloud {
+    fn of<M: Moment>(shots: &[M], fit: &Fit, cfg: &Config) -> Cloud {
         let mut points = PointCloud::new(cfg.max_cloud_points);
         points.configure_voxels(cfg.voxel);
         points.clear(); // a voxel size other than the default takes effect on an empty grid
-        for (i, s) in shots.iter().enumerate() {
+        for (i, m) in shots.iter().enumerate() {
+            let s = m.shot();
             let pose = &fit.poses[i];
             let pose = &Pose { r: pose.r, t: sub(pose.t, mat_vec(&pose.r, OFF_THE_CUTS)) };
-            let cam = pose.camera_position();
-            let placed: Vec<V3> = fit.place(i, s).map(|p| add(p, OFF_THE_CUTS)).collect();
-            for (p, q) in placed.iter().zip(&s.points) {
-                points.push(*p, q.rgb, i as u64, cam);
-            }
-            if let Some(sigma) = s.sigma_mm.filter(|&m| m <= CARVE_MAX_SIGMA_MM && cfg.gate.enabled && i % CARVE_FRAMES == 0) {
-                let seen: Vec<V3> = placed.iter().map(|p| pose.to_cam(*p)).collect();
-                points.carve(pose, &seen, CARVE_MARGIN_MM.max(2.0 * sigma));
+            let mut take = |pose: &Pose, placed: Vec<V3>, seen: &[StripePoint]| {
+                let cam = pose.camera_position();
+                for (p, q) in placed.iter().zip(seen) {
+                    points.push(*p, q.rgb, i as u64, cam);
+                }
+                if let Some(sigma) = s.sigma_mm.filter(|&m| m <= CARVE_MAX_SIGMA_MM && cfg.gate.enabled && i % CARVE_FRAMES == 0) {
+                    let seen: Vec<V3> = placed.iter().map(|p| pose.to_cam(*p)).collect();
+                    points.carve(pose, &seen, CARVE_MARGIN_MM.max(2.0 * sigma));
+                }
+            };
+            take(pose, fit.place(i, s).map(|p| add(p, OFF_THE_CUTS)).collect(), &s.points);
+            // the second camera's points are of the same frame, for they share its pose, and seen from another place
+            if let Some((l, at)) = m.second() {
+                take(&seen_from(at, pose), fit.place_second(i, l, at).map(|p| add(p, OFF_THE_CUTS)).collect(), &l.points);
             }
         }
         Cloud { points }

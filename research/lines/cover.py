@@ -51,6 +51,7 @@ class Cover:
         self.folder, self.board = Path(tempfile.mkdtemp(prefix="sofar")), np.asarray(board, float)
         self.K, self.dist, self.n, self.d = sight(lens, plane)
         self.others = []         # the same of a second phone
+        self.apart = 0.0         # mm between their cameras: the places to stand are for the middle of the two
         self.lines, self.asked, self.answered, self.begun, self.trouble = list(lines), None, -1e9, None, None
         self.first, self.anew, self.helped = 0.0 if self.lines else FIRST_S, -1e9, False
         self.said, self.last = queue.Queue(), ""
@@ -147,7 +148,7 @@ class Cover:
         lines, file = self.lines[::1 + sum(len(x[1]) for x in self.lines) // MOST], self.folder / "points.npz"
         n = [len(x[1]) for x in lines]
         try:
-            np.savez(file, P=np.concatenate([x[1] for x in lines]), eye=np.repeat(np.stack([x[2] for x in lines]), n, 0), seconds=np.repeat([x[0] - lines[0][0] for x in lines], n), board=self.board)
+            np.savez(file, P=np.concatenate([x[1] for x in lines]), eye=np.repeat(np.stack([x[2] for x in lines]), n, 0), seconds=np.repeat([x[0] - lines[0][0] for x in lines], n), board=self.board, apart=self.apart)
             self.p.stdin.write(f"{file}\n")
             self.p.stdin.flush()
             self.asked = now

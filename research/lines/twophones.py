@@ -784,7 +784,10 @@ class Pair(st.Guide):
         super().scan()
 
     def covering(self, begun):
-        return cover.Cover.of(self.a.gpy, Path(self.a.calibrations, "a"), self.board, begun, Path(self.a.calibrations, "b"))
+        c = cover.Cover.of(self.a.gpy, Path(self.a.calibrations, "a"), self.board, begun, Path(self.a.calibrations, "b"))
+        if c:
+            c.apart = float(np.linalg.norm(self.rig.t))
+        return c
 
     def covers(self, cov, h, pose, now):
         cov.add(self.two[self.at].line(h), pose.axes, pose.at, now, self.at)

@@ -453,6 +453,15 @@ class Guide:
     # is brighter, and the laser's line comes on top of it: brighter than this it drowns
     WHITE, ISO = 150, 200
     LED_US = 1500                   # the flash of an ISO that was kept before its flash was kept with it
+    WAYS = {}                       # the ways to go a mode of this guide, by their names: a title and what to say of it. The start screen asks which
+    way = None
+    # what is said while the flash is caught, of where the phone is to be and what may be in its way. A way without a board has other words
+    WORDS = {"hold": "Hold the phone over the board", "ready": "The lights still on: the camera is made ready.", "catch": "Catching the flash: hold the phone over the board and keep it still.",
+             "lamps": "The lamp and anything else that shines on the board. This screen dims by itself.",
+             "part": "Do the LEDs light the whole board? Hold the phone straight over its middle; it is tried again.", "part_say": "The flash does not reach all of the picture. Hold the phone straight over the board.",
+             "bright": "The room is brighter than the flash. Turn off the lamp and any screen beside the board; it is tried again.", "bright_say": "It is still too bright. Turn off the lamp.",
+             "unlit": ["Is the 12 V supply to the controller on?", "Do the LEDs point at the board, not past it?", "Are the room lights on? They may outshine the flash."],
+             "not_dark": ["Is a screen or a window lighting the board?", "Do the LEDs point at the board?"]}
 
     def __init__(self, a, of=None):
         """`of`: the guide it takes over from, with the phone's picture, the voice and the list of scans."""
@@ -516,6 +525,16 @@ class Guide:
             self.mode = mode
             self.kept(mode=mode)
             note(f"mode    {self.MODES[mode][0]}")
+
+    def choose(self, way):
+        """One of `WAYS`; not while a stream runs that was begun for another."""
+        if way in self.WAYS and way != self.way and not self.run:
+            self.way = way
+            self.kept(way=way)
+            note(f"way     {self.WAYS[way][0]}")
+
+    def word(self, of):
+        return self.WORDS[of]
 
     def phone(self, method, path, body=None):
         """The phone's answer to a request."""
@@ -636,7 +655,7 @@ class Guide:
         ok = [bool(k[0]) for k in kit]
         with self.shelf.lock:
             scans = [{k: v for k, v in r.items() if k != "folder"} for r in self.shelf.rows]
-        return BLANK | {"screen": "home", "kit": kit, "mode": self.mode, "modes": [[m, *v] for m, v in self.MODES.items()], "scans": scans, "opens": bool(self.MODES) or "result" in self.FLOWS["scan"], "mode_names": {m: v[0] for m, v in MODES.items()},
+        return BLANK | {"screen": "home", "kit": kit, "mode": self.mode, "modes": [[m, *v] for m, v in self.MODES.items()], "way": self.way, "ways": [[w, *v] for w, v in self.WAYS.items()], "scans": scans, "opens": bool(self.MODES) or "result" in self.FLOWS["scan"], "mode_names": {m: v[0] for m, v in MODES.items()},
                         "begin": ["scan", "Scan"] if ok[2] else ["calibrate", "Calibrate and scan"], "ready": all(ok[:2]), "text": "" if all(ok[:2]) else "You can scan once the phone and the controller answer."}
 
     def home(self):
@@ -701,7 +720,7 @@ class Guide:
 
     def unlit(self):
         return Trouble("The camera can’t see the flash", "The controller answers, but no flash shows up in the pictures. Check in this order:",
-                       ["Is the 12 V supply to the controller on?", "Do the LEDs point at the board, not past it?", "Are the room lights on? They may outshine the flash."], self.run.text()[-500:] if self.run else "")
+                       self.word("unlit"), self.run.text()[-500:] if self.run else "")
 
     def start(self, name, *flashes):
         """A stream with the flashes in step; how many times the flash outshines the room, and whether the engine may go by it."""
@@ -709,7 +728,7 @@ class Guide:
         self.aim()
         self.iso = self.iso or self.bright() or self.ISO
         self.run = Live(self.a, self.eyes, name, "--iso", str(self.iso), "--adjust", "live", *self.beside(name), *(x for f in flashes for x in ("--flash", f)))
-        self.show(text="Catching the flash: hold the phone over the board and keep it still.", alert="", progress=0.02)
+        self.show(text=self.word("catch"), alert="", progress=0.02)
         t, ratio = time.monotonic(), None
         for h in self.frames(75):
             log = self.run.text()
@@ -766,17 +785,17 @@ class Guide:
         return k | more
 
     def lights_out(self, step, say):
-        self.show(step, "Turn off the lights", "The lamp and anything else that shines on the board. This screen dims by itself.", say=say)
+        self.show(step, "Turn off the lights", self.word("lamps"), say=say)
 
     def still_bright(self, ratio):
         log = self.run.text() if self.run else ""
         if "outshines" not in log and ("half of the rows" in log or "no row is seen" in log):       # it is seen well, but not all over the picture
-            self.show(title="The flash does not reach all of the picture", text="Do the LEDs light the whole board? Hold the phone straight over its middle; it is tried again.", ratio=ratio, alert="")
-            self.voice.say("The flash does not reach all of the picture. Hold the phone straight over the board.")
+            self.show(title="The flash does not reach all of the picture", text=self.word("part"), ratio=ratio, alert="")
+            self.voice.say(self.word("part_say"))
             self.pause(5)
             return
-        self.show(title="Still too bright", text="The room is brighter than the flash. Turn off the lamp and any screen beside the board; it is tried again.", ratio=ratio, alert="")
-        self.voice.say("It is still too bright. Turn off the lamp.")
+        self.show(title="Still too bright", text=self.word("bright"), ratio=ratio, alert="")
+        self.voice.say(self.word("bright_say"))
         self.pause(5)
 
     def light(self):
@@ -804,7 +823,7 @@ class Guide:
     def dark(self):
         """The room dark, the flashes and the laser in step: what a scan begins with."""
         self.close()
-        self.show("dark", "Hold the phone over the board", "The lights still on: the camera is made ready.")
+        self.show("dark", self.word("hold"), self.word("ready"))
         self.aim()
         self.lights_out("dark", "Turn off the lights.")
         for _ in range(12):
@@ -814,7 +833,7 @@ class Guide:
                 self.show(title="Dark enough", text="", ratio=ratio)
                 return
             self.still_bright(ratio)
-        raise Trouble("It does not get dark enough", "The flash has to outshine the room.", ["Is a screen or a window lighting the board?", "Do the LEDs point at the board?"])
+        raise Trouble("It does not get dark enough", "The flash has to outshine the room.", self.word("not_dark"))
 
     def numbered(self, h, corners):
         """The board's corners the engine found, with their places on the board: it draws them without their numbers."""
@@ -1543,6 +1562,9 @@ def serve(stage, port):
             which, guide = unquote(which), stage.guide
             if what == "mode":
                 guide.pick(which)
+            elif what == "way":
+                if guide.ui.get("screen") == "home":  # what comes after it is begun for the one or the other
+                    guide.choose(which)
             elif what == "open":
                 guide.open(which)
             elif what == "name" and guide.shelf.capture(which) and body.strip():
@@ -1592,6 +1614,7 @@ def parser(about):
     p.add_argument("--farm", help="the scan tool's cards, ../../scantool/README.md (default: farm.json beside --out)")
     p.add_argument("--from", dest="start", help="a step to begin with")
     p.add_argument("--mode", choices=MODES, help="the one picked on the start screen (default: the last)")
+    p.add_argument("--no-board", action="store_true", help="the scan tool: no board anywhere, the laser gives the size (default: the way picked last)")
     p.add_argument("--voice", action="store_true", help="it speaks from the start; else once it is switched on in the page")
     p.add_argument("--open", action="store_true", help="opens the page in the browser once it is there")
     p.add_argument("--iso", type=int, help="the first tried")
