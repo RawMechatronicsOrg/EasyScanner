@@ -106,7 +106,7 @@ pub struct Seen<'a> {
     pub eye: usize,
     /// The number of the flash that lit it: the other phone's frame of this moment has the same. `None`: not known, or none did.
     pub n: Option<i64>,
-    /// The flash's moment on a's camera clock.
+    /// On a's camera clock: the flash's moment, or that of a frame without one. `None` until the clocks are known.
     pub t_ns: Option<i64>,
     /// The frame's own time on its own camera's clock.
     pub ts_ns: i64,
@@ -370,8 +370,8 @@ struct Worker {
     last: [Option<i64>; 2],
     there: [bool; 2],
     joined: Option<i64>,
-    /// How far each phone's clock is ahead of a's.
-    ahead: [i64; 2],
+    /// How far each phone's clock is ahead of a's, once a frame told.
+    ahead: [Option<i64>; 2],
     /// What the other has seen of the board moved, this one has not yet: its map is of before.
     stale: [bool; 2],
     waiting: VecDeque<Waiting>,
@@ -432,7 +432,7 @@ impl Worker {
             last: [None; 2],
             there: [false; 2],
             joined: None,
-            ahead: [0; 2],
+            ahead: [Some(0), None],
             stale: [false; 2],
             waiting: VecDeque::new(),
             held: VecDeque::new(),
@@ -532,10 +532,22 @@ impl Worker {
         self.over[eye] = if over { self.over[eye] + 1 } else { 0 };
         let part = g.parts.held.as_ref().map(|h| (h.part, h.pose, h.sigma_mm));
         let taken = e.read(&f, g.ts_ns, &g.out, g.parts.held.clone(), true);
+        if let Some(t) = g.t_ns {
+            self.ahead[eye] = Some(taken.t - t);
+        }
+        let Some(t_ns) = g.t_ns.or_else(|| Some(g.ts_ns - self.ahead[eye]?)) else {
+            // before the clocks are known b's frame is of no moment on a's: by its own time the way would seem to have been far ahead,
+            // or long ago, and nothing after it would follow
+            self.parts(eye, &g.parts);
+            if let Some(since) = g.doubt {
+                self.doubt(eye, since);
+            }
+            return;
+        };
         let row = |kind| layer_points(&g.out, kind);
         let half = Half {
             ts_ns: g.ts_ns,
-            t_ns: g.t_ns.unwrap_or(g.ts_ns - self.ahead[eye]),
+            t_ns,
             t: taken.t,
             told: Told::of(&g.out),
             part,
@@ -546,9 +558,6 @@ impl Worker {
             doubt: g.doubt,
             scanning: g.out[h::SCAN_ON] == 1.0,
         };
-        if let Some(t) = g.t_ns {
-            self.ahead[eye] = taken.t - t;
-        }
         let one = |half: Half| if eye == A { [Some(half), None] } else { [None, Some(half)] };
         match g.n {
             None => self.moment(None, one(half)),

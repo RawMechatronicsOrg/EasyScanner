@@ -39,7 +39,7 @@ use crate::pair_strobe::{GAP_NS, PairStrobe, Side, fastest};
 use crate::refine::When;
 use crate::replay::{self, InTurn, Source, Step};
 use crate::rig::{A, B, EYES, PAIR_JSON, PAIR_SCHEMA, Rig};
-use crate::strobe::{self, Board, Flash};
+use crate::strobe::{self, Board, Moment};
 use crate::writer::{publish, utc};
 
 pub const CAPTURE_SCHEMA: &str = "easyscanner.pair_capture.v1";
@@ -178,7 +178,7 @@ impl Tap for EyeTap {
     }
 
     fn frame(&mut self, f: Tapped) {
-        let (n, t_ns) = (f.flash.map(|f| f.n), f.flash.and_then(|f| f.t_ns));
+        let Moment { n, t_ns } = f.flash.unwrap_or_default();
         log::debug!(target: "joint", "frame {} {} {n:?} {t_ns:?}", EYES[self.eye], f.ts_ns);
         self.last = n;
         let (eye, have) = (self.eye, self.serial);
@@ -227,12 +227,16 @@ fn rig(text: &Value, eyes: [&Path; 2]) -> Result<Rig, String> {
         let own = ["width", "height", "fx"].map(|k| own[k].as_f64().unwrap_or(0.0));
         if (of.width, of.height) != (own[0], own[1]) || (of.fx / own[2] - 1.0).abs() > OTHER_LENS {
             return Err(format!(
-                "{PAIR_JSON} is of another calibration of phone {}'s camera ({}x{}, fx {:.1}) than the one beside it ({}x{}, fx {:.1}): not used",
+                "{PAIR_JSON} is of another calibration of phone {}'s camera ({}x{}, fx {:.1}) than the one beside it ({}x{}, fx {:.1})",
                 EYES[e], of.width, of.height, of.fx, own[0], own[1], own[2]
             ));
         }
     }
     Ok(r)
+}
+
+fn by_itself(why: &str) -> String {
+    format!("the two phones are not joined, each goes by itself: {why}")
 }
 
 /// `--boardless`: each phone's own file, in its folder.
@@ -435,7 +439,7 @@ impl Drop for Dark {
 struct Log {
     file: Mutex<BufWriter<File>>,
     clock: RefClock,
-    /// The latest flash's moment on a's camera clock.
+    /// The latest frame's moment on a's camera clock.
     latest: AtomicI64,
 }
 
@@ -454,9 +458,14 @@ impl Log {
         }
     }
 
-    fn flash(&self, eye: usize, ts_ns: i64, f: Flash) {
-        self.latest.fetch_max(f.t_ns.unwrap_or(i64::MIN), Ordering::SeqCst);
-        self.line("flash", json!({"eye": EYES[eye], "ts_ns": ts_ns, "n": f.n, "t_ns": f.t_ns}));
+    /// When a frame was: by the flash that lit it, else by the clocks.
+    fn moment(&self, eye: usize, ts_ns: i64, m: Moment) {
+        self.latest.fetch_max(m.t_ns.unwrap_or(i64::MIN), Ordering::SeqCst);
+        if m.n.is_some() {
+            self.line("flash", json!({"eye": EYES[eye], "ts_ns": ts_ns, "n": m.n, "t_ns": m.t_ns}));
+        } else if m.t_ns.is_some() {
+            self.line("frame", json!({"eye": EYES[eye], "ts_ns": ts_ns, "t_ns": m.t_ns}));
+        }
     }
 
     fn latest(&self) -> Option<i64> {
@@ -718,30 +727,27 @@ pub fn run(phones: [&str; 2], o: &Options) -> Result<Summary, String> {
             fs::copy(&b.phone, &to).map_err(|e| format!("{}: {e}", to.display()))?;
         }
         let l = log.clone();
-        s.light_with(Side { strobe: strobe.clone(), eye: e, heard: Box::new(move |eye, ts, f| l.flash(eye, ts, f)) });
+        s.light_with(Side { strobe: strobe.clone(), eye: e, heard: Box::new(move |eye, ts, m| l.moment(eye, ts, m)) });
     }
     let streams: [Arc<Stream>; 2] = [ends.0[A].clone(), ends.0[B].clone()];
 
-    // the pair's calibration: without it, or with one of other cameras, each phone goes by itself
-    let text: Option<Value> = match fs::read_to_string(two.join(PAIR_JSON)) {
-        Ok(t) => Some(serde_json::from_str(&t).map_err(|e| format!("{}: {e}", two.join(PAIR_JSON).display()))?),
-        Err(_) => {
-            both.note(format!("no {TWO}/{PAIR_JSON}: the phones are not calibrated to each other, each goes by itself"));
-            None
-        }
-    };
+    // the pair's calibration and what joins the two is an extra: without it, or where it cannot be used, each phone goes by itself
     let mut used = None;
-    if let Some(t) = &text {
-        match rig(t, [streams[A].engine_dir(), streams[B].engine_dir()]) {
-            Ok(r) => {
-                let to = dir.join(JOINT_DIR);
-                fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+    match fs::read_to_string(two.join(PAIR_JSON)) {
+        Err(_) => both.note(format!("no {TWO}/{PAIR_JSON}: the phones are not calibrated to each other, each goes by itself")),
+        Ok(t) => {
+            let join = || -> Result<Value, String> {
+                let text: Value = serde_json::from_str(&t).map_err(|e| format!("{}: {e}", two.join(PAIR_JSON).display()))?;
                 let engines = [A, B].map(|e| streams[e].engine_dir().to_path_buf());
-                let j = Joint::new(joint::Options { rig: r, adjust: o.adjust, wait: false }, &to, engines, [streams[A].config(), streams[B].config()])?;
+                let rig = rig(&text, [&engines[A], &engines[B]])?;
+                let j = Joint::new(joint::Options { rig, adjust: o.adjust, wait: false }, &dir.join(JOINT_DIR), engines, [streams[A].config(), streams[B].config()])?;
                 *both.joint.write().unwrap_or_else(PoisonError::into_inner) = Some(j);
-                used = text.clone();
+                Ok(text)
+            };
+            match join() {
+                Ok(text) => used = Some(text),
+                Err(why) => both.note(by_itself(&why)),
             }
-            Err(why) => both.note(why),
         }
     }
     let eyes: Vec<Value> = [A, B]
@@ -871,8 +877,9 @@ impl fmt::Display for ReplaySummary {
 
 /// What the pair's capture says of the frames beside the two captures.
 struct Known {
-    flashes: [HashMap<i64, Flash>; 2],
-    /// Of the frames whose flash is known: their times and those of their flashes, in order.
+    /// When each frame was, as the run knew it.
+    moments: [HashMap<i64, Moment>; 2],
+    /// Of the frames whose moment is known: their own times and those, in order.
     at: [Vec<(i64, i64)>; 2],
     /// The flash of a frame by its record in the film: where in it, how long, and whether with the laser.
     records: [HashMap<i64, FrameMeta>; 2],
@@ -887,17 +894,17 @@ struct Known {
 impl Known {
     fn read(dir: &Path, about: &Value, captures: [&Capture; 2], notes: &mut Vec<String>) -> Result<Known, String> {
         let readout_ns = [A, B].map(|e| about["eyes"][e]["readout_ns"].as_i64());
-        let mut k = Known { flashes: Default::default(), at: Default::default(), records: Default::default(), readout_ns, clocks: None, drops: Vec::new() };
+        let mut k = Known { moments: Default::default(), at: Default::default(), records: Default::default(), readout_ns, clocks: None, drops: Vec::new() };
         // one flash is one moment
-        let mut moments: BTreeMap<i64, i64> = BTreeMap::new();
+        let mut flashes: BTreeMap<i64, i64> = BTreeMap::new();
         for l in jsonl(&dir.join(PAIR_LOG), notes)? {
             let Some(eye) = EYES.iter().position(|e| l["eye"] == *e) else { continue };
             let t = l["t_ns"].as_i64();
             match l["k"].as_str() {
-                Some("flash") => {
-                    let (Some(ts), Some(n)) = (l["ts_ns"].as_i64(), l["n"].as_i64()) else { continue };
-                    let t_ns = t.map(|t| *moments.entry(n).or_insert(t));
-                    k.flashes[eye].insert(ts, Flash { n, t_ns });
+                Some("flash" | "frame") => {
+                    let (Some(ts), n) = (l["ts_ns"].as_i64(), l["n"].as_i64()) else { continue };
+                    let t_ns = t.map(|t| n.map_or(t, |n| *flashes.entry(n).or_insert(t)));
+                    k.moments[eye].insert(ts, Moment { n, t_ns });
                     k.at[eye].extend(t_ns.map(|t| (ts, t)));
                 }
                 Some(w @ ("gone" | "back")) => k.drops.push((t.unwrap_or(i64::MIN), eye, w == "gone")),
@@ -926,9 +933,9 @@ impl Known {
         Ok(k)
     }
 
-    /// When the frame was, on a's camera clock: by its flash, else by the nearest one with a flash, else by the clocks.
+    /// When the frame was, on a's camera clock: as the run knew it, else by the nearest one it knew that of, else by the clocks.
     fn when(&self, eye: usize, ts_ns: i64) -> i64 {
-        if let Some(t) = self.flashes[eye].get(&ts_ns).and_then(|f| f.t_ns) {
+        if let Some(t) = self.moments[eye].get(&ts_ns).and_then(|m| m.t_ns) {
             return t;
         }
         let at = &self.at[eye];
@@ -1049,8 +1056,10 @@ impl InTurn for EyeTurn {
         }
         if eye == B {
             let [Some(a), Some(b)] = &t.engines else { return Err("the other phone's replay did not begin".into()) };
-            let j = (self.make)([a.0.clone(), b.0.clone()], [&a.1, &b.1])?;
-            *self.tap.both.joint.write().unwrap_or_else(PoisonError::into_inner) = j;
+            match (self.make)([a.0.clone(), b.0.clone()], [&a.1, &b.1]) {
+                Ok(j) => *self.tap.both.joint.write().unwrap_or_else(PoisonError::into_inner) = j,
+                Err(why) => self.tap.both.note(by_itself(&why)),
+            }
             t = self.turns.give(t, A);
             drop(self.turns.until(t, B));
         }
@@ -1075,8 +1084,8 @@ impl InTurn for EyeTurn {
         }
     }
 
-    fn flash(&self, ts_ns: i64) -> Option<Flash> {
-        self.known.flashes[self.tap.eye].get(&ts_ns).copied()
+    fn flash(&self, ts_ns: i64) -> Option<Moment> {
+        self.known.moments[self.tap.eye].get(&ts_ns).copied()
     }
 }
 
@@ -1110,7 +1119,7 @@ pub fn replay(o: &ReplayOptions) -> Result<ReplaySummary, String> {
     let captures = [Capture::open(&dirs[A])?, Capture::open(&dirs[B])?];
     let mut notes = Vec::new();
     let known = Arc::new(Known::read(&o.pair, &about, [&captures[A], &captures[B]], &mut notes)?);
-    if known.flashes.iter().any(HashMap::is_empty) {
+    if known.moments.iter().any(|m| m.values().all(|m| m.n.is_none())) {
         notes.push(format!("{PAIR_LOG} names no flash of one of the phones: nothing says which of their frames are of one moment"));
     }
     let two = o.calibrations.as_ref().map(|c| c.join(TWO));
@@ -1123,13 +1132,12 @@ pub fn replay(o: &ReplayOptions) -> Result<ReplaySummary, String> {
         None
     } else {
         let own = [captures[A].dir.join(CALIBRATION_DIR), captures[B].dir.join(CALIBRATION_DIR)];
-        rig(&text, [&own[A], &own[B]]).map_err(|why| notes.push(why)).ok()
+        rig(&text, [&own[A], &own[B]]).map_err(|why| notes.push(by_itself(&why))).ok()
     };
     let out = std::path::absolute(&o.out).map_err(|e| format!("{}: {e}", o.out.display()))?;
     let (adjust, joint_dir) = (o.adjust, out.join(JOINT_DIR));
     let make = move |engines: [PathBuf; 2], configs: [&Value; 2]| {
         let Some(rig) = &rig else { return Ok(None) };
-        fs::create_dir_all(&joint_dir).map_err(|e| format!("{}: {e}", joint_dir.display()))?;
         Joint::new(joint::Options { rig: rig.clone(), adjust, wait: true }, &joint_dir, engines, configs).map(Some)
     };
     let make: Make = Arc::new(make);
@@ -1197,7 +1205,7 @@ mod tests {
         assert_eq!(rig(&v, of).unwrap().baseline_mm(), 150.0);
         v["b"]["fx"] = json!(1140.0);
         let why = rig(&v, of).unwrap_err();
-        assert!(why.contains("phone b") && why.contains("fx 1140.0") && why.ends_with("not used"), "{why}");
+        assert!(why.contains("phone b") && why.contains("fx 1140.0"), "{why}");
         v["schema"] = json!("other");
         assert!(rig(&v, of).is_err());
         let _ = fs::remove_dir_all(&d);
@@ -1214,9 +1222,9 @@ mod tests {
 
     #[test]
     fn a_frame_without_a_flash_is_placed_by_its_neighbours() {
-        let f = |n, t| Flash { n, t_ns: Some(t) };
+        let f = |n, t| Moment { n: Some(n), t_ns: Some(t) };
         let k = Known {
-            flashes: [HashMap::from([(100, f(7, 150))]), HashMap::from([(9_000, f(7, 150)), (9_200, f(9, 350))])],
+            moments: [HashMap::from([(100, f(7, 150))]), HashMap::from([(9_000, f(7, 150)), (9_200, f(9, 350))])],
             at: [vec![(100, 150)], vec![(9_000, 150), (9_200, 350)]],
             records: Default::default(),
             readout_ns: [None; 2],
