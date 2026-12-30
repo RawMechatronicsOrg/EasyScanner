@@ -227,7 +227,8 @@ By default it stays as `--flash` says. `--auto-flash` regulates it:
 
 - **Each picture says which flash would have suited it.** Its light grows in
   proportion to the flash, and the flash of every frame is known. The brightest
-  2 % of the picture are to be at 180 of 255; 230 counts as burnt out. The
+  2 % of the picture are to be at 180 of 255; 230 counts as burnt out (white is at
+  235 in the A23's films). The
   laser's line and glints do not count: the picture is looked at in squares of
   32 pixels, each by its middle level.
 - **The distance says it before the picture does.** What a picture asks for is
@@ -238,13 +239,17 @@ By default it stays as `--flash` says. `--auto-flash` regulates it:
 - **Shorter at once, longer twice a second** and by no more than double each time.
   Differences under 13 % are left alone. A change may cost the one frame whose
   flash is due within a millisecond of it.
+- **It takes all light for the flash's.** With a lamp on, the flash goes down to
+  0.1 ms. The room has to be as dark as before.
 
 `--two-flashes 4` takes a short and a long flash in turn, the long one four times
 as long: white things show in the one and black things in the other, and the
 tracker and the laser use both. With `--auto-flash` the short one is regulated
 as above, and the long one is up to four times as long, but burns out no more
-than half of the picture. Read the warning at the top first. With a laser in
-every second frame only (`d=1500/2`), its frames are those with the short flash.
+than half of the picture. Read the warning at the top first. A laser asked for
+in every second frame (`d=1500/2`) is then lit in two frames in a row and dark in
+the next two, so that either flash comes with it and without it. (The module of
+the prototype sleeps through that, [below](#the-laser-module): give it every frame.)
 
 Every frame's record has `flash_ns`, the length the board was told for that very
 frame; a frame in doubt has none ([CAPTURE.md](../docs/CAPTURE.md)).
@@ -253,16 +258,16 @@ Simulated: a phone that hands its frames over 0.1 s late and loses 3 % of them,
 a board on its own clock, a scene of white to black things, 40 s each, the laser
 in every frame (`android/core/host/src/flash_tests.rs`). Each cell: frames with
 more than 2 % of the picture burnt out / the part of the picture that neither of
-two frames in a row shows well (burnt out, or under 40 of 255).
+two frames in a row shows well (burnt out, or under 50 of 255, black being 16).
 
 | | 1.5 ms | 0.3 ms | 0.3 and 1.2 ms in turn | `--auto-flash` | and `--two-flashes 4` |
 |---|---|---|---|---|---|
-| near, 18 cm | 100 % / 82 % | 0 / 0 | 50 % / 0 | 0 / 0 | 50 % / 0 |
-| far, 90 cm | 0 / 10 % | 0 / 69 % | 0 / 15 % | 0 / 1 % | 0 / 1 % |
-| a white cup before a dark room | 100 % / 15 % | 0 / 60 % | 50 % / 0 | 0 / 85 % | 50 % / 0 |
-| from 70 to 20 cm in half a second, and back | 49 % / 30 % | 0 / 18 % | 23 % / 0 | 5 % / 4 % | 7 % / 2 % |
-| the same, a third of the frames lost, holes of 0.7 s | 37 % / 20 % | 0 / 22 % | 16 % / 1 % | 8 % / 13 % | 10 % / 8 % |
-| the same, the board's answer up to 0.4 s late | 49 % / 30 % | 0 / 18 % | 23 % / 1 % | 7 % / 7 % | 7 % / 4 % |
+| near, 18 cm | 100 % / 79 % | 0 / 0 | 50 % / 0 | 0 / 0 | 50 % / 0 |
+| far, 90 cm | 0 / 7 % | 0 / 61 % | 0 / 12 % | 0 / 1 % | 0 / 1 % |
+| a white cup before a dark room | 100 % / 15 % | 0 / 49 % | 50 % / 0 | 0 / 82 % | 50 % / 0 |
+| from 70 to 20 cm in half a second, and back | 48 % / 29 % | 0 / 16 % | 22 % / 0 | 4 % / 3 % | 6 % / 1 % |
+| the same, a third of the frames lost, holes of 0.7 s | 35 % / 20 % | 0 / 20 % | 15 % / 0 | 7 % / 11 % | 8 % / 6 % |
+| the same, the board's answer up to 0.4 s late | 48 % / 29 % | 0 / 16 % | 22 % / 0 | 6 % / 6 % | 7 % / 3 % |
 
 Of two flashes the long one burns the white things out, as it is meant to: hence
 the 50 %. A cup in a dark room is what one flash cannot do.
@@ -270,8 +275,8 @@ the 50 %. A cup in a dark room is what one flash cannot do.
 - From a flash eight times too long it takes 0.4 s to one that suits, from one
   eight times too short 2.1 s.
 - It costs next to nothing: 1.7 trains a second as before while the phone holds
-  still, 2.2 in the quick approach, and 1.0 to 1.6 % of the frames in doubt where
-  a fixed flash has 0.6 to 1.2. Only with late answers it is 15 %: a frame taken
+  still, 2.3 in the quick approach, and 0.8 to 1.6 % of the frames in doubt where
+  a fixed flash has 0.6 to 1.2. Only with late answers it is 16 %: a frame taken
   while the board has not said since when it runs the new length is told of none.
 - Every frame told of a flash had exactly that one, in every row.
 

@@ -706,7 +706,7 @@ class Guide:
     def lamps(self):
         """How the flash goes in a scan where it is not to stay as it is: the host's options, and a warning first."""
         if self.a.two_flashes:
-            self.show(alert="A short and a long flash in turn flicker 15 times a second. That can trigger a seizure in people with photosensitive epilepsy: nobody who has it may be in the room.")
+            self.show(alert="A short and a long flash in turn flicker 15 times a second, or fewer with two phones. That can trigger a seizure in people with photosensitive epilepsy: nobody who has it may be in the room.")
             self.pause(6)
         return [*(["--auto-flash"] if self.a.auto_flash else []), *(["--two-flashes", f"{self.a.two_flashes:g}"] if self.a.two_flashes else [])]
 
@@ -1045,15 +1045,19 @@ class Guide:
             return ["the board, for now", f"what lies around is being learnt, {seen}", False]
         return ["the board and what lies around" if self.mode == "board" else "everything in sight", f"{b.get('points') or 0} points held" + (f", {seen}" if self.mode == "board" else ", the board may leave the picture"), False]
 
+    @staticmethod
+    def lit(strobe):
+        """How long the last flashes were, and how much of the picture each burnt out."""
+        return ", ".join(f"{f['us'] / 1000:.2f} ({100 * f['burnt']:.0f}%)" for f in ((strobe or {}).get("flash") or {}).get("lit") or []) or "-"
+
     def numbers(self, h, s, b):
         """What is measured, for the screen: [name, value]."""
         n, x, fit = s.get("numbers") or {}, s.get("last_second") or {}, ((s.get("adjust") or {}).get("fit") or {})
         raw, sure = n.get("cloud_raw") or 0, (s.get("adjust") or {}).get("confirmed") or n.get("cloud_points") or 0
         mid = lambda k: number((x.get(k) or {}).get("median"))  # noqa: E731
-        lit = ((x.get("strobe") or {}).get("flash") or {}).get("lit") or []
         return [["points", number(raw)], ["confirmed twice", number(sure)], ["frames accepted", f"{number(h[H['accept']])}%"], ["speed, mm/s", number(h[H["speed"]])], ["turn, deg/s", number(h[H["turn"]], 1)], ["distance, mm", number(h[H["distance"]])],
                 ["corners", number(h[H["corners"]])], ["corner error, px", number(h[H["rms"]], 2)], ["line, px", number(h[H["laser"]])], ["points held", f"{b.get('points') or 0}" + (f" / {b['looked']}" if b.get("looked") else "") if b else "-"], ["tracker, ms", number(b.get("ms"), 1)],
-                ["engine, ms", mid("engine_ms")], ["delay, ms", mid("result_ms")], ["film, Mbit/s", number(x.get("bytes", 0) * 8e-6, 1)], ["flash, ms (burnt out)", ", ".join(f"{f['us'] / 1000:.2f} ({100 * f['burnt']:.0f}%)" for f in lit) or "-"], ["passes apart, mm", number(fit.get("visits_apart_after_mm"), 2)]]
+                ["engine, ms", mid("engine_ms")], ["delay, ms", mid("result_ms")], ["film, Mbit/s", number(x.get("bytes", 0) * 8e-6, 1)], ["flash, ms (burnt out)", self.lit(x.get("strobe"))], ["passes apart, mm", number(fit.get("visits_apart_after_mm"), 2)]]
 
     def scan(self):
         if not self.run or "d=" not in " ".join(map(str, self.run.p.args)):

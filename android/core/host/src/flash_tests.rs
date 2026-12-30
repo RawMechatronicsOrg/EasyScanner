@@ -12,8 +12,8 @@ use super::*;
 use crate::strobe::tests::World;
 use crate::strobe::{Core, Options, Pulse, Reply, Shutter, Train};
 
-/// Below this level a video keeps little of a colour.
-const POOR: u8 = 40;
+/// Below this level, with black at 16, a video keeps little of a colour.
+const POOR: u8 = 50;
 /// The places of a picture that are looked at.
 const PLACES: usize = 600;
 /// A white wall at 300 mm is at 150 of 255 with a flash of 300 us: what the guide's ISO makes of it.
@@ -46,18 +46,19 @@ impl Default for Scene {
     }
 }
 
-/// The levels of the picture's places at `t`, lit for `us`.
+/// The levels of the picture's places at `t`, lit for `us`, as a Galaxy A23's film has them: black at 16 and white at 235, though it
+/// is marked full range.
 fn levels(s: &Scene, t: f64, us: f64) -> Vec<u8> {
     let white = WHITE.0 * WHITE.2 / WHITE.1.powi(2);
     // another curve than the regulator thinks, a bit of the room, and each thing with darker and brighter places
-    let full = (WHITE.3 / 255.0f64).powf(2.0) / white;
+    let full = ((WHITE.3 - 16.0) / 219.0f64).powf(2.0) / white;
     let mut all = Vec::with_capacity(PLACES);
     for Thing(share, albedo, behind) in &s.things {
         let far = (s.far)(t) + behind;
         for k in 0..(share * PLACES as f64).round() as usize {
             let texture = 1.0 + 0.35 * (k as f64 * 2.4).sin();
             let light = full * albedo * texture * us / far.powi(2) + 0.0004;
-            all.push((255.0 * light.min(1.0).sqrt()).round() as u8);
+            all.push((16.0 + 219.0 * light.min(1.0).sqrt()).round() as u8);
         }
     }
     all

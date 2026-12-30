@@ -27,8 +27,8 @@ use crate::boardless::Boardless;
 /// A place of the picture is burnt out from this level on, of 255, and nearly black up to this one.
 pub const BURNT: u8 = 230;
 pub const DARK: u8 = 20;
-/// From here on a level says "at least so bright".
-const FULL: f64 = 245.0;
+/// From here on a level says "at least so bright": white is at 235 in the films of a Galaxy A23, though they are marked full range.
+const FULL: f64 = 232.0;
 /// The brightest places are to be as bright as this, all but so much of the picture: half as much light again is not burnt out yet,
 /// and the laser's line still shows on them.
 const AIM: f64 = 180.0;
@@ -126,7 +126,7 @@ impl Levels {
         self.share(..=DARK as usize)
     }
 
-    /// As the picture would have been by so many times the light: what is burnt out has at least a level of 245.
+    /// As the picture would have been by so many times the light: what is burnt out has at least a level of 232.
     fn by(&self, times: f64) -> Levels {
         let mut l = Levels { of: [0; 256], n: self.n };
         for (v, n) in self.of.iter().enumerate() {
@@ -200,7 +200,7 @@ impl Far {
     fn goes_on(&mut self, ts_ns: i64, mm: f64) -> bool {
         let &(last, ln) = self.seen.back().expect("never empty");
         let dt = (ts_ns - last) as f64 * 1e-9;
-        if dt > 0.5 || (mm.ln() - ln).abs() > 0.1 + FASTEST * dt {
+        if !(0.0..0.5).contains(&dt) || (mm.ln() - ln).abs() > 0.1 + FASTEST * dt {
             return false;
         }
         self.seen.push_back((ts_ns, mm.ln()));
@@ -286,8 +286,9 @@ impl Regulator {
             self.fast = Some((ts_ns, self.speed(ts_ns).max(v)));
         }
         let Some(mm) = far_mm.filter(|v| v.is_finite() && *v > 1.0) else { return };
+        // one out of its turn tells nothing; a clock that went back for good is another one
         if let Some(f) = &mut self.far
-            && (ts_ns <= f.seen.back().expect("never empty").0 || f.goes_on(ts_ns, mm))
+            && ((-CARRIED_NS..=0).contains(&(ts_ns - f.seen.back().expect("never empty").0)) || f.goes_on(ts_ns, mm))
         {
             return;
         }
@@ -423,7 +424,7 @@ impl Dial {
     /// Whether what is asked for is another from now on. `due`: the board is told again anyway, which is when one gets longer.
     pub fn turn(&mut self, want: &Want, now_ns: i64, due: bool) -> bool {
         let of = |i: usize| want.us[i] / self.us[i] as f64;
-        let since = self.turned_ns.map_or(i64::MAX, |t| now_ns - t);
+        let since = self.turned_ns.map_or(i64::MAX, |t| (now_ns - t).abs());
         let shorter = (0..2).any(|i| of(i) < LET_BE[0]);
         if !(shorter && since >= AGAIN_NS || due && (0..2).any(|i| of(i) > LET_BE[1])) {
             return false;
@@ -551,6 +552,23 @@ mod tests {
         r.seen(ts + FRAME, None, None, 1280);
         r.seen(ts + 2 * FRAME, Some(f64::NAN), Some(f64::NAN), 1280);
         assert_eq!(r.want(ts, None, 2500.0).unwrap().us[0], after);
+    }
+
+    #[test]
+    fn a_clock_that_begins_anew_stops_nothing() {
+        let (mut r, mut d) = (Regulator::default(), Dial::new([800; 2]));
+        for (begin, mm) in [(9_000_000_000_000, 400.0), (0, 200.0)] {
+            for n in 0..60 {
+                let ts = begin + n * FRAME;
+                r.seen(ts, Some(mm), Some(100.0), 1280);
+                r.picture(ts, d.us[0], 1.0, 0, &plain(level(2.0, d.us[0] as f64, mm)));
+                if let Some(w) = r.want(ts, None, 2500.0) {
+                    d.turn(&w, ts, n % 15 == 0);
+                }
+            }
+            let v = level(2.0, d.us[0] as f64, mm);
+            assert!((155..=200).contains(&v), "at {mm} mm: {} us, {v}", d.us[0]);
+        }
     }
 
     #[test]

@@ -548,14 +548,14 @@ class Pair(st.Guide):
         self.without = all(told)
         return ["--boardless"] if self.without else []
 
-    def start(self, name, *flashes):
+    def start(self, name, *flashes, more=()):
         """As with one phone. A flash is measured for the one and then for the other: it takes twice as long."""
         self.close()
         self.aim()
         k = self.kept() if self.kept().get("led_us") == self.a.led_us else {}
         self.isos = [iso or k.get(x) or self.ISO for iso, x in zip(self.isos, ("iso", "iso_b"))]
         self.begun, self.waved = time.monotonic(), False
-        self.run = Both(self, name, Path(self.a.calibrations).parent if name.startswith("scan") else self.new, "--iso", str(self.isos[0]), "--iso-b", str(self.isos[1]), "--adjust", "live", *self.beside(name), *(x for f in flashes for x in ("--flash", f)))
+        self.run = Both(self, name, Path(self.a.calibrations).parent if name.startswith("scan") else self.new, "--iso", str(self.isos[0]), "--iso-b", str(self.isos[1]), "--adjust", "live", *self.beside(name), *(x for f in flashes for x in ("--flash", f)), *more)
         self.show(text="Catching the flash for the one phone, then for the other. Hold them over the board and keep still for half a minute.", alert="", progress=0.02)
         ratio, lin = [None, None], lambda x: (x / 255) ** 2.2
         for h in self.frames(120):
@@ -817,4 +817,5 @@ class Pair(st.Guide):
         two = lambda k, d=0: " / ".join(number(x[H[k]] if x is not None else None, d) for x in last)  # noqa: E731
         each = {"frames accepted": re.sub(r"(\d+)", r"\1%", two("accept")), "distance, mm": two("distance"), "corners": two("corners"), "corner error, px": two("rms", 2), "line, px": two("laser"), "points held": " / ".join(str(e.get("points", "-")) for e in eyes), "tracker, ms": " / ".join(number(e.get("ms"), 1) for e in eyes)}
         lit = s.get("strobe") or {}
+        each["flash, ms (burnt out)"] = " / ".join(self.lit(lit.get(e)) for e in EYES)
         return [[k, each.get(k, v)] for k, v in rows] + ([["both open, ms", number(lit["overlap_ms"], 1)]] if lit.get("overlap_ms") is not None else [])

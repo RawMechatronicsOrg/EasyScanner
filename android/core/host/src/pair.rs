@@ -627,7 +627,7 @@ impl Run {
 
 /// `easyscanner-host pair`: both phones, in hosted mode, stream to this PC until it is asked to end or both are over.
 pub fn run(phones: [&str; 2], o: &Options) -> Result<Summary, String> {
-    if o.strobe.pulses.iter().any(|p| !p.is_led() && p.every != 1) {
+    if o.strobe.pulses.iter().any(|p| !p.is_led() && (p.every != 1 || p.widths.steps().len() > 1)) {
         return Err("--flash: a pair's laser goes with every flash, for the board keeps its driver awake only then".into());
     }
     let two = o.calibrations.join(TWO);

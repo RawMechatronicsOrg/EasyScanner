@@ -247,6 +247,18 @@ impl Options {
         Ok(self)
     }
 
+    /// A laser in every second frame would always meet the same one of two flashes: it is lit in two frames in a row and not in the
+    /// next two. In every frame it meets both.
+    fn laser_in_both(mut self) -> Options {
+        if self.two.is_some() {
+            for p in self.pulses.iter_mut().filter(|p| !p.is_led() && p.every == 2 && p.widths.steps().len() == 1) {
+                let us = p.longest();
+                *p = Pulse { widths: Widths::of(&[us, us, 0, 0]).unwrap_or(p.widths), every: 1, phase: 0, ..*p };
+            }
+        }
+        self
+    }
+
     /// What is to be told before anything flashes.
     fn warning(&self) -> Option<&'static str> {
         let turns = self.two.is_some() || self.pulses.iter().any(|p| p.is_led() && (p.widths.steps().len() > 1 || p.every > 1));
@@ -781,14 +793,15 @@ impl Core {
         if first && matches!(self.stage, Stage::Run) && t.made == self.state {
             let laser = self.pulses.iter().find(|p| !p.is_led()).map(|p| {
                 let n = line.number(from_ns) + 1;
-                let n = (n..n + p.every as i64).find(|&n| p.fires(n + self.offset)).unwrap_or(n);
+                let n = (n..n + p.round()).find(|&n| p.fires(n + self.offset)).unwrap_or(n);
                 json!({"ts_ns": line.time_ns(n), "every": p.every})
             });
+            let pulses: Value = self.pulses.iter().map(|p| (p.output.to_string(), json!(p.widths.steps()))).collect::<serde_json::Map<_, _>>().into();
             let mut text = format!("flashing in step: a frame every {:.4} ms, clock good to {:.2} ms", line.period / 1e6, fit.min_rtt_us / 2000.0);
             if self.pulses.iter().any(|p| !p.is_led()) && !(self.lit && self.pulses.iter().any(Pulse::is_led)) {
                 text += "; no LED lights the laser's frames, so the line is placed by the shutter, up to 10 ms from its flash: hold still";
             }
-            self.said.push((text, json!({"what": "running", "period_ns": line.period, "trim_us": self.trim_ns / 1000, "lit": self.lit, "laser": laser})));
+            self.said.push((text, json!({"what": "running", "period_ns": line.period, "trim_us": self.trim_ns / 1000, "lit": self.lit, "laser": laser, "pulses": pulses})));
         }
     }
 
@@ -1013,7 +1026,7 @@ impl Board {
 
     /// What it is to run of what was asked for, how long an LED's pulse may be, and what a person is told of it.
     pub(crate) fn fit(&self, o: &Options) -> (Options, u32, Vec<(String, Value)>) {
-        let (o, less) = if self.cycles { (o.clone(), None) } else { o.without_cycles() };
+        let (o, less) = if self.cycles { (o.clone().laser_in_both(), None) } else { o.without_cycles() };
         let mut told: Vec<(String, Value)> = o.warning().map(|w| (w.to_string(), json!({"what": "warning"}))).into_iter().collect();
         told.extend(less.map(|t| (t, json!({"what": "no cycle"}))));
         (o, self.led_most_us, told)
@@ -1590,6 +1603,24 @@ pub(crate) mod tests {
         assert_eq!(t.path(77), "/strobe?owner=77&t0_us=5&period_ns=33321484&hold_ms=2000&d=1500,23294,2,0");
         let t = Train { pulses: vec![(p, 23_294)], ..t };
         assert!(t.path(77).ends_with("&b=300|1200|0,23294,2,1"));
+    }
+
+    /// Of two flashes in turn each comes with the laser and without: in every second frame it would only ever meet the short one.
+    #[test]
+    fn the_laser_meets_both_of_two_flashes() {
+        let o = Options::new("").with(pulses(&["a=300", "d=1500/2"]), false, Some(4.0)).unwrap().laser_in_both();
+        let mut c = Core::lit(&Options { measure: false, ..o }, 2500);
+        let mut w = World::new();
+        let told = play(&mut w, &mut c, 0, 600);
+        let (n, _) = check(&w, &told);
+        let count = |us: i64, laser: bool| told.iter().filter(|t| t.1.flash_ns == Some(us * 1000) && t.1.laser == Some(laser)).count();
+        let all = [count(300, true), count(1200, true), count(300, false), count(1200, false)];
+        assert!(n > 350 && all.iter().sum::<usize>() == n && all.iter().all(|k| k * 5 > n), "{all:?} of {n}");
+        // one that is in every frame, or has a cycle of its own, stays as it is
+        for d in ["d=2500", "d=1500|0|0"] {
+            let o = Options::new("").with(pulses(&["a=300", d]), false, Some(4.0)).unwrap();
+            assert_eq!(o.clone().laser_in_both().pulses, o.pulses);
+        }
     }
 
     #[test]
