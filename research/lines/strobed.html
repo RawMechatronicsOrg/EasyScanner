@@ -107,10 +107,24 @@ details summary { cursor: pointer; color: var(--soft); } details pre { margin: 1
 .steps { counter-reset: n; display: grid; gap: 22px; margin-top: 28px; } .steps > li { counter-increment: n; position: relative; padding-left: 44px; max-width: 48em; } .steps > li::before { content: counter(n); position: absolute; left: 0; top: 0; width: 28px; height: 28px; display: grid; place-content: center; border: 2px solid var(--line-strong); border-radius: 50%; font-weight: 600; font-size: 15px; } .steps b { font-weight: 600; } .steps p { color: var(--soft); }
 .code { position: relative; margin-top: 10px; } .code pre { margin: 0; padding: 14px 16px; overflow: auto; background: var(--surface); border-radius: 6px; color: var(--soft); font: 14px/1.5 "Geist Mono", ui-monospace, monospace; } .code button { position: absolute; right: 8px; top: 8px; min-height: 34px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 5px; background: var(--canvas); font-size: 15px; }
 
+/* ── two phones: both pictures, each with its number and what it lacks; a map for each; what is to be known on every screen ── */
+.heads { display: grid; gap: 6px; } .heads div { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line-strong); border-radius: 6px; overflow: hidden; } .heads p { font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }
+.heads label { position: relative; display: grid; place-content: center; min-height: 44px; color: var(--soft); cursor: pointer; } .heads label + label { border-left: 1px solid var(--line-strong); } .heads label:hover { background: var(--surface); } .heads input { position: absolute; opacity: 0; } .heads label:has(:checked) { background: var(--raised); color: var(--text); font-weight: 600; box-shadow: inset 0 -3px var(--amber); } .heads label:has(:disabled) { color: var(--quiet); background: none; cursor: not-allowed; } .heads label:has(:focus-visible) { outline: 3px solid var(--amber); outline-offset: -3px; }
+.see.two { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: var(--canvas); } .see.two canvas { height: auto; aspect-ratio: 4 / 3; object-fit: contain; border-radius: 6px; background: #000; } #home .see.two, .side .see.two { aspect-ratio: auto; }
+.tag { position: absolute; inset: 0 calc(50% + 2px) 0 0; display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; padding: 8px; border-radius: 6px; pointer-events: none; } #tag-b { inset: 0 0 0 calc(50% + 2px); } .tag span { padding: 1px 9px; border-radius: 4px; background: #000b; color: var(--text); font-size: 15px; white-space: nowrap; } .tag b { font-weight: 600; font-size: 20px; line-height: 1.2; margin-right: 6px; }
+.tag i { padding: 2px 9px; border-radius: 4px; background: var(--amber); color: var(--on-amber); font-style: normal; font-weight: 600; font-size: 15px; white-space: nowrap; } .tag.marked { box-shadow: inset 0 0 0 3px var(--amber); } .tag.gone { background: #000a; box-shadow: inset 0 0 0 3px var(--missing); } .tag.gone i { background: var(--missing); color: #000; }
+.desk:has(> .see.two) { grid-template-rows: auto minmax(158px, 1fr); } .desk:has(> .see.two) .log { height: auto; } #work:has(.see.two:not([hidden])) { grid-template-columns: minmax(0, 1fr) clamp(440px, 36vw, 640px); }
+#wheels { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; } #wheels svg { display: block; width: 100%; max-height: 380px; } #wheels path { stroke: var(--canvas); stroke-width: 2.5; } #wheels p { margin-bottom: 8px; text-align: center; color: var(--soft); } #wheels .now { color: var(--amber); font-weight: 600; }
+#bands { display: grid; } #bands div { display: flex; align-items: center; gap: 10px 20px; padding: 8px var(--gap); border-top: 1px solid var(--line); background: var(--surface); } #bands .watch { box-shadow: inset 6px 0 var(--missing); } #bands b { font-weight: 600; color: var(--amber); } #bands p { flex: 1; color: var(--soft); } #bands .act { min-height: 44px; padding: 0 18px; font-size: 16px; white-space: nowrap; } body:has(#bands:not([hidden])) { grid-template-rows: 64px auto minmax(0, 1fr); }
+
+:root[data-heads="2"] :is(#mode, #kill, #lit) { white-space: nowrap; }
+@media (max-width: 1500px) { :root[data-heads="2"] :is(header, #path) { gap: 20px; } }
+@media (max-height: 800px) and (min-width: 1081px) { #home .see.two canvas { aspect-ratio: 2.4; object-fit: cover; } :root[data-heads="2"] .words { gap: 14px; } :root[data-heads="2"] .words h1 { font-size: 32px; } :root[data-heads="2"] .words .lead { font-size: 18px; } }
 #gone { position: fixed; inset: 0; display: grid; place-content: center; gap: 8px; background: #000c; text-align: center; }
 @media (max-width: 1080px) {
   html, body { height: auto; } body { grid-template-rows: auto auto; } header { flex-wrap: wrap; gap: 12px 20px; padding: 10px var(--gap); }
   #home, #pair, #work, #setup { grid-template-columns: minmax(0, 1fr); } #work { padding: 0 var(--gap); } #stage { height: 60vh; margin: 0 calc(-1 * var(--gap)); } #pair .see { aspect-ratio: 4 / 3; } .scan { grid-template-columns: 120px 1fr; gap: 4px 16px; } .scan :is(img, .blank) { width: 120px; height: 90px; grid-row: span 4; }
+  #work:has(.see.two:not([hidden])) { grid-template-columns: minmax(0, 1fr); } #pair .see.two { aspect-ratio: auto; } body:has(#bands:not([hidden])) { grid-template-rows: auto auto auto; } #bands div { flex-wrap: wrap; } #bands p { flex-basis: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } .tool .screen, .tool .screen span { animation: none; } .tool .screen span { padding-left: 12px; } }
 </style>
@@ -122,11 +136,13 @@ details summary { cursor: pointer; color: var(--soft); } details pre { margin: 1
     <button id="voice" data-do="mute" aria-pressed="false" aria-label="Voice guidance"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v8h5l7 6V6L9 12z" fill="currentColor"/><g class="waves"><path d="M20.5 12a5.500 5.500 0 0 1 0 8"/><path d="M24.500 8a11 11 0 0 1 0 16"/></g><path class="slash" d="M21.500 12.500l7 7M28.500 12.500l-7 7"/></svg></button>
     <button id="kill" data-do="home" hidden>Turn off laser and flash</button></div>
 </header>
+<div id="bands" role="alert" hidden></div>
 
 <main id="home" hidden>
   <aside>
     <div class="see" data-picture><div class="none" id="blind">The phone’s picture will be here</div></div>
     <ul class="kit" id="kit"></ul>
+    <fieldset class="heads" id="heads" hidden></fieldset>
     <fieldset class="modes" id="modes" hidden></fieldset>
     <div id="begin"></div>
   </aside>
@@ -137,7 +153,7 @@ details summary { cursor: pointer; color: var(--soft); } details pre { margin: 1
   <div class="desk"><div class="see" data-picture></div><pre class="log" aria-label="Log"></pre></div>
   <div class="words"><h1 data-t="title"></h1><p class="soft" data-t="small"></p><p class="lead" data-t="text"></p><p class="error" data-t="error"></p><ol class="checks" data-h="checks"></ol>
     <div class="meter" id="meter" hidden><div class="names"><span style="left:46%">3× needed</span></div><div class="rail"><div class="fill"></div><div class="need" style="left:46%"></div></div><p class="soft"></p></div>
-    <svg id="wheel" viewBox="-104 -104 208 208" role="img" aria-label="Map of the views: the dot is the phone, seen from above" hidden></svg><div class="bars" id="bars" hidden></div><canvas id="range" hidden></canvas>
+    <svg id="wheel" viewBox="-104 -104 208 208" role="img" aria-label="Map of the views: the dot is the phone, seen from above" hidden></svg><div id="wheels" hidden></div><div class="bars" id="bars" hidden></div><canvas id="range" hidden></canvas>
     <div class="long" data-bar><i></i></div><div class="chips" data-h="chips"></div><div class="nums" data-h="nums"></div><div class="acts" data-h="buttons"></div>
     <details id="details"><summary>What the program reported</summary><pre></pre></details></div>
 </main>
@@ -177,6 +193,7 @@ curl.exe -L -o D:/models/da3/DA3-BASE/model.safetensors https://huggingface.co/d
 </main>
 <div id="gone" hidden><h1>The program does not answer</h1><p class="soft">It has ended or was not started yet. This page goes on by itself once it is there.</p></div>
 <div hidden><canvas id="picture" width="1440" height="1080"></canvas><div id="alert" role="status"></div></div>
+<div hidden id="spare"><canvas id="picture-b" width="1440" height="1080"></canvas><div class="tag" id="tag-a"></div><div class="tag" id="tag-b"></div></div>
 
 <script>
 const $ = id => document.getElementById(id), all = (s, e = document) => [...e.querySelectorAll(s)], still = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -184,11 +201,12 @@ const safe = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;"
 const put = (e, html) => { if (e.was !== html) e.innerHTML = e.was = html; }, post = (path, body) => fetch(path, { method: "POST", body });
 const icon = (d, c) => `<svg viewBox="0 0 22 22" fill="none" stroke="var(--${c})" stroke-width="2.5">${d}</svg>`, YES = icon('<path d="M4 11.5l5 5L18.5 6"/>', "soft"), NO = icon('<path d="M5 5l12 12M17 5L5 17"/>', "missing"), WAIT = icon('<circle cx="11" cy="11" r="7"/>', "line-strong"), NOW = icon('<circle cx="11" cy="11" r="7"/>', "amber");
 let n = 0, l = -1, ui = {}, live = {}, clouds = -1, solids = -1, tab = "model", spot = null, stage = "", lines = [], clicked = -1e4;
+let m = 0, seenB = false;      // of the second phone's picture, as n and what words() is told of the first's
 
 /* ── the camera's picture and what the engine found in it ── */
 const LAYER = { 1: ["#ffa746", 6], 3: ["#8f6a3a", 2], 9: ["#35d39a", 4], 19: ["#ffd166", 9], 10: ["#7dffce", 5], 11: ["#2a7a5c", 3], 17: ["#ff9d3c", 5], 18: ["#ff5d5d", 4] };
-function picture(img, size, draw) {
-  const c = $("picture"), g = c.getContext("2d");
+function picture(img, size, draw, c = $("picture"), map = ui.maps?.[0] || ui.map) {
+  const g = c.getContext("2d");
   if (c.width !== size[0] || c.height !== size[1]) { c.width = size[0]; c.height = size[1]; }
   g.drawImage(img, 0, 0, c.width, c.height);
   const f = new Float32Array(draw.buffer);
@@ -201,7 +219,7 @@ function picture(img, size, draw) {
     }
     i += dim * m;
   }
-  if (ui.view === "map" && ui.map?.area) ui.map.area.forEach((r, y) => r.forEach((v, x) => { if (!v) { g.fillStyle = "#ffa74626"; g.fillRect(x * c.width / 6 + 4, y * c.height / 4 + 4, c.width / 6 - 8, c.height / 4 - 8); } }));
+  if (ui.view === "map" && map?.area) map.area.forEach((r, y) => r.forEach((v, x) => { if (!v) { g.fillStyle = "#ffa74626"; g.fillRect(x * c.width / 6 + 4, y * c.height / 4 + 4, c.width / 6 - 8, c.height / 4 - 8); } }));
 }
 
 /* ── the stage: mm, the board's frame, z up ── */
@@ -340,7 +358,7 @@ function draw(ms) {
   const solid = G.skin && (v === "gaps" || v === "build" && ui.jobs?.[2]?.[1] === "done" || v === "model" && tab !== "points"), red = v === "gaps" || v === "model" && tab === "gaps" ? 1 : 0;
   if (!solid && G.n && v !== "place") { gl.useProgram(DOTS.p); gl.uniformMatrix4fv(DOTS.u.m, false, M); gl.uniform1f(DOTS.u.size, 1.3 * HH * k); gl.uniform1f(DOTS.u.dim, dark ? .85 : 1); gl.uniform1f(DOTS.u.low, G.low); gl.uniform1f(DOTS.u.high, G.high); gl.bindVertexArray(G.cloud); gl.drawArrays(gl.POINTS, 0, G.n); }
   if (solid) { gl.useProgram(SKIN.p); gl.uniformMatrix4fv(SKIN.u.m, false, M); gl.uniform1f(SKIN.u.coloured, G.tex ? (red ? .55 : 1) : 0); gl.uniform1f(SKIN.u.red, red); gl.uniform1f(SKIN.u.dim, dark ? .8 : 1); gl.uniform3fv(SKIN.u.eye, unit(sub(eye, cam.at))); gl.bindTexture(gl.TEXTURE_2D, G.tex); gl.bindVertexArray(G.skin); gl.drawElements(gl.TRIANGLES, G.nSkin, gl.UNSIGNED_INT, 0); }
-  const p = []; if (sc?.at) phone(p, sc.at, AMBER, unit(sc.look));
+  const p = []; for (const q of sc?.heads || (sc?.at ? [sc] : [])) phone(p, q.at, q.off ? [.4, .33, .25] : AMBER, unit(q.look)); if (sc?.heads) thick(p, sc.heads[0].at, sc.heads[1].at, 6, [...AMBER, .5]);
   const spots = v === "gaps" ? ui.places || [] : [], centre = G.mid || mid;
   if (spot === null) spots.forEach(s => { const at = ui.board ? rim(s.at) : s.at; thick(p, at, at.map((x, i) => centre[i] + (x - centre[i]) * .3), 2.5, [...AMBER, .7]); if (!ui.board) phone(p, s.at, AMBER); });
   flat(p, true);
@@ -355,12 +373,12 @@ canvas.addEventListener("wheel", e => { const far = ui.view === "room"; goal.r =
 const pressed = () => { all("[data-spot]").forEach(b => b.setAttribute("aria-pressed", String(spot === +b.dataset.spot))); all("[data-tab]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tab === tab))); $("legend").hidden = !(ui.view === "gaps" || ui.view === "model" && tab === "gaps"); };
 
 /* ── what goes beside the picture ── */
-function wheel(m) {
+function wheel(m, to = $("wheel")) {
   const xy = (r, a) => `${(r * Math.cos(a)).toFixed(2)} ${(r * Math.sin(a)).toFixed(2)}`, part = (r0, r1, a) => `M${xy(r1, a)}A${r1} ${r1} 0 0 1 ${xy(r1, a + Math.PI / 4)}L${xy(r0, a + Math.PI / 4)}A${r0} ${r0} 0 0 0 ${xy(r0, a)}Z`;
   const fill = i => m.to === i ? "var(--amber)" : m.cells[i] >= m.need ? "var(--laser)" : m.cells[i] ? "color-mix(in srgb, var(--laser) 40%, var(--raised))" : "var(--raised)", blink = i => m.to === i && !still ? '<animate attributeName="opacity" values="1;.35;1" dur="1.6s" repeatCount="indefinite"/>' : "";
   let s = ""; for (let ring = 2; ring >= 1; ring--) for (let i = 0; i < 8; i++) { const c = 1 + 8 * (ring - 1) + i; s += `<path d="${part(ring === 2 ? 50 : 21, ring === 2 ? 100 : 50, (i * 45 - 22.5) * Math.PI / 180)}" fill="${fill(c)}">${blink(c)}</path>`; }
-  put($("wheel"), s + `<circle r="20" fill="${fill(0)}">${blink(0)}</circle><circle id="dot" r="7" fill="var(--text)" stroke="#000" stroke-width="2.5"/>`);
-  const d = $("dot"); d.setAttribute("visibility", m.dot ? "visible" : "hidden"); if (m.dot) { const k = 100 / Math.max(1, Math.hypot(...m.dot)); d.setAttribute("cx", k * m.dot[0]); d.setAttribute("cy", k * m.dot[1]); }
+  put(to, s + `<circle r="20" fill="${fill(0)}">${blink(0)}</circle><circle r="7" fill="var(--text)" stroke="#000" stroke-width="2.5"/>`);
+  const d = to.lastElementChild; d.setAttribute("visibility", m.dot ? "visible" : "hidden"); if (m.dot) { const k = 100 / Math.max(1, Math.hypot(...m.dot)); d.setAttribute("cx", k * m.dot[0]); d.setAttribute("cy", k * m.dot[1]); }
 }
 function range(q) {      // from above: the phone at the bottom, what the laser's line lies on before it
   const c = $("range"), r = c.getBoundingClientRect(), k = devicePixelRatio || 1, g = c.getContext("2d"), css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim(); c.width = r.width * k; c.height = r.height * k; g.scale(k, k);
@@ -368,6 +386,25 @@ function range(q) {      // from above: the phone at the bottom, what the laser'
   for (let m = 1000; m <= q.far; m += 1000) { g.beginPath(); g.arc(x, y, m * s, Math.PI * 1.15, Math.PI * 1.85); g.strokeStyle = css("--line"); g.lineWidth = 1.5; g.stroke(); g.fillStyle = css("--quiet"); g.fillText(m / 1000 + " m", x + 4, y - m * s - 4); }
   g.fillStyle = css("--laser"); for (const [a, z] of q.points) g.fillRect(x + a * s - 1.5, y - z * s - 1.5, 3, 3); g.beginPath(); g.arc(x, y, 7, 0, 2 * Math.PI); g.fillStyle = css("--amber"); g.fill();
 }
+
+/* ── two phones, and the choice between one and two ── */
+function heads() {
+  const h = ui.heads; $("heads").hidden = !h; if (!h) return;
+  put($("heads"), `<div role="radiogroup" aria-label="With how many phones">${["One phone", "Two phones"].map((t, i) => `<label><input type="radio" name="heads" value="${i + 1}"${i && !h.two ? " disabled" : ""}>${t}</label>`).join("")}</div>${h.why ? `<p class="quiet">${safe(h.why)}</p>` : ""}`);
+  all("[name=heads]").forEach(i => { if (document.activeElement !== i) i.checked = +i.value === h.n; });
+}
+function pair(j, root) {
+  const slot = root.querySelector("[data-picture]"), away = $("picture-b"), rest = [away, $("tag-a"), $("tag-b")], w = j.watch;
+  document.documentElement.dataset.heads = j.two ? 2 : 1; if (root.id === "home") heads(); if (slot) slot.classList.toggle("two", !!j.two);
+  const to = j.two && slot || $("spare"); if (away.parentElement !== to) to.append(...rest);
+  put($("bands"), (w ? `<div class="watch">${NO}<p><b>The phones moved on the mount.</b> ${safe(w.text)}${w.scans ? " Finish this scan, then calibrate again." : ""}</p>${w.scans ? "" : '<button class="act" data-do="calibrate">Calibrate again</button>'}<button class="act" data-do="fine">Go on all the same</button></div>` : "") + (j.news ? `<div><b>${safe(j.news)}</b></div>` : "")); $("bands").hidden = !w && !j.news;
+  const maps = j.two && ui.view === "map" && ui.maps; $("wheels").hidden = !maps;
+  if (maps) { put($("wheels"), maps.map(q => `<div><p>${safe(q.name)}</p><svg viewBox="-104 -104 208 208" role="img" aria-label="Map of the views of the ${safe(q.name)}: the dot is the phone, seen from above"></svg></div>`).join("")); maps.forEach((q, i) => { const e = $("wheels").children[i]; e.firstElementChild.className = q.to === null ? "" : "now"; wheel(q, e.lastElementChild); }); }
+  if (!j.two) return;
+  j.two.forEach((q, i) => { const e = rest[i + 1]; e.className = "tag" + (q.gone ? " gone" : q.mark ? " marked" : ""); put(e, `<span>${q.number ? `<b>${q.number}</b>` : ""}${q.side}</span>${q.mark ? `<i>${safe(q.mark)}</i>` : ""}`); });
+  if (seenB) $("blind").hidden = true; if (ui.screen !== "home") $("mode").textContent += ", two phones";
+}
+document.addEventListener("change", e => { if (e.target.name === "heads") { post("/phones/" + e.target.value); e.target.blur(); } });
 
 /* ── the words ── */
 const ART = { board: '<g stroke="var(--amber)"><path d="M84 22l54 25-54 25-54-25z"/><path d="M57 34.500l54 25M57 59.500l54-25"/><path d="M68 42v-11l17-8 15 7v11l-16 8zM68 31l16 8 16-9M84 39v10" fill="var(--canvas)"/><path d="M20 58c10 22 44 32 78 28M88 79l11 7-10 8"/></g><g stroke="var(--quiet)"><rect x="160" y="16" width="16" height="30" rx="3" transform="rotate(24 168 31)"/><path d="M155 34l-36 8" stroke-dasharray="1 6"/></g>',
@@ -415,8 +452,9 @@ function words(j) {
   $("mode").textContent = ui.screen === "home" || !j.mode ? "" : { board: "Board-driven", world: "World-anchored", tool: "Scan tool" }[j.mode] || ""; $("kill").hidden = !j.lit; $("lit").textContent = j.lit ? "" : "Laser and flash are off";
   const on = String(!j.muted), b = $("voice"); if (b.getAttribute("aria-pressed") !== on) { if (b.title) { $("told").textContent = `Voice guidance is ${j.muted ? "off" : "on"}`; setTimeout(() => $("told").textContent = "", 2500); } b.setAttribute("aria-pressed", on); } b.title = `Voice guidance is ${j.muted ? "off" : "on"}`;
   if (page === "home") home(); else if (page === "setup") setup(); else step(root);
+  pair(j, root);
   if (stage !== ui.view + page) { stage = ui.view + page; spot = null; tab = "model"; aim(); pressed(); }
-  if (j.log.length) lines = lines.concat(j.log).slice(-60); if (root.querySelector(".log")) put(root.querySelector(".log"), lines.slice(-18).map(x => `<span>${safe(x).replace(/ (\*\*|!) .*/, m => `<i>${m}</i>`)}</span>`).join(""));
+  if (j.log.length) lines = lines.concat(j.log).slice(-60); if (root.querySelector(".log")) put(root.querySelector(".log"), lines.slice(j.two ? -30 : -18).map(x => `<span>${safe(x).replace(/ (\*\*|!) .*/, m => `<i>${m}</i>`)}</span>`).join(""));
 }
 document.addEventListener("click", async e => {
   const c = e.target.closest("[data-copy]"); if (c) { try { await navigator.clipboard.writeText(c.nextElementSibling.textContent); c.textContent = "Copied"; } catch { c.textContent = "Copy it by hand"; } return setTimeout(() => c.textContent = "Copy", 2000); }
@@ -430,10 +468,11 @@ document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.da
 async function loop() {
   for (let seen = false; ;) {
     try {
-      const j = await (await fetch(`/live?n=${n}&l=${Math.max(0, l)}`)).json(); live = j; ui = j.ui; l = j.l; $("gone").hidden = true; board(j.board);
+      const j = await (await fetch(`/live?n=${n}&m=${m}&l=${Math.max(0, l)}`)).json(); live = j; ui = j.ui; l = j.l; $("gone").hidden = true; board(j.board);
       if (j.jpg !== undefined) { n = j.n; seen = !!j.jpg; if (seen) picture(await createImageBitmap(new Blob([bytes(j.jpg)], { type: "image/jpeg" })), j.size, bytes(j.draw)); }
+      if (j.b?.jpg !== undefined) { const c = $("picture-b"); m = j.b.n; seenB = !!j.b.jpg; if (seenB) picture(await createImageBitmap(new Blob([bytes(j.b.jpg)], { type: "image/jpeg" })), j.b.size, bytes(j.b.draw), c, ui.maps?.[1]); else c.getContext("2d").clearRect(0, 0, c.width, c.height); }
       j.seen = seen; words(j); if (j.cloud !== clouds) { clouds = j.cloud; await loadCloud(); if (ui.view !== "scan") aim(); } if (j.solid !== solids) { solids = j.solid; loadSolid(); }
-    } catch (e) { if (!(e instanceof TypeError)) console.error(e); $("gone").hidden = false; n = 0; l = -1; clouds = solids = -1; lines = []; await new Promise(r => setTimeout(r, 1000)); }
+    } catch (e) { if (!(e instanceof TypeError)) console.error(e); $("gone").hidden = false; n = m = 0; l = -1; clouds = solids = -1; lines = []; await new Promise(r => setTimeout(r, 1000)); }
   }
 }
 loop(); room(); requestAnimationFrame(draw);
