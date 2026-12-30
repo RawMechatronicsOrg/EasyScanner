@@ -137,7 +137,7 @@ class Both(st.Live):
         self.guide, self.eyes, self.log, self.second, self.hold = guide, guide.eyes, Path(a.out) / f"{name}.log", {}, Held()
         late = {a.phone: a.readout_ns, a.second: a.readout_ns_b or a.readout_ns}
         self.begin(["pair", *guide.urls, "--out", st.wsl(a.out), "--config", st.wsl(a.config), "--control", str(st.CONTROL), "--view", str(st.VIEW), "--no-stdin", "--script", "none", "--calibrations", st.wsl(calibrations), "--quiet",
-                    "--max-long-side", str(a.long_side), *(["--bitrate", str(a.bitrate)] if a.bitrate else []), *(["--fps", str(a.fps)] if a.fps else []), "--strobe", a.strobe,
+                    "--max-long-side", str(a.long_side), *(["--bitrate", str(a.bitrate)] if a.bitrate else []), "--strobe", a.strobe,
                     "--readout-ns", str(late[guide.urls[0]]), "--readout-ns-b", str(late[guide.urls[1]]), *options])
         guide.two[1].live = True
 
@@ -282,7 +282,7 @@ class Pair(st.Guide):
         self.good, self.looked = [{"board": 0.0, "line": 0.0} for _ in EYES], 0.0      # when each phone last had what, and when that was looked for
         self.saw, self.traces, self.needs = [None, None], [0.0, 0.0], ()
         self.away, self.lost, self.watch, self.waved, self.news = {}, set(), k.get("watch"), False, ("", 0.0)      # `away`: since when, and whether it was said
-        self.begun, self.gone_at, self.known, self.rig = 0.0, None, (None, None), Rig()
+        self.begun, self.gone_at, self.known, self.rig, self.problem = 0.0, None, (None, None), Rig(), None
         self.arrange()
 
     # ── which phone is which ──
@@ -349,6 +349,8 @@ class Pair(st.Guide):
     def show(self, step=None, title=None, text=None, say=None, **more):
         if step is not None:
             self.needs, self.begun = (), time.monotonic()
+        if title == "Still too bright":
+            text = f"{text} With two phones the shutters stay open twice as long as with one, so the room has to be twice as dark."
         # the guide's own words are of one phone
         title, text = (re.sub(r"\b([Tt]he) phone\b(?!s| \()", r"\1 phones", x) if x else x for x in (title, text))
         super().show(step, title, text, say, **more)
@@ -401,6 +403,12 @@ class Pair(st.Guide):
                     self.tell(f"The {self.called(i)} dropped out. " + ("Both are gone now." if len(self.away) == 2 else "The scan goes on with the other." if self.now == "scan" else "Waiting for it."), s["gone"][e])
             elif i in self.away and self.away.pop(i)[1]:
                 self.tell(f"The {self.called(i)} is back.")
+        text = (s.get("strobe") or {}).get("problem")          # the lights are off then: nothing is seen, and this is why
+        if not text or not self.problem or self.problem[0] != text:
+            self.problem = text and (text, now, False)
+        elif not self.problem[2] and now - self.problem[1] >= HICCUP:
+            self.problem = text, self.problem[1], True
+            self.tell("The flash waits. " + self.named(text[0].upper() + text[1:]) + ".")
         says = [((s.get("eyes") or {}).get(e) or {}).get("boardless") or {} for e in EYES]
         self.lost = {i for i, b in enumerate(says) if b.get("pose") == "lost" and not b.get("why")}
         text = (s.get("joint") or {}).get("watch")
@@ -479,7 +487,8 @@ class Pair(st.Guide):
         try:
             days, whose = (datetime.now().date() - t.date()).days, [p[e].get("phone_number") for e in EYES]
             said = f"{t.day} {t:%B}, {'today' if days < 1 else 'yesterday' if days == 1 else f'{days} days ago'}. Camera errors {lenses[0]['rms_px']:.2f} and {lenses[1]['rms_px']:.2f} px, the cameras {p['baseline_mm']:.1f} mm apart, known to {p['sure']['shift_mm']:.2f} mm."
-            if any(abs(p[e]["fx"] - x["fx"]) > 0.002 * x["fx"] or p[e]["width"] != x["width"] for e, x in zip(EYES, lenses)):
+            # as near as the host asks (host/src/pair.rs): what it does not use is no calibration
+            if any(abs(p[e]["fx"] / x["fx"] - 1) > 1e-3 or (p[e]["width"], p[e]["height"]) != (x["width"], x["height"]) for e, x in zip(EYES, lenses)):
                 return False, "The files of the two phones’ calibration do not belong together. Calibrate again."
         except (KeyError, TypeError):
             return False, "The two phones’ calibration cannot be read. Calibrate again."
@@ -557,7 +566,7 @@ class Pair(st.Guide):
                 ratio[i] = (lin(max(v)) - lin(min(v))) / max(lin(min(v)), 1e-5)
             least = min((r for r in ratio if r is not None), default=None)
             if m := re.search(r"strobe: (every row of both phones is open together .*)", log):
-                raise Trouble("One flash cannot reach both phones", "At this many frames a second their shutters are not open together for long enough.", [f"Start the guide without --fps {self.a.fps}: then it is the highest that always works." if self.a.fps else "Are --readout-ns and --readout-ns-b those of these phones?"], m[1])
+                raise Trouble("One flash cannot reach both phones", "Their shutters are not open together for long enough at the frame rate that follows from their readouts.", ["Are --readout-ns and --readout-ns-b those of these two phones?"], m[1])
             if m := re.search(r"phone ([ab]): .*cannot be measured", log):
                 adds, at = re.search(rf"phone {m[1]}: .*it adds (-?[\d.]+) of 255", log), EYES.index(m[1])
                 v = self.two[at].levels[-12:]

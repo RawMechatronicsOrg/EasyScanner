@@ -797,7 +797,7 @@ class Pairs(Made):
 
     def setUp(self):
         super().setUp()
-        vars(self.a).update(second=self.B, readout_ns=29_650_000, readout_ns_b=20_000_000, long_side=1440, bitrate=None, fps=None, host="host", mode=None)
+        vars(self.a).update(second=self.B, readout_ns=29_650_000, readout_ns_b=20_000_000, long_side=1440, bitrate=None, host="host", mode=None)
 
     def pair(self):
         first = self.guide()
@@ -821,7 +821,7 @@ class Pairs(Made):
             (at / e).mkdir(parents=True, exist_ok=True)
             for name, o in (("live_intrinsics.json", lens), ("laser_plane.json", {"n": [1.0, 0, 0], "d": 75.0 if e == "a" else -75.0, "rms_mm": 0.1}), ("boardless.json", {"camera": lens})):
                 (at / e / name).write_text(json.dumps(o))
-        told = {"schema": "easyscanner.pair.v1", "b_in_a": self.B_IN_A, "baseline_mm": 150.0, "sure": {"turn_deg": 0.01, "shift_mm": 0.05}, "views": 600, "held_out_px": 0.3, "laser": {"apart_mm": 0.05, "apart_deg": 0.02}, "a": {"width": 1440, "fx": 1000.0, "phone_number": 1}, "b": {"width": 1440, "fx": 1000.0, "phone_number": 2}}
+        told = {"schema": "easyscanner.pair.v1", "b_in_a": self.B_IN_A, "baseline_mm": 150.0, "sure": {"turn_deg": 0.01, "shift_mm": 0.05}, "views": 600, "held_out_px": 0.3, "laser": {"apart_mm": 0.05, "apart_deg": 0.02}, "a": {"width": 1440, "height": 1080, "fx": 1000.0, "phone_number": 1}, "b": {"width": 1440, "height": 1080, "fx": 1000.0, "phone_number": 2}}
         (at / "pair.json").write_text(json.dumps(told | more))
 
 
@@ -931,7 +931,7 @@ class Choice(Pairs):
         self.assertTrue(ok)
         for part in ("today", "0.25 and 0.25 px", "150.0 mm apart", "0.05 mm", "if a phone was taken out of the mount"):
             self.assertIn(part, text)
-        for wrong in ({"a": {"width": 1440, "fx": 1100.0, "phone_number": 1}}, {"a": {"width": 1440, "fx": 1000.0, "phone_number": 5}}, {"sure": None}):
+        for wrong in ({"a": {"width": 1440, "height": 1080, "fx": 1001.5, "phone_number": 1}}, {"a": {"width": 1080, "height": 1440, "fx": 1000.0, "phone_number": 1}}, {"a": {"width": 1440, "height": 1080, "fx": 1000.0, "phone_number": 5}}, {"sure": None}):
             self.made(**wrong)
             g.known = None, None
             self.answer(g)
@@ -1039,6 +1039,25 @@ class Twofold(Pairs):
             self.assertEqual((g.said, g.second({})["news"]), ([away, "The right phone (2) is back.", away], away))
         self.assertEqual((s["last_second"]["frames"], s["boardless"]["points"]), (15, 400))
         self.assertIn("by the left phone (1) alone", g.held(result(), s["boardless"], True, None)[1])
+
+    def test_why_there_is_no_flash_is_said_once(self):
+        g, clock = self.pair(), [100.0]
+        self.answer(g)
+        run = self.live(g, lambda line: self.host() | {"strobe": {"problem": "phone b: the phone cannot read the board's clock" if 101 < clock[0] < 110 else None}})
+        with mock.patch.object(st.time, "monotonic", lambda: clock[0]):
+            for _ in range(20):
+                clock[0] += 0.7
+                run.status()
+        self.assertEqual(g.said, ["The flash waits. The right phone (2): the phone cannot read the board's clock."])
+
+    def test_the_room_has_to_be_darker_for_two(self):
+        g = self.pair()
+        g.run = mock.Mock(text=lambda: "The room outshines the flash")
+        with mock.patch.object(g, "pause"):
+            g.still_bright(1.2)
+        self.assertEqual((g.ui["title"], "twice as dark" in g.ui["text"], "twice as dark" in g.ui["text"].split("With two phones")[0]), ("Still too bright", True, False))
+        g.show(title="Hold still", text="Hold the phone over the board.")
+        self.assertEqual(g.ui["text"], "Hold the phones over the board.")
 
     def test_a_command_is_for_both(self):
         g = self.pair()

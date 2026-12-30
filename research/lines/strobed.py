@@ -1596,7 +1596,6 @@ def parser(about):
     p.add_argument("--laser-us", type=int, default=2500)
     p.add_argument("--readout-ns", type=int, default=29_650_000, help="a Galaxy A23's")
     p.add_argument("--readout-ns-b", type=int, help="the second phone's (default: as the first's)")
-    p.add_argument("--fps", type=int, help="of two phones (default: the host's own, the highest at which one flash always reaches both)")
     p.add_argument("--port", type=int, default=8770)
     p.add_argument("--long-side", type=int, default=1440, help="the picture's, px")
     p.add_argument("--bitrate", type=int, help="of the film, bit/s (default: the phone's for the size)")

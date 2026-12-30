@@ -91,7 +91,7 @@ The calibration of the two is one of their own, in `calibrations/two`; it is mad
 
 | Step | |
 |---|---|
-| Focus, Lights | As with one phone, for each. The flash is measured for the one and then for the other: half a minute |
+| Focus, Lights | As with one phone, for each. The shutters stay open twice as long, so the room has to be twice as dark. The flash is measured for the one and then for the other: half a minute |
 | Cameras | A map for each phone, both filled by the same hand. One slice blinks at a time, on the map that is further behind. Then a minute of film in which both see the board |
 | Laser | The line drawn over the bare board until both have found its plane and have seen it for half a minute |
 | Mount | [`calibrate.py`](../pair/) works out both cameras, the laser and how the phones sit, from the two films; the phones may be put down. What it refuses it says, and what to film again |
