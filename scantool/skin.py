@@ -230,11 +230,11 @@ class Skin:
         changed[ids] = 0
         for part in ids.split(48):
             piece, X, N, c, who = self._draw(part, least)
-            r = np.empty(len(X), KIND)
-            r["p"] = ((X + 1) / (BLOCK + 2) * 65535).round().clamp(0, 65535).int().cpu().numpy()
-            r["n"], r["c"], r["who"] = packed(N).cpu().numpy(), c.clamp(0, 255).byte().cpu().numpy(), who.cpu().numpy()
-            o = np.argsort(piece.cpu().numpy(), kind="stable")
-            r, n = r[o], np.bincount(piece.cpu().numpy(), minlength=len(part))
+            # as KIND has them, and the piece of each behind: so the card is asked once
+            p = ((X + 1) / (BLOCK + 2) * 65535).round().clamp(0, 65535).int().to(torch.uint16)
+            r = torch.cat([p.view(torch.uint8), packed(N), c.clamp(0, 255).byte(), who.byte()[:, None], piece.int()[:, None].view(torch.uint8)], 1).cpu().numpy()
+            piece, r = r[:, KIND.itemsize:].copy().view("<i4")[:, 0], r[:, :KIND.itemsize].copy().view(KIND)[:, 0]
+            r, n = r[np.argsort(piece, kind="stable")], np.bincount(piece, minlength=len(part))
             ends = np.cumsum(n)
             with self.lock:
                 for i, a, b in zip(part.tolist(), ends - n, ends):

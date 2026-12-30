@@ -259,7 +259,7 @@ Three switches of `build.py`, all off by default. Without them everything is as 
 - **`--steady`**: the same room from the first picture on. Without it the room is put together anew, all of it, when the way has moved by 2 cm: 12 to 27 s each time, on a card
   that must hold two of them. With it every picture and every line of the laser that lies otherwise than is known by now is taken out, exactly as it went in, and put in again as
   it should lie, the worst first, up to 12 depths a second. A new picture is in the room at once, and the loop rests while the live path is more than 0.6 s behind. After the
-  walk it goes on for 30 s; what is left then lies a few millimetres off.
+  walk it goes on for 30 s; what is left then lies a few millimetres off. There are cubes only where there is a surface: [a room may be much larger](#a-larger-room) for it.
 
 Where a picture belongs follows from the way and the laser alone, never from the room. So the loop has nothing to confirm itself by: when nothing new is learnt it comes to rest,
 and a place that was taken for another and given up again leaves nothing behind.
@@ -307,7 +307,7 @@ after that run was only played on a card of the lab, with the depths of a record
   1660 points 216 to 1244 were left, without the switch 0, 0, 0, 18, 48 and 312. Do not use it where things are moved while you walk.
 - **It keeps a third of the pictures**, not all of them: what was seen for a moment only may be missing.
 - **What waits to be put a little better grows with the walk**, and so does the time of a solve. A walk of 8.6 minutes was 1.4 s behind at 90 %; longer ones were not tried.
-- **It needs memory**: the card holds one room of 14 bytes a cube beside the net, and the computer up to 1.8 GB more at the walk's end.
+- **It needs memory**: of the card 0.1 to 0.3 GB for a room like the workshop beside the net and the pictures for the colours, and of the computer @HOST@
 - **A way can still come out wrong.** In a play of the second walk one jumped by 0.3 m, just after the camera had passed a blank wall, and was put right by the next solve some 40 s
   later; 219 solves of that walk, most of them ending at that place, did not show it again. A piece of 40 s of the first walk that never comes back to a place gives such a way each
   time: a few matches found by chance between pictures 8 s apart bend all that lies between, by 0.3 m at the end. So since then a part of a new way that is further from the
@@ -315,6 +315,23 @@ after that run was only played on a card of the lab, with the depths of a record
   into real ways this stops four in five of 1 degree and 30 mm and nearly all of 2 degrees and more. The six was chosen on both walks, and no third has confirmed it. Of
   66 ways solved from pieces of both it held back 2 pictures of one, and no way was worse for it.
 - With no board it was tried on made-up walks only.
+
+### A larger room
+
+Without `--steady` the room is a box of 8 x 8 x 3.6 m about the board, all of it on the card, air and all. With it nothing has to be said beforehand: it may reach 20 m to every side of the
+board (or of where you began), 5 m up and 4 m down, a house with a floor above and one below, and what takes memory is the surface that was seen. @MEMORY@
+
+- **What lies further out** is left out, and it is said: once in the log, and in `room` of `room.json` and of `/state`, where `outside` counts the pictures of which more than a tenth lies out there.
+  `--low X Y Z --high X Y Z`, metres from the board with z down, make the box another; each piece of 12 cm in it takes 4 bytes of the card, whether there is anything or not.
+- **When the card is full** the room that is there stays and goes on being put right; new surface is left out, `full` counts the pictures that lack some, and they come in once there is space again. 0.5 GB of
+  the card are left to the others while the room grows.
+- **How it stays exact.** A piece of 12 cm gets its cubes when the first picture or line has its surface in it, and gives them back after the last. The light that went through before that must not be forgotten, or
+  sheets that are not there stay: it is kept in cells of 3 cm wherever a picture only looks through. Which of the two a picture does hangs on that picture alone. So a room still is the same to the last bit in whatever order
+  things came, and nothing is told again when a piece begins.
+- **The room is not the same as with cubes everywhere, but as good.** The tables above were made with those. Both walks along the same way, whole cells of 40 cm and whole visits held back: the first surface over 30 mm
+  off, or none, 27.7 and 27.7 % of the points (+0.05 [-0.05, +0.19]) and 23.2 and 23.3 % (+0.07 [+0.02, +0.14]); a surface before the point +0.02 and +0.01 %; no surface at all -0.11 and -0.06 %; 90 % from the surface
+  +0.3 and -0.1 mm. The difference is the light's: 3 cm are coarser than a cube. No surface was lost because its piece had no cubes.
+- **The guide ends a walk after four minutes** all the same. @LONG@
 
 ## How it works
 
@@ -331,7 +348,7 @@ after that run was only played on a card of the lab, with the depths of a record
 | `settle.py` | Puts the room together anew along the mended way, each depth put right by all the laser's lines of the walk | this PC's card |
 | `build.py` | Runs all of it, and tells the guide's page of the room as it grows | this PC |
 | `steady.py`, `swap.py` | With `--steady`: which pictures and lines lie wrong, and how far; a few of them put right at a time, beside the live path | this PC, its card |
-| `sums.py`, `worth.py` | With `--steady`: the grid as sums in whole numbers, so that what was put in can be taken out to the last bit; how much a pixel, a point of the laser and a line count | this PC's card |
+| `sums.py`, `worth.py` | With `--steady`: the grid as sums in whole numbers, so that what was put in can be taken out to the last bit, and only where there is a surface; how much a pixel, a point of the laser and a line count | this PC's card |
 | `ties.py` | With `--firm`: which of a new way is to be believed; with `--steady` also how it is laid where the room stands | this PC |
 | `label.py` | What stands in a finished room | this PC's card |
 | `names.py`, `things.py` | A picture's pieces and what each may be called, by four models; the pieces of all pictures joined to things | this PC's card, this PC |

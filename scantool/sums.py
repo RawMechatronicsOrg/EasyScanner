@@ -40,7 +40,7 @@ SIDE = 8  # cubes along a piece
 CELL, REGION = 2, 4  # cubes along a cell of the light; pieces along what it is kept by, half a metre. With cells of 4 cubes edges are lost already
 CUBES, TINTS, CELLS = SIDE**3, (SIDE // 2) ** 3, (SIDE // CELL) ** 3  # of a piece
 PIECES, REGIONS = 1 << 14, 1 << 10  # by so many the room grows: 120 MB, what a walk of four minutes needs; and that of the light, 34 MB
-SPARE_GB = 0.8  # of the card that others need while the room grows: the solve, the net's answers, what is drawn
+SPARE_GB = 0.5  # of the card that others need while the room grows: the solve, the net's answers, what is drawn
 AGAIN_S = 5.0  # after a full card it is tried again
 BEFORE = 8.0  # bands before each point of the laser that are told to be empty, 0.3 m: its light came through there
 AT_ONCE = 6000  # pieces: 3 million cubes, some ms of the card, then others may have it
@@ -526,17 +526,24 @@ class Sums(Grid):
         P, z, sign = _card(poses, dev)[of], Y[:, 2], _up(signs, dev)[of]
         count = (COUNT * _card(loud, dev)[of] * (ONE / laser(z)) ** 2 * (z * apart / (focal * self.size)).clamp(max=1) / 2).round().clamp_min(1).int() * sign
 
+        # each point's ray and eye in the room, from its corner; how deep its places are before the camera
+        ray, eye = (torch.stack(_turn(a, P[:, :3, :3].transpose(-1, -2)), -1)[:, None] for a in (Y / z[:, None], -P[:, :3, 3]))
+        eye, (ax, ay, az) = eye - self.low, P[:, 2, :3, None].unbind(1)
+        low = (P[:, 2, 0] * self.low[0] + P[:, 2, 1] * self.low[1] + P[:, 2, 2] * self.low[2] + P[:, 2, 3] - z)[:, None]
+
         def along(s, m):
             """The points moved by s towards the camera: in which box of m cubes a side each is then, how far the middle of that is before the point, in bands, and whether it is to be
             told: in the room, and not further from that middle than half a cube, for a box hears what a cube in its middle would."""
             z_, size = z[:, None] - s, m * self.size
-            q = torch.stack(_turn(Y[:, None] * (z_ / z[:, None])[..., None] - P[:, None, :3, 3], P[:, None, :3, :3].transpose(-1, -2)), -1)
-            q = (q - self.low) / size
-            mid = ((q - q.floor() - 0.5).abs() * m <= 0.5).all(-1)
-            q = q.floor().long()
-            d = (z[:, None] - (_turn(self.low + (q + 0.5) * size, P[:, None])[2] + P[:, None, 2, 3])) / self.band
-            x, y, k = q.unbind(-1)
-            ok = self._inside(x, y, k, m) & (z_ > 0.15) & (z[:, None] < FAR) & mid
+            q = (ray * z_[..., None]).add_(eye).div_(size)
+            i = q.floor()
+            ok = (z_ > 0.15) & (z[:, None] < FAR)
+            if m > 1:
+                ok &= ((q - i).sub_(0.5).abs_() <= 0.5 / m).all(-1)
+            x, y, k = i.unbind(-1)
+            d = ((x + 0.5) * ax).add_((y + 0.5) * ay).add_((k + 0.5) * az).mul_(size).add_(low).div_(-self.band)
+            x, y, k = i.long().unbind(-1)
+            ok &= self._inside(x, y, k, m)
             return *(torch.where(ok, a, 0) for a in (x, y, k)), d, ok
         clear = self.band + 3**0.5 / 2 * CELL * self.size  # a cell whose middle is so far before the point is all a band before it
         until, half = int(np.ceil(2 * clear / self.size)), self.size / 2  # half a cube at a time
@@ -547,13 +554,13 @@ class Sums(Grid):
             for p, part in enumerate(list(self.fine.parts)):
                 here = told & (row // self.fine.step == p)
                 part["both"].view(-1).index_add_(0, (torch.where(here, row - p * self.fine.step, self.fine.step) * CUBES + cube).view(-1), _both(count[:, None] * here, d.clamp(-1, 1)).view(-1))
-        for s in torch.arange(until - 3, int(round(5 * self.before)) + 1, device=dev).mul(half).split(8):
+        for s in torch.arange(until - 3, int(round(5 * self.before)) + 1, 2, device=dev).mul(half).split(8):  # a whole one here, that counts twice
             x, y, k, d, ok = along(s, CELL)
             region, cell = self._lit(x, y, k)
             row, told = self.light.on_card[region].long(), ok & (d > clear / self.band)
             for p, part in enumerate(list(self.light.parts)):
                 here = told & (row // self.light.step == p)
-                part["sure"].view(-1).index_add_(0, (torch.where(here, row - p * self.light.step, self.light.step) * REGION**3 * CELLS + cell).view(-1), (count[:, None] * here).view(-1))
+                part["sure"].view(-1).index_add_(0, (torch.where(here, row - p * self.light.step, self.light.step) * REGION**3 * CELLS + cell).view(-1), (2 * count[:, None] * here).view(-1))
         if (signs < 0).any():
             with self.lock:
                 self.fine.leave([k for k, x in zip(near, signs) if x < 0])
