@@ -404,9 +404,10 @@ impl Pair {
     /// The flash that exposed the frame, and when it was asked for; what it did is added to `meta`.
     ///
     /// A frame the room exposes has none, though the flash is known that fell into it: each of its rows was open for nearly the whole
-    /// frame, the other phone's up to half a frame earlier or later, 33 ms at 15 a second, and the camera moves meanwhile. The poses told by two such pictures are not of one moment, and one number for both would say they are. The laser's line
-    /// is of the flash all the same, but where the camera was then neither picture tells. So each goes by itself, and
-    /// [`Pair::unjoined`] says why.
+    /// frame, the other phone's up to half a frame earlier or later, 33 ms at 15 a second, and the camera moves meanwhile. The poses
+    /// told by two such pictures are not of one moment, and one number for both would say they are. The laser's line is of the
+    /// flash all the same, but where the camera was then neither picture tells. So each goes by itself, and [`Pair::unjoined`] says
+    /// why.
     fn lit(&mut self, eye: usize, ts_ns: i64, meta: &mut FrameMeta) -> Option<(i64, f64)> {
         let laser = self.pulses.iter().find(|p| !p.is_led()).copied();
         let (n, at) = match self.saw(eye, ts_ns) {
