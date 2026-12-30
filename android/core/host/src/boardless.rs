@@ -203,6 +203,9 @@ pub struct Options {
     /// the laser's line, its zero where the camera is then and its z down, and tells poses once the map is grown. The laser's plane is the
     /// one beside `boardless.json`: that of the room's own calibrations.
     pub no_board: bool,
+    /// Only so many of the known points are looked for in a picture, those that tell the most; 0: all. Else as many as suit the scan: 250 in a
+    /// room, all at a table.
+    pub best: Option<usize>,
     /// Wait for the print's shape where a live run looks for it on the side: a replay is then the same every time.
     pub wait: bool,
 }
@@ -338,6 +341,17 @@ impl Boardless {
         Some(json!({"part": f.part, "down": f.down(), "laid": f.laid.iter().map(|j| json!({"part": j.part, "r": j.by.r, "t": j.by.t})).collect::<Vec<_>>()}))
     }
 
+    /// Whether the way was lost with the last frame: then somebody else's word on where the camera was is of use ([`Boardless::guess`]).
+    pub fn is_lost(&self) -> bool {
+        self.follower.as_ref().is_some_and(|f| f.lost && !f.no_board)
+    }
+
+    /// Where the camera was at the last frame, board to camera and good to `mm`, by the other phone on the same mount: the next frame is
+    /// looked at from there. Nothing is told by it, and nothing is changed while the way is not lost.
+    pub fn guess(&mut self, pose: &Pose, mm: f64) {
+        self.guarded(|f| f.tracker.iter_mut().for_each(|t| t.guess(pose, mm)));
+    }
+
     /// How it goes, for a program that watches.
     pub fn status(&self) -> Value {
         self.follower.as_ref().map_or_else(|| json!({"pose": Value::Null, "ready": false, "needs_board": !self.no_board, "why": "it failed"}), Follower::status)
@@ -370,6 +384,7 @@ struct Follower {
     board_s: Option<f64>,
     room: bool,
     no_board: bool,
+    best: Option<usize>,
     wait: bool,
     dir: PathBuf,
     /// Where `boardless.json` is.
@@ -498,6 +513,7 @@ impl Follower {
             board_s: o.board_s.or(o.room.then_some(ROOM_BOARD_S)),
             room: o.room,
             no_board: o.no_board,
+            best: o.best,
             wait: o.wait,
             dir: dir.to_path_buf(),
             folder: o.phone.parent().map(Path::to_path_buf).unwrap_or_default(),
@@ -685,11 +701,12 @@ impl Follower {
             let acc = self.phone.accelerometer.map(|a| Inertia::new(Accelerometer::new(a.axes, a.lever_mm, a.late_s)));
             // a camera of the right size comes with the first frame
             let cam = Camera::new(&self.phone.lens(), self.phone.camera.width as usize, self.phone.camera.height as usize);
-            let opt = match (self.no_board, self.room) {
+            let mut opt = match (self.no_board, self.room) {
                 (true, _) => TrackOptions::alone(),
                 (_, true) => TrackOptions::room(),
                 _ => TrackOptions::default(),
             };
+            opt.best = self.best.unwrap_or(opt.best);
             self.tracker = Some(self.pool.install(|| Tracker::new(cam, Some(Gyro::new(g.axes, g.late_s, g.bias)), acc, opt)));
         }
         let Some(first) = ts.first() else { return };
@@ -914,7 +931,7 @@ impl Follower {
         // a first map begun again is another world than the one before
         let how = if self.no_board && o.how == How::Map && self.part > 0 { How::Apart } else { o.how };
         self.last = json!({
-            "pose": how, "points": o.points, "looked": o.looked, "ms": round(o.ms, 10.0), "sure_mm": round(o.sure_mm, 100.0),
+            "pose": how, "points": o.points, "looked": o.looked, "left": o.left, "ms": round(o.ms, 10.0), "sure_mm": round(o.sure_mm, 100.0),
             "off_mm": off.map(|v| round(v, 100.0)),
         });
         let mut line = json!({"ts_ns": ts_ns, "t_s": round(t, 1e6), "gate": verdict.name(), "wide": o.wide, "kept": o.kept, "px": round(rms, 1000.0),
@@ -1689,7 +1706,7 @@ mod tests {
             Refiner::needs(&mut cfg);
             Rig {
                 engine: Engine::with_config(dir.clone(), &cfg.to_string()).unwrap(),
-                b: Boardless::new(&Options { phone: dir.join(PHONE_JSON), board_s, room: false, no_board: false, wait: true }, &dir, &cfg).unwrap(),
+                b: Boardless::new(&Options { phone: dir.join(PHONE_JSON), board_s, room: false, no_board: false, best: None, wait: true }, &dir, &cfg).unwrap(),
                 fit: Refiner::new(When::End, &dir, &cfg).unwrap().unwrap(),
                 plain: Renderer::new(),
                 blocked: Renderer::with_block(BLOCK),
@@ -2358,7 +2375,7 @@ mod tests {
     #[test]
     fn a_walk_through_a_room_begins_at_the_board_and_asks_it_no_more() {
         let mut r = in_a_room("walk", 0, 0);
-        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, wait: true }, &r.dir, &r.cfg).unwrap();
+        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, best: None, wait: true }, &r.dir, &r.cfg).unwrap();
         r.until(12.0, |f| f.began.is_some());
         let (from, mut by_board, mut line) = (r.t, 0, 0);
         while r.t < from + ROOM_BOARD_S + 3.0 {
@@ -2394,7 +2411,7 @@ mod tests {
     /// A walk that left the board, which is covered, after a few seconds: too few to have learnt by, as on the film of 2026-12-27.
     fn walked_off(name: &str) -> Rig {
         let mut r = in_a_room(name, 0, 0);
-        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, wait: true }, &r.dir, &r.cfg).unwrap();
+        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, best: None, wait: true }, &r.dir, &r.cfg).unwrap();
         r.until(12.0, |f| f.began.is_some());
         let from = r.t;
         while r.t < from + ROOM_BOARD_S + AWAY_S + 1.0 {
@@ -2458,7 +2475,7 @@ mod tests {
         fs::rename(r.dir.join(PHONE_JSON), folder.join(PHONE_JSON)).unwrap();
         fs::remove_file(r.dir.join(config::PLANE_FILE)).unwrap();
         put_plane(&r, 1.0, json!(null));
-        r.b = Boardless::new(&Options { phone: folder.join(PHONE_JSON), board_s: None, room: true, no_board: true, wait: true }, &r.dir, &r.cfg).unwrap();
+        r.b = Boardless::new(&Options { phone: folder.join(PHONE_JSON), board_s: None, room: true, no_board: true, best: None, wait: true }, &r.dir, &r.cfg).unwrap();
         r
     }
 
@@ -2565,12 +2582,23 @@ mod tests {
         assert_eq!((&r.b.status()["why"], &r.b.status()["needs_board"]), (&json!("it failed"), &json!(false)));
     }
 
+    /// In a room the time is short: there only the best of the known points are looked for, where nothing else is asked for.
+    #[test]
+    fn in_a_room_only_the_best_points_are_looked_for_and_at_a_table_all() {
+        for (i, (room, no_board, best, want)) in [(false, false, None, 0), (true, false, None, 250), (true, true, None, 250), (true, false, Some(0), 0), (false, false, Some(120), 120)].into_iter().enumerate() {
+            let mut r = Rig::new(&format!("best{i}"), None);
+            r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room, no_board, best, wait: true }, &r.dir, &r.cfg).unwrap();
+            r.next();
+            assert_eq!(r.f().tracker.as_ref().expect("the sensors begin it").opt.best, want, "{room} {no_board} {best:?}");
+        }
+    }
+
     #[test]
     fn with_no_board_and_no_laser_plane_nothing_begins_and_that_is_said() {
         let mut r = nowhere("planeless", true);
         let lacks = |r: &Rig| r.b.status()["why"].as_str().is_some_and(|w| w.contains("laser's plane is not known"));
         fs::remove_file(r.dir.join("room").join(config::PLANE_FILE)).unwrap();
-        r.b = Boardless::new(&Options { phone: r.dir.join("room").join(PHONE_JSON), board_s: None, room: true, no_board: true, wait: true }, &r.dir, &r.cfg).unwrap();
+        r.b = Boardless::new(&Options { phone: r.dir.join("room").join(PHONE_JSON), board_s: None, room: true, no_board: true, best: None, wait: true }, &r.dir, &r.cfg).unwrap();
         assert!(lacks(&r) && r.b.status()["ready"] == json!(false) && r.b.status()["needs_board"] == json!(false), "{}", r.b.status());
         let k = truth_k();
         let lens = |fx: f64| json!({"fx": fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "dist": k.dist, "width": k.width, "height": k.height});

@@ -38,8 +38,8 @@ def walked(film, cards, of=None, **more):
         s = json.loads((Path(out) / "room.json").read_text())
         if a.seen:
             import label
-            z = np.load(Path(out) / "seen.npz")
-            s["seen"] = label.Left(z, b.room.device), len(z["n"]), len(z["laser"])
+            with np.load(Path(out) / "seen.npz") as z:  # an open file keeps Windows from removing the folder
+                s["seen"] = label.Left(z, b.room.device), len(z["n"]), len(z["laser"])
         return b, s
 
 

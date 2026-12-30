@@ -107,6 +107,31 @@ pub fn serve(port: u16, view: Arc<View>) -> Result<Server, String> {
     Server::start(l, Arc::new(move |r: &Request| answer(&view, r))).map_err(|e| format!("--view {port}: {e}"))
 }
 
+/// A cloud and its number, x, y, z and level of each dot; `None` when it is not another than the one asked with.
+pub type Newer = Option<(u64, Vec<[f32; 4]>)>;
+
+/// What two phones see on one port: `/frame?eye=b` b's frames, a's where no eye is named, and `/cloud` the one `joined` has for
+/// both, asked with the number a program has. Where that says `None`, nothing joins them, it is the cloud of a's engine.
+pub fn serve_two(port: u16, views: [Arc<View>; 2], joined: impl Fn(u64) -> Option<Newer> + Send + Sync + 'static) -> Result<Server, String> {
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|e| format!("--view {port}: {e}"))?;
+    let both = move |r: &Request| {
+        let a = answer(&views[usize::from(r.query("eye") == Some("b"))], r);
+        // who may not have a phone's picture may not have the cloud
+        if !(r.path == "/cloud" && matches!(a.status, 200 | 204)) {
+            return a;
+        }
+        let have = r.query("have").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let Some(newer) = joined(have) else { return a };
+        let bytes = newer.map(|(n, dots)| {
+            let mut b = format!("{}\n", json!({"cloud": n, "dots": dots.len()})).into_bytes();
+            b.extend(dots.iter().flatten().flat_map(|f| f.to_le_bytes()));
+            b
+        });
+        Answer::bytes(if bytes.is_some() { 200 } else { 204 }, "application/octet-stream", bytes.unwrap_or_default())
+    };
+    Server::start(l, Arc::new(both)).map_err(|e| format!("--view {port}: {e}"))
+}
+
 fn answer(view: &View, r: &Request) -> Answer {
     // a page of the web whose name was made to lead here does not get the camera's picture
     if !r.header("host").is_some_and(|h| matches!(h.rsplit_once(':').map_or(h, |(name, _)| name), "127.0.0.1" | "localhost")) {
@@ -149,6 +174,33 @@ mod tests {
         assert!(v.newest_cloud(0).is_none());
         v.cloud(vec![1.0; 8]);
         assert!(v.newest_cloud(0).is_some_and(|b| b.len() > 32) && v.newest_cloud(1).is_none());
+    }
+
+    #[test]
+    fn two_phones_are_seen_on_one_port_and_the_cloud_is_the_one_that_joins_them() {
+        let views = [Arc::<View>::default(), Arc::<View>::default()];
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+        let joins = Arc::new(AtomicBool::new(true));
+        let j = joins.clone();
+        let _s = serve_two(port, views.clone(), move |have| j.load(Ordering::SeqCst).then(|| (have != 4).then(|| (4, vec![[1.0, 2.0, 3.0, 0.0]; 2])))).unwrap();
+        let mut c = crate::http::Client::new((Ipv4Addr::LOCALHOST, port).into(), format!("127.0.0.1:{port}"));
+        let mut get = |path: &str| {
+            let r = c.request("GET", path, None, std::time::Duration::from_secs(5)).unwrap();
+            let head = r.body.split(|b| *b == b'\n').next().map_or(json!(null), |h| serde_json::from_slice(h).unwrap_or(json!(null)));
+            (r.status, head, r.body.len())
+        };
+        assert_eq!((get("/frame").0, get("/frame?eye=b").0), (204, 204));
+        for (v, ts) in views.iter().zip([7, 9]) {
+            v.frame(ts, (2, 2), vec![5; 6], Colour::CAMERA, &[], None);
+            v.cloud(vec![0.0; 4]);
+        }
+        assert_eq!((&get("/frame").1["ts_ns"], &get("/frame?eye=a").1["ts_ns"], &get("/frame?eye=b&full=1").1["ts_ns"]), (&json!(7), &json!(7), &json!(9)));
+        assert_eq!(get("/frame?eye=b&after=9").0, 204);
+        let (status, head, len) = get("/cloud?have=1");
+        assert_eq!((status, &head["cloud"], &head["dots"], len), (200, &json!(4), &json!(2), head.to_string().len() + 1 + 32));
+        assert_eq!(get("/cloud?have=4").0, 204);
+        joins.store(false, Ordering::SeqCst);
+        assert_eq!(get("/cloud?have=0").1["cloud"], 1, "a's own where nothing joins them");
     }
 
     #[test]

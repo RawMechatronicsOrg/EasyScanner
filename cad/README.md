@@ -16,6 +16,7 @@ units are millimetres.
 | `assembly/` | The whole scanner as STEP, FreeCAD and glTF, and the render script ([assembly/README.md](assembly/README.md)) |
 | `export/` | Our parts in print orientation (`export_stl.py`) |
 | `phone-clamp/` | The phone clamp — a remix of a third-party model, **under its own licence** ([phone-clamp/README.md](phone-clamp/README.md)) |
+| `two-phones/` | The scanner of two phones on one tube: handle, phone mounts, assembly, with its own export script ([below](#two-phones), [two-phones/README.md](two-phones/README.md)); its `phone-mount/` is a remix too, **under its own licence** |
 | `export_stl.py` | Writes every printable part to `export/` and `phone-clamp/export/` |
 
 Every part model exposes `PARAMS` (default, min, max, step per parameter) and
@@ -108,3 +109,13 @@ layers; the whole ball mount is 25.9 cm³, about 2 h 31 min.
 Fits were checked by intersecting the solids (the assembly has clearances,
 with the nut at 2.5 mm the interference is on the fingers only, the threads
 do not touch).
+
+## Two phones
+
+[`two-phones/`](two-phones/README.md) is the mount for
+[two phones in one scan](../docs/TWO_PHONES.md): a 25 × 25 mm aluminium tube with a
+pistol grip under it, a phone on each side turned in by 12°, 180 mm between
+their lenses, and this folder's ball-head laser mount in the middle. It takes the
+jaw and the screw of the phone clamp, and the ball, the nut and the crossed laser
+clamp from here. What there must not move, by how much, and how to set it for other
+phones is in its README. Drawn and calculated, not printed yet.

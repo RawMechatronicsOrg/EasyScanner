@@ -3,8 +3,8 @@
   sofar.py <folder>        a line on standard input is a file of points to look at; a line of JSON answers each
 
 The guide (../lines/strobed.py) starts it with the scan and asks again and again. A file has P (n, 3), the laser's points in the
-board's frame, mm, z up; eye (n, 3), where the camera stood for each; seconds (n); board, the print's width and height. The
-answer: `missed_cm2`, `out_of_reach_cm2` and `stand` as gaps.py says them, or `why` there is none. <folder> gets the last
+board's frame, mm, z up; eye (n, 3), where the camera stood for each; seconds (n); board, the print's width and height; and, where
+two phones scan, apart, mm between their cameras: the places are then for the middle between them. The answer: `missed_cm2`, `out_of_reach_cm2` and `stand` as gaps.py says them, or `why` there is none. <folder> gets the last
 one's report.json and work/mesh.npz, as gaps.py leaves them, and work/open.npy: points on what those places show, in the board's
 frame. The live poses are half a millimetre off and the print is taken for flat, so this tells holes from what was scanned, and
 measures nothing.
@@ -52,9 +52,9 @@ def look(z, job):
     made, r = {}, {}
     M = mesh.build(s, ground, made, faces=FACES)
     bad = missed(M, np.full(len(M.F), FEW))
-    C, N = M.middle[bad], M.Fn[bad]
-    put, lost = stands(M, C, N, M.area[bad], most=8) if len(bad) else ([], 0.0)  # all of them: one that is left out would pass for out of reach
-    see = np.any([shown(M.scene(), C, N, p) for p, _ in put], axis=0) if put else np.zeros(len(bad), bool)
+    C, N, apart = M.middle[bad], M.Fn[bad], float(z["apart"]) if "apart" in z else 0.0
+    put, lost = stands(M, C, N, M.area[bad], 8, apart) if len(bad) else ([], 0.0)  # all of them: one that is left out would pass for out of reach
+    see = np.any([shown(M.scene(), C, N, p, apart) for p, _ in put], axis=0) if put else np.zeros(len(bad), bool)
     side = M.area[~M.under].sum()
     r.update(missed_cm2=round(float(M.area[bad].sum() / 100), 1), missed_share=float(M.area[bad].sum() / side), out_of_reach_cm2=round(lost, 1),
              stand=[{"place_mm": [round(float(v)) for v in p], "up_deg": round(float(np.degrees(np.arcsin(p[2] / np.linalg.norm(p))))),

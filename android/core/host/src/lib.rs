@@ -9,6 +9,11 @@
 //! - [`refine`]: that fit kept up beside the engine, from the engine's results;
 //! - [`boardless`]: the scan carried on where the board is out of sight, on a
 //!   PC only;
+//! - [`rig`], [`joint`]: two phones on one mount, and what both saw of one
+//!   flash joined (docs/TWO_PHONES.md);
+//! - [`pair`]: their two streams in one run, `easyscanner-host pair` and
+//!   `replay-pair`; [`pair_strobe`]: one strobe board for the shutters of both;
+//! - [`readout`]: a camera's readout measured with the strobe board;
 //! - [`capture`]: a capture's files, read by the format's rules;
 //! - [`yuv`]: frames as the engine takes them, the colour conversion a
 //!   decoded film needs, and the raw frame files;
@@ -41,15 +46,22 @@ pub mod decode;
 pub mod film;
 pub mod hosted;
 pub mod http;
+pub mod joint;
 pub mod live;
 pub mod mp4;
 pub mod net;
+pub mod pair;
+pub mod pair_strobe;
+pub mod readout;
 pub mod record;
 pub mod refine;
 pub mod replay;
+pub mod rig;
 pub mod sha256;
+pub mod stereo;
 pub mod stream_capture;
 pub mod strobe;
 pub mod view;
+pub mod watch;
 pub mod writer;
 pub mod yuv;

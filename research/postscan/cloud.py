@@ -225,6 +225,10 @@ def agree(line, ground, report, rounds=5):
             line.solve(line.k[i], r, j, line.side[i], weight)
             obj, paper = look()
     report.update(passes_spread_mm=sigma(obj[1]), frame_bias_mm=line.frame_bias(line.k[obj[0]], obj[1]))
+    phone = line.poses.phone[line.k[obj[0]]]
+    if len(line.poses.cam) > 1:
+        a, b = (obj[1][phone == k] for k in (0, 1))
+        report.update(object_points_by_phone=[len(a), len(b)], phones_apart_mm=float(np.median(b) - np.median(a)) if min(len(a), len(b)) > 300 else None)
     return every
 
 

@@ -49,6 +49,7 @@ numpy, scipy and opencv-python (4.11 or later); `synth.py` needs torch, and a GP
 3. **Each mapped point is looked for only where that puts it**, within three sigma
    of what is not known (3 to 14 px), by its own piece of a kept picture warped to
    the new view. No frame is searched whole, and no point is matched against others.
+   With `best` in the options only the best so many of them are.
 4. The pose is fitted to what was found, with what was expected as a prior. A
    corner counts both ways, an edge only across, and each point by how well it has
    been found so far: a shadow's edge or a round outline moves with the camera.
@@ -358,7 +359,8 @@ in the last minute. Tried on that walk and on the one above, the board given unt
 | every 48 mm and 3 deg | 28 000 | 2.5, 2.6, 0.4, 0.5, 0.7 |
 
 Fewer points looked for made it slower, by a third and more: those left out are found again as new ones, and the map swells. Fewer pictures kept saved
-about a tenth of the time; the other walk came back to the board worse with it, 255 mm off instead of 183. So nothing was changed.
+about a tenth of the time; the other walk came back to the board worse with it, 255 mm off instead of 183. So nothing was changed. What does make it
+faster is [the best points only](#points-made-by-the-laser-and-only-the-best-points-2026-12-30).
 
 The same work takes very different time on the same PC. The film of that walk, played through the host and the scan tool at its own pace, had
 2.5 % of the frames of the last 100 s over the 33 ms there are for one; played again, the room's builder at a lower priority to help, 28 %; the
@@ -379,6 +381,76 @@ So their points were held, by the live poses, against the surface the whole film
 
 Under a flash it allows 200 mm/s and 40 deg/s now. In two of the four there were some 40 frames beyond 200 mm/s, no worse either; that is too
 few to go by.
+
+### Points made by the laser, and only the best points (2026-12-30)
+
+The laser's line goes with the camera. Where it crosses an edge is a corner that slides along the edge, and on a film such
+points are seen to run. How many there are, by the films as they were tracked: a point is one of them when, seen near the
+line, it moves with the line and not with the points about it.
+
+| | run3 | two scans of 2026-12-29 | the live walk | the walk of 2026-12-27, to where it is lost |
+|---|---|---|---|---|
+| Points that go with the line, of all ever found | 0 of 666 | 0 of 4193, 0 of 2498 | 55 of 38 871 | 2 of 14 470 |
+| … of the points that agree with a pose | 0 | 0 | 1 in 100 000 | 0 |
+| Points that agree and are within 12 px of the line, % | 0.03 | 0.05, 0.02 | 0.54 | 0.10 |
+| The camera moves without these, 95 % / worst, mm | 0.001 / 0.01 | 0.003 / 0.03, 0.001 / 0.01 | 0.07 / 0.74 | 0.04 / 2.2 |
+
+So they are there, in a room, and do no harm: three of the 55 agreed with a pose at all, 28 times of 3.3 million, and two of these were no
+nearer to the line than 16 px when they were born. 47 were born on the line itself, on dark things and far off, where it is mostly 7 to 20
+greener than red: the mask asked for more than 20, and for 14 more than what is about it. The burnt-out middle of a bright line was
+no leak. The mask errs the other way too: a monitor's icons and blue bars are taken for the line, and up to 80 known points in a
+picture hidden with them.
+
+A mask that also takes what is thin and long, however faint, and leaves what is bluer than a green laser, was tried. On that walk up to its
+175th second it left 37 of 85 points that were born on the line and found on it ever after; a monitor's green icons it hid as well. The poses were no better
+for it, for there was nothing to mend, and it took 0.7 ms more of one thread a picture. So it is not kept.
+
+**Only the best points.** Every known point that should be in the picture is looked for in it: in a room some 800 at the median and up to
+3000, and half of them are not found, for they are behind something. `best` in the options (the Rust tracker only; the host's is 250 in a room and off at a table) looks only
+for so many, those that tell the most of where they are: their place is well known and their piece steep, they were found of late, and are seen
+from near to a look they have. After Zhao and Vela, Good Feature Matching, T-RO 2020.
+
+What becomes of the others decides. With 250 of them, run4 from its 18th second with the print hidden, the hardest of the table films, and
+the live walk; the times are of one thread, median / 95 %, ms:
+
+| In a picture that is kept the others are | run4, frames with a pose | run4 | The live walk |
+|---|---|---|---|
+| as it was: all are looked for in every picture | 100 % | 32 / 53 | 28 / 79 |
+| not looked for, and nothing new is taken where they should be | 86.5 % | 10 / 15 | |
+| all looked for | 99.7 % | 11 / 48 | 14 / 76 |
+| looked for in turns, 250 of them, nothing new where the rest should be | 88.7 % | | 12 / 49 |
+| **in turns, nothing new where one of the rest should be that was found the last time** (`best`) | 99.3 % | | |
+
+The last two rows for run4 and the last for the walk were taken with less else on the PC: 7.1 / 17 and 7.7 / 20 there against 21 / 37 as it was, and
+10 / 43 against 23 / 65. With 150 instead of 250 the last row has 98.2 %.
+
+Which ones are chosen matters on that film too: by the score 99.7 % of the frames have a pose, by the best of each part of the picture 94.4 %, by
+every 3rd or 4th point 70.2 %. Taking point after point what takes the most off the pose's doubt, as Zhao and Vela do, was no better than the
+points' own score on any of seven films.
+
+**In a room it ends the slow frames.** The live walk of 2026-12-29 through the host, `replay --pace --room`, at the camera's pace, once each:
+
+| | ms a frame, median / 95 / 99 % | Frames over 33 ms | Let go | Off the reference, median / 90 %, mm |
+|---|---|---|---|---|
+| `--best 0`, as it was | 9.8 / 31 / 47 | 260 of 7398 | 257 | 2.5 / 9.9 |
+| 250, what `--room` has now | 5.9 / 21 / 27 | 11 of 7458 | 185 | 2.5 / 7.2 |
+
+What is still let go falls in the first 0.6 s of the film's files, for the replay opens another one each five seconds, which a live run does not; elsewhere, once the
+first minute was over, it was 28 frames and is none. The room was not built beside it, as it is in a live walk. (The other numbers of `best` here were taken with the mask
+that was tried.)
+
+All the slow ones are pictures that are kept, and half of their 43 ms is the adjustment of the last twelve of them, which grows with the points they
+saw; a quarter is the known points. The error stays as it was with the tracker alone too: over three runs each,
+with 3 % of the frames left out by lot, 2.2 mm off the reference at the median and 6.4 at 90 %, against 2.4 and 8.9; in one with none left out 3.5 and
+13.6 against 2.1 and 8.0. The same walk with no board, from its first
+picture: a pose in 87.3 % of the frames, 87.4 as it was, 1.8 mm off, 1.9 as it was; both lose most before its 71st second, where the board is
+painted out of the picture, and have 100 and 98.4 % after it. The walk of
+2026-12-27, the board not told after its first seconds, is lost for good either way: as it was after 74 s, and with `best` it went on for a minute more
+on a map 15 to 75 cm off.
+
+**At a table it is better left off.** There no time is short, and the map gets thinner: on a scan of 2026-12-29 the camera went on quickly to where the
+map had 57 known points instead of 489, and the way was lost for half a second and more, in both of two runs. After three seconds of dark, 41 times
+on five films, the way is found again about as well: a pose in 93.8 % of the frames of the next four seconds, 94.8 as it was.
 
 ### Which features find the way back
 

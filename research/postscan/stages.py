@@ -78,10 +78,16 @@ def islands(P, reach):
     return rank[lab], np.sort(size)[::-1]
 
 
-def _look(n, im, layout, colour, standing, rows, small):
+def _look(n, im, layout, colour, standing, rows, phone, small):
     """Everything that is read off a frame of the film, in one go; of every `small`-th a third-size grey picture too."""
     grey = cv2.resize(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), None, fx=1 / 3, fy=1 / 3, interpolation=cv2.INTER_AREA) if n % small == 0 else None
-    return board.corners(im, layout), laser.line(im, colour, standing, rows), grey
+    return board.corners(im, layout), laser.line(im, colour, standing, rows[phone[n]]), grey
+
+
+def _stack(arrays):
+    """As np.stack; two phones' pictures may be of two sizes: the smaller filled up with nothing."""
+    whole = tuple(max(s) for s in zip(*(a.shape for a in arrays)))
+    return np.stack([a if a.shape == whole else np.pad(a, [(0, n - m) for n, m in zip(whole, a.shape)]) for a in arrays])
 
 
 def make_cloud(cap, job, fine=True):
@@ -91,14 +97,17 @@ def make_cloud(cap, job, fine=True):
     job.report["board_mm"] = list(cap.board_size)
 
     def pictures(r):
-        got = cap.each(_look, None, cap.board, cap.colour, standing, rows, max(1, len(cap) // 300))
-        poses = board.solve(cap, [g[0] for g in got], r, cap.told and without.Told(cap.told, cap.board_size[1]))
+        few = max(1, len(cap) // 300)
+        few += len(cap.lens) > 1 and few % 2 == 0  # odd: a pair's frames come in turns, and an even one would take one phone's
+        got = cap.each(_look, None, cap.board, cap.colour, standing, rows, cap.phone, few)
+        logs = [[f for f, k in zip(cap.told, cap.told_by) if k == phone] for phone in range(len(cap.lens))]
+        poses = board.solve(cap, [g[0] for g in got], r, [f and without.Told(f, cap.board_size[1]) for f in logs])
         poses.save(w / "poses.npz")
-        found = laser.Stripes(*(np.stack([got[f][1][i] for f in poses.frame]) for i in range(4)), standing)
+        found = laser.Stripes(*(_stack([got[f][1][i] for f in poses.frame]) for i in range(4)), standing)
         found.strength[~cap.laser[poses.frame]] = 0  # the laser was off: whatever looks like it is not
         found.save(w / "stripes.npz")
         i = [k for k, f in enumerate(poses.frame) if got[f][2] is not None]
-        np.savez(w / "small.npz", pose=i, picture=np.stack([got[poses.frame[k]][2] for k in i]))
+        np.savez(w / "small.npz", pose=i, picture=_stack([got[poses.frame[k]][2] for k in i]))
 
     job.step("poses", ["work/poses.npz", "work/stripes.npz", "work/small.npz"], pictures, cap.what)
     poses, stripes = board.Poses.load(w / "poses.npz"), laser.Stripes.load(w / "stripes.npz")
@@ -148,20 +157,23 @@ def make_mesh(job, s, ground, faces=None):
     return mesh.Mesh.load(job.work / "mesh.npz")
 
 
-def make_model(cap, job, poses, stripes, s, ground, M, full=False):
-    """The mesh's colour, the .blend and the .glb; `full`: stereo first, and the mesh again with it. -> the final mesh"""
+def make_model(cap, job, poses, stripes, s, ground, M, full=False, fill=False):
+    """The mesh's colour, the .blend and the .glb; `full`: stereo first, and the mesh again with it; `fill`: the same, but only
+    where the laser did not reach, which is quick. -> the final mesh"""
     import gaps
     import texture
     from views import Views, prepare
     w = job.work
     job.step("frames", ["work/views.npz", "work/pictures.npy", "work/masked.npy"], lambda r: prepare(cap, poses, stripes, M, w, r))
     V = Views.load(w)
-    if full:
+    if full or fill:
+        only = None if full else M.unseen & ~M.under
+
         def second(r):
             import stereo
-            P, n = stereo.run(V, M, (M.object_frame(s["P"]), s["n"] @ M.R.T, s["count"]), texture.card(), r)
+            P, n = stereo.run(V, M, (M.object_frame(s["P"]), s["n"] @ M.R.T, s["count"]), texture.card(), r, only)
             np.savez(w / "stereo.npz", P=P @ M.R + M.o, n=n @ M.R)  # the board's frame
-        job.step("stereo", ["work/stereo.npz"], second)
+        job.step("stereo", ["work/stereo.npz"], second, None if full else "where the laser did not reach")
 
         def again(r):
             e = np.load(w / "stereo.npz")
@@ -186,10 +198,12 @@ def make_model(cap, job, poses, stripes, s, ground, M, full=False):
     def colour(r):
         dv = texture.card()
         uv = texture.unwrap(M)
-        lamp, white = texture.find_lamp(cap, V, M, ground.height, r)
-        np.savez(w / "lamp.npz", p=lamp.p, white=white)
-        light = [(lamp, white)] * len(V)
+        lamps = texture.find_lamps(cap, V, M, ground.height, r)
+        light = [lamps[k] for k in V.phone]
         b = texture.Baker(M, uv, 2048, V, light, dv)
+        texture.match(b, r)
+        lamps = [next((light[i] for i in np.where(V.phone == k)[0]), a) for k, a in enumerate(lamps)]
+        np.savez(w / "lamp.npz", p=np.stack([a.p for a, _ in lamps]), white=np.stack([b for _, b in lamps]))
         texture.align_views(b, r)
         rgb, unseen = texture.bake(b, r)
         if 3 * r["finest_real_pairs_per_mm"] > 1.15 * b.per_mm:  # the frames hold more than these texels can
@@ -200,7 +214,7 @@ def make_model(cap, job, poses, stripes, s, ground, M, full=False):
         np.savez(w / "laid.npz", R=V.R, t=V.t)
         cv2.imwrite(str(job.out / "colour.png"), rgb[..., ::-1])
         cv2.imwrite(str(job.out / "guessed.png"), unseen)
-    job.step("colour", ["colour.png", "guessed.png", "work/uv.npz", "work/lamp.npz", "work/final.npz", "work/laid.npz"], colour, full)
+    job.step("colour", ["colour.png", "guessed.png", "work/uv.npz", "work/lamp.npz", "work/final.npz", "work/laid.npz"], colour, full or fill)
     job.step("blender", ["model.blend", "model.glb"], lambda r: blender(job, r))
     return M
 
