@@ -396,7 +396,8 @@ phones, both in hosted mode, each with a number of its own (Settings; it is show
 large). The strobe board's new firmware, sent twice
 ([strobe](../strobe/README.md#firmware)). A room that is really dark: the pictures
 are exposed for twice as long as with one phone. Warn whoever is in it of the
-flashes.
+flashes. The host built from this branch ([android/README.md](../android/README.md#the-host-on-a-pc)):
+one from before knows no `pair`, so give the guide the new one with `--host`.
 
 1. **Will the second phone do?**
 
@@ -426,7 +427,7 @@ flashes.
    the top or the bottom.
 5. **The guide**, "Two phones", "Calibrate and scan":
 
-       python research/lines/strobed.py --phone http://LEFT:8080 --phone http://RIGHT:8080 --readout-ns-b N --strobe http://BOARD --config engine.json --out DIR --open
+       python research/lines/strobed.py --phone http://LEFT:8080 --phone http://RIGHT:8080 --readout-ns-b N --strobe http://BOARD --config engine.json --out DIR --host HOST --open
 
    To write down from its last screen: the two cameras' errors (under 0.7 px), how
    far apart the laser's planes were (under 0.3 deg and 0.6 mm), the distance
