@@ -375,8 +375,10 @@ and every cloud the same to the last bit; only the times it took differ.
 **The point gate.** One phone's settings ask for 15 deg between the line of sight
 and the light. On the mount it is 14 deg at 350 mm and less beyond, and with that
 setting two thirds of the pair's points were thrown away. A pair takes 8 deg
-(`pair.rs`). The one phone in the table above was given the same: with 15 it had
-11 709 points, 0.31 mm off.
+(`pair.rs`). The one phone in the table above, rendered on the same mount, was given
+the same: with 15 it had 11 709 points, 0.31 mm off. The laser beside a single real
+phone stands farther off: there 8 instead of 15 deg brought 7 % more points and no more of
+the surface (a recorded scan), so one phone's setting stays.
 
 ## The first try with two real phones
 
