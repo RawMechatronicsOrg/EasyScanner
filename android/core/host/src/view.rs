@@ -191,7 +191,7 @@ mod tests {
         };
         assert_eq!((get("/frame").0, get("/frame?eye=b").0), (204, 204));
         for (v, ts) in views.iter().zip([7, 9]) {
-            v.frame(ts, (2, 2), vec![5; 6], Colour::CAMERA, &[]);
+            v.frame(ts, (2, 2), vec![5; 6], Colour::CAMERA, &[], None);
             v.cloud(vec![0.0; 4]);
         }
         assert_eq!((&get("/frame").1["ts_ns"], &get("/frame?eye=a").1["ts_ns"], &get("/frame?eye=b&full=1").1["ts_ns"]), (&json!(7), &json!(7), &json!(9)));
