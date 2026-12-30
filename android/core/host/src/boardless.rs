@@ -22,6 +22,11 @@
 //! each other: until then its poses are nobody's, and the result says there is
 //! none. Its frames are kept aside by the fit ([`Parts`]), and go into the
 //! scan when the part is laid, or never.
+//!
+//! In a room there need be no board at all ([`Options::no_board`]): the walk
+//! begins where the camera is, and the laser's line tells how large all is.
+//! What is told then is in the first map, or in a part of it with a number,
+//! and [`Boardless::part`] says where the parts laid so far are on the first.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
@@ -45,6 +50,7 @@ use scan_algo::geom::{Intrinsics, M3, Pose, V3, add, euler_xyz_deg, mat_mul, mat
 use scan_algo::laser::{LaserColor, LaserDetector, LaserParams, Roi};
 use scan_algo::overlay;
 use scan_algo::stripe;
+use scan_algo::volume::Volume;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -126,6 +132,8 @@ const HOME_FRAMES: usize = 10;
 const HOME_STILL_MM: f64 = 15.0;
 /// In a room the board gives poses for so long once the map is begun, s.
 const ROOM_BOARD_S: f64 = 12.0;
+/// With no board what a walk lacks to begin is looked for again each so many frames.
+const AGAIN: usize = 30;
 
 /// `boardless.json`.
 #[derive(Clone, Debug, Deserialize)]
@@ -189,6 +197,10 @@ pub struct Options {
     /// that was carried away is not believed. The laser's line is looked for in the whole picture and told as it was found
     /// ([`layer::LASER_RAW`]), wherever it falls.
     pub room: bool,
+    /// Such a walk with no board anywhere; one that lies there all the same is not looked at. It begins with the first picture that shows
+    /// the laser's line, its zero where the camera is then and its z down, and tells poses once the map is grown. The laser's plane is the
+    /// one beside `boardless.json`: that of the room's own calibrations.
+    pub no_board: bool,
     /// Wait for the print's shape where a live run looks for it on the side: a replay is then the same every time.
     pub wait: bool,
 }
@@ -223,13 +235,14 @@ pub struct Boardless {
     /// last frame.
     raw: usize,
     engine_raw: usize,
+    no_board: bool,
     pub notes: Vec<String>,
 }
 
 impl Boardless {
     /// For an engine whose folder is `dir`, configured with `config`.
     pub fn new(o: &Options, dir: &Path, config: &Value) -> Result<Boardless, String> {
-        Ok(Boardless { follower: Some(Follower::new(o, dir, config)?), raw: 0, engine_raw: 0, notes: Vec::new() })
+        Ok(Boardless { follower: Some(Follower::new(o, dir, config)?), raw: 0, engine_raw: 0, no_board: o.no_board, notes: Vec::new() })
     }
 
     fn guarded<T>(&mut self, f: impl FnOnce(&mut Follower) -> T) -> Option<T> {
@@ -241,7 +254,7 @@ impl Boardless {
             }
             Err(p) => {
                 let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(ToString::to_string)).unwrap_or_default();
-                self.notes.push(format!("boardless: failed, off from here on, the scan needs the board: {why}"));
+                self.notes.push(format!("boardless: failed, off from here on{}: {why}", if self.no_board { "" } else { ", the scan needs the board" }));
                 self.follower = None;
                 None
             }
@@ -284,6 +297,10 @@ impl Boardless {
         if let Some(own) = self.guarded(|b| b.frame(f, ts_ns, given, cloud, &mut anew)).flatten() {
             *out = anew;
             self.raw += own;
+        } else if self.no_board && out[h::CALIB_ACTIVE] != 1.0 && out[h::PLANE_ACTIVE] != 1.0 {
+            // a dark frame, or nothing can be followed: the engine's pose, of a board that is not to be there, is none. But for a
+            // calibration, which is done on one
+            without(out, self.follower.as_ref().map_or(0.0, Follower::accepted), false);
         } else {
             // the engine's own points of this frame are what a reader gets
             self.raw += engine.saturating_sub(self.engine_raw);
@@ -311,9 +328,17 @@ impl Boardless {
         self.follower.as_mut().map_or_else(|| Parts { given_up: true, ..Parts::default() }, |f| std::mem::take(&mut f.for_fit))
     }
 
+    /// With no board: the number of the part of the walk the last pose is in, 0 for the first map; which way is down in its frame; and
+    /// where on the first map every part laid so far is, `x_map = r x_part + t`. They are all told each time, so who misses a frame misses
+    /// none.
+    pub fn part(&self) -> Option<Value> {
+        let f = self.follower.as_ref().filter(|f| f.no_board)?;
+        Some(json!({"part": f.part, "down": f.down(), "laid": f.laid.iter().map(|j| json!({"part": j.part, "r": j.by.r, "t": j.by.t})).collect::<Vec<_>>()}))
+    }
+
     /// How it goes, for a program that watches.
     pub fn status(&self) -> Value {
-        self.follower.as_ref().map_or_else(|| json!({"pose": Value::Null, "ready": false, "needs_board": true, "why": "it failed"}), Follower::status)
+        self.follower.as_ref().map_or_else(|| json!({"pose": Value::Null, "ready": false, "needs_board": !self.no_board, "why": "it failed"}), Follower::status)
     }
 
     /// The end: what to say of it.
@@ -342,8 +367,11 @@ struct Follower {
     phone: Phone,
     board_s: Option<f64>,
     room: bool,
+    no_board: bool,
     wait: bool,
     dir: PathBuf,
+    /// Where `boardless.json` is.
+    folder: PathBuf,
     cfg: Config,
     plane: Option<(V3, f64)>,
     /// Whether the engine's lens is the one the tracker was told of.
@@ -380,7 +408,7 @@ struct Follower {
     began: Option<f64>,
     /// In a room: the walk has left the board, which is only looked at to see whether it is where it was.
     walks: bool,
-    /// It was not, and is not looked at any more.
+    /// It was not, or there is none, and it is not looked at any more.
     alone: bool,
     /// Frames in a row in which the board was seen beside where the map has it, or while the way was lost; the least and the most
     /// that was, mm; and those in which it lay too far from there.
@@ -426,6 +454,14 @@ struct Follower {
     parts: BTreeMap<usize, Unlaid>,
     given_up: (usize, usize, f64),
     for_fit: Parts,
+    /// The number the tracker gave the first map; that of the part the last pose is in, counted from there, and with no board the parts
+    /// laid so far, by the same count.
+    first: usize,
+    part: usize,
+    laid: Vec<Joined>,
+    /// How many points of the laser's line the last lit frame had; and the frames so far.
+    on_line: usize,
+    frames: usize,
     /// Which of the last 30 frames passed it.
     passed: VecDeque<bool>,
     log: Option<BufWriter<File>>,
@@ -437,6 +473,8 @@ struct Follower {
     last: Value,
     /// Why nothing is followed, where something is wrong.
     why: Option<String>,
+    /// With no board: all that this ever was.
+    said: Vec<String>,
     notes: Vec<String>,
     /// What the tracker says is changed by this before it is used.
     #[cfg(test)]
@@ -453,8 +491,10 @@ impl Follower {
             phone,
             board_s: o.board_s.or(o.room.then_some(ROOM_BOARD_S)),
             room: o.room,
+            no_board: o.no_board,
             wait: o.wait,
             dir: dir.to_path_buf(),
+            folder: o.phone.parent().map(Path::to_path_buf).unwrap_or_default(),
             cfg: Config::default(),
             plane: None,
             lens_ok: false,
@@ -479,8 +519,8 @@ impl Follower {
             scanning: false,
             fresh: true,
             began: None,
-            walks: false,
-            alone: false,
+            walks: o.no_board,
+            alone: o.no_board,
             beside: (0, 0.0, 0.0),
             carried: 0,
             away: None,
@@ -508,6 +548,11 @@ impl Follower {
             parts: BTreeMap::new(),
             given_up: (0, 0, 0.0),
             for_fit: Parts::default(),
+            first: 0,
+            part: 0,
+            laid: Vec::new(),
+            on_line: 0,
+            frames: 0,
             passed: VecDeque::new(),
             log: Some(BufWriter::new(log)),
             counts: [0; 4],
@@ -515,6 +560,7 @@ impl Follower {
             ms: Vec::new(),
             last: Value::Null,
             why: None,
+            said: Vec::new(),
             notes: Vec::new(),
             #[cfg(test)]
             forge: None,
@@ -531,7 +577,7 @@ impl Follower {
                 // the sensors stamp the boot clock; a camera that does not lags it by the time the phone has slept
                 self.ahead = if c.camera.timestamp_source == "realtime" { 0 } else { c.imu.boot_minus_mono_ns.unwrap_or(0) };
                 let of = |b: &BoardSpec| (b.squares_x, b.squares_y, b.square_mm.to_bits(), b.marker_mm.to_bits(), b.dict);
-                if of(&c.board) != of(&self.cfg.board) {
+                if of(&c.board) != of(&self.cfg.board) && !self.no_board {
                     // another print, or the same one in other millimetres
                     (self.shape, self.next_shape, self.finding, self.stale) = (None, None, None, false);
                     self.views.clear();
@@ -556,6 +602,13 @@ impl Follower {
     /// Said, and in the status while it is so.
     fn amiss(&mut self, s: String) {
         self.why = Some(s.clone());
+        if self.no_board {
+            // looked for again each second
+            if self.said.contains(&s) {
+                return;
+            }
+            self.said.push(s.clone());
+        }
         self.note(s);
     }
 
@@ -563,11 +616,42 @@ impl Follower {
     fn reload(&mut self) {
         let id = &self.cfg.camera.id;
         let k = config::load_intrinsics(&self.dir, id).map(|f| f.intrinsics());
-        self.plane = config::load_plane(&self.dir, id).filter(|p| k.is_some_and(|k| p.fits(&k))).map(|p| (p.n, p.d));
-        self.lens_ok = k.is_some_and(|k| k.same_model(&self.phone.lens()));
+        let (before, lens) = (self.plane, self.phone.lens());
+        self.plane = if self.no_board {
+            // what calibrates it for a room writes no lens with it; the engine's own is taken near the board
+            [&self.folder, &self.dir].into_iter().find_map(|d| config::load_plane(d, id).filter(|p| p.k.is_none_or(|k| k.same_model(&lens))))
+        } else {
+            config::load_plane(&self.dir, id).filter(|p| k.is_some_and(|k| p.fits(&k)))
+        }
+        .map(|p| (p.n, p.d));
+        self.lens_ok = k.is_some_and(|k| k.same_model(&lens));
         self.why = None;
         if k.is_some() && !self.lens_ok {
             self.amiss(format!("the camera's calibration is another than the one of {PHONE_JSON}: run phone.py on the film of this one"));
+        }
+        if self.no_board {
+            if self.plane != before {
+                // a map begun by another plane is of another size
+                self.restart();
+            }
+            if let Some(why) = self.lacks(k.is_some()) {
+                self.amiss(why);
+            }
+        }
+    }
+
+    /// What a walk with no board lacks to begin; of a lens that is another than the phone's is told elsewhere.
+    fn lacks(&self, calibrated: bool) -> Option<String> {
+        if !calibrated {
+            Some("the engine has no calibration of the camera, so nothing begins".into())
+        } else if self.plane.is_none() {
+            Some(format!("the laser's plane is not known: no {} of this lens beside {PHONE_JSON} or in the engine's folder. With no board only the laser tells how large things are, so nothing begins", config::PLANE_FILE))
+        } else if self.phone.accelerometer.is_none() {
+            Some(format!("{PHONE_JSON} does not tell how the accelerometer sits. With no board only that tells which way is down, so nothing begins"))
+        } else if self.tracker.is_none() && self.frames >= IDLE {
+            Some("no motion sensors come with the pictures".into())
+        } else {
+            None
         }
     }
 
@@ -577,7 +661,12 @@ impl Follower {
             let acc = self.phone.accelerometer.map(|a| Inertia::new(Accelerometer::new(a.axes, a.lever_mm, a.late_s)));
             // a camera of the right size comes with the first frame
             let cam = Camera::new(&self.phone.lens(), self.phone.camera.width as usize, self.phone.camera.height as usize);
-            self.tracker = Some(self.pool.install(|| Tracker::new(cam, Some(Gyro::new(g.axes, g.late_s, g.bias)), acc, if self.room { TrackOptions::room() } else { TrackOptions::default() })));
+            let opt = match (self.no_board, self.room) {
+                (true, _) => TrackOptions::alone(),
+                (_, true) => TrackOptions::room(),
+                _ => TrackOptions::default(),
+            };
+            self.tracker = Some(self.pool.install(|| Tracker::new(cam, Some(Gyro::new(g.axes, g.late_s, g.bias)), acc, opt)));
         }
         let Some(first) = ts.first() else { return };
         let base = *self.base.get_or_insert(first - self.ahead);
@@ -602,7 +691,9 @@ impl Follower {
         if !given.is_empty() {
             self.meta = *given;
         }
-        if head[h::EVENTS] as u32 & (ev::INTRINSICS_SAVED | ev::PLANE_SAVED) != 0 {
+        self.frames += 1;
+        // a guide may write the room's plane in the middle of a run
+        if head[h::EVENTS] as u32 & (ev::INTRINSICS_SAVED | ev::PLANE_SAVED) != 0 || self.no_board && self.frames.is_multiple_of(AGAIN) {
             self.reload();
         }
         // a strobe whose clock is in doubt does not say which flash lit this frame, but one did
@@ -637,7 +728,7 @@ impl Follower {
             self.amiss(format!("the pictures are {} x {}, and {PHONE_JSON} is for {} x {}: only those are followed", f.width, f.height, lens.width, lens.height));
             return None;
         }
-        if scanning && std::mem::take(&mut self.fresh) {
+        if scanning && !self.no_board && std::mem::take(&mut self.fresh) {
             // what was put on the board since is not in the old map
             self.restart();
             (self.counts, self.off, self.ms, self.given_up) = ([0; 4], Vec::new(), Vec::new(), (0, 0, 0.0));
@@ -664,13 +755,15 @@ impl Follower {
             let whole = !self.walks && !unsure && out[h::DETECTED] == 1.0 && out[h::POSE_FROM_MARKERS] != 1.0 && layer_points(out, layer::CORNERS).len() >= VIEW_CORNERS;
             whole.then(|| (pose_of(out), ELSEWHERE_FLAT.0, ELSEWHERE_FLAT.1, DRIFT_FRAMES))
         });
-        if self.shape.is_none() || out[h::PLANE_ACTIVE] == 1.0 {
+        if self.shape.is_none() && !self.no_board || out[h::PLANE_ACTIVE] == 1.0 {
             return None;
         }
         let (loose, firm) = if readout == 0.0 { (LOOSE_DEG, FIRM_DEG) } else { (LOOSE_ROLLING_DEG, FIRM_ROLLING_DEG) };
         let sure = by_board.filter(|b| b.turn_deg < loose);
         if self.began.is_none() {
-            sure.as_ref()?;
+            if !self.no_board {
+                sure.as_ref()?;
+            }
             self.began = Some(t);
         }
         let blind = self.walks || self.blind(t);
@@ -688,11 +781,16 @@ impl Follower {
         }
         let lit = self.cfg.laser.enabled && given.laser != Some(false);
         let stripe = lit.then(|| stripe_mask(f, self.cfg.laser.laser_color()));
-        let line = if lit && !unsure && !self.room { self.line(f) } else { Vec::new() };
-        let laser = line.iter().map(|p| Lit { px: p.px.map(f64::from), x: p.x }).collect();
+        let line = if lit && (self.no_board || !unsure && !self.room) { self.line(f) } else { Vec::new() };
+        if lit {
+            self.on_line = line.len();
+        }
+        let laser = line.iter().filter(|_| !unsure).map(|p| Lit { px: p.px.map(f64::from), x: p.x }).collect();
         let tracker = self.tracker.as_mut()?;
-        // in a room its own way of going on, `bridge`, does that
-        tracker.opt.anew = if self.plane.is_some() && !self.room { ANEW } else { 0 };
+        if !self.no_board {
+            // in a room its own way of going on, `bridge`, does that
+            tracker.opt.anew = if self.plane.is_some() && !self.room { ANEW } else { 0 };
+        }
         let grey = Grey { w: f.width, h: f.height, px: f.y.chunks(f.y_stride).take(f.height).flat_map(|r| &r[..f.width]).copied().collect() };
         let o = self.pool.install(|| tracker.step(Frame { t, readout, grey, stripe, laser }, board, None));
         #[cfg(test)]
@@ -710,6 +808,9 @@ impl Follower {
         self.lost = o.how == How::Lost;
         self.away = if o.how == How::Map && sure.is_none() { self.away.or(Some(t)) } else { None };
         self.unlaid = o.how == How::Apart || tracker.apart();
+        if self.no_board && o.how != How::Apart && !tracker.apart() {
+            self.first = o.part;
+        }
         self.told = o.pose.filter(|_| o.how != How::Apart).map(|p| (t, p, o.how == How::Board)).or(self.told);
         self.join(&o.joined, o.part, t);
         self.served |= !self.needs_board();
@@ -748,20 +849,20 @@ impl Follower {
         // was not told of the flash and took the picture for one read row after row
         let engines = !(blind || unsure);
         let verdict = match &o.pose {
-            Some(p) if o.how == How::Apart => {
+            Some(p) if o.how == How::Apart && !self.no_board => {
                 let v = self.judge(p, t, unsure);
                 self.pass(false);
                 if engines && out[h::DETECTED] == 1.0 {
                     own = None;
                 } else {
-                    without(out, self.accepted());
+                    without(out, self.accepted(), true);
                     self.hold(o.part, p, &motion, o.sure_mm, v, &line, t, f.height);
                 }
                 v
             }
             Some(p) => {
                 let v = self.gate(p, t, unsure);
-                own = Some(self.place(f, given, p, &motion, o.how, rms, o.sure_mm, v, cloud, out));
+                own = Some(self.place(f, given, p, &motion, o.how, rms, o.sure_mm, v, &line, cloud, out));
                 v
             }
             None => {
@@ -771,7 +872,13 @@ impl Follower {
                 if engines {
                     own = None;
                 } else {
-                    without(out, self.accepted());
+                    without(out, self.accepted(), !self.no_board);
+                    if self.no_board {
+                        // while the map grows it is seen where the line falls
+                        let mut o = Rewrite { out: std::mem::take(out) };
+                        o.line(&mut line.iter().map(|p| p.px).collect(), lit);
+                        *out = o.out;
+                    }
                 }
                 Verdict::Reject(Reject::NoPose)
             }
@@ -788,8 +895,11 @@ impl Follower {
             if let Some(p) = o.pose {
                 l.extend([("r".into(), json!(p.r)), ("t".into(), json!(p.t))]);
             }
-            if o.how == How::Apart {
-                l.insert("part".into(), json!(o.part));
+            if o.how == How::Apart || self.no_board {
+                l.insert("part".into(), json!(self.part));
+            }
+            if self.no_board {
+                l.insert("down".into(), json!(self.down()));
             }
         }
         self.say(&line);
@@ -813,7 +923,7 @@ impl Follower {
     fn needs_board(&self) -> bool {
         // to try it out it may be taken away sooner, and gives nothing more then
         let over = self.last_t.is_some_and(|t| self.blind(t));
-        self.fresh || self.stale || !self.served && (self.shape.is_none() || self.began.is_none() || self.learnt < LEARN_S && !over || self.map.1 < ENOUGH)
+        !self.no_board && (self.fresh || self.stale || !self.served && (self.shape.is_none() || self.began.is_none() || self.learnt < LEARN_S && !over || self.map.1 < ENOUGH))
     }
 
     /// Whether the board, seen at `t` again after frames it gave no pose of, is not where the last pose told and the sensors since
@@ -918,9 +1028,14 @@ impl Follower {
     /// Parts of the way were laid on the map, and the pose of this frame, at `t`, is in the part `now`.
     fn join(&mut self, joined: &[Joined], now: usize, t: f64) {
         for j in joined {
-            self.say(&json!({"t_s": t, "event": "joined", "part": j.part, "r": j.by.r, "t": j.by.t}));
+            let part = self.count(j.part);
+            self.say(&json!({"t_s": t, "event": "joined", "part": part, "r": j.by.r, "t": j.by.t}));
             self.parts.remove(&j.part);
+            if self.no_board {
+                self.laid.push(Joined { part, by: j.by });
+            }
         }
+        self.part = self.count(now);
         // how fast the camera goes is told from poses of one frame
         if let Some(j) = joined.iter().find(|j| j.part == self.way_part) {
             self.way.iter_mut().for_each(|w| w.1 = j.pose(&w.1));
@@ -930,6 +1045,16 @@ impl Follower {
         }
         self.way_part = now;
         self.for_fit.joined.extend(joined);
+    }
+
+    /// Which way is down in the frame of the map in hand, a unit vector.
+    fn down(&self) -> Option<V3> {
+        self.tracker.as_ref().and_then(Tracker::down)
+    }
+
+    /// A part's number, that of the first map being 0: where all was begun anew the tracker counts on. With a board, its own number.
+    fn count(&self, part: usize) -> usize {
+        part.saturating_sub(self.first)
     }
 
     /// A frame of a part that is not laid on the map, at `pose` in it, for the fit to keep.
@@ -964,14 +1089,15 @@ impl Follower {
         }
     }
 
-    /// The map anew, from the board's next pose on.
+    /// The map anew, from the board's next pose on; with no board, from the next picture that shows the line.
     fn restart(&mut self) {
         self.give_up();
         if let Some(t) = &mut self.tracker {
             t.forget();
         }
         (self.beside, self.carried) = ((0, 0.0, 0.0), 0);
-        (self.began, self.walks, self.alone, self.away, self.learnt, self.lost, self.anchor, self.good, self.map) = (None, false, false, None, 0.0, false, 0, 0, (0, 0));
+        (self.began, self.walks, self.alone, self.away, self.learnt, self.lost, self.anchor, self.good, self.map) = (None, self.no_board, self.no_board, None, 0.0, false, 0, 0, (0, 0));
+        (self.first, self.part, self.laid) = (0, 0, Vec::new());
         self.served = false;
         self.way.clear();
         self.way_part = 0;
@@ -1153,19 +1279,20 @@ impl Follower {
 
     /// Writes `out` anew by the pose found; how many points went into the scan.
     #[allow(clippy::too_many_arguments)]
-    fn place(&mut self, f: &YuvFrame, given: &FrameMeta, pose: &Pose, motion: &Motion, how: How, rms: f64, sure_mm: f64, verdict: Verdict, cloud: &[Vec<[f32; 3]>], out: &mut Vec<f32>) -> usize {
+    fn place(&mut self, f: &YuvFrame, given: &FrameMeta, pose: &Pose, motion: &Motion, how: How, rms: f64, sure_mm: f64, verdict: Verdict, line: &[LinePoint], cloud: &[Vec<[f32; 3]>], out: &mut Vec<f32>) -> usize {
         let b = self.cfg.board;
         let k = self.phone.lens();
         let vol = volume(&self.cfg);
-        let mut o = Rewrite::of(out);
-        let by_map = how == How::Map;
+        let mut o = Rewrite::of(out, !self.no_board);
+        let by_map = how != How::Board;
         let (c, e) = (pose.camera_position(), euler_xyz_deg(&transpose(&pose.r)));
         for a in 0..3 {
             o.set(h::CAM_X + a, c[a]);
             o.set(h::ROLL + a, e[a]);
         }
         o.set(h::DETECTED, 1.0);
-        o.set(h::DISTANCE, norm(pose.to_cam([0.5 * b.width_mm(), 0.5 * b.height_mm(), 0.0])));
+        // with no board: to what the laser lights
+        o.set(h::DISTANCE, if self.no_board { depth(line) } else { norm(pose.to_cam([0.5 * b.width_mm(), 0.5 * b.height_mm(), 0.0])) });
         o.set(h::REPROJ_RMS, rms);
         o.set(h::POSE_FROM_MARKERS, by_map as u8 as f64);
         if by_map {
@@ -1180,31 +1307,8 @@ impl Follower {
         o.set(h::GATE_GOOD_RUN, self.good as f64);
         o.set(h::GATE_ACCEPT_PCT, self.accepted());
 
-        let draw = self.cfg.draw;
-        let (nx, ny, sq) = (b.squares_x.max(0) as usize, b.squares_y.max(0) as usize, b.square_mm as f64);
-        let mut segs = Vec::new();
-        if draw.grid {
-            overlay::board_grid(&k, pose, nx, ny, sq, &mut segs);
-            o.segments(layer::GRID, &mut segs);
-        }
-        overlay::board_outline(&k, pose, nx, ny, sq, &mut segs);
-        o.segments(layer::OUTLINE, &mut segs);
-        if draw.axes {
-            for (kind, seg) in [layer::AXIS_X, layer::AXIS_Y, layer::AXIS_Z].into_iter().zip(overlay::axes(&k, pose, 0.5 * b.width_mm().min(b.height_mm()))) {
-                segs.extend(seg);
-                o.segments(kind, &mut segs);
-            }
-        }
-        if draw.volume {
-            overlay::volume_edges(&k, pose, &vol, 4, &mut segs);
-            o.segments(layer::VOLUME, &mut segs);
-        }
-        if draw.cloud {
-            let mut pts = Vec::new();
-            for (kind, dots) in layer::CLOUD_BY_LEVEL.into_iter().zip(cloud) {
-                overlay::project_points(&k, pose, dots, &mut pts);
-                o.points(kind, &mut pts);
-            }
+        if !self.no_board {
+            self.draw(&mut o, pose, &vol, cloud);
         }
 
         // the stripe, where the working volume is by this pose; as the engine does it
@@ -1212,7 +1316,13 @@ impl Follower {
         let lit = self.cfg.laser.enabled && given.laser != Some(false);
         let p = self.laser_params();
         let roi = if self.room { Some(Roi::full(f.width, f.height)) } else { vol.roi(pose, &k, f.width, f.height) };
-        let found = lit && roi.is_some_and(|roi| self.laser.detect(f, &roi, &p, &mut px));
+        let found = if self.no_board {
+            // it was looked for in the whole picture already
+            px.extend(line.iter().map(|p| p.px));
+            !px.is_empty()
+        } else {
+            lit && roi.is_some_and(|roi| self.laser.detect(f, &roi, &p, &mut px))
+        };
         if !found {
             px.clear();
         }
@@ -1240,18 +1350,46 @@ impl Follower {
             for (kind, l) in [layer::LASER_OUT, layer::LASER_FRAME_GATED, layer::LASER_POINT_GATED, layer::LASER_IN].into_iter().zip(&mut layers) {
                 o.points(kind, l);
             }
+            o.set(h::LASER_POINTS, px.len() as f64);
+            o.set(h::LASER_STATE, if found { 2.0 } else if lit { 1.0 } else { 0.0 });
         } else {
-            o.set(h::LASER_POINTS, px.len() as f64);
-            o.points(layer::LASER_RAW, &mut px);
+            o.line(&mut px, lit);
         }
-        if self.plane.is_some() && !self.room {
-            o.set(h::LASER_POINTS, px.len() as f64);
-        }
-        o.set(h::LASER_STATE, if found { 2.0 } else if lit { 1.0 } else { 0.0 });
         o.set(h::IN_VOLUME, (counts.kept + counts.gated()) as f64);
         o.set(h::GATE_GATED, counts.gated() as f64);
         *out = o.out;
         if self.scanning { counts.kept } else { 0 }
+    }
+
+    /// The board and what was scanned on it, seen from `pose`.
+    fn draw(&self, o: &mut Rewrite, pose: &Pose, vol: &Volume, cloud: &[Vec<[f32; 3]>]) {
+        let (b, k) = (self.cfg.board, self.phone.lens());
+        let draw = self.cfg.draw;
+        let (nx, ny, sq) = (b.squares_x.max(0) as usize, b.squares_y.max(0) as usize, b.square_mm as f64);
+        let mut segs = Vec::new();
+        if draw.grid {
+            overlay::board_grid(&k, pose, nx, ny, sq, &mut segs);
+            o.segments(layer::GRID, &mut segs);
+        }
+        overlay::board_outline(&k, pose, nx, ny, sq, &mut segs);
+        o.segments(layer::OUTLINE, &mut segs);
+        if draw.axes {
+            for (kind, seg) in [layer::AXIS_X, layer::AXIS_Y, layer::AXIS_Z].into_iter().zip(overlay::axes(&k, pose, 0.5 * b.width_mm().min(b.height_mm()))) {
+                segs.extend(seg);
+                o.segments(kind, &mut segs);
+            }
+        }
+        if draw.volume {
+            overlay::volume_edges(&k, pose, vol, 4, &mut segs);
+            o.segments(layer::VOLUME, &mut segs);
+        }
+        if draw.cloud {
+            let mut pts = Vec::new();
+            for (kind, dots) in layer::CLOUD_BY_LEVEL.into_iter().zip(cloud) {
+                overlay::project_points(&k, pose, dots, &mut pts);
+                o.points(kind, &mut pts);
+            }
+        }
     }
 
     fn status(&self) -> Value {
@@ -1259,7 +1397,7 @@ impl Follower {
         if s.is_null() {
             s = json!({"pose": Value::Null});
         }
-        s["ready"] = json!(self.shape.is_some());
+        s["ready"] = json!(if self.no_board { self.lens_ok && self.tracker.is_some() && self.lacks(true).is_none() } else { self.shape.is_some() });
         s["needs_board"] = json!(self.needs_board());
         s["limits"] = json!(self.limits());
         s["learnt_s"] = json!(self.learnt.min(LEARN_S).round());
@@ -1274,6 +1412,10 @@ impl Follower {
         // how many did in vain
         s["unlaid"] = json!({"now": self.unlaid, "frames": self.parts.values().map(|p| p.frames).sum::<usize>(), "left_out": self.given_up.1});
         (s["map_points"], s["map_known"]) = (json!(self.map.0), json!(self.map.1));
+        if self.no_board {
+            (s["no_board"], s["part"], s["line"]) = (json!(true), json!(self.part), json!(self.on_line));
+            s["growing"] = json!(self.tracker.as_ref().and_then(Tracker::growing));
+        }
         s
     }
 
@@ -1303,9 +1445,15 @@ impl Follower {
     }
 }
 
-/// Takes the engine's pose out of its result, and what was made by it. `accepted`: the share of the last frames, %.
-fn without(out: &mut Vec<f32>, accepted: f64) {
-    let mut o = Rewrite::of(out);
+/// How far off the middle of the laser's line is, mm; nan where there is none.
+fn depth(line: &[LinePoint]) -> f64 {
+    if line.is_empty() { f64::NAN } else { median(&mut line.iter().map(|p| p.x[2]).collect::<Vec<_>>()) }
+}
+
+/// Takes the engine's pose out of its result, and what was made by it. `accepted`: the share of the last frames, %; `corners`: those
+/// of the board stay.
+fn without(out: &mut Vec<f32>, accepted: f64, corners: bool) {
+    let mut o = Rewrite::of(out, corners);
     for i in [h::CAM_X, h::CAM_Y, h::CAM_Z, h::ROLL, h::PITCH, h::YAW, h::DISTANCE, h::REPROJ_RMS, h::POSE_MARGIN, h::POSE_SIGMA_MM] {
         o.set(i, f64::NAN);
     }
@@ -1322,13 +1470,14 @@ struct Rewrite {
 }
 
 impl Rewrite {
-    fn of(from: &[f32]) -> Rewrite {
+    /// `corners`: those of the board stay.
+    fn of(from: &[f32], corners: bool) -> Rewrite {
         let mut out = from[..h::LEN].to_vec();
         let mut at = h::LEN;
         while let Some(&[kind, stride, count]) = from.get(at..at + 3).and_then(|s| s.first_chunk::<3>()) {
             let end = at + 3 + stride as usize * count as usize;
             let Some(all) = from.get(at..end) else { break };
-            if kind == layer::CORNERS {
+            if kind == layer::CORNERS && corners {
                 out.extend(all);
             }
             at = end;
@@ -1346,6 +1495,13 @@ impl Rewrite {
             self.out.extend([kind, 2.0, pts.len() as f32]);
             self.out.extend(pts.drain(..).flatten());
         }
+    }
+
+    /// The laser's line as it was found, wherever it falls; `lit`: it was looked for.
+    fn line(&mut self, px: &mut Vec<[f32; 2]>, lit: bool) {
+        self.set(h::LASER_POINTS, px.len() as f64);
+        self.set(h::LASER_STATE, if !px.is_empty() { 2.0 } else if lit { 1.0 } else { 0.0 });
+        self.points(layer::LASER_RAW, px);
     }
 
     fn segments(&mut self, kind: f32, segs: &mut Vec<[f32; 4]>) {
@@ -1461,6 +1617,8 @@ mod tests {
         /// The floor about the board, which does not turn with it, 256 x 256 of 6 mm; and whether something covers the board.
         room: Option<Vec<u8>>,
         covered: bool,
+        /// There is no board: the floor goes on where it would lie.
+        gone: bool,
         /// Nothing is seen at all; and what was said of frames left out.
         dark: bool,
         said: Vec<String>,
@@ -1497,7 +1655,7 @@ mod tests {
             Refiner::needs(&mut cfg);
             Rig {
                 engine: Engine::with_config(dir.clone(), &cfg.to_string()).unwrap(),
-                b: Boardless::new(&Options { phone: dir.join(PHONE_JSON), board_s, room: false, wait: true }, &dir, &cfg).unwrap(),
+                b: Boardless::new(&Options { phone: dir.join(PHONE_JSON), board_s, room: false, no_board: false, wait: true }, &dir, &cfg).unwrap(),
                 fit: Refiner::new(When::End, &dir, &cfg).unwrap().unwrap(),
                 plain: Renderer::new(),
                 blocked: Renderer::with_block(BLOCK),
@@ -1511,6 +1669,7 @@ mod tests {
                 turned: Box::new(|_| 0.0),
                 room: None,
                 covered: false,
+                gone: false,
                 dark: false,
                 said: Vec::new(),
                 t: 0.0,
@@ -1560,7 +1719,7 @@ mod tests {
                     // on the board as it lies now?
                     let r = mat_t_vec(&q.r, ray);
                     let s = -d[2] / r[2];
-                    if (-8.0..296.0).contains(&(d[0] + s * r[0])) && (-8.0..296.0).contains(&(d[1] + s * r[1])) {
+                    if !self.gone && (-8.0..296.0).contains(&(d[0] + s * r[0])) && (-8.0..296.0).contains(&(d[1] + s * r[1])) {
                         if self.covered {
                             *o = 120;
                         }
@@ -1680,7 +1839,7 @@ mod tests {
         assert!(by_map > 75 && accepted > 70 && held > 500, "{by_map} {accepted} {held}");
         assert!(on_block as f64 > 0.97 * held as f64, "{on_block} of {held}");
         let log = r.dir.join(LOG_JSONL);
-        let said = std::mem::replace(&mut r.b, Boardless { follower: None, raw: 0, engine_raw: 0, notes: Vec::new() }).close();
+        let said = std::mem::replace(&mut r.b, Boardless { follower: None, raw: 0, engine_raw: 0, no_board: false, notes: Vec::new() }).close();
         assert!(said.iter().any(|s| s.contains("without it") && s.contains("from the board's pose at the median")), "{said:?}");
         let log = fs::read_to_string(log).unwrap();
         assert!(log.lines().all(|l| serde_json::from_str::<Value>(l).is_ok()) && log.contains("the print's shape") && log.contains("\"pose\":\"map\""));
@@ -1782,7 +1941,7 @@ mod tests {
             assert!(rest(&shots).iter().zip(rest(&whole)).all(|(a, b)| a.1.abs_diff(b.1) < 4), "{:?} {:?}", rest(&shots), rest(&whole));
             let said = r.say(cmd::PHOTOS_STOP, "");
             let log = r.dir.join(LOG_JSONL);
-            let end = std::mem::replace(&mut r.b, Boardless { follower: None, raw: 0, engine_raw: 0, notes: Vec::new() }).close().join("\n");
+            let end = std::mem::replace(&mut r.b, Boardless { follower: None, raw: 0, engine_raw: 0, no_board: false, notes: Vec::new() }).close().join("\n");
             let log = fs::read_to_string(log).unwrap();
             assert!(log.lines().filter(|l| l.contains("\"pose\":\"apart\"") && l.contains("\"part\":1") && l.contains("\"r\":[[")).count() >= 45);
             assert_eq!(log.lines().filter(|l| l.contains("\"event\":\"joined\"") && l.contains("\"part\":1")).count(), laid as usize);
@@ -2104,11 +2263,15 @@ mod tests {
         assert!(!r.f().stale && r.f().flash.is_some());
     }
 
+    fn carpet() -> Vec<u8> {
+        let mut x = easyscanner_track::rng::Rng(3);
+        (0..256 * 256).map(|_| x.within(20.0, 235.0) as u8).collect()
+    }
+
     /// A rig in a room, its frames read in `skew` ns, once the print's shape is known.
     fn in_a_room(name: &str, skew: i64, told: i64) -> Rig {
         let mut r = Rig::new(name, None);
-        let mut x = easyscanner_track::rng::Rng(3);
-        r.room = Some((0..256 * 256).map(|_| x.within(20.0, 235.0) as u8).collect());
+        r.room = Some(carpet());
         r.skew = skew;
         if skew > 0 {
             r.meta = FrameMeta { exposure_ns: Some(1_000_000), skew_ns: Some(told), duration_ns: Some(33_333_333), ..FrameMeta::default() };
@@ -2161,7 +2324,7 @@ mod tests {
     #[test]
     fn a_walk_through_a_room_begins_at_the_board_and_asks_it_no_more() {
         let mut r = in_a_room("walk", 0, 0);
-        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, wait: true }, &r.dir, &r.cfg).unwrap();
+        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, wait: true }, &r.dir, &r.cfg).unwrap();
         r.until(12.0, |f| f.began.is_some());
         let (from, mut by_board, mut line) = (r.t, 0, 0);
         while r.t < from + ROOM_BOARD_S + 3.0 {
@@ -2197,7 +2360,7 @@ mod tests {
     /// A walk that left the board, which is covered, after a few seconds: too few to have learnt by, as on the film of 2026-12-27.
     fn walked_off(name: &str) -> Rig {
         let mut r = in_a_room(name, 0, 0);
-        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, wait: true }, &r.dir, &r.cfg).unwrap();
+        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, wait: true }, &r.dir, &r.cfg).unwrap();
         r.until(12.0, |f| f.began.is_some());
         let from = r.t;
         while r.t < from + ROOM_BOARD_S + AWAY_S + 1.0 {
@@ -2249,6 +2412,238 @@ mod tests {
             assert!(off < 5.0, "{off:.2} mm off at {}", r.t);
         }
         assert!(r.f().alone && r.b.status()["moved"] == json!(0) && !r.b.notes.iter().any(|n| n.contains("moved by hand")), "{:?}", r.b.notes);
+    }
+
+    /// A rig on a walk with no board, though one lies there where not `gone`. The laser's plane is the room's own, which names no lens,
+    /// and is not in the engine's folder.
+    fn nowhere(name: &str, gone: bool) -> Rig {
+        let mut r = Rig::new(name, None);
+        (r.room, r.gone) = (Some(carpet()), gone);
+        let folder = r.dir.join("room");
+        fs::create_dir(&folder).unwrap();
+        fs::rename(r.dir.join(PHONE_JSON), folder.join(PHONE_JSON)).unwrap();
+        fs::remove_file(r.dir.join(config::PLANE_FILE)).unwrap();
+        put_plane(&r, 1.0, json!(null));
+        r.b = Boardless::new(&Options { phone: folder.join(PHONE_JSON), board_s: None, room: true, no_board: true, wait: true }, &r.dir, &r.cfg).unwrap();
+        r
+    }
+
+    /// The room's plane, `far` times as far from the camera as it is, of the lens `k`.
+    fn put_plane(r: &Rig, far: f64, k: Value) {
+        let (n, d) = truth_plane();
+        fs::write(r.dir.join("room").join(config::PLANE_FILE), json!({"n": n, "d": d * far, "frame": "opencv_camera_mm", "camera_id": "0", "k": k}).to_string()).unwrap();
+    }
+
+    fn by_map(f: &Follower) -> bool {
+        f.last["pose"] == "map"
+    }
+
+    /// The layers of a result.
+    fn kinds(out: &[f32]) -> Vec<f32> {
+        let (mut at, mut kinds) = (h::LEN, Vec::new());
+        while at < out.len() {
+            kinds.push(out[at]);
+            at += 3 + (out[at + 1] * out[at + 2]) as usize;
+        }
+        kinds
+    }
+
+    /// The pose told, in the true world, where the frame it is told in lies as `from`, a pose told and the true one, says.
+    fn in_the_world(told: &Pose, from: &(Pose, Pose)) -> Pose {
+        let by = Pose { r: mat_mul(&transpose(&from.1.r), &from.0.r), t: mat_t_vec(&from.1.r, sub(from.0.t, from.1.t)) };
+        Joined { part: 0, by }.pose(told)
+    }
+
+    #[test]
+    fn a_walk_with_no_board_begins_where_the_camera_is_and_tells_its_size() {
+        let mut r = nowhere("nowhere", true);
+        let out = r.next();
+        let s = r.b.status();
+        assert_eq!((&s["no_board"], &s["ready"], &s["needs_board"], &s["why"], &s["part"]), (&json!(true), &json!(true), &json!(false), &Value::Null, &json!(0)), "{s}");
+        assert!(s["growing"]["points_needed"].as_u64().unwrap() > 0 && s["line"].as_u64().unwrap() > 100, "{s}");
+        // where the line falls is told before there is a pose
+        assert!(out[h::DETECTED] == 0.0 && out[h::CAM_X].is_nan() && kinds(&out) == [layer::LASER_RAW] && out[h::LASER_POINTS] as usize == layer_points(&out, layer::LASER_RAW).len());
+        r.until(10.0, by_map);
+        let out = r.next();
+        let from = (pose_of(&out), way(r.t - DT));
+        // its z is down, as the board's is here
+        let down = mat_t_vec(&from.0.r, mat_vec(&from.1.r, [0.0, 0.0, 1.0]));
+        assert!(down[2] > 2f64.to_radians().cos(), "{down:?}");
+        let (mut told, mut truth, mut most) = (0.0, 0.0, 0.0f64);
+        for _ in 0..240 {
+            let out = r.next();
+            assert_eq!((out[h::DETECTED], out[h::POSE_FROM_MARKERS]), (1.0, 1.0), "at {}: {}", r.t, r.b.status());
+            // of the board nothing is drawn
+            assert_eq!(kinds(&out), [layer::LASER_RAW]);
+            assert_eq!((out[h::LASER_STATE], out[h::LASER_POINTS] as usize), (2.0, layer_points(&out, layer::LASER_RAW).len()));
+            let (p, q) = (pose_of(&out), way(r.t - DT));
+            assert!((out[h::DISTANCE] as f64 / q.to_cam([144.0, 144.0, 0.0])[2] - 1.0).abs() < 0.15, "{}", out[h::DISTANCE]);
+            most = most.max(board::off(&in_the_world(&p, &from), &q, 288.0, 288.0));
+            told += norm(sub(p.camera_position(), from.0.camera_position()));
+            truth += norm(sub(q.camera_position(), from.1.camera_position()));
+        }
+        assert!((told / truth - 1.0).abs() < 0.005 && most < 1.5, "{:.4} of its size, {most:.1} mm off at most", told / truth);
+        let s = r.b.status();
+        assert_eq!((&s["growing"], &s["pose"], &s["frames"]["board"], &s["why"]), (&Value::Null, &json!("map"), &json!(0), &Value::Null));
+        let part = r.b.part().unwrap();
+        assert_eq!((&part["part"], &part["laid"]), (&json!(0), &json!([])));
+        // … and it is told which way that is
+        assert!(part["down"][2].as_f64().unwrap() > 2f64.to_radians().cos(), "{part}");
+        r.f().log.as_mut().unwrap().flush().unwrap();
+        let log = fs::read_to_string(r.dir.join(LOG_JSONL)).unwrap();
+        assert!(log.lines().count() > 240 && log.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).all(|l| l["part"] == json!(0) && l.get("down").is_some()));
+        // a scan begun in the engine is none of a room's: the map stays
+        r.start("s");
+        let out = r.next();
+        assert_eq!((out[h::DETECTED], out[h::IN_VOLUME], out[h::CLOUD_RAW]), (1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn on_a_walk_with_no_board_one_that_lies_there_has_no_say() {
+        let mut r = nowhere("ignored", false);
+        let mut told = 0;
+        let at = 9.0;
+        r.turned = Box::new(move |t| 0.5 * ((t - at) / 0.8).clamp(0.0, 1.0));
+        let mut from = None;
+        while r.t < at + 3.0 {
+            let out = r.next();
+            assert_eq!(out[h::DETECTED], out[h::POSE_FROM_MARKERS], "at {}: the engine's pose is not told", r.t);
+            assert!(kinds(&out).iter().all(|k| *k == layer::LASER_RAW) && out[h::N_CORNERS] > 30.0, "the engine must see it for this test");
+            if out[h::DETECTED] == 1.0 {
+                let from = from.get_or_insert((pose_of(&out), way(r.t - DT)));
+                let off = board::off(&in_the_world(&pose_of(&out), from), &way(r.t - DT), 288.0, 288.0);
+                assert!(off < 8.0, "{off:.1} mm off at {}", r.t);
+                told += 1;
+            }
+        }
+        let f = r.f();
+        assert!(told > 150 && f.shape.is_none() && f.views.is_empty() && f.finding.is_none() && f.moves == 0, "{told}");
+        // what is calibrated on the board needs its pose
+        r.say(cmd::PLANE_START, "");
+        let out = r.next();
+        assert_eq!((out[h::PLANE_ACTIVE], out[h::DETECTED], out[h::POSE_FROM_MARKERS]), (1.0, 1.0, 0.0));
+        r.say(cmd::PLANE_STOP, "");
+        assert!(r.next()[h::POSE_FROM_MARKERS] == 1.0);
+        // nor does it have one when this fails
+        assert!(r.b.guarded(|_| -> () { panic!("on purpose") }).is_none());
+        let out = r.next();
+        assert!(out[h::DETECTED] == 0.0 && kinds(&out).is_empty() && r.b.part().is_none());
+        assert_eq!((&r.b.status()["why"], &r.b.status()["needs_board"]), (&json!("it failed"), &json!(false)));
+    }
+
+    #[test]
+    fn with_no_board_and_no_laser_plane_nothing_begins_and_that_is_said() {
+        let mut r = nowhere("planeless", true);
+        let lacks = |r: &Rig| r.b.status()["why"].as_str().is_some_and(|w| w.contains("laser's plane is not known"));
+        fs::remove_file(r.dir.join("room").join(config::PLANE_FILE)).unwrap();
+        r.f().reload();
+        assert!(lacks(&r) && r.b.status()["ready"] == json!(false) && r.b.status()["needs_board"] == json!(false), "{}", r.b.status());
+        let k = truth_k();
+        let lens = |fx: f64| json!({"fx": fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "dist": k.dist, "width": k.width, "height": k.height});
+        // of another lens it is none
+        put_plane(&r, 1.0, lens(1.02 * k.fx));
+        for _ in 0..2 * AGAIN {
+            assert_eq!(r.next()[h::DETECTED], 0.0);
+        }
+        assert!(lacks(&r) && r.f().tracker.as_ref().unwrap().believed().is_none());
+        assert_eq!(r.b.notes.iter().filter(|n| n.contains("laser's plane is not known")).count(), 1, "said once");
+        // the engine's own will do, …
+        let (n, d) = truth_plane();
+        let far = |r: &mut Rig| r.f().plane.map_or(0.0, |p| p.1 / d);
+        config::save_plane(&r.dir, "0", &SavedPlane { n, d, k: Some(k) }, 0.05, 1000).unwrap();
+        r.f().reload();
+        assert!(!lacks(&r) && (far(&mut r) - 1.0).abs() < 1e-9);
+        // … and the room's, calibrated in the middle of the run, is better: what was begun by the other is begun anew
+        r.until(10.0, by_map);
+        put_plane(&r, 1.1, lens(k.fx));
+        for _ in 0..AGAIN {
+            r.next();
+        }
+        assert!((far(&mut r) - 1.1).abs() < 1e-9 && r.b.status()["growing"].is_object() && r.b.status()["why"] == Value::Null, "{}", r.b.status());
+        // no sensors
+        let mut r = nowhere("senseless", true);
+        r.sent = None;
+        for _ in 0..IDLE + AGAIN {
+            r.next();
+        }
+        assert!(r.b.status()["why"].as_str().is_some_and(|w| w.contains("no motion sensors")) && r.b.status()["ready"] == json!(false), "{}", r.b.status());
+        r.sent = Some(r.t);
+        r.until(10.0, by_map);
+        assert_eq!(r.b.status()["why"], Value::Null);
+    }
+
+    /// The line of a program that watches.
+    fn seen_by_a_reader(r: &Rig, out: &[f32]) -> Value {
+        let v = crate::view::View::default();
+        v.frame(1, (2, 2), vec![0; 6], crate::yuv::Colour::CAMERA, out, r.b.part());
+        let b = v.newest(0, true).unwrap();
+        serde_json::from_slice(&b[..b.iter().position(|c| *c == b'\n').unwrap()]).unwrap()
+    }
+
+    #[test]
+    fn with_no_board_a_part_is_told_in_its_own_frame_and_where_it_was_laid_ever_after() {
+        let mut r = nowhere("parts", true);
+        // the tracker's own number of the first map is another
+        r.f().restart();
+        r.until(10.0, by_map);
+        let first = r.f().first;
+        let by = Pose { r: rodrigues([0.02, -0.01, 0.05]), t: [250.0, -10.0, 6.0] };
+        let mut n = 0;
+        r.f().forge = Some(Box::new(move |_, mut o| {
+            n += 1;
+            let p = o.pose.expect("it is followed");
+            if n <= 20 {
+                (o.how, o.part, o.pose) = (How::Apart, first + 3, Some(Pose { r: mat_mul(&p.r, &by.r), t: add(p.t, mat_vec(&p.r, by.t)) }));
+            } else if n == 21 {
+                o.joined = vec![Joined { part: first + 3, by }, Joined { part: first + 2, by }];
+            }
+            o
+        }));
+        let mut on_the_map = Vec::new();
+        for i in 0..30 {
+            let out = r.next();
+            assert_eq!((out[h::DETECTED], out[h::POSE_FROM_MARKERS], kinds(&out)), (1.0, 1.0, vec![layer::LASER_RAW]), "{i}");
+            let j = seen_by_a_reader(&r, &out);
+            assert_eq!((&j["part"], j["laid"].as_array().unwrap().len()), (&json!(if i < 20 { 3 } else { 0 }), if i < 20 { 0 } else { 2 }), "{i}: {j}");
+            let p = pose_of(&out);
+            on_the_map.push(if i < 20 { Joined { part: 3, by }.pose(&p) } else { p });
+            assert_eq!(r.b.status()["pose"], json!(if i < 20 { "apart" } else { "map" }));
+            if i == 29 {
+                assert_eq!(r.b.part().unwrap()["laid"], json!([{"part": 3, "r": by.r, "t": by.t}, {"part": 2, "r": by.r, "t": by.t}]));
+                assert_eq!((&j["laid"][0]["part"], &j["laid"][1]["t"][0], j["laid"][0]["r"][2].as_array().map(Vec::len)), (&json!(3), &json!(250.0), Some(3)));
+            }
+        }
+        // by what is told of the part it is one way
+        assert!(on_the_map.windows(2).all(|w| norm(sub(w[0].camera_position(), w[1].camera_position())) < 6.0));
+        r.f().log.as_mut().unwrap().flush().unwrap();
+        let log = fs::read_to_string(r.dir.join(LOG_JSONL)).unwrap();
+        assert_eq!((log.matches("\"part\":3").count(), log.matches("\"event\":\"joined\"").count()), (21, 2));
+        // a table's scan has nothing of it
+        let told = Rig::new("table", None).b.part();
+        assert!(told.is_none());
+    }
+
+    #[test]
+    fn with_no_board_the_walk_goes_on_in_a_new_part_after_a_loss() {
+        let mut r = nowhere("after", true);
+        r.until(10.0, by_map);
+        r.dark = true;
+        for _ in 0..25 {
+            r.next();
+        }
+        assert!(r.b.status()["pose"] == json!("lost"), "{}", r.b.status());
+        r.dark = false;
+        r.until(12.0, |f| f.last["pose"] == "apart");
+        let out = r.next();
+        let from = (pose_of(&out), way(r.t - DT));
+        let part = r.b.part().unwrap();
+        assert!(part["part"].as_u64().unwrap() > 0 && part["laid"] == json!([]) && r.b.status()["part"] == part["part"], "{part}");
+        for _ in 0..60 {
+            let out = r.next();
+            assert_eq!((out[h::DETECTED], out[h::POSE_FROM_MARKERS]), (1.0, 1.0), "{}", r.b.status());
+            let off = board::off(&in_the_world(&pose_of(&out), &from), &way(r.t - DT), 288.0, 288.0);
+            assert!(off < 6.0, "{off:.1} mm off at {}", r.t);
+        }
     }
 
     #[test]

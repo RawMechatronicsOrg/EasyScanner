@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use easyscanner_engine::h;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::decode::halved;
 use crate::http::{Answer, Request, Server};
@@ -34,6 +34,8 @@ struct Now {
     full_range: bool,
     /// The engine's result: its header and what it draws, in the frame's own pixels.
     floats: Vec<f32>,
+    /// On a walk with no board: which part of it the pose is in, and where the parts are ([`crate::boardless::Boardless::part`]).
+    part: Option<Value>,
     /// Counts the clouds.
     cloud: u64,
     /// x, y, z (mm) and level of each dot.
@@ -50,9 +52,10 @@ impl View {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A frame of `size`, its planes in `colour`, and its result.
-    pub fn frame(&self, ts_ns: i64, size: (usize, usize), planes: Vec<u8>, colour: Colour, floats: &[f32]) {
+    /// A frame of `size`, its planes in `colour`, and its result; `part`: the part of a walk with no board its pose is in.
+    pub fn frame(&self, ts_ns: i64, size: (usize, usize), planes: Vec<u8>, colour: Colour, floats: &[f32], part: Option<Value>) {
         let mut v = self.now();
+        v.part = part;
         (v.ts_ns, v.w, v.h, v.planes, v.full_range) = (ts_ns, size.0, size.1, planes, colour.range == Range::Full);
         v.floats.clear();
         v.floats.extend_from_slice(floats);
@@ -65,7 +68,7 @@ impl View {
     }
 
     /// The newest frame, when it is later than `after`: a line of JSON (`ts_ns`, `w`, `h` of the picture given, `full_range`,
-    /// `header`, how many of the `floats` are the result's header), the floats, and the picture in YUV 4:2:0: at half its size,
+    /// `header`, how many of the `floats` are the result's header; on a walk with no board `part` and `laid` too), the floats, and the picture in YUV 4:2:0: at half its size,
     /// or as it is (`full`).
     pub fn newest(&self, after: i64, full: bool) -> Option<Vec<u8>> {
         self.asked.store(true, Ordering::Relaxed);
@@ -75,7 +78,11 @@ impl View {
         }
         let half = (!full).then(|| halved(v.w, v.h, &v.planes));
         let (w, hgt, planes) = half.as_ref().map_or((v.w, v.h, &v.planes), |(w, h, p)| (*w, *h, p));
-        let mut b = format!("{}\n", json!({"ts_ns": v.ts_ns, "w": w, "h": hgt, "full_range": v.full_range, "header": h::LEN, "floats": v.floats.len()})).into_bytes();
+        let mut line = json!({"ts_ns": v.ts_ns, "w": w, "h": hgt, "full_range": v.full_range, "header": h::LEN, "floats": v.floats.len()});
+        if let (Some(l), Some(Value::Object(p))) = (line.as_object_mut(), &v.part) {
+            l.extend(p.clone());
+        }
+        let mut b = format!("{line}\n").into_bytes();
         b.extend(v.floats.iter().flat_map(|f| f.to_le_bytes()));
         b.extend_from_slice(planes);
         Some(b)
@@ -124,7 +131,7 @@ mod tests {
         assert!(!v.asked() && v.newest(0, true).is_none() && v.asked());
         let (w, h) = (8, 4);
         let planes: Vec<u8> = (0..w * h).map(|i| i as u8).chain([100; 8]).chain([200; 8]).collect();
-        v.frame(5, (w, h), planes.clone(), Colour::CAMERA, &[1.0, 2.0]);
+        v.frame(5, (w, h), planes.clone(), Colour::CAMERA, &[1.0, 2.0], None);
         let split = |b: Vec<u8>| {
             let at = b.iter().position(|c| *c == b'\n').unwrap() + 1;
             (serde_json::from_slice::<serde_json::Value>(&b[..at]).unwrap(), b[at..].to_vec())
@@ -134,7 +141,11 @@ mod tests {
         assert_eq!((&b[..8], &b[8..]), (&[1.0f32.to_le_bytes(), 2.0f32.to_le_bytes()].concat()[..], &planes[..]));
         let (j, b) = split(v.newest(4, false).unwrap());
         assert_eq!((&j["w"], &j["h"], b.len()), (&json!(4), &json!(2), 8 + 4 * 2 * 3 / 2));
-        assert!(v.newest(5, true).is_none());
+        assert!(v.newest(5, true).is_none() && j.get("part").is_none() && j.get("laid").is_none());
+        // on a walk with no board
+        v.frame(6, (w, h), planes.clone(), Colour::CAMERA, &[1.0, 2.0], Some(json!({"part": 2, "laid": [{"part": 1, "r": [[1.0]], "t": [5.0]}]})));
+        let (j, b) = split(v.newest(5, true).unwrap());
+        assert_eq!((&j["part"], &j["laid"][0]["t"], &j["ts_ns"], &b[8..]), (&json!(2), &json!([5.0]), &json!(6), &planes[..]));
         assert!(v.newest_cloud(0).is_none());
         v.cloud(vec![1.0; 8]);
         assert!(v.newest_cloud(0).is_some_and(|b| b.len() > 32) && v.newest_cloud(1).is_none());

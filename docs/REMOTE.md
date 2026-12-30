@@ -105,7 +105,7 @@ connection sends one line and gets one line of JSON, `{"ok": …}` or
 
 | Line | Answer |
 |---|---|
-| `status` | `capture_id`, `capture_dir`, `engine_dir`, `connected`, `over`; `last_second` (the counters of the stream's `HOST_STATUS` and the line `second` of `stream.jsonl`, whose latencies are `{"median", "p95"}`); `messages`, the engine's status lines; `numbers`, the newest result's by name; `adjust`, how the fit of the frames goes; `boardless`, with `--boardless`: where the last pose came from (`board`, `map` or `lost`), of how many points, how large the map is, whether the board must still be shown (`needs_board`), and `why` where nothing can be followed |
+| `status` | `capture_id`, `capture_dir`, `engine_dir`, `connected`, `over`; `last_second` (the counters of the stream's `HOST_STATUS` and the line `second` of `stream.jsonl`, whose latencies are `{"median", "p95"}`); `messages`, the engine's status lines; `numbers`, the newest result's by name; `adjust`, how the fit of the frames goes; `boardless`, with `--boardless`: where the last pose came from (`board`, `map` or `lost`), of how many points, how large the map is, whether the board must still be shown (`needs_board`), and `why` where nothing can be followed; more on [a walk with no board](#a-walk-with-no-board) |
 | `end` | Ends the stream; the capture is finished |
 | An engine command, `SCAN_START`, `EXPORT_PLY <file>`, … | The engine's own answer, once it has run |
 
@@ -126,6 +126,34 @@ is another name gets `403`, so a web page cannot read the camera.
 
 `204` when there is nothing newer. Nothing is kept until somebody has asked
 once. The guides on the PC and the [Scan Tool](../scantool/README.md) live on it.
+
+### A walk with no board
+
+With `--boardless <file> --room --no-board` ([android/README.md](../android/README.md#scanning-on-without-the-board))
+the way is told in the frame of the first map: its zero is where the camera was when that began, its z points down.
+After a loss the walk goes on in a new part, with a frame and a size by the laser of its own. The line of JSON of `/frame` then has three more keys:
+
+| Key | Means |
+|---|---|
+| `part` | The number of the part the frame's pose is in: 0 is the first map, a later part has a higher one. Numbers may be left out |
+| `down` | Which way is down in that part's frame, `[x, y, z]`, a unit vector; `null` where the sensors do not tell |
+| `laid` | Every part whose place on the first map is known so far, `[{"part": k, "r": [[…], […], […]], "t": […]}]`: `x_map = r x_part + t`, mm. The whole list each time, so a reader who misses frames misses none. Poses are told in the first map's frame from then on. Today's tracker lays none: it stays empty |
+
+In the result every told pose has `DETECTED` 1 and `POSE_FROM_MARKERS` 1, in whatever part; `DISTANCE` is how deep the
+middle of the laser's line lies. Of the layers there is only the laser's line as it was found (`LASER_RAW`, 9), in a lit
+frame without a pose too. A board that is in sight all the same is told of nowhere, but while it is calibrated on
+(`PLANE_START`, `CALIB_START`): until that is over nothing is followed, and the result is the engine's own.
+
+`boardless` in `status` has, beside the rest:
+
+| Key | Means |
+|---|---|
+| `no_board` | `true`; `needs_board` is `false` |
+| `ready` | The laser's plane is known and the sensors tell: the walk can begin. Else `why` says what is missing |
+| `pose` | `map`: in the first map; `apart`: in a later part; `lost` |
+| `part` | As above |
+| `growing` | What the map in hand has and what it needs before it tells poses, `null` once it does: `points`, `points_needed`; `depths` told by the laser, `depths_needed`; how far the camera went aside, `aside_mm`, `aside_needed_mm` (`null` until it is known how far off the scene is) |
+| `line` | How many points of the laser's line the last lit frame had |
 
 ## Over adb, not over the network
 
