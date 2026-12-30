@@ -86,7 +86,8 @@ What it has to have:
 | A gyroscope and an accelerometer | The pose between pictures, and where the board is hidden | `stream.imu.kinds` holds 1 and 2 |
 | Android 10 or newer, arm64 | The app | it installs |
 | A hardware encoder for 1440x1080 | The stream | `stream` is not `null` |
-| A short readout, if there is a choice | The frame rate of both: the table above | [measured](../strobe/README.md#the-cameras-readout), not what the phone reports |
+| A lens that does not float | 0.05 deg between the cameras are 1.2 mm of depth ([cad/two-phones](../cad/two-phones/README.md#what-a-small-movement-costs)) | no `"ois": true` in the stream's camera block: the optical stabilisation is off |
+| A short readout, if there is a choice | The frame rate of both: the table above | measured by the flash (`easyscanner-host readout http://PHONE:8080 --strobe http://BOARD`), not what the phone reports: the A23 says 20.1 ms and takes 29.65 |
 
     python research/pair/phone_check.py http://PHONE:8080
 
@@ -99,6 +100,21 @@ the pair gets. Before anything is installed, over USB:
 The two phones need not be of one model: each has its lens, its readout and its
 exposure of its own. The two the old scanner was tried with do not do: neither
 the Galaxy M31 nor the A12 has manual exposure, and the A12 has no gyroscope.
+
+**What to look for.** The slower readout of the two decides. An A23 beside a quick
+phone still films at 17 to 21 frames a second; two quick ones, 15 ms or less each,
+at 26 to 30, and one that also streams 60 frames with manual exposure is worth
+most, to one phone alone too. The A23 streams 30 at most (31 to 120 are refused, at
+640 px too, 2026-12-30). Whether a phone does 60:
+
+    easyscanner-probe hosted http://PHONE:8080 --fps 60 --exposure-ns 16000000 --iso 200 --seconds 5
+
+No list of readouts can be trusted. Published for Android phones at 30 frames a
+second are 28.9 (Galaxy S20 FE), 32.3 (Pixel 5) and about 33 ms (Pixel 3);
+under 15 ms there are only figures that users typed in, for phones of the Galaxy
+S23's class. By their makers' own declaration a Pixel 6a and 7a have manual
+exposure, times on the common clock and a gyroscope; their readout nobody
+published. A second A23 is the sure choice, and the slowest.
 
 ## Rigid or free
 
