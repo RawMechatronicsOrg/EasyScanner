@@ -17,7 +17,9 @@ Plain JSON, metres, in the frame of room.ply: z up, from the board (the builder'
           {"kind": "box", "centre": [], "size": [a, b, c], "turn": [qx, qy, qz, qw], "faces": {"+x": 0.9, "-x": 0.0, ...}}     share of each face that was measured; 0: completed
           {"kind": "cylinder", "centre": [], "axis": [], "radius": r, "height": h, "arc_deg": 210, "seen": 0.6}
           each with "error_mm": {"median": 3.1, "p90": 8.0, "points": 640}   against laser points that had no say in the fit (null: there were none)
-          and "sure_mm": {...}          one sigma of its sizes and of its distance, where known
+          and "sure_mm": {...}          one sigma of its sizes and of its distance at `centre`, where known
+          and "sure_deg": 0.9           one sigma of how its normal or axis lies: at 1 m from `centre` one degree is 17 mm
+        "refused": null                 why no shape was given, where one was tried ("31 % of its inside is seen empty"); null with "shape": null: none was tried
        }, ...]}
 
 things.bin: for each point of room.ply, in its order, <u2: the id, 65535 for none.
