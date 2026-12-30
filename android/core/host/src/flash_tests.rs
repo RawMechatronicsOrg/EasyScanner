@@ -368,7 +368,7 @@ fn a_scene_that_stands_still_costs_no_trains() {
     }
 }
 
-/// A lamp is switched on in the middle of a scan and off again. While it gives more light than the flash, no frame is told of a flash, but
+/// A lamp is switched on in the middle of a scan and off again. While it gives clearly more light than the flash, no frame is told of a flash, but
 /// for the first ones; that is said; and once it is dark again everything is as before. A flash that stays as it is cannot tell a lamp
 /// that burns everything out from a thing that is too near, so for that only the middling one is tried.
 #[test]
@@ -381,7 +381,7 @@ fn a_lamp_switched_on_is_noticed_and_no_frame_is_told_of_a_flash_it_outshines() 
             let r = play(&s, &options(300, auto, two), 32.0, 5);
             // the flash's light at a place that gives back as much as the brightest thing, against the lamp's
             let flash = |x: &Shot| ((WHITE.3 - 16.0) / 219.0).powi(2) * x.us / WHITE.2 * (WHITE.1 / ((s.far)(x.t) + 60.0)).powi(2) / WHITE.0;
-            let wrong: Vec<&Shot> = r.shots.iter().filter(|x| x.told.is_some() && lamp(x.t) > flash(x)).collect();
+            let wrong: Vec<&Shot> = r.shots.iter().filter(|x| x.told.is_some() && lamp(x.t) > 1.5 * flash(x)).collect();
             let last = wrong.iter().map(|x| x.t - 14.0).fold(0.0, f64::max);
             let again = r.shots.iter().filter(|x| x.t > 25.0).filter(|x| x.told.is_none()).count() as f64 / r.shots.iter().filter(|x| x.t > 25.0).count() as f64;
             let said: Vec<(f64, bool)> = r.said.iter().filter(|x| x.1["what"] == "outshone").map(|x| (x.0, x.1["is"] == true)).collect();

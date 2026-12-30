@@ -69,10 +69,11 @@ const HALF_NS: f64 = 400_000_000.0;
 pub const LEAST_US: u32 = 100;
 
 /// A picture is the flash's, and not that of the whole exposure, where the flash gives so many times the light of the room: some
-/// twice its level.
+/// twice its level. So it is asked where the room was seen without a flash.
 const OUTSHINES: f64 = 3.6;
 /// Two flashes so different, in two pictures no further apart in time and in the square of the distance, tell the light of the room
-/// from theirs …
+/// from theirs. That only says so where the room gives more than the flash: a camera that evens out its pictures, or bright and dark
+/// in them, makes the two more alike than they are …
 const UNLIKE: f64 = 1.5;
 const SAME_NS: i64 = 100_000_000;
 const SAME: f64 = 1.1;
@@ -239,7 +240,7 @@ impl Room {
         // light = what the place gives back · (the flash + as much of a flash as the room is)
         let Some((a, b)) = short.levels.into_iter().zip(long.levels).find(|(a, b)| *a > PLAIN && a.max(*b) < FULL) else { return };
         let more = light_over_black(b) / light_over_black(a);
-        self.pairs.push_back(if more < 1.02 { f64::INFINITY } else { OUTSHINES * ((x2 - more * x1) / (more - 1.0)).max(0.0) });
+        self.pairs.push_back(if more < 1.02 { f64::INFINITY } else { ((x2 - more * x1) / (more - 1.0)).max(0.0) });
         if self.pairs.len() > 5 {
             self.pairs.pop_front();
         }
@@ -753,6 +754,27 @@ mod tests {
         assert!(r.outshines(far, 10, false));
         r.room_was(far, 1000, 200.0, 0.0);
         assert!(!r.outshines(far, 2500, false));
+    }
+
+    /// A camera that takes a fifth of each picture from the one before, as noise is taken out of a film, is no lamp.
+    #[test]
+    fn a_camera_that_evens_out_its_pictures_is_not_taken_for_a_lamp() {
+        let mut r = Regulator::default();
+        let light = |us: f64| us / 1200.0 * 0.6;
+        for n in 0..60 {
+            let (us, other) = if n % 2 == 0 { (300, 1200.0) } else { (1200, 300.0) };
+            let seen = 0.8 * light(us as f64) + 0.2 * light(other);
+            r.picture(n * FRAME, us, 1.0, n as usize % 2, 0, &plain((16.0 + 219.0 * seen.powf(1.0 / GAMMA)) as u8));
+        }
+        assert!(r.outshines(60 * FRAME, 1200, true) && r.outshone(60 * FRAME, 1200, true).is_none());
+        // and with a tenth the short one is still its own
+        let mut r = Regulator::default();
+        for n in 0..60 {
+            let (us, other) = if n % 2 == 0 { (300, 1200.0) } else { (1200, 300.0) };
+            let seen = 0.9 * light(us as f64) + 0.1 * light(other);
+            r.picture(n * FRAME, us, 1.0, n as usize % 2, 0, &plain((16.0 + 219.0 * seen.powf(1.0 / GAMMA)) as u8));
+        }
+        assert!(r.outshines(60 * FRAME, 300, true));
     }
 
     /// Light from the left and from the right in turn: what is lit from the right is twice as bright, and that is what counts.

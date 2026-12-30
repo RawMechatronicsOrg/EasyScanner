@@ -245,9 +245,11 @@ By default it stays as `--flash` says. `--auto-flash` regulates it:
 - **The room has to be as dark as before.** With a lamp on, the flash goes down to
   0.1 ms. How bright the room is without a flash is measured at the start; later two
   flashes of different lengths, one right after the other, show it, or a picture that
-  is too bright by the shortest one. A frame whose flash gives less light than some
-  3.6 times that of the room has no `flash_ns`: it is the room's picture, exposed for
-  as long as the shutter was open. The host says when that begins and ends.
+  is too bright by the shortest one. A frame that the room lit more than its flash did
+  (as measured at the start: the flash not 3.6 times as much as the room) has no
+  `flash_ns`: it is exposed for as long as the shutter was open. The host says when that
+  begins and ends. With a flash of a fixed length a lamp switched on later is not
+  noticed, but by two lengths in turn, and only while not everything is burnt out.
 
 `--two-flashes 4` takes a short and a long flash in turn, the long one four times
 as long: white things show in the one and black things in the other, and the
