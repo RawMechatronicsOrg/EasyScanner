@@ -3,8 +3,10 @@
 import queue
 import sys
 import tempfile
+import threading
 import time
 from argparse import Namespace
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
@@ -15,7 +17,7 @@ import pytest
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from places import Places, beside  # noqa: E402
+from places import Key, Places, beside, upright  # noqa: E402
 from settle import Frame, Mend, Past, Ruler, again, between  # noqa: E402
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs torch with CUDA")
@@ -43,8 +45,8 @@ def turned(deg, axis=(0, 0, 1.0), by=(0, 0, 0)):
 class Box:
     """A room 3 x 3 x 2.4 m with a pattern on its walls."""
 
-    def __init__(self):
-        rng = np.random.default_rng(0)
+    def __init__(self, seed=0):
+        rng = np.random.default_rng(seed)
         self.walls = [cv2.resize(cv2.GaussianBlur(rng.integers(0, 255, (480, 600, 3)).astype(np.uint8), (0, 0), 1.0), (1500, 1200), interpolation=cv2.INTER_CUBIC) for _ in range(6)]
 
     def seen(self, P, w=W, h=H, k=K):
@@ -172,6 +174,327 @@ def test_what_a_map_was_off_by_is_not_the_next_ones_business():
     assert np.abs(P - [a @ A, a @ A, a @ B, a @ B, a @ B]).max() < 1e-9
 
 
+def test_a_map_that_is_come_back_to_is_moved_as_it_was():
+    a, A, B, C = looking([0, 0, 0], [1, 0, 0]), turned(5, by=(0.1, 0, 0)), turned(3, by=(0, 0.1, 0)), turned(2, by=(0, 0, 0.1))
+    begins, legs = [20, 40, 60], [0, 1, 0, 2]  # the second map's pictures lie between those of the first
+    m = Mend([10, 30, 50], [a] * 3, [a @ A, a @ B, a @ C], begins, legs, {2: B, 1: C})
+    P = m.poses([5, 19, 25, 39, 45, 59, 61], [a] * 7)
+    half = [q for q in between(*(np.repeat(x[None], 1, 0) for x in ((a @ A)[:3, :3], (a @ A)[:3, 3])), np.array([9 / 40]), *(np.repeat(x[None], 1, 0) for x in ((a @ C)[:3, :3], (a @ C)[:3, 3])))]
+    assert np.abs(P[1, :3, :3] - half[0]).max() < 1e-9 and np.abs(P[1, :3, 3] - half[1]).max() < 1e-9  # between two pictures of its own map
+    assert np.abs(P[[0, 2, 3, 5]] - [a @ A, a @ B, a @ B, a @ C]).max() < 1e-9
+    assert np.abs(P[6] - a @ B).max() < 1e-9  # none of its pictures was solved for: as a whole
+    assert (m.leg([0, 20, 40, 60, 99]) == [0, 1, 0, 2, 2]).all()
+    m = Mend((), (), (), begins, legs).lying({1: A})
+    assert np.abs(m.poses([5, 25], [a] * 2) - [a, a @ A]).max() < 1e-9
+    m = Mend([10, 30, 50], [a] * 3, [a @ A, a @ B, a @ C], begins, legs).lying({0: B}, {1})  # what was solved for in the first holds no longer
+    assert np.abs(m.poses([5, 25, 45], [a] * 3) - [a @ B] * 3).max() < 1e-9
+
+
+# ── with no board: legs of the way, each in a world of its own ──
+
+OTHER = turned(2, by=(0.12, -0.08, 0.04)) @ turned(1, (1, 0.5, 0))  # where the second leg has what is, by the sensors: some cm and deg off
+FAR = turned(8, by=(0.5, -0.3, 0.1)) @ turned(1.5, (1, 0.5, 0))  # and where they were wrong
+
+
+def two_legs(box, one, two, other=OTHER, guess=None):
+    """Pictures of the way round the room, `one` as the tracker's first map has them and `two` in another, 2 % off in the net's depth."""
+    true, p, u, v = round_trip(), Places(K, alone=True), np.arange(0, W, 4), np.full(W // 4, H // 2)
+    p.begin(0), p.begin(1, guess, 0.5 * two[0] - 0.1, 0.5)
+    p.down = {0: np.array([0, 0, 1.0]), 1: other[:3, 2]}
+    legs = [(i, 0, true[i]) for i in one] + [(i, 1, true[i] @ np.linalg.inv(other)) for i in two]
+    with ThreadPoolExecutor(4) as many:
+        for (i, leg, told), (im, z) in zip(legs, many.map(lambda x: box.seen(true[x[0]]), legs)):
+            p.put(10 * i, 0.5 * i, im, told, np.c_[(u - K[0, 2]) / F, (v - K[1, 2]) / F, z[v, u]].astype(float), 0.5 * i, leg, (z.astype(np.float32) * 1.02, K))
+    new, mend = p.take(wait=True), Mend((), (), (), [10 * two[0]], [0, 1])
+    p.link(new, mend)
+    p.seek(new)
+    return p, mend, [true[i] for i in (*one, *two)]
+
+
+def nothing(moves):
+    return {}
+
+
+def hangs(share):
+    """What the room says of legs that would come into it: so great a share of what the laser saw in the last of them hangs in the air."""
+    return lambda moves: {leg: (5000, share if leg == max(moves) else 0.0) for leg in moves}
+
+
+@cuda
+@pytest.mark.parametrize("other", (OTHER, FAR))
+def test_two_legs_that_share_a_place_are_laid_together(other):
+    p, mend, true = two_legs(Box(), range(0, 20), range(26, 48), other)
+    inside = frozenset([0])
+    assert p.most({0: 9.0, 1: 10.0}, inside) == inside and p.most({0: 9.0, 1: 10.0}) == {1} and p.most({0: 9.0, 1: 40.0}, inside) == {1}
+    assert p.join(mend, inside, nothing) and p.lies[1][0] == p.lies[0][0] == 0
+    both = p.most({0: 9.0, 1: 10.0}, inside)
+    assert both == {0, 1}
+    mend = mend.lying(p.moves(mend, both, [0, 1]))
+    n, told = [k.n for k in p.keys], np.array([k.pose for k in p.keys])
+    assert apart(told, true) > 0.1 and apart(mend.poses(n, told), true) < 0.02, apart(mend.poses(n, told), true)
+    p.link(p.keys, mend)
+    _, was, now = p.solve(mend, both)
+    assert apart(now, true) < (0.01 if other is OTHER else 0.02), apart(now, true)
+
+
+@cuda
+def test_legs_that_share_nothing_stay_apart():
+    import places
+    with mock.patch.object(places, "VOTES", 0):  # all are looked at closely, however little they have in common
+        p, mend, _ = two_legs(Box(), range(2, 17), range(26, 33))
+    leg = {k.n: k.leg for k in p.keys}
+    within, across = ([m for (a, b), m in p.links.items() if (leg[a] != leg[b]) == k] for k in (False, True))
+    assert sum(m is not None for m in within) > 10 and len(across) > 20 and not any(across)  # they were found where there are any
+    assert not p.join(mend, frozenset([0]), nothing) and p.lies[1][0] == 1
+
+
+@cuda
+def test_a_place_that_only_looks_like_another_is_not_taken_for_it():
+    box = Box()
+    box.walls[2] = box.walls[3][:, ::-1]  # the one wall as the one across from it, seen from within
+    p, mend, _ = two_legs(box, range(2, 17), range(26, 33))
+    assert len(p.went) > 5 and not p.join(mend, frozenset([0]), nothing)  # the gyroscope knows better
+    # were it not for that, what the laser saw there would hang in the air
+    p, mend, _ = two_legs(box, range(2, 17), range(26, 33), guess=turned(180))
+    assert not p.join(mend, frozenset([0]), hangs(0.6)) and not p.join(mend, frozenset([0]), nothing)  # nor is it asked again before there is more to say
+    p.tried.clear()
+    assert p.join(mend, frozenset([0]), hangs(0.05))
+
+
+def synthetic(pairs, lost=0.0, jump=0.0, step=1.0):
+    """Pictures of points on a wall with nothing in between: leg 0 from about (0, 0), leg 1 beside it. `pairs`: for each how far along the wall lies what the second
+    shows and what looks just like what the first does, m; `step`: how far the camera goes from one to the next."""
+    p, rng, focal = Places(K, "cpu", alone=True), np.random.default_rng(2), K[0, 0]
+    p.begin(0), p.begin(1, None, 50.0, lost, jump)
+    p.down = {0: np.array([0, 0, 1.0]), 1: np.array([0, 0, 1.0])}
+
+    def key(n, leg, P, X):
+        Y = X @ P[:3, :3].T + P[:3, 3]
+        q = Y[:, :2] / Y[:, 2:]
+        return Key(n, float(n), P, 0.0, leg, q + rng.normal(0, 0.3 / focal, q.shape), None, np.full(len(q), np.nan), Y[:, 2] * (1 + rng.normal(0, 0.01, len(q))))
+    for i, along in enumerate(pairs):
+        X = np.c_[np.full(40, 1.5), rng.uniform(-0.4, 0.4, 40), rng.uniform(-0.3, 0.3, 40)]
+        X[:, 0] -= rng.uniform(0, 0.3, 40)  # things stand before it
+        a = key(i, 0, looking([0.0, 0.08 * step * i - 0.2, 0.02 * step * i], [1.5, 0, 0]), X)
+        b = key(60 + i, 1, looking([0.1, along + 0.07 * step * i - 0.1, -0.02 * step * i], [1.5, along, 0]), X + [0, along, 0])
+        j = np.arange(40)
+        p.keys += [a, b]
+        p.links[a.n, b.n], p.went[a.n, b.n] = (j, j), p._went(a, b, j, j)
+        assert p.went[a.n, b.n]
+    p.keys.sort(key=lambda k: k.n)
+    return p, Mend((), (), (), [50], [0, 1])
+
+
+def test_a_thing_that_is_there_twice_lays_nothing():
+    p, mend = synthetic([0.0] * 4 + [0.8] * 4)
+    assert not p.join(mend, frozenset([0]), nothing) and p.lies[1][0] == 1  # two answers
+    p, mend = synthetic([0.8] * 4 + [0.0] * 3)  # the wrong one before the right one
+    assert not p.join(mend, frozenset([0]), nothing)
+    p, mend = synthetic([0.0] * 6 + [0.8])  # one that is mistaken is outvoted, and the solve does not hear of it
+    assert p.join(mend, frozenset([0]), nothing) and np.abs(p.lies[1][1] - np.eye(4)).max() < 0.03
+    assert p.links[6, 66] is None and (6, 66) not in p.went and all(p.links[i, 60 + i] is not None for i in range(6))
+
+
+def test_what_only_looks_alike_along_the_wall_hangs_in_the_air():
+    """All pictures agree on the wrong place, as near as the sensors may be off: only the room knows better, by any leg of those that would come."""
+    for share, taken in ((0.6, False), (0.05, True)):
+        p, mend = synthetic([0.7] * 5)
+        p.begin(2, None, 60.0)
+        p.lies[2] = 1, np.eye(4)  # it lies together with the second
+        assert p.join(mend, frozenset([0]), hangs(share)) == taken
+    p, mend = synthetic([1.3] * 5)  # farther than they may be
+    assert not p.join(mend, frozenset([0]), nothing)
+    p, mend = synthetic([1.3] * 5, 2.0, 1.4)  # but the tracker guessed where it began
+    assert p.join(mend, frozenset([0]), nothing)
+
+
+def test_from_one_place_the_pictures_are_believed_where_the_sensors_say_the_same():
+    for along, taken in ((0.0, True), (0.5, False)):
+        p, mend = synthetic([along] * 5, step=0.1)
+        assert p.join(mend, frozenset([0]), nothing) == taken
+
+
+def test_nobody_needs_to_know_what_is_down():
+    p, mend = synthetic([0.0] * 5)
+    p.down = {}
+    assert p.join(mend, frozenset([0]), nothing) and np.abs(p.lies[1][1] - np.eye(4)).max() < 0.05
+    p, mend = synthetic([0.0] * 5)
+    for k in p.keys:  # nor how far off anything is, but then nothing can be laid
+        k.far[:] = np.nan
+    assert not p.join(mend, frozenset([0]), nothing)
+
+
+def test_the_sensors_tie_a_leg_to_the_next_as_far_as_they_know():
+    p = Places(K, "cpu", alone=True)
+    key = lambda t, leg: Namespace(t=t, leg=leg)  # noqa: E731
+    for leg, t, lost, jump in ((0, 0.0, 0.0, 0.0), (1, 10.0, 0.5, 0.9), (2, 20.0, 2.0, 0.9), (1, 30.0, 2.0, 0.1), (3, 40.0, 3.0, 0.2)):
+        p.begin(leg, None, t, lost, jump)
+    deg, m = p._bridged(key(9.0, 0), key(11.0, 1))
+    assert 0.4 < deg < 1 and 0.02 < m < 0.1
+    assert p._bridged(key(19.5, 1), key(20.5, 2))[1] == np.inf  # it began at a place that the tracker guessed: only the turn holds
+    assert p._bridged(key(29.5, 2), key(30.5, 1)) is None  # an earlier map is come back to
+    assert np.isfinite(p._bridged(key(39.5, 1), key(40.5, 3))).all() and p._bridged(key(31.0, 1), key(40.5, 3)) is None
+    assert p._astray({0}, {1}) < p._astray({1}, {3}) < p._astray({1}, {2}) == 1.0 + 0.05 * 4 + 0.9
+
+
+def test_the_tracker_s_own_word_lays_a_leg_whatever_its_number():
+    p, M, A = Places(K, "cpu", alone=True), turned(9, by=(0.4, 0.2, 0)), turned(3, by=(0, 0.1, 0))
+    for leg in (4, 5, 7):  # all was begun anew before the first of them
+        p.begin(leg)
+    p.laid[7] = M
+    at = looking([0, 0, 0], [1, 0, 0])
+    mend = Mend([10], [at], [at @ np.linalg.inv(A)], [20, 30], [4, 5, 7])  # the map it was laid on has been mended since
+    p.keys = [Namespace(n=10, leg=4, pose=at), Namespace(n=40, leg=7, pose=at)]
+    assert p.join(mend, frozenset([4]), nothing) and p.lies[7][0] == p.lies[4][0] != p.lies[5][0]
+    assert np.abs(p.lies[7][1] - A @ M).max() < 1e-9 and not p.join(mend, frozenset([4]), nothing)
+    q = Places(K, "cpu", alone=True)
+    q.begin(4), q.begin(7)
+    q.laid[7] = M
+    assert q.join(Mend((), (), (), [20], [4, 7]), frozenset([7]), nothing) and q.lies[4][0] == 7 and np.abs(q.lies[4][1] - np.linalg.inv(M)).max() < 1e-9  # the room's world stays
+    for wrong, air in ((turned(90), nothing), (turned(2, by=(3.0, 0, 0)), nothing), (M, hangs(0.6))):  # what is no first map any more, for all was begun anew
+        q = Places(K, "cpu", alone=True)
+        q.begin(4), q.begin(7)
+        q.laid[7], q.keys = wrong, [Namespace(n=40, leg=7, pose=at)]
+        assert not q.join(Mend((), (), (), [20], [4, 7]), frozenset([4]), air) and q.lies[7][0] == 7
+
+
+# ── the builder's part in it, with no card and no film ──
+
+
+def bare_build():
+    """A builder that has begun nothing."""
+    import build
+    b = build.Build.__new__(build.Build)
+    b.__dict__.update(alone=True, stats={"frames": 0, "t": 0.0, "walked_m": 0.0}, begins=[], legs=[], inside=frozenset(), coming=None, next=None, spent={}, lasted={}, good={}, looked={}, unseen=[], unlinked=[], asked=None,
+                      newest=deque(), began=0.0, path=[], doubt=0.0, told_at=0.0, stood=None, started=None, over=False, stopped=False, held=[], kept=deque(), last=None, leg=0, past=Past(), world=threading.Lock(),
+                      room=Namespace(device="cpu"), places=Places(K, "cpu", alone=True), skin=Namespace(pictures=Namespace(n=[])))
+    b.mend = Mend(begins=b.begins, legs=b.legs)
+    return b
+
+
+def test_a_room_given_up_for_a_longer_one_comes_back_to_where_it_lies_now():
+    import build
+    b, at, S, A = bare_build(), looking([0, 0, 0], [1, 0, 0]), turned(8, by=(0.5, -0.3, 0)), turned(3, by=(0.1, 0, 0))
+    b.legs += [0, 1]
+    b.begins.append(100)
+    b.places.begin(0), b.places.begin(1, None, 50.0, 0.5)
+    b.mend, b.inside, b.lasted = Mend([10, 20], [at] * 2, [at @ A] * 2, b.begins, b.legs), frozenset([0]), {0: 5.0, 1: 60.0}  # the first was solved for once
+    with mock.patch.object(build, "Ruler", lambda *_: None), mock.patch.object(b.places, "join", lambda *_: False):
+        c = b.found()
+        assert c.afresh and c.inside == {1} and not len(c.mend.n)
+        b.mend, b.inside = c.mend, c.inside
+        assert b.found() is None
+        b.places._together(1, 0, S, b.mend, b.inside)
+        c = b.found()
+    assert c.inside == {0, 1} and not c.afresh and np.abs(c.mend.pose(15, at) - at @ np.linalg.inv(S)).max() < 1e-9
+    # what is in the room already stays as it was mended
+    b.mend, b.inside = Mend([10, 20], [at] * 2, [at @ A] * 2, b.begins, b.legs), frozenset([0])
+    assert np.abs(b.lying(b.mend, b.inside, frozenset([0, 1])).pose(15, at) - at @ A).max() < 1e-9
+
+
+def test_the_room_that_was_seen_all_along_is_not_dropped_for_one_that_is_hardly_longer():
+    p = Places(K, "cpu", alone=True)
+    p.begin(0), p.begin(1)
+    now = frozenset([0])
+    assert p.most({0: 60.0, 1: 61.0}, now) == now and p.most({0: 60.0, 1: 96.0}, now) == {1} and p.most({1: 1.0}, now) == {1}
+    assert p.most({0: 60.0, 1: 80.0}, now) == now and p.most({0: 60.0, 1: 80.0}, now, 1.2) == {1} and p.most({0: 60.0, 1: 61.0}, now, 1.2) == now
+
+
+def test_what_the_tracker_lays_goes_from_the_film_to_the_places():
+    import walk
+    b, M, films, sent = bare_build(), turned(4, by=(0.1, 0.2, 0)), queue.Queue(), []
+    b.a, b.send = Namespace(new=3), lambda batch: sent.append([s.leg for _, s, _ in batch])
+    b.walk = Namespace(lens=walk.Lens({"fx": 330.0, "fy": 330.0, "cx": 239.5, "cy": 179.5, "dist": [0.0] * 5, "width": 480, "height": 360}, (480, 360)))
+    for n in range(1, 14):
+        part = 0 if n < 5 or n > 9 else 1
+        P = looking([0.01 * n + 0.5 * part, 0, 0], [1.5, 0, 0])
+        films.put((0.0, walk.Shot(n, 0.1 * n if n < 7 else 0.1 * n + 1.5, None, P, np.zeros((0, 3)), n not in (5, 6), b"", part=part, laid=((1, M),) if n > 9 else (), down=np.array([0, 0, 1.0]))))
+    films.put(None)
+    b.jobs(films, [])
+    assert b.legs == [0, 1, 0] and b.begins == [7, 10] and list(b.places.laid) == [1] and np.abs(b.places.laid[1] - M).max() == 0
+    assert sent == [[0] * 3, [0], [1] * 3, [0] * 3]  # no job has pictures of two of them; the tenth is only asked
+    s = b.places.stretches[1]
+    assert s.leg == 1 and abs(s.lost - 1.8) < 1e-9 and 0.4 < s.jump < 0.6 and not s.guessed and set(b.places.down) == {0, 1}
+    assert abs(b.spent[0] - 0.8) < 1e-9 and abs(b.spent[1] - 0.5) < 1e-9  # a gap is no time in either
+
+
+def test_pictures_are_held_against_the_others_once_more_where_that_failed():
+    import build
+    b, came, linked = bare_build(), [["a", "b"], ["c"]], []
+
+    def link(new, _):
+        linked.append(list(new))
+        if len(linked) == 1:
+            raise RuntimeError("the card is full")
+        b.over = True
+    b.places, b.found = Namespace(take=lambda: came.pop(0) if came else [], seek=lambda new: None, link=link, known=0), lambda: None
+    with mock.patch.object(build.time, "sleep", lambda s: None):
+        b.look_out()
+    assert linked == [["a", "b"], ["a", "b", "c"]] and b.unseen == b.unlinked == []
+
+
+def test_a_full_card_does_not_lose_what_was_held_back():
+    import build
+    full = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
+    for times, there in ((3, 30), (99, 0)):
+        b, at, went, left = bare_build(), looking([0, 0, 0], [1, 0, 0]), [], [times]
+        b.legs += [0, 1]
+        b.begins.append(100)
+        b.inside, b.good = frozenset([0]), {0: 7, 1: 30}
+        b.past.frames = [Namespace(n=n, pose=at) for n in (*range(90, 97), *range(100, 130))]
+
+        def again(room, some, mend, ruler, each):
+            if left[0]:
+                left[0] -= 1
+                raise full("for a moment")
+            went.extend(f.n for f in some)
+        b.coming = build.Coming(Mend(begins=b.begins, legs=b.legs), frozenset([0, 1]), False, None)
+        with mock.patch.object(build, "again", again):
+            for _ in range(60):
+                b.bring()
+        assert b.coming is None and went == list(range(100, 130))[:there]
+        assert b.inside == {0, 1} and (b.stats["used"], b.stats["held_back"]) == (37, 0)
+
+
+@cuda
+def test_what_the_laser_saw_hangs_in_the_air_where_a_leg_lies_wrong():
+    from fuse import Room
+    b, box, h, w, k = bare_build(), Box(), 189, 252, np.array([[190.0, 0, 126], [0, 190, 94], [0, 0, 1]])
+    b.room = Room((-2, -2, -1.6), (2, 2, 1.6), 0.02)
+    for P in round_trip(120):
+        im, z = box.seen(P, w, h, k)
+        b.room.add(z, np.full((h, w), 9), im, k, P)
+    b.legs += [0, 1, 2]
+    b.begins += [100, 200]
+    v, u = np.full(w, 90), np.arange(w)
+    for first in (100, 200):
+        for i, x in enumerate(np.radians(np.arange(0, 360, 20))):
+            P = looking([0.05 * np.cos(x), 0.05 * np.sin(x), 0.0], [1.5 * np.cos(x), 1.5 * np.sin(x), 0.0])
+            z = box.seen(P, w, h, k)[1]
+            b.past.line(first + i, 0.1 * (first + i), np.c_[(u - k[0, 2]) / k[0, 0], (v - k[1, 2]) / k[1, 1], np.ones(w)] * z[v, u][:, None], P)
+    said = b.air({1: np.eye(4), 2: np.linalg.inv(turned(0, by=(-0.5, -0.4, 0)))})
+    assert said[1][0] > 500 and said[1][1] < 0.05 and said[2][0] > 300 and said[2][1] > 0.5, said
+
+
+@cuda
+def test_what_is_found_only_at_the_end_is_joined_then():
+    p, _, true = two_legs(Box(), range(0, 20), range(26, 48))
+    leg = {k.n: k.leg for k in p.keys}
+    p.links, p.went = {n: m for n, m in p.links.items() if leg[n[0]] == leg[n[1]]}, {}  # as if there had been no time for it
+    b = bare_build()
+    b.places, b.air, b.lasted = p, nothing, {0: 9.0, 1: 10.0}
+    b.legs += [0, 1]
+    b.begins.append(260)
+    mend, inside = b.gather(b.mend, frozenset([0]))
+    n, told = [k.n for k in p.keys], np.array([k.pose for k in p.keys])
+    assert inside == {0, 1} and apart(told, true) > 0.1 and apart(mend.poses(n, told), true) < 0.01 and 0 < b.stats["finishing"] < 0.3
+
+
+def test_down_is_down():
+    d = np.array([0.15, -0.05, 0.98])
+    assert np.abs(upright(d)[:3, :3] @ d / np.linalg.norm(d) - [0, 0, 1]).max() < 1e-9 and (upright(None) == np.eye(4)).all()
+
+
 def test_a_walk_that_never_comes_back_and_a_picture_that_fails():
     p, rng = Places(K, "cpu"), np.random.default_rng(1)
     for i in range(10):  # no two have anything in common
@@ -230,7 +553,7 @@ def test_a_whole_walk_is_mended_while_it_goes_on_and_once_more_at_its_end():
     film, cards = Film({"fx": 330.0, "fy": 330.0, "cx": 239.5, "cy": 179.5, "dist": [0.0] * 5, "width": 480, "height": 360}), Cards()
     cards.film = film
     with tempfile.TemporaryDirectory() as out, mock.patch.multiple(build, Walk=lambda *_: film, Farm=lambda *_: cards, cards=lambda *_: [], AGAIN_S=0.5):
-        a = Namespace(live=None, capture="", way="", walk="", farm="", out=out, rate=30, new=3, pace=1000.0, start=0, until=None, voxel=0.02, low=(-2, -2, -1.6), high=(2, 2, 1.6), pictures=150)
+        a = Namespace(live=None, capture="", way="", walk="", farm="", out=out, rate=30, new=3, pace=1000.0, start=0, until=None, voxel=0.02, low=(-2, -2, -1.6), high=(2, 2, 1.6), pictures=150, no_board=False)
         b = film.built = build.Build(a)
         rooms, was = [b.room], b.turn_to
         b.turn_to = lambda mend, room, depths=None: (rooms.append(room), was(mend, room, depths))
@@ -251,6 +574,73 @@ def test_a_whole_walk_is_mended_while_it_goes_on_and_once_more_at_its_end():
     assert apart(film.poses, film.true) > 0.05 and np.quantile(left, 0.97) < 0.02  # of the few between the two pictures about the slip nobody knows
     # what was walked last is in the room as well
     assert s["settled"] > 0.9 * len(b.past.frames)
+
+
+class Parts(Film):
+    """The same walk with no board: lost at frame 80, the tracker goes on in a map of its own at 85; at 190 it is lost once more, and what it sees then is another room."""
+    LEGS = (range(80), range(85, 190), range(195, 215))
+
+    def shots(self, start, until, every):
+        import walk
+        boxes, u, n = (Box(), Box(7)), np.arange(480), [i for leg in self.LEGS for i in leg]
+        self.true = self.true + [looking([0.3 * np.cos(x), 0.3 * np.sin(x), 0.1], [1.5 * np.cos(x), 1.5 * np.sin(x), 0.0]) for x in np.linspace(3, 5, 25)]
+        with ThreadPoolExecutor(4) as many:
+            for i, (im, z) in zip(n, many.map(lambda i: boxes[i > 190].seen(self.true[i], 480, 360, self.lens.K), n)):
+                leg = next(k for k, r in enumerate(self.LEGS) if i in r)
+                if i == 85:  # a board that is calibrated on in between begins nothing
+                    yield walk.Shot(84, 21.0, None, np.eye(4), np.zeros((0, 3)), False, board=True)
+                if i == 135:  # the second leg has not yet come to where the first was
+                    self.wait(lambda: self.built.stats["held_back"] > 30)
+                    self.before = self.built.room.surface()[0], self.built.state()
+                if i == 185:
+                    self.wait(lambda: 1 in self.built.inside and not self.built.coming)
+                    self.after = self.built.state()
+                v, M = np.full(480, int(180 + 120 * np.sin(i * 0.9))), OTHER if leg else np.eye(4)
+                yield walk.Shot(i, i * 0.25, im, self.true[i] @ np.linalg.inv(M), np.c_[u, v, z[v, u]].astype(float), True, im[..., ::-1].copy(), part=leg, down=M[:3, 2])
+
+    def wait(self, done):
+        end = time.monotonic() + 60
+        while not done() and time.monotonic() < end:
+            time.sleep(0.05)
+            self.built.behind.clear()
+
+
+class OtherCards(Cards):
+    def put(self, job):
+        first, self.box = self.box, self.boxes[job.about[2][0][1].n > 190]
+        super().put(job)
+        self.box = first
+
+
+@cuda
+def test_what_lies_apart_waits_till_it_is_known_where():
+    import json
+
+    import build
+    film, cards = Parts({"fx": 330.0, "fy": 330.0, "cx": 239.5, "cy": 179.5, "dist": [0.0] * 5, "width": 480, "height": 360}), OtherCards()
+    cards.film, cards.boxes = film, (Box(), Box(7))
+    with tempfile.TemporaryDirectory() as out, mock.patch.multiple(build, Walk=lambda *_: film, Farm=lambda *_: cards, cards=lambda *_: [], AGAIN_S=0.5):
+        a = Namespace(live=None, capture="", way="", walk="", farm="", out=out, rate=30, new=3, pace=1000.0, start=0, until=None, voxel=0.02, low=(-2, -2, -1.6), high=(2, 2, 1.6), pictures=150, no_board=True)
+        b = film.built = build.Build(a)
+        b.run()
+        b.log.close()
+        s = json.loads((Path(out) / "room.json").read_text())
+
+    def off(X):
+        return np.quantile(np.abs(np.abs(X) - [1.5, 1.5, 1.2]).min(1), 0.95)
+    X, then = film.before
+    assert off(X) < 0.02 and then["apart"] and then["stretches"] == {"joined": 1, "apart": 1} and then["no_board"]  # nothing of what is held back is in the room
+    assert not film.after["apart"] and film.after["stretches"] == {"joined": 2, "apart": 0} and not s.get("broken") and not s.get("unsettled"), (film.after["stretches"], s)
+    assert then["held_back"] > 30 and film.after["held_back"] == 0 and film.after["used"] > then["used"] + 30 and s["held_back"] > 5  # what waited is counted where it is
+    assert off(b.room.surface()[0]) < 0.02 and len(b.room.surface()[0]) > 1.3 * len(X)
+    assert s["left_out"]["stretches"] == 1 and 2 < s["left_out"]["seconds"] < 6 and s["stretches"] == {"joined": 2, "apart": 1} and s["apart"], s
+
+
+def test_a_room_with_no_board_fits_a_card_of_8_GB():
+    """4 GB of it are the net's and 2 the pictures'."""
+    from build import LIMITS
+    low, high = (np.array(x) for x in LIMITS[True])
+    assert np.prod((high - low) / 0.015) * 11 < 1.4e9 and (low[:2] <= -4).all() and (high[:2] >= 5).all()
 
 
 def test_a_room_is_given_up_only_for_one_that_is_plainly_better():

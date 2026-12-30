@@ -13,6 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import live  # noqa: E402
+import walk  # noqa: E402
 
 LENS = {"fx": 1070.0, "fy": 1072.0, "cx": 744.0, "cy": 543.0, "dist": [0.1, -0.2, 0, 0, 0], "width": 1440, "height": 1080}
 N, D = np.array([0.0, 0.9, 0.3]) / np.hypot(0.9, 0.3), 90.0  # the laser's plane, mm
@@ -42,12 +43,15 @@ def test_a_frame_comes_as_the_engine_told_it(tmp_path, monkeypatch):
     grey = np.concatenate([np.full(1440 * 1080, 80, np.uint8), np.full(1440 * 1080 // 2, 128, np.uint8)]).tobytes()
     sent = [(1_000_000_000 + 33_000_000 * i, result(R, t, line, float(i != 1))) for i, (R, t) in enumerate(poses)]
 
+    # with no board: the pose is in a part of its own, and another has been laid on the first map
+    more = {}, {"part": 4, "down": [0.6, 0.0, 0.8], "laid": [{"part": 2, "r": poses[0][0].tolist(), "t": [10.0, -20.0, 30.0]}]}
+
     class Host(BaseHTTPRequestHandler):
         def do_GET(self):
             after = int(self.path.split("after=")[1].split("&")[0])
             assert "full=1" in self.path
             left = [s for s in sent if s[0] > after]
-            body = b"" if not left else json.dumps({"ts_ns": left[0][0], "w": 1440, "h": 1080, "full_range": True, "header": 78, "floats": len(left[0][1])}).encode() + b"\n" + left[0][1].tobytes() + grey
+            body = b"" if not left else json.dumps({"ts_ns": left[0][0], "w": 1440, "h": 1080, "full_range": True, "header": 78, "floats": len(left[0][1]), **more[left[0][0] == sent[2][0]]}).encode() + b"\n" + left[0][1].tobytes() + grey
             self.send_response(200 if left else 204)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -68,6 +72,9 @@ def test_a_frame_comes_as_the_engine_told_it(tmp_path, monkeypatch):
     assert [x.n for x in got] == [1, 2, 3] and [x.sure for x in got] == [True, False, True]
     assert [x.board for x in got] == [False, True, False] and [x.unsure for x in got][::2] == [1.5, 1.5]  # by the board: the tracker's map begins anew
     assert np.allclose([x.t for x in got], [0, 0.033, 0.066])
+    assert [x.part for x in got] == [0, 0, 4] and got[0].laid == () and got[0].down is None and np.allclose(got[2].down, [0.6, 0, 0.8])
+    (k, M), = got[2].laid
+    assert k == 2 and np.allclose(M[:3, :3], poses[0][0]) and np.allclose(M[:3, 3], [0.01, -0.02, 0.03])
     for x, (R, t) in zip(got, poses):
         if not x.sure:  # a pose by the board or none: nothing of it goes into the room
             continue
@@ -80,6 +87,37 @@ def test_a_frame_comes_as_the_engine_told_it(tmp_path, monkeypatch):
         o = np.argsort(line[inside, 0])
         assert len(x.line) == inside.sum() > 40
         assert np.abs(x.line[:, :2] - uv[inside][o]).max() < 0.02 and np.abs(x.line[:, 2] * 1000 - X[inside][o, 2]).max() < 0.5
+
+
+def test_a_way_with_no_board_is_read_as_the_host_wrote_it(tmp_path):
+    rng = np.random.default_rng(3)
+    R, t = [cv2.Rodrigues(rng.normal(0, 1, 3))[0].tolist() for _ in range(4)], rng.normal(0, 900, (4, 3)).tolist()
+    rows = [{"ts_ns": 10**9, "pose": "lost", "part": 0, "r": None, "t": None, "sure_mm": None}, {"ts_ns": 2 * 10**9, "pose": "map", "part": 0, "r": R[0], "t": t[0], "sure_mm": 0.4, "down": [0.1, 0, 0.99]},
+            {"ts_ns": 3 * 10**9, "pose": "apart", "part": 2, "r": R[1], "t": t[1], "sure_mm": 2.0}, {"t_s": 3.0, "event": "joined", "part": 2, "r": R[3], "t": t[3]}, {"ts_ns": 4 * 10**9, "pose": "apart", "part": 2, "r": R[2], "t": t[2]}]
+    (tmp_path / "boardless.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows) + '{"ts_ns": 5')  # its writer died
+    (tmp_path / "walk.json").write_text(json.dumps({"lens": LENS, "size": [1440, 1080], "laser_plane": {"n": N.tolist(), "d": D}}))
+    w = walk.Walk(tmp_path, tmp_path / "boardless.jsonl", tmp_path / "walk.json", alone=True)
+    got = [w.taken(i, None, np.zeros((0, 3)), b"") for i in range(4)]
+    assert [x.sure for x in got] == [False, True, True, True] and [x.part for x in got[1:]] == [0, 2, 2] and w.length == 3 and not any(x.board for x in got)
+    assert np.allclose(got[2].pose[:3, :3], R[1]) and np.allclose(got[2].pose[:3, 3] * 1000, t[1]) and [x.unsure for x in got] == [9.0, 0.4, 2.0, 9.0]
+    assert [len(x.laid) for x in got] == [0, 0, 0, 1] and got[3].laid[0][0] == 2 and np.allclose(got[3].laid[0][1][:3, 3] * 1000, t[3])
+    assert np.allclose(got[1].down, [0.1, 0, 0.99]) and got[2].down is None
+    # with a board a pose in a part that lies nobody knows how to it is none
+    assert walk.Walk(tmp_path, tmp_path / "boardless.jsonl", tmp_path / "walk.json").sure.tolist() == [False, True, False, False]
+    # and an .npz of the same
+    np.savez(tmp_path / "way.npz", ts=[1, 2], how=["map", "map"], part=[0, 5], R=np.array(R[:2]), T=np.array(t[:2]))
+    x = walk.Walk(tmp_path, tmp_path / "way.npz", tmp_path / "walk.json").taken(1, None, np.zeros((0, 3)), b"")
+    assert x.sure and x.part == 5 and np.allclose(x.pose[:3, 3] * 1000, t[1])
+
+
+def test_specks_are_not_the_laser_s_line(tmp_path):
+    lens = walk.Lens(LENS)
+    s = lens.K[0, 0] / LENS["fx"]
+    u = np.r_[np.arange(0, 400.0), np.arange(500, 530.0), np.arange(700, 900.0)] * s  # a long piece, a speck, another piece
+    line = np.c_[u, np.full(len(u), 100.0), np.full(len(u), 1.5)]
+    line[450:, 2] = 0.15  # what is so near is none
+    got = walk.without_specks(line, lens)
+    assert len(got) == 400 and got[:, 0].max() < 400 * s and not len(walk.without_specks(line[:0], lens))
 
 
 @pytest.fixture

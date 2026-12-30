@@ -68,8 +68,9 @@ const YOUNG_LOST: usize = 8;
 /// With no board also not before the camera has gone so far aside, a share of how far off the scene is. Of a camera that only turned a map
 /// was once made 57 % too small: every known point was believed, and none was.
 const ASIDE: f64 = 0.05;
-/// A map with no board is as large as the laser says once so many of its known points were lit by it, and most are as deep now as they were
-/// lit, to this share: seen from other places since, they would not be in a map of another size.
+/// A map with no board is as large as the laser says once so many of its known points were lit by it, and three in four are as deep now as
+/// they were lit, to this share: seen from other places since, they would not be in a map of another size. In good ones nearly all are, in one
+/// 11 % too large it was a third to a half.
 const LIT_KNOWN: usize = 15;
 const LIT_SHARE: f64 = 0.02;
 /// With no board the laser's line is what is seen between these, mm, in pieces with no gap of so many px, and so many long.
@@ -1535,7 +1536,7 @@ impl Tracker {
     fn sized(&self) -> bool {
         let known: std::collections::HashMap<usize, V3> = self.points.iter().filter(|p| p.known(&self.opt)).map(|p| (p.id, p.x)).collect();
         let off: Vec<f64> = self.keyframes.iter().flat_map(|k| k.deep.iter().filter_map(|d| Some((k.pose.to_cam(*known.get(&d.0)?)[2] / d.1 - 1.0).abs()))).collect();
-        off.len() >= LIT_KNOWN && 2 * off.iter().filter(|e| **e < LIT_SHARE).count() > off.len()
+        off.len() >= LIT_KNOWN && 4 * off.iter().filter(|e| **e < LIT_SHARE).count() >= 3 * off.len()
     }
 
     /// A young map's size is as good as the guess of how far off its first points are, and once they are known no line of the laser that

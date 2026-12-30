@@ -16,6 +16,7 @@ from fuse import BLOCK, NOBODY
 FINE = 3  # points along a cube
 COARSE = 16  # px of the full picture averaged for its brightness: about a cube, 1 m away
 OF_EACH = 8  # pictures asked for a piece
+AWAY = np.array([[1.0, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, -1e6], [0, 0, 0, 1]])  # the pose of a picture that is not to be asked: it has all of the room behind it
 KIND = np.dtype([("p", "<u2", 3), ("n", "u1", 2), ("c", "u1", 3), ("who", "u1")])  # 12 bytes, as the page reads it
 
 
@@ -74,7 +75,8 @@ class Pictures:
     def one(self):
         """A full picture from the middle of the walk, (h, w, 3) BGR, and the pose it was taken from."""
         with self.lock:
-            i = self.count // 2
+            there = [i for i, z in enumerate(self.t[:self.count, 2].tolist()) if z > AWAY[2, 3] / 2] or [0]
+            i = there[len(there) // 2]
             P = np.eye(4)
             P[:3, :3], P[:3, 3] = self.R[i].cpu().numpy(), self.t[i].cpu().numpy()
             return self.full[i].permute(1, 2, 0).flip(2).cpu().numpy(), P
@@ -159,7 +161,7 @@ class Skin:
         there = [(x >= 0) & (x < n) for x, n in zip(ax, r.dim)]  # the last pieces reach out of the grid
         ax = [x.clamp(0, n - 1) for x, n in zip(ax, r.dim)]
         g = ax[0][:, :, None, None], ax[1][:, None, :, None], ax[2][:, None, None, :]
-        far = r.far[g]
+        far = r.far[g].float()
         some = ((r.weight[g] > least) & there[0][:, :, None, None] & there[1][:, None, :, None] & there[2][:, None, None, :]).float()
         who = r.who[g]
         has = (who != NOBODY).float()
