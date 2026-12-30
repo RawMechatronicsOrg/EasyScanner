@@ -88,6 +88,8 @@ enum Event {
 struct Shot {
     t: f64,
     told: Option<u32>,
+    /// The room lit it, and it is no dark one.
+    by_room: bool,
     us: f64,
 }
 
@@ -159,7 +161,7 @@ fn play(s: &Scene, o: &Options, seconds: f64, seed: u64) -> Run {
                     assert!(middle - wide / 2.0 >= from && middle + wide / 2.0 <= to, "{}: at {:.3} s it is not in every row", s.name, since(ts));
                     c.shows(ts, &mut m, &seen(&levels(s, since(ts), us)));
                 }
-                shots.push(Shot { t: since(ts), told: m.flash_ns.map(|ns| (ns / 1000) as u32), us });
+                shots.push(Shot { t: since(ts), told: m.flash_ns.filter(|ns| *ns > 0).map(|ns| (ns / 1000) as u32), by_room: (m.flash_at_ns, m.flash_ns) == (None, Some(0)), us });
                 let takes = 25_000_000 + (30e6 * w.uniform()) as i64;
                 put(&mut events, &mut store, now + takes, Event::Followed(n));
             }
@@ -387,6 +389,8 @@ fn a_lamp_switched_on_is_noticed_and_no_frame_is_told_of_a_flash_it_outshines() 
             let said: Vec<(f64, bool)> = r.said.iter().filter(|x| x.1["what"] == "outshone").map(|x| (x.0, x.1["is"] == true)).collect();
             eprintln!("a {name} lamp, auto {auto}, {two:?}: {} frames told of a flash it outshines, the last {last:.2} s after it came on; {:.1} % in doubt from 3 s after it went off; said {said:.2?}", wrong.len(), 100.0 * again);
             assert!(last < 1.5 && again < 0.05, "{last} {again}");
+            // each of them is told to be the room's, so that it is followed as that
+            assert!(r.shots.iter().filter(|x| (16.0..21.9).contains(&x.t) && x.told.is_none()).filter(|x| !x.by_room).count() < 5 && r.shots.iter().all(|x| !x.by_room || lamp(x.t) > 0.0 || x.t < 25.0));
             if name == "bright" {
                 assert!(said.len() == 2 && said[0].1 && (14.0..16.0).contains(&said[0].0) && !said[1].1 && (22.0..25.0).contains(&said[1].0), "{said:?}");
             }

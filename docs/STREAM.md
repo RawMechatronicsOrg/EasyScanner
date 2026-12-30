@@ -762,7 +762,7 @@ reconnection goes on in the same capture.
   `what` `measured` (`trim_us`), `not measured` (`why`), `flash` (the LEDs
   flash for another time from now on: `us`, one or two in turn, `by` what, and
   `of`, what the last pictures showed), `outshone` (`is`: the room gives more
-  light than the flash, or no longer; the frames then have no `flash_ns`; not
+  light than the flash, or no longer; the `flash_ns` of such frames is 0; not
   where the flash has one length that stays as it is), `shorter` (`us`: the two
   flashes it begins with, the short one shorter than `asked_us`, for the long one
   to be as many times as long as was asked for),

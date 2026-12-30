@@ -903,12 +903,12 @@ impl Core {
     }
 
     /// How bright the picture of a frame is whose flash is known ([`Core::light`]). Where the room lit it rather than that flash, `meta`
-    /// has none any more.
+    /// says that ([`by_room`]).
     pub fn shows(&mut self, ts_ns: i64, meta: &mut FrameMeta, l: &Levels) {
         let (Some(n), Some(ns)) = (self.under(ts_ns), meta.flash_ns) else { return };
         let told = shown(&mut self.light, &self.lamps, ts_ns, n, (ns / 1000) as u32, l);
         if !told.0 {
-            (meta.flash_at_ns, meta.flash_ns) = (None, None);
+            by_room(meta, l);
         }
         self.said.extend(told.1);
     }
@@ -993,6 +993,12 @@ impl Core {
             "clock": fit.map(|f| json!({"rms_us": f.rms_us.round(), "min_rtt_us": f.min_rtt_us.round(), "drift_ppm": (f.drift * 1e7).round() / 10.0})),
         })
     }
+}
+
+/// The room lit the frame and not the flash that came in it: exposed for as long as the shutter was open, as any without a flash. A black
+/// one is left as one that nothing lit.
+pub(crate) fn by_room(meta: &mut FrameMeta, l: &Levels) {
+    (meta.flash_at_ns, meta.flash_ns) = (None, (!l.black()).then_some(0));
 }
 
 /// The picture of a frame that flash `n` of `us` was to light: whether it did and not the room, and what there is to tell of that.

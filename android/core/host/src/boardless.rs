@@ -433,6 +433,8 @@ struct Follower {
     /// The time of the last frame a flash was told of, ns.
     flash_ts: Option<i64>,
     far_mm: Option<f64>,
+    /// The room lit the last frame, though a flash came in it.
+    by_room: bool,
     views: VecDeque<View>,
     new_views: usize,
     finding: Option<JoinHandle<Option<Shape>>>,
@@ -560,6 +562,7 @@ impl Follower {
             flash: None,
             flash_ts: None,
             far_mm: None,
+            by_room: false,
             views: VecDeque::new(),
             new_views: 0,
             finding: None,
@@ -770,6 +773,8 @@ impl Follower {
             self.meta = *given;
         }
         self.frames += 1;
+        // of a frame that is not followed nothing is known
+        self.far_mm = None;
         // a guide may write the room's plane in the middle of a run
         if head[h::EVENTS] as u32 & (ev::INTRINSICS_SAVED | ev::PLANE_SAVED) != 0 || self.no_board && self.frames.is_multiple_of(AGAIN) {
             self.reload();
@@ -787,9 +792,10 @@ impl Follower {
             self.flash = None;
             self.note("the strobe lights no frame any more: they are taken as the room's light shows them".into());
         }
-        // of a frame it knows, it also says whether the laser was lit; one it knows and did not light is dark
-        let unsure = self.flash.is_some() && flash.is_none() && given.laser.is_none();
-        if self.flash.is_some() && flash.is_none() && !unsure {
+        // of a frame it knows, it also says whether the laser was lit; one it knows and did not light is dark, but where the room did
+        self.by_room = given.flash_ns == Some(0);
+        let unsure = self.flash.is_some() && flash.is_none() && given.laser.is_none() && !self.by_room;
+        if self.flash.is_some() && flash.is_none() && !unsure && !self.by_room {
             return None;
         }
         let meta = match self.flash.filter(|_| unsure) {
@@ -1365,7 +1371,7 @@ impl Follower {
     /// How fast it may, mm/s and deg/s.
     fn limits(&self) -> (f64, f64) {
         let g = &self.cfg.gate;
-        let most = if self.flash.is_some() { FLASHED } else { (0.0, 0.0) };
+        let most = if self.flash.is_some() && !self.by_room { FLASHED } else { (0.0, 0.0) };
         (g.max_speed_mm_s.max(most.0), g.max_turn_deg_s.max(most.1))
     }
 
@@ -2308,8 +2314,8 @@ mod tests {
         let mut r = Rig::new("limits", None);
         let f = r.f();
         (f.cfg.gate.max_speed_mm_s, f.cfg.gate.max_turn_deg_s) = (80.0, 15.0);
-        let mut last = |flash: bool, mm_s: f64, deg_s: f64| {
-            f.flash = flash.then_some((1, 300_000));
+        let mut last = |(flash, by_room): (bool, bool), mm_s: f64, deg_s: f64| {
+            (f.flash, f.by_room) = (flash.then_some((1, 300_000)), by_room);
             f.way.clear();
             f.good = 0;
             let said: Vec<_> = (0..30)
@@ -2320,16 +2326,19 @@ mod tests {
                 .collect();
             said[29]
         };
-        for (flash, mm_s, deg_s, want) in [
-            (false, 60.0, 0.0, Verdict::Accept),
-            (false, 150.0, 0.0, Verdict::Reject(Reject::Moving)),
-            (true, 150.0, 0.0, Verdict::Accept),
-            (true, 250.0, 0.0, Verdict::Reject(Reject::Moving)),
-            (false, 0.0, 30.0, Verdict::Reject(Reject::Turning)),
-            (true, 0.0, 30.0, Verdict::Accept),
-            (true, 0.0, 50.0, Verdict::Reject(Reject::Turning)),
+        let (none, flash, by_room) = ((false, false), (true, false), (true, true));
+        for (lit, mm_s, deg_s, want) in [
+            (none, 60.0, 0.0, Verdict::Accept),
+            (none, 150.0, 0.0, Verdict::Reject(Reject::Moving)),
+            (by_room, 60.0, 0.0, Verdict::Accept),
+            (by_room, 150.0, 0.0, Verdict::Reject(Reject::Moving)),
+            (flash, 150.0, 0.0, Verdict::Accept),
+            (flash, 250.0, 0.0, Verdict::Reject(Reject::Moving)),
+            (none, 0.0, 30.0, Verdict::Reject(Reject::Turning)),
+            (flash, 0.0, 30.0, Verdict::Accept),
+            (flash, 0.0, 50.0, Verdict::Reject(Reject::Turning)),
         ] {
-            assert_eq!(last(flash, mm_s, deg_s), want, "flash {flash}, {mm_s} mm/s, {deg_s} deg/s");
+            assert_eq!(last(lit, mm_s, deg_s), want, "flash, by the room {lit:?}, {mm_s} mm/s, {deg_s} deg/s");
         }
         assert_eq!(r.b.status()["limits"], json!([200.0, 40.0]));
     }
@@ -2376,6 +2385,45 @@ mod tests {
             r.next();
         }
         assert!(!r.f().stale && r.f().flash.is_some());
+    }
+
+    /// The room outshines the short one of two flashes, then both: such a frame is one the room exposed, read row after row, and it is
+    /// followed as that. What nothing lit is left out, and says nothing of how far off it is.
+    #[test]
+    fn a_frame_the_room_lit_is_followed_and_only_a_dark_one_is_left_out() {
+        let mut r = Rig::new("by-room", None);
+        let lit = FrameMeta { exposure_ns: Some(1_000_000), skew_ns: Some(29_650_000), duration_ns: Some(33_333_333), flash_at_ns: Some(1), flash_ns: Some(1_500_000), laser: Some(true) };
+        let by_room = FrameMeta { flash_at_ns: None, flash_ns: Some(0), ..lit };
+        r.meta = lit;
+        r.until(12.0, |f| f.shape.is_some());
+        r.block = true;
+        r.start("s");
+        r.next();
+        let (mut off, mut far, mut took) = (Vec::new(), 0, 0);
+        for i in 0..240 {
+            // more than three seconds without a flash at the end
+            let room = i >= 120 || i % 2 == 0;
+            (r.meta, r.skew) = if room { (by_room, 29_650_000) } else { (lit, 0) };
+            let before = r.f().counts;
+            let out = r.next();
+            assert_ne!(r.f().counts, before, "frame {i} is left out");
+            if i > 60 {
+                off.push(r.off(&out).unwrap_or(f64::INFINITY));
+                far += usize::from(r.b.far_mm().is_some_and(|mm| (150.0..900.0).contains(&mm)));
+                took += usize::from(room && out[h::GATE_REASON] == 0.0);
+            }
+        }
+        assert!(percentile(&mut off, 50.0) < 0.6 && percentile(&mut off, 100.0) < 1.5, "{:.2} mm off, {:.2} the most", percentile(&mut off, 50.0), percentile(&mut off, 100.0));
+        assert!(far > 170 && took > 100, "{far} {took}");
+        assert!(r.b.notes.iter().any(|n| n.contains("lights no frame any more")), "{:?}", r.b.notes);
+        for i in 0..20 {
+            // the first flash again
+            let dark = i % 2 == 1;
+            (r.meta, r.skew) = (if dark { FrameMeta { flash_at_ns: None, flash_ns: None, laser: Some(false), ..lit } } else { lit }, 0);
+            let before = r.f().counts;
+            r.next();
+            assert_eq!((r.f().counts == before, r.b.far_mm().is_none()), (dark, dark), "{i}");
+        }
     }
 
     fn carpet() -> Vec<u8> {

@@ -701,7 +701,7 @@ impl Replay<'_> {
             let (parts, doubt, shape) = b.map(|b| (b.parts(), b.doubt(), b.shape().cloned())).unwrap_or_default();
             p.frame(Tapped { ts_ns, meta: *meta, flash: p.flash(ts_ns), out: &out, frame: &f.frame(), parts, doubt, shape });
         }
-        if let (Some((file, told)), Some(ns)) = (&mut self.flash, meta.flash_ns) {
+        if let (Some((file, told)), Some(ns)) = (&mut self.flash, meta.flash_ns.filter(|ns| *ns > 0)) {
             let line = told.frame(ts_ns, (ns / 1000) as u32, Luma { w: f.w, h: f.h, y: &f.y, limited: false }, flash::sight(&out, self.follow.as_ref()));
             writeln!(file, "{line}").map_err(|e| e.to_string())?;
         }

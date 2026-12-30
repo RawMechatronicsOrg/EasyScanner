@@ -27,6 +27,8 @@ use crate::boardless::Boardless;
 /// A place of the picture is burnt out from this level on, of 255, and nearly black up to this one.
 pub const BURNT: u8 = 230;
 pub const DARK: u8 = 20;
+/// Where no more than so much of a picture is brighter than that there is nothing to follow in it.
+const SEEN: f64 = 0.1;
 /// From here on a level says "at least so bright": white is at 235 in the films of a Galaxy A23, though they are marked full range.
 const FULL: f64 = 232.0;
 /// The brightest places are to be as bright as this, all but so much of the picture: half as much light again is not burnt out yet,
@@ -143,6 +145,11 @@ impl Levels {
     /// The share of the picture that is nearly black.
     pub fn dark(&self) -> f64 {
         self.share(..=DARK as usize)
+    }
+
+    /// Whether next to nothing is to be seen in it.
+    pub fn black(&self) -> bool {
+        self.below(SEEN) <= DARK as f64
     }
 
     /// As the picture would have been by so many times the light: what is burnt out has at least a level of 232.
@@ -616,6 +623,13 @@ mod tests {
             assert!((160..=195).contains(&v), "from {first}: {} us, {v}", d.us[0]);
             assert!(trains <= 7, "from {first}: {trains}");
         }
+    }
+
+    #[test]
+    fn a_picture_is_black_where_next_to_nothing_shows() {
+        // a film has black at 16, and a few bright places in the dark are nothing to go by
+        assert!(plain(0).black() && plain(17).black() && levels(|x, _| if x < W / 20 { 200 } else { 16 }).black());
+        assert!(!plain(40).black() && !levels(|x, _| if x < W / 5 { 60 } else { 16 }).black());
     }
 
     #[test]

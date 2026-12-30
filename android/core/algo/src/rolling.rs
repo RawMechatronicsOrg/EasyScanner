@@ -102,7 +102,9 @@ pub struct FrameMeta {
     /// flash: the readout and the exposure of the frame say nothing more.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flash_at_ns: Option<i64>,
-    /// How long that flash was.
+    /// How long that flash was; 0, and no `flash_at_ns`: one came, but the
+    /// room gave the frame more light, which is then the shutter's as any
+    /// without a flash.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flash_ns: Option<i64>,
     /// Whether the laser was on in this frame, when it is switched frame by

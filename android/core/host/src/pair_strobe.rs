@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use crate::rig::{A, B, EYES};
 use crate::flash::{Levels, Luma, Want};
 use crate::strobe::{
-    AGAIN_NS, ANSWER, Board, Conductor, Core, DOUBT_NS, KEEP_RAN_NS, LASER, Lamps, Light, Line, Moment, Options, Pulse, Reply, Runner, SPARE_NS, Shutter, Train, brightness, held, lit_for, shown,
+    AGAIN_NS, ANSWER, Board, Conductor, Core, DOUBT_NS, KEEP_RAN_NS, LASER, Lamps, Light, Line, Moment, Options, Pulse, Reply, Runner, SPARE_NS, Shutter, Train, brightness, by_room, held, lit_for, shown,
 };
 
 /// A row is closed for so long between two frames: 33.0 of 33.32 ms are open on the A23.
@@ -498,8 +498,8 @@ impl Pair {
         Some(format!("the two phones are not joined, each goes by itself: {why}"))
     }
 
-    /// How bright the picture of a frame is that a flash lit ([`Pair::light`]). Where the room lit it and not that flash, `meta` has none
-    /// any more, and the frame goes by itself, as any that the room exposes.
+    /// How bright the picture of a frame is that a flash lit ([`Pair::light`]). Where the room lit it and not that flash, `meta` says that,
+    /// and the frame goes by itself, as any that the room exposes.
     pub fn shows(&mut self, eye: usize, ts_ns: i64, meta: &mut FrameMeta, m: Moment, l: &Levels) -> Moment {
         let (Some(n), Some(ns)) = (m.n, meta.flash_ns) else { return m };
         let (by_flash, told) = shown(&mut self.eyes[eye].light, &self.lamps, ts_ns, n, (ns / 1000) as u32, l);
@@ -507,7 +507,7 @@ impl Pair {
         if by_flash {
             return m;
         }
-        (meta.flash_at_ns, meta.flash_ns) = (None, None);
+        by_room(meta, l);
         Moment { n: None, t_ns: self.middle(eye, ts_ns) }
     }
 

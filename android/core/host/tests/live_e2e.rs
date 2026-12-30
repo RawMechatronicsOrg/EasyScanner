@@ -1172,7 +1172,8 @@ fn hosted_a_strobe_is_run_in_step_with_the_frames() {
 
 /// A short and a long flash in turn, on a board that knows cycles and on one that does not: each frame's record has the length the board
 /// was told for that very frame. And where their lengths are to be found from the pictures of a film that is as bright whatever flashes,
-/// it is the room that lights it: that is said, and no frame has a flash any more.
+/// it is the room that lights it: that is said, and no frame has a flash any more, but each is told to be the room's. A long one longer
+/// than the board gives makes the short one shorter, and that is said too.
 #[test]
 fn hosted_each_frame_has_the_length_of_its_own_flash() {
     if !ready() {
@@ -1199,7 +1200,10 @@ fn hosted_each_frame_has_the_length_of_its_own_flash() {
         let trains: Vec<&(i64, String)> = asked.iter().filter(|a| a.1.contains("&a=")).collect();
         let of = |t: &str, k: &str| -> String { t.split(['?', '&']).find_map(|p| p.strip_prefix(&format!("{k}="))).unwrap().to_string() };
         let mut seen = BTreeMap::<i64, usize>::new();
-        for f in lines(&capture.join("engine.jsonl")).iter().filter(|l| l["k"] == "frame" && !l["meta"]["flash_ns"].is_null()) {
+        let frames: Vec<Value> = lines(&capture.join("engine.jsonl")).into_iter().filter(|l| l["k"] == "frame").collect();
+        let by_room = frames.iter().filter(|f| f["meta"]["flash_ns"] == 0 && f["meta"]["flash_at_ns"].is_null()).count();
+        assert!(if lamp { by_room > 80 } else { by_room == 0 }, "{name}: {by_room} of {}", frames.len());
+        for f in frames.iter().filter(|f| f["meta"]["flash_ns"].as_i64().is_some_and(|ns| ns > 0)) {
             // the middle of the time every row is open, on the board's clock, and the train it ran then
             let at = f["ts_ns"].as_i64().unwrap() as f64 / 1000.0 + ahead_us + 31_000.0;
             let t = &trains.iter().rev().find(|t| (t.0 as f64) < at).unwrap().1;

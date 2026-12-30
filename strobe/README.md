@@ -246,8 +246,9 @@ By default it stays as `--flash` says. `--auto-flash` regulates it:
   0.1 ms. How bright the room is without a flash is measured at the start; later two
   flashes of different lengths, one right after the other, show it, or a picture that
   is too bright by the shortest one. A frame that the room lit more than its flash did
-  (as measured at the start: the flash not 3.6 times as much as the room) has no
-  `flash_ns`: it is exposed for as long as the shutter was open. The host says when that
+  (as measured at the start: the flash not 3.6 times as much as the room) has a
+  `flash_ns` of 0: it is exposed for as long as the shutter was open, and the tracker
+  follows it as that; a black one it leaves out. The host says when that
   begins and ends. With one flash of a fixed length all frames go by what was measured
   at the start: a lamp switched on later is not noticed. Two lengths in turn notice it,
   while not everything is burnt out.
