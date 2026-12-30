@@ -444,7 +444,7 @@ class Pair(st.Guide):
             self.problem = text and (text, now, False)
         elif not self.problem[2] and now - self.problem[1] >= HICCUP:
             self.problem = text, self.problem[1], True
-            self.tell("The flash waits. " + self.named(text[0].upper() + text[1:]) + ".")
+            self.tell(("" if self.outshone(s) else "The flash waits. ") + self.named(text[0].upper() + text[1:]) + ".")
         says = [((s.get("eyes") or {}).get(e) or {}).get("boardless") or {} for e in EYES]
         self.lost = {i for i, b in enumerate(says) if b.get("pose") == "lost" and not b.get("why")}
         joint = s.get("joint") or {}

@@ -373,6 +373,11 @@ impl Regulator {
         !(auto && self.room.glare >= SURE) && us as f64 / self.square(ts_ns) > self.room.least()
     }
 
+    /// Whether that was last told to be so.
+    pub fn is_outshone(&self) -> bool {
+        self.room.told.0
+    }
+
     /// Whether the room outshines even `longest_us` from now on, or no more: told once each time.
     pub fn outshone(&mut self, ts_ns: i64, longest_us: u32, auto: bool) -> Option<bool> {
         let is = !self.outshines(ts_ns, longest_us, auto);
@@ -446,7 +451,7 @@ impl Regulator {
         let last = self.last.iter().flatten().filter(|l| newest - l.0 < 1_000_000_000);
         json!({
             "lit": last.map(|&(_, us, burnt, dark)| json!({"us": us, "burnt": share(burnt), "dark": share(dark)})).collect::<Vec<_>>(),
-            "far_mm": self.far.as_ref().map(|f| f.now.exp().round()), "outshone": self.room.told.0,
+            "far_mm": self.far.as_ref().map(|f| f.now.exp().round()), "outshone": self.is_outshone(),
         })
     }
 }

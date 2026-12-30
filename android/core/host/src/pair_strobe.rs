@@ -487,11 +487,14 @@ impl Pair {
             return None;
         }
         let why = if self.pulses.iter().any(Pulse::is_led) {
-            let dim: Vec<&str> = [A, B].into_iter().filter(|&e| !self.eyes[e].lit).map(|e| EYES[e]).collect();
+            // as measured at the start, or as the pictures have shown since
+            let dim: Vec<&str> = [A, B].into_iter().filter(|&e| !self.eyes[e].lit || self.eyes[e].light.is_outshone()).map(|e| EYES[e]).collect();
             if dim.is_empty() {
                 return None;
             }
-            format!("the room outshines the flash in the pictures of phone {}: darken it, or give the LEDs longer pulses (--flash)", dim.join(" and "))
+            // how long a regulated one is nobody gives
+            let or = if self.lamps.auto() { "" } else { ", or give the LEDs longer pulses (--flash)" };
+            format!("the room outshines the flash in the pictures of phone {}: darken it{or}", dim.join(" and "))
         } else {
             "no LED flashes, the room exposes the pictures: give one a pulse (--flash a=300)".into()
         };
@@ -503,7 +506,10 @@ impl Pair {
     pub fn shows(&mut self, eye: usize, ts_ns: i64, meta: &mut FrameMeta, m: Moment, l: &Levels) -> Moment {
         let (Some(n), Some(ns)) = (m.n, meta.flash_ns) else { return m };
         let (by_flash, told) = shown(&mut self.eyes[eye].light, &self.lamps, ts_ns, n, (ns / 1000) as u32, l);
-        self.said.extend(told.map(|(text, line)| (Some(eye), Some(format!("phone {}: {text}", EYES[eye])), line)));
+        if let Some((text, mut line)) = told {
+            line["not_joined"] = json!(self.unjoined());
+            self.said.push((Some(eye), Some(format!("phone {}: {text}", EYES[eye])), line));
+        }
         if by_flash {
             return m;
         }
@@ -537,9 +543,16 @@ impl Pair {
             (None, _, Some(_)) => "running",
             _ => "waiting",
         };
+        let flash = self.lamps.describe();
+        // the two share the pair's lamps: what each core has of its own is what it began with
+        let eye = |e: usize| {
+            let mut d = self.eyes[e].describe();
+            d["flash"]["us"] = flash["us"].clone();
+            d
+        };
         json!({
             "state": state, "problem": self.problem.clone().or_else(|| self.unjoined()), "by": self.who.map(Who::name), "overlap_ms": self.overlap_ns.map(|o| round2(o / 1e6)),
-            "flash": self.lamps.describe(), "a": self.eyes[A].describe(), "b": self.eyes[B].describe(),
+            "flash": flash, "a": eye(A), "b": eye(B),
         })
     }
 
@@ -1303,13 +1316,24 @@ mod tests {
             let mut w = World::new(phones(14.0, [29.65, 29.65], 0.4, 0.0, [0.0; 2]), 11);
             w.suits_us = [Some(20.0), Some(900.0)];
             let o = Options::new("").with(pulses(&["a=300", "d=2500"]), auto, None).unwrap();
-            w.play(&mut Pair::new(&o, 2500, true), 60.0);
+            let mut c = Pair::new(&o, 2500, true);
+            w.play(&mut c, 60.0);
             w.check();
             let last = |e: usize| w.told.iter().rev().filter(move |x| x.0 == e).take(200).collect::<Vec<_>>();
             let lit = [A, B].map(|e| last(e).iter().filter(|x| x.3.n.is_some() && x.2.flash_ns.is_some()).count());
             assert!(if auto { lit[A] == 0 } else { lit[A] > 180 } && lit[B] > 180, "{auto}: {lit:?}");
             assert!(last(A).iter().all(|x| x.3.t_ns.is_some()));
-            assert_eq!(w.said.iter().any(|s| s.0 == Some(A) && s.2["what"] == "outshone"), auto);
+            // and the status says so: why the two are not joined, and how long the flash is by now
+            let (d, said) = (c.describe(), w.said.iter().rfind(|s| s.0 == Some(A) && s.2["what"] == "outshone"));
+            assert_eq!(said.is_some(), auto);
+            assert!([A, B].iter().all(|&e| d[EYES[e]]["flash"]["us"] == d["flash"]["us"]) && (d["flash"]["us"] != json!([300])) == auto, "{d}");
+            if let Some(s) = said {
+                let problem = d["problem"].as_str().unwrap_or("none");
+                assert!(problem.contains("not joined") && problem.contains("pictures of phone a: darken it") && !problem.contains("longer pulses"), "{problem}");
+                assert!(s.2["not_joined"] == problem && s.1.as_ref().unwrap().contains("is a lamp on"), "{s:?}");
+            } else {
+                assert!(d["problem"].is_null(), "{d}");
+            }
         }
     }
 

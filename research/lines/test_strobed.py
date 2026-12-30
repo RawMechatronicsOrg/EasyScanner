@@ -1121,6 +1121,17 @@ class Twofold(Pairs):
                 run.status()
         self.assertEqual(g.said, ["The flash waits. The right phone (2): the phone cannot read the board's clock."])
 
+    def test_a_lamp_that_comes_on_is_told_and_no_flash_waits_for_it(self):
+        g, clock = self.pair(), [100.0]
+        self.answer(g)
+        why = "the two phones are not joined, each goes by itself: the room outshines the flash in the pictures of phone b: darken it"
+        run = self.live(g, lambda line: self.host() | {"strobe": {"problem": why, "a": {"flash": {"outshone": False}}, "b": {"flash": {"outshone": True}}}})
+        with mock.patch.object(st.time, "monotonic", lambda: clock[0]):
+            for _ in range(20):
+                clock[0] += 0.7
+                run.status()
+        self.assertEqual(g.said, ["The two phones are not joined, each goes by itself: the room outshines the flash in the pictures of the right phone (2): darken it."])
+
     def test_nothing_that_joins_them_is_said_once_and_only_in_a_scan(self):
         for joint in (None, {"failed": "a panic"}, {"failed": ""}):
             g, clock = self.pair(), [100.0]
