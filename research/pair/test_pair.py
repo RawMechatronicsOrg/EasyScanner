@@ -35,7 +35,7 @@ DOC = Path(__file__).resolve().parents[2] / "docs" / "TWO_PHONES.md"
 # the mount as it is drawn, and one with nothing alike on both sides and the phones on their long side
 MOUNTS = {"drawn": {}, "other": dict(baseline=160, turn_in=9, ahead=-6, laser_off=24, lying=True)}
 # their films, s and from when on with the laser: all in one, and two as the guide makes them, the laser's the longer one
-FILMS = {"drawn": [(50, 36)], "other": [(45, 1e9), (60, 1e-3)]}
+FILMS = {"drawn": [(50, 36)], "other": [(45, 99), (60, 1e-3)]}
 
 
 class NoFilm:
