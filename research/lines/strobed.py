@@ -726,6 +726,7 @@ class Guide:
     def warn(self, step, scan=False):
         """A screen of its own before the LEDs begin, each time: they flicker, and it goes on only once somebody says that nobody is at
         risk. `scan`: with the options of a scan."""
+        self.close()                    # what the step before left on would flash behind the question
         n = self.RATE
         how = f"A short and a long flash take turns: that is a flicker of {n // 2} times a second, all the time." if scan and self.a.two_flashes else f"They flash {n} times a second, and {n // 2} times while the flash is timed, for some seconds at each start."
         self.show(step, "The LEDs are about to flicker", f"{how} Such light can trigger a seizure in people with photosensitive epilepsy, also in somebody who has never had one.", view="warning",

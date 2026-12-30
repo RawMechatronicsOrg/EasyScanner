@@ -89,6 +89,13 @@ class Made(unittest.TestCase):
     def guide(self, kind=st.Guide):
         return kind(self.a)
 
+    def dark_when_asked(self, g):
+        """The stream of the step before is ended first, then somebody is asked."""
+        order, g.run = [], mock.Mock(end=lambda: order.append("dark"))
+        with mock.patch.object(g, "agree", lambda: order.append(g.run)):
+            g.warn("laser")
+        self.assertEqual(order, ["dark", None])
+
 
 class Start(Made):
     def calibrate(self):
@@ -504,6 +511,9 @@ class Phone(Made):
             self.assertIn(says, u["text"])
             self.assertIn("photosensitive epilepsy", u["text"])
             self.assertEqual((u["path"][u["step"]], [b[0] for b in u["buttons"]]), ("Lights", ["next", "home"]))
+
+    def test_nothing_flashes_while_the_question_is_asked(self):
+        self.dark_when_asked(self.guide())
 
     def test_the_warning_waits_for_the_word_and_another_word_leaves_the_step(self):
         g = self.guide()
@@ -1361,6 +1371,9 @@ class ScanOfTwo(Pairs):
 
 
 class CalibrationOfTwo(Pairs):
+    def test_nothing_of_the_pair_flashes_while_the_question_is_asked(self):
+        self.dark_when_asked(self.pair())
+
     def test_both_maps_are_filled_and_the_prompt_goes_to_what_is_missing(self):
         g = self.pair()
         self.answer(g)
@@ -1477,7 +1490,10 @@ class CalibrationOfTwo(Pairs):
         self.answer(g)
         self.films(g, "one")
         said = {"a": "3 lines: go nearer", "b": "alike"}
-        g.run = mock.Mock(status=lambda: {"gone": {}, "eyes": {e: {"messages": {"plane": x}} for e, x in said.items()}, "capture_dir": str(self.at / "two")})
+
+        def start(*_):
+            g.run = mock.Mock(status=lambda: {"gone": {}, "eyes": {e: {"messages": {"plane": x}} for e, x in said.items()}, "capture_dir": str(self.at / "two")})
+            return 3.0, True
 
         def frames(limit=None):
             for k in range(3000):
@@ -1487,7 +1503,7 @@ class CalibrationOfTwo(Pairs):
                 yield result()
                 shown.append(g.ui)
 
-        with mock.patch.object(g, "start", lambda *a: (3.0, True)), mock.patch.object(g, "pause", lambda s: None), mock.patch.object(g, "frames", frames), mock.patch.object(st.time, "monotonic", lambda: clock[0]):
+        with mock.patch.object(g, "start", start), mock.patch.object(g, "pause", lambda s: None), mock.patch.object(g, "frames", frames), mock.patch.object(st.time, "monotonic", lambda: clock[0]):
             g.laser()
             self.assertEqual((shown[100]["title"], shown[600]["title"]), ("Nearer and further: different heights are needed", "Turn the phones: the lines are too much alike"))
             self.assertTrue(900 < len(shown) < 930, len(shown))

@@ -87,7 +87,13 @@ def test_enough_keeps_the_plane():
         a = Namespace(phone="", strobe="", config=str(at / "engine.json"), out=str(at / "out"), calibrations=d, iso=None, voice=False, led_us=1, laser_us=1, auto_flash=False, two_flashes=None, boardless=True)
         with mock.patch.object(strobed.Eyes, "start"), mock.patch.object(strobed.Bench, "start"), mock.patch.object(strobed.Voice, "start"), mock.patch.object(strobed.Guide, "agree"), mock.patch("time.sleep"):
             g = Room(a)
-            g.start, g.run, g.frames = lambda *x: (5.0, True), mock.Mock(), frames
+            g.frames = frames
+
+            def start(*_):
+                g.run = mock.Mock()
+                return 5.0, True
+
+            g.start = start
             g.layer = lambda kind: now["corners"] if kind == 1 else now["line"] if kind == 9 else np.zeros((0, 2), np.float32)
             g.numbered = lambda h, corners: (grid, corners)
             g.laser()
