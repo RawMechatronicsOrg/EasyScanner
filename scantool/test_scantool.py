@@ -105,6 +105,24 @@ def test_a_wall_seen_from_two_places_stands_where_it_is(kind):
     assert not len(room.surface()[0]) and not room.changed.any()
 
 
+def test_what_was_seen_once_keeps_its_full_pictures():
+    from skin import AWAY, Pictures
+    p, small = Pictures((64, 48), (4, 4), 12, "cpu"), np.zeros((4, 4), np.float32)
+
+    def at(x, n):
+        P = np.eye(4)
+        P[0, 3] = -x
+        p.put(np.full((48, 64, 3), n, np.uint8), np.eye(3), small + n, np.eye(3), P, n)
+    for n in range(4):  # once along a wall, long ago
+        at(0.5 * n, n)
+    p.put(np.zeros((48, 64, 3), np.uint8), np.eye(3), small, np.eye(3), AWAY, 99)  # of a part that nobody knows yet where it lies
+    for n in range(10, 40):  # and then before one place, for long
+        at(5 + 0.01 * (n % 7), n)
+    assert p.count == len(p.n) <= 12 and p.n[:5] == [0, 1, 2, 3, 99] and p.n[5:] == sorted(p.n[5:]) and p.n[-1] == 39
+    for i, n in enumerate(p.n):  # each with its own
+        assert n == 99 or (p.full[i] == n).all() and (p.depth[i] == n).all() and np.allclose(p.t[i], p.P[i, :3, 3])
+
+
 # ── the farm ──
 
 FAKE = """

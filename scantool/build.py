@@ -55,6 +55,7 @@ SOME = {False: 400, True: 100}  # frames put together anew at a time: by then th
 HELD = 10  # of so many pictures one is not used, but asked: its laser's points are held against the room
 # the room's corners, m: in the board's frame, or, with no board, where the camera began, for a room reaches behind it too: 125 million cubes of 11 bytes, 1.3 GB
 LIMITS = {False: ((-4, -4, -2.4), (4, 4, 1.2)), True: ((-4, -5, -2.4), (6, 5, 1.8))}
+WIDE = (-20, -20, -5), (20, 20, 4)  # with --steady, where only what has a surface takes memory: a house, a floor above and one below
 
 
 def where(P):
@@ -813,7 +814,7 @@ def main():
     a = p.parse_args()
     if not (a.calibrations if a.live else a.capture and a.way and a.walk):
         p.error("either --live with --calibrations, or CAPTURE with --way and --walk")
-    a.low, a.high = a.low or LIMITS[a.no_board][0], a.high or LIMITS[a.no_board][1]
+    a.low, a.high = (x or y for x, y in zip((a.low, a.high), WIDE if a.steady == "walk" else LIMITS[a.no_board]))
     sys.stdout.reconfigure(encoding="utf-8")
     Path(a.out).mkdir(parents=True, exist_ok=True)
     if a.steady:

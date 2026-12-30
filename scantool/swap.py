@@ -131,15 +131,16 @@ class Swap:
         self.room.clear()
         self.rule, self.dirty, self.laid_at, self.did = Rule(self.room.device), False, -np.inf, (0, 0)  # did: how many pictures the last step asked for, and moved as they were
         self.frames, self.puts, self.half_done = [], [], False  # half_done: something broke off while the room was changed, and what is in it nobody knows: `turn` lays it again
+        self.points, self.near = [], []  # of each line its points on the processor, and the pieces it was told to
         self.new = []  # of the pictures that the last step put in otherwise: (which, its depth now, m; None: as it was)
         spots, pose = int(np.prod(SPOTS)), ((4, 4), float)
         # n: the frame's number; told: the tracker's pose; want: where it should be seen from; lies: where it is, upright; moved: how far that is, m; spot: what it shows,
         # before the camera; lump: where in the room that is; dull: no line had been there; had: how many of the laser's points; tries: it was asked in vain; there: it is
-        # in the room; kept: it was moved as it was
+        # in the room; kept: it was moved as it was; lacks: not all of it went in, the card was full
         self.f = Rows(n=((), int), t=((), float), told=pose, upright=pose, want=pose, lies=pose, moved=((), float), spot=((spots, 3), float), lump=((spots,), int), dull=((spots,), bool), had=((spots,), int),
-                      tries=((), int), asked=((), float), there=((), bool), kept=((), bool))
+                      tries=((), int), asked=((), float), there=((), bool), kept=((), bool), lacks=((), bool))
         # worth: how loud a line should be; loud: how loud it is, 0 where it is not in the room
-        self.l = Rows(n=((), int), told=pose, want=pose, lies=pose, worth=((), float), loud=((), float), moved=((), float), spot=((3, 3), float), first=((), int), many=((), int))
+        self.l = Rows(n=((), int), told=pose, want=pose, lies=pose, worth=((), float), loud=((), float), moved=((), float), spot=((3, 3), float), first=((), int), many=((), int), lacks=((), bool))
         self.lit = np.zeros(self.shape.prod() + 1, int)  # the laser's points in each lump; the last is all that lies outside
 
     # ── what comes ──
@@ -147,7 +148,7 @@ class Swap:
     def put(self, frame, put=None):
         """A new picture; it goes in with the next step, or is in the room already as `put` has it."""
         want = frame.upright @ self.mend.pose(frame.n, frame.pose)
-        self.f.add(n=frame.n, t=frame.t, told=frame.pose, upright=frame.upright, want=want, lies=want if put is None else put.pose, asked=-np.inf, there=put is not None)
+        self.f.add(n=frame.n, t=frame.t, told=frame.pose, upright=frame.upright, want=want, lies=want if put is None else put.pose, asked=-np.inf, there=put is not None, lacks=put is not None and put.lacks)
         self.frames.append(frame), self.puts.append(put)
         if put is not None:
             i = len(self.puts) - 1
@@ -163,6 +164,7 @@ class Swap:
         self.rule.put(lines)
         for (n, t, X, pose), P in zip(lines, self.mend.poses([a[0] for a in lines], np.array([a[3] for a in lines]))):
             self.l.add(n=n, told=pose, want=P, lies=P, worth=loud, spot=X[[0, len(X) // 2, -1]], first=first, many=len(X))
+            self.points.append(X), self.near.append(None)
             first += len(X)
             np.add.at(self.lit, self._lump((X[::4] - P[:3, 3]) @ P[:3, :3]), 4)
         self.lit[-1] = 0
@@ -233,6 +235,8 @@ class Swap:
     def _to_do(self, now):
         """How much each picture is in want of a new depth, and of being moved, m. Nobody waits for the one to have the other."""
         moved, depth = self.wrong(now)
+        if self.room.fine.roomy():
+            moved = np.where(self.f.lacks, 1.0, moved)  # out and in again as it lies, and all of it this time
         return np.where(self.f.there, depth, moved + depth), np.where(self.f.there, moved, 0)
 
     # ── the work ──
@@ -271,7 +275,7 @@ class Swap:
                 raise
         for i, was, new, all_ in told:
             self.puts[i], f.lies[i], f.there[i] = new, f.want[i], new is not None
-            f.kept[i] = all_ is None and new is not None
+            f.kept[i], f.lacks[i] = all_ is None and new is not None, new is not None and new.lacks
             self.new.append((i, all_))
         self.half_done, self.swapped, self.did = False, self.swapped + len(told), (len(k), len(as_it_is))
         for i, _, new, all_ in told:
@@ -319,8 +323,9 @@ class Swap:
             for i in range(0, len(k), at_once):
                 some = k[i:i + at_once]
                 for j in some:
-                    self.puts[j].pose, self.puts[j].pieces = f.lies[j].copy(), None
+                    self.puts[j].pose, self.puts[j].near = f.lies[j].copy(), None
                 self.room.move([self.frames[j] for j in some], [self.puts[j] for j in some], [1] * len(some))
+                f.lacks[some] = [self.puts[j].lacks for j in some]
         for i, x in enumerate(self.frames):  # which lumps of the room it shows
             f.lump[i] = np.where(f.spot[i][:, 2] > 0, self._lump((f.spot[i] - f.lies[i][:3, 3]) @ f.lies[i][:3, :3]), len(self.lit) - 1)
         r.worth[:], r.loud[:], was = np.where(r.loud > 0, r.loud, r.worth), 0, r.worth.copy()
@@ -338,7 +343,8 @@ class Swap:
         """The lines that lie wrong, or are too loud or too low, out and in again. -> how many"""
         r = self.l
         two = (r.loud > 0) & (r.worth > 0)  # it is in the room and should be
-        wrong = np.where(two, np.where(np.abs(np.log2(np.where(two, r.worth, 1) / np.where(two, r.loud, 1))) > LOUDER, 1.0, r.moved), (r.loud > 0) != (r.worth > 0))
+        anew = np.abs(np.log2(np.where(two, r.worth, 1) / np.where(two, r.loud, 1))) > LOUDER
+        wrong = np.where(two, np.where(anew | r.lacks & self.room.fine.roomy(), 1.0, r.moved), (r.loud > 0) != (r.worth > 0))
         k = np.argsort(-wrong, kind="stable")[:most]
         k = k[wrong[k] > rests]
         if len(k):
@@ -346,8 +352,11 @@ class Swap:
             each = np.r_[old, new]
             i = _up(np.concatenate([np.arange(a, a + n) for a, n in zip(r.first[each], r.many[each])]).astype(np.int64), self.room.device)
             of = _up(np.repeat(np.arange(len(each)), r.many[each]).astype(np.int64), self.room.device)
-            self.half_done = True
-            self.room.lines(self.rule.X[i], of, np.concatenate([r.lies[old], r.want[new]]), [-1] * len(old) + [1] * len(new), np.r_[r.loud[old], r.worth[new]])
+            near, self.half_done = [self.near[j] for j in old] + [None] * len(new), True
+            lacks = self.room.lines(self.rule.X[i], of, np.concatenate([r.lies[old], r.want[new]]), [-1] * len(old) + [1] * len(new), np.r_[r.loud[old], r.worth[new]], [self.points[j] for j in each], near)
+            r.lacks[new] = lacks[len(old):]
+            for j, x in zip(new, near[len(old):]):
+                self.near[j] = x
             r.lies[k], r.loud[k], r.moved[k], self.half_done = r.want[k], r.worth[k], 0, False
         return len(k)
 
