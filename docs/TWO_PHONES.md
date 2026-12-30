@@ -23,16 +23,17 @@ frames a second that is 3.4 ms of 33.3. A second phone runs at a phase nobody
 chose, and slides against the first by the difference of two crystals.
 
 One flash serves both phones where the two stretches overlap by the pulse and by
-what its moment may be off (0.65 ms either way). `python strobe/two.py`: in how
-many of all phases that is so, %, for LEDs of 0.3 ms / the laser of 2.5 ms:
+what its moment may be off (0.4 ms either way; it wanders by 0.3 rms, and at most
+by 0.65). `python strobe/two.py`: in how many of all phases that is so, %, for LEDs
+of 0.3 ms / the laser of 2.5 ms:
 
 | Readouts, ms | 30 fps | 24 fps | 20 fps | 16 fps | 15 fps | In any phase from |
 |---|---|---|---|---|---|---|
-| 29.65 + 29.65 (two A23) | 11 / 0 | 48 / 38 | 74 / 65 | 99 / 92 | 100 / 99 | 15 / 14 fps |
-| 29.65 + 20 | 40 / 0 | 72 / 61 | 93 / 84 | 100 / 100 | 100 / 100 | 18 / 17 fps |
-| 29.65 + 15 | 55 / 0 | 84 / 73 | 100 / 94 | 100 / 100 | 100 / 100 | 20 / 18 fps |
-| 29.65 + 10 | 70 / 0 | 96 / 85 | 100 / 100 | 100 / 100 | 100 / 100 | 22 / 20 fps |
-| 15 + 15 | 98 / 85 | 100 / 100 | 100 / 100 | 100 / 100 | 100 / 100 | 29 / 26 fps |
+| 29.65 + 29.65 (two A23) | 14 / 0 | 51 / 40 | 76 / 67 | 100 / 94 | 100 / 100 | 16 / 15 fps |
+| 29.65 + 20 | 43 / 29 | 74 / 63 | 95 / 86 | 100 / 100 | 100 / 100 | 19 / 17 fps |
+| 29.65 + 15 | 58 / 44 | 86 / 75 | 100 / 96 | 100 / 100 | 100 / 100 | 21 / 19 fps |
+| 29.65 + 10 | 73 / 59 | 98 / 87 | 100 / 100 | 100 / 100 | 100 / 100 | 23 / 21 fps |
+| 15 + 15 | 100 / 88 | 100 / 100 | 100 / 100 | 100 / 100 | 100 / 100 | 30 / 26 fps |
 
 **So the two phones film slower, and need not be held in step.** Once the period
 is longer than both readouts and twice the pulse, there is always a moment at
@@ -212,7 +213,34 @@ comes after each engine's result.
 
 ## At half the frame rate
 
-To be measured.
+Four recorded films of one phone, a flash and the laser in every frame, played
+with every second frame taken out: [research/pair/half-rate.md](../research/pair/half-rate.md).
+
+**15 frames a second cost the tracker nothing up to 200 mm/s and 40 deg/s**, the
+limits up to which a scan takes points under a flash. The sensors carry the pose
+from picture to picture: where a point is expected and where it is found are
+0.33 px apart at 30 frames a second and 0.43 at 15.
+
+| | 30 | 15 |
+|---|---|---|
+| Whole scan of a quick hand: frames without a pose | 0 | 0 |
+| Error of the pose, median / 95 %, mm | 0.41 / 0.99 | 0.39 / 0.96 |
+| Visits to one place apart after the fit, mm | 0.216 | 0.215 |
+| Points to the model's surface, median, mm | 0.153 | 0.155 |
+| Points a second, one phone | 2020 | 997 |
+| Surface with a point within 1 mm, % | 96.8 | 93.4 |
+
+- After a jerk of 450 mm/s the way was found again in 1.0 to 1.5 s instead of 0.5
+  to 0.9. One place in one film.
+- The engine's own gate, which works where the tracker does not (`--boardless`
+  left out), accepts 16 % of the frames instead of 34. **A pair is to be scanned with `--boardless`.**
+- With the print hidden it may be a little worse: 91.7 % of the frames within
+  1.2 mm instead of 92.6 on one film, 72.5 instead of 77.8 on the other.
+- At 10 frames a second the way was lost twice in a scan in which it never was at
+  30 and 15. There is not much room below 15.
+
+These are films of 30 frames with some taken out. None was made at 15, exposed
+for twice as long.
 
 ## Measured
 
@@ -220,4 +248,43 @@ To be measured.
 
 ## What was taken from the Normal Scanner
 
-To be written: the list of what was taken, what was left and why.
+The Normal Scanner was an app of its own for the same idea: two phones on a
+tube, a laser between them. It was never published. Its two phones streamed
+together once (2026-11-26, a dark bench, no board in view); everything else of
+it that takes two phones ran on synthetic data only. It is given up, and this is
+what became of it.
+
+| Taken | Where it is now |
+|---|---|
+| The handle, the two phone mounts with their hinge, the fasteners | `cad/two-phones/` |
+| The ring markers' generator, the sticker sheet's, and the reasons for the code | [`markers/`](../markers/README.md) |
+| One camera's pose in the other from the board (`stereo.py`) | `research/pair/calibrate.py`, as a first guess: averaged alone it leaves the distance between the cameras up to 0.5 mm wrong, so both cameras' corners are fitted together after it |
+| The two clocks tied by the gyroscopes (`gyrosync.py`) | the same, as a check of the flashes' tie. It needs 20 s of turning for 0.1 ms |
+| The two laser planes against each other (`PlaneCheck`) | the same, `apart_*`; and all through the scan in `stereo.rs` |
+| A corner of one picture found in the other, both views in one pose (`vo.py`, `vosolve.py`) | `stereo.rs`, written anew: with one flash both frames are of one moment, and most of it was there because they were not |
+| Two clocks, one motion and one laser seen by two phones, made up (`synth.py`, `synthscene.py`) | `research/pair/synth.py` |
+| The order in which two phones are opened and closed (`live.py`) | `pair.rs`. There one phone failing ended both; here the other goes on |
+
+| Left | Why |
+|---|---|
+| The pose without a board from the pair (`vo.py`, `vosolve.py` as programs) | The tracker here has a map, comes back after a loss, uses the accelerometer and has seen real films |
+| The map of ring markers from two cameras in motion (`ringmap.py`) | Its reason, that the two cameras never expose together, goes away with one flash. 1460 lines that never saw a real film |
+| Streaming, recording, sessions, clocks, the board's pose per frame | What is here came from it and went on |
+| Cameras without manual exposure (`ae_lock`) | A strobe needs manual exposure |
+| Two phones without a PC (`PEER.md`, `Peer*.kt`) | The PC does the work here |
+| The marks beside the board that check a calibration, the bar along each axis of the print | `held_out_px` says nearly the same; the print's size is measured with the bar the boards have |
+
+What it had learnt, and what holds here too:
+
+- **A time between the two frames is an error of the size.** At 0.3 m/s frames
+  taken as simultaneous that are half a frame apart are 5 mm wrong, 2.5 % of
+  what holds the scale. One flash takes that away.
+- **What is wrong the same way in every frame no frame shows**: the pose between
+  the cameras, a lens. A pair turned 0.15 deg wrong gave sizes 0.7 % off, and
+  every frame counted as good. Only the fit of all of them is then worse than
+  the noise.
+- **The laser's line has to be masked where texture is followed.** It moves with
+  the phones and says that nothing moves.
+- **The print is the measure of everything**, now also of the distance between
+  the cameras. One 0.3 % too large makes all that is scanned later 0.3 % wrong,
+  with or without a board.
