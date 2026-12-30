@@ -381,6 +381,8 @@ struct Worker {
     counts: Counts,
     /// Flashes in a row that had no pose for the two contradict each other, and frames in a row of engines without a session.
     at_odds: usize,
+    /// Why nothing is scanned, for as long as that is so.
+    problem: Option<String>,
     over: [usize; 2],
     shown: u64,
     log: Option<BufWriter<File>>,
@@ -437,6 +439,7 @@ impl Worker {
             before: ([None; 2], [None; 2]),
             counts: Counts::default(),
             at_odds: 0,
+            problem: None,
             over: [0; 2],
             shown: 0,
             log: Some(BufWriter::new(log)),
@@ -908,7 +911,11 @@ impl Worker {
         self.at_odds = if f.one.is_none() && f.apart.is_some() { self.at_odds + 1 } else { 0 };
         if self.at_odds == AT_ODDS {
             let mm = f.apart.map_or(0.0, |a: Apart| a.mm);
-            lock(&self.shared.said).push(format!("The two phones do not agree where they are, by {mm:.0} mm, and nothing tells who is right: nothing is scanned. Show both of them the board."));
+            let why = format!("The two phones do not agree where they are, by {mm:.0} mm, and nothing tells who is right: nothing is scanned. Show both of them the board.");
+            lock(&self.shared.said).push(why.clone());
+            self.problem = Some(why);
+        } else if self.at_odds == 0 {
+            self.problem = None;
         }
     }
 
@@ -939,7 +946,7 @@ impl Worker {
             "flashes": c.flashes, "by": by(c.by), "last": {"flashes": c.recent.len(), "ab": last[0], "a": last[1], "b": last[2], "none": last[3]},
             "apart_mm": mid(&|a| a.0), "apart_deg": mid(&|a| a.1), "points": c.points, "late": c.late,
             "left_out": self.shared.dropped.load(Ordering::Relaxed),
-            "watch": self.watch.why(), "mount": self.watch.status(),
+            "problem": self.problem, "watch": self.watch.why(), "mount": self.watch.status(),
             "adjust": self.scan.status((self.scan.shots.len() + self.waiting.len() - aside, self.held.len() + aside)),
         })
     }

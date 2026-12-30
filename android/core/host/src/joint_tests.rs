@@ -355,6 +355,7 @@ fn of_two_poses_apart_the_right_one_is_taken_or_none() {
     assert_eq!((r.by("none"), r.frames().0), (1 + times as u64, before + 1));
     let said = r.joint.said();
     assert!(said.len() == 1 && said[0].starts_with("The two phones do not agree where they are"), "{said:?}");
+    assert_eq!(r.joint.status()["problem"], json!(said[0]), "for as long as it is so a program that watches is told");
     let (_, dir) = r.end();
     let lines = log_of(&dir);
     let l = &lines[44];

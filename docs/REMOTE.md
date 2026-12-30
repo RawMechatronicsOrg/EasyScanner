@@ -116,7 +116,7 @@ in a browser runs nothing.
 ### Two phones: `pair`
 
 `easyscanner-host pair` ([TWO_PHONES.md](TWO_PHONES.md)) has the same two ports. `status` answers `pair_id`, `capture_dir`;
-`eyes.a` and `eyes.b`, each as `live`'s; `joint`, what both give together (`by` and `last`, whose poses; `apart_mm`, `apart_deg`; `points`; `adjust`, the fit; `watch`, a warning that the phones or the laser moved, or `null`, and `mount`, its numbers); `strobe` (`state`, `problem`, `by`, `overlap_ms`);
+`eyes.a` and `eyes.b`, each as `live`'s; `joint`, what both give together (`by` and `last`, whose poses; `apart_mm`, `apart_deg`; `points`; `adjust`, the fit; `problem`, why nothing is scanned, or `null`; `watch`, a warning that the phones or the laser moved, or `null`, and `mount`, its numbers); `strobe` (`state`, `problem`, `by`, `overlap_ms`);
 `gone`, a list of `{"eye", "why"}`. An engine command goes to both and answers `{"ok": {"a": "…", "b": "…", "joint": "…"}}`,
 without a phone whose stream is over; where one refuses, `{"error": "phone b: refused: …"}`. `GET /frame?eye=b` is b's
 picture, `GET /cloud` the joint's.
