@@ -419,6 +419,18 @@ def test_the_page_picks_the_way(guide):
         s.server_close()
 
 
+def test_the_builder_understands_what_it_is_told(bare):
+    """The one of these tests takes anything it is given; the real one does not."""
+    pytest.importorskip("torch")
+    import build
+    shown(bare, "Steady", lambda: setattr(bare, "wish", "next"))
+    bare.walk()
+    for way in ("without", "with"):
+        told = json.loads((bare.tmp / "argv").read_text())[1:]
+        a = build.parser().parse_args(told if way == "without" else [x for x in told if x != "--no-board"])
+        assert a.no_board == (way == "without") and a.live and a.led and Path(a.out) == bare.folder and a.rate > 0
+
+
 def test_what_the_host_and_the_builder_are_told(bare):
     shown(bare, "Steady", lambda: setattr(bare, "wish", "next"))
     bare.walk()
