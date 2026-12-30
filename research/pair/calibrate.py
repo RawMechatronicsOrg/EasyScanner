@@ -211,11 +211,11 @@ def covered(px, w, h):
     return int((n > 0.1 * len(px) / 24).sum())
 
 
-def ticks(pairs, phones, k=0):
+def ticks(p, phones):
     """How far the flashes' tie of the two phones' clocks is from the gyroscopes', ms, or None: they turned too little to say.
     Both phones turn alike, each in its own axes: b's is put into a's and moved until it fits. `phones[e]`: `gyro`, and `turn`, a's
     camera from its own."""
-    p, dt, w = pairs[k], 1e-3, {}
+    dt, w = 1e-3, {}
     both = sorted(set(p.n["a"].values()) & set(p.n["b"].values()))
     at = {n: p.lit["b"][ts] for ts, n in p.n["b"].items() if ts in p.lit["b"]}
     both = [n for n in both if n in at]
@@ -367,12 +367,6 @@ class Together:
         return Together(new[self.fi[k]], self.eye[k], self.pi[k], self.uv[k], self.R[flashes], self.T[flashes], self.lens, self.r, self.t, self.X, self.X0)
 
 
-def begin(found, lens, X0):
-    """(numbers of the pictures, R, T) of one phone's poses from the drawing, to begin with."""
-    which, R, T, *_ = charuco.begin(X0, found, lens)
-    return which, R, T
-
-
 def middle(turns, shifts):
     """The pose most of many agree on."""
     t = np.median(shifts, 0)
@@ -383,21 +377,29 @@ def middle(turns, shifts):
     return ortho(R), t
 
 
-def together(found, phones, X, X0, log):
-    """`found`: {flash: {eye: (numbers, pixels)}}. -> the Together of all flashes with a pose, their flashes, and the numbers
-    pair.json has: sure, views, held_out_px, and what each stretch of the film says by itself."""
-    keys = sorted(found)
-    first = {}
-    for e in EYES:
-        which, R, T = begin([found[k].get(e) for k in keys], phones[e]["lens"], X0)
-        first[e] = {keys[i]: (r, t) for i, r, t in zip(which, R, T)}
-    both = [k for k in keys if k in first["a"] and k in first["b"]]
-    if len(both) < 150:
-        raise NotGood(f"Both phones saw the board together at only {len(both)} flashes, and 150 are needed. Film it again and keep the whole board in both pictures.")
-    turns = np.array([first["a"][k][0] @ first["b"][k][0].T for k in both])
-    shifts = np.array([first["a"][k][1] - r @ first["b"][k][1] for k, r in zip(both, turns)])
-    r, t = middle(turns, shifts)
-    flashes = [k for k in keys if k in first["a"] or k in first["b"]]
+class Views:
+    """Each phone's own poses of the board, from the drawing, to begin with, and b's place by them. `found`: {flash: {eye:
+    (numbers, pixels)}}; `flashes`: those with a pose; `both`: those with two; `turns`, `shifts`: b in a by each of these; `r`,
+    `t`: what most of them agree on."""
+
+    def __init__(self, found, phones, X0):
+        self.found, keys, self.first = found, sorted(found), {}
+        for e in EYES:
+            which, R, T, *_ = charuco.begin(X0, [found[k].get(e) for k in keys], phones[e]["lens"])
+            self.first[e] = {keys[i]: (r, t) for i, r, t in zip(which, R, T)}
+        a, b = self.first["a"], self.first["b"]
+        self.flashes, self.both = [k for k in keys if k in a or k in b], [k for k in keys if k in a and k in b]
+        if len(self.both) < 150:
+            raise NotGood(f"Both phones saw the board together at only {len(self.both)} flashes, and 150 are needed. Film it again and keep the whole board in both pictures.")
+        self.turns = np.array([a[k][0] @ b[k][0].T for k in self.both])
+        self.shifts = np.array([a[k][1] - r @ b[k][1] for k, r in zip(self.both, self.turns)])
+        self.r, self.t = middle(self.turns, self.shifts)
+
+
+def together(views, phones, X, X0, log):
+    """-> the Together of all flashes with a pose, the numbers pair.json has (sure, views, held_out_px), where the board's corners
+    are, and what each stretch of the film says of b's place by itself."""
+    found, first, both, flashes, turns, shifts, r, t = views.found, views.first, views.both, views.flashes, views.turns, views.shifts, views.r, views.t
     R = np.array([first["a"][k][0] if k in first["a"] else r @ first["b"][k][0] for k in flashes])
     T = np.array([first["a"][k][1] if k in first["a"] else r @ first["b"][k][1] + t for k in flashes])
     rows = [(i, e, *found[k][EYES[e]]) for i, k in enumerate(flashes) for e in (0, 1) if k in first[EYES[e]]]
@@ -456,7 +458,7 @@ def together(found, phones, X, X0, log):
     whole.good = per >= 12
     whole.rms = {n: float(np.sqrt((e[ok & (whole.eye == i)] ** 2).mean())) for i, n in enumerate(EYES)}
     log(f"  b is {np.linalg.norm(s.t):.2f} mm from a, turned {np.degrees(np.linalg.norm(vector(s.r))):.2f} deg; sure to {sure[0]:.4f} deg, {sure[1]:.3f} mm; {held_out:.3f} px on {int(back.sum())} flashes kept back; size x {size:.5f}")
-    return whole, flashes, dict(sure=sure, views=int(twice.sum()), held_out_px=held_out, worse=worse), s.X, eighths
+    return whole, dict(sure=sure, views=int(twice.sum()), held_out_px=held_out, worse=worse), s.X, eighths
 
 
 # ── the laser ──
@@ -586,15 +588,18 @@ def calibrate(captures, out=None, log=print, workers=WORKERS):
                 seen.setdefault((k, pairs[k].n[e][ts]), {})[e] = c
     shape = np.array([p["shape"] for p in phones.values()])
     X = np.where(np.isnan(shape).all(0), X0, np.nan_to_num(np.nansum(shape, 0) / np.maximum((~np.isnan(shape)).sum(0), 1)))
-    whole, flashes, told, X, eighths = together(seen, phones, X, X0, log)
-    phones["a"]["turn"], phones["b"]["turn"] = np.eye(3), whole.r
-    ms = ticks(pairs, phones, longest)
+    views = Views(seen, phones, X0)
+    # before anything is solved with them: are the pictures taken for one moment's of one moment?
+    phones["a"]["turn"], phones["b"]["turn"] = np.eye(3), views.r
+    ms = ticks(pairs[longest], phones)
     if ms is None:
         log("  the clocks: the phones turned too little for the gyroscopes to say")
     else:
         log(f"  the clocks: the gyroscopes put the two phones {ms:+.2f} ms from where the flashes do")
         if abs(ms) > 12:
             raise NotGood("The two phones' pictures are not of the same moments: their gyroscopes and the flashes do not agree. Start both streams again and film it anew.")
+    whole, told, X, eighths = together(views, phones, X, X0, log)
+    flashes = views.flashes
     turn, shift = np.linalg.norm(eighths[:, :3], axis=1), np.linalg.norm(eighths[:, 3:], axis=1)
     log("  each eighth of the film by itself: " + ", ".join(f"{a:.3f} deg {b:.2f} mm" for a, b in zip(turn, shift)))
     if turn.max() > 0.12 or shift.max() > 0.8:

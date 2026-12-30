@@ -24,6 +24,7 @@ any Python with torch for the graphics card; without a card a picture takes seco
 | `synth.py`, `scene.py` | What two phones film of a scene that is known exactly, as a pair capture, and the same scene for one phone |
 | `evaluate.py` | A cloud and its poses against that truth, as a table |
 | `test_pair.py` | The parts on exactly known data |
+| [`half-rate.md`](half-rate.md) | What filming at half the frame rate does to the tracker, on recorded films |
 
 ## The calibration
 
@@ -57,9 +58,9 @@ How it knows whether it is any good, and what is refused, always with a sentence
 
 The board is the one of the recorded scans, bent by a millimetre and more; on it a body with two steps, a slot 12 mm wide and
 43 deep, a lid that hangs over and two cylinders; a table with things on it, or a room of 4.2 by 3.6 m. The mount is the one
-of `cad/two-phones`: 180 mm between the lenses, each turned in by 12 deg, b's lens 10 mm further forward, the laser midway; each part a
-little off, by the seed. The lenses are two A23's. The hand goes round the body, once in 80 s, a little slower than in the recorded scans (32 mm/s, 8
-deg/s at the median), with quick moves in between and a tremor.
+of [`cad/two-phones`](../../cad/two-phones): 180 mm between the lenses, each turned in by 12 deg, b's lens 10 mm further forward, the laser midway; each
+part a little off, by the seed. The lenses are two A23's. The hand goes round the body once in 80 s, a little slower than in the recorded
+scans (32 mm/s and 8 deg/s at the median, for 45 and 10), with quick moves in between and a tremor.
 
 A frame is lit by one flash of 0.3 ms: one moment for all rows. The room's light, a tenth of the flash's, is smeared over the
 exposure and the rolling shutter. The laser's line is as thick and as bright as in the recorded films, grainy, and hidden where

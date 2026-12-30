@@ -1,7 +1,7 @@
 """The pair's tools on exactly known data. `python -m pytest research/pair/test_pair.py`, or the file by itself.
 
 The calibration is tried on what a film of 75 s would show, worked out and not rendered: corners and lines with the errors that
-rendered films have. A film of a second and a half is rendered too, to see that what is in it is where it should be.
+rendered films have. A film of half a second is rendered too, to see that what is in it is where it should be.
 """
 
 import json
@@ -246,7 +246,7 @@ def test_the_mount_is_the_one_that_is_drawn():
 
 
 def test_what_is_rendered_is_where_it_should_be(tmp_path):
-    out = synth.make(tmp_path / "film", what="calib", seconds=1.7, fps=5, dark=0.3, laser_from=0.8, device="cpu", tile=256, size=8, say=lambda *a, **k: None)
+    out = synth.make(tmp_path / "film", what="calib", seconds=0.55, dark=0.2, laser_from=0.28, device="cpu", tile=256, size=8, say=lambda *a, **k: None)
     truth, detector = np.load(out / "truth.npz"), scene.BOARD.detector()
     pair = calibrate.Pair(out)
     lit = 0
