@@ -55,14 +55,14 @@ use easyscanner_stream::message::{CALIBRATION_FILES, Cloud, Dot, Frame, FrameOut
 use serde_json::{Map, Value, json};
 
 use crate::annexb::{self, Codec, ParamSets, Picture};
-use crate::boardless::{self, Boardless};
+use crate::boardless::{self, Boardless, Parts};
 use crate::capture::{CalibrationInfo, Clocks, Device, ImuInfo, RecordInfo, Writer as CaptureApp};
 use crate::decode::{self, Decoded, Feed, LiveDecoder};
 use crate::hosted::Phone;
 use crate::refine::{Refiner, When};
 use crate::replay::{Step, base_name, object, unused, unused_export};
 use crate::stream_capture::{Filed, Notes, StreamCapture};
-use crate::strobe::{self, Strobe};
+use crate::strobe::{self, Flash, Light, Strobe};
 use crate::view::View;
 use crate::writer::{CaptureWriter, NewCapture, utc};
 use crate::yuv::{Colour, Range};
@@ -147,6 +147,36 @@ impl LiveOptions {
             min_free_bytes: 512 << 20,
         }
     }
+}
+
+/// What gets a stream's frames after its engine and its tracker, in place of a fit of its own: where two phones are joined
+/// ([`crate::pair`]).
+pub trait Tap: Send {
+    fn imu(&mut self, kind: i32, ts: &[i64], xyz: &[f32]);
+    fn frame(&mut self, f: Tapped);
+    /// A command the engine ran, as it was given it, and its answer.
+    fn after(&mut self, code: i32, arg: &str, answer: &str);
+    /// The cloud to draw, by level, and how many times it has changed; `None`: the engine's own.
+    fn preview(&self) -> Option<(u64, &[Vec<[f32; 3]>])>;
+}
+
+/// A frame as a [`Tap`] gets it.
+pub struct Tapped<'a> {
+    pub ts_ns: i64,
+    pub meta: FrameMeta,
+    pub flash: Option<Flash>,
+    /// The whole result, as [`crate::boardless`] left it.
+    pub out: &'a [f32],
+    pub frame: &'a YuvFrame<'a>,
+    /// What [`Boardless`] says after this frame of its parts, of the board moved and of the print.
+    pub parts: Parts,
+    pub doubt: Option<i64>,
+    pub shape: Option<Arc<easyscanner_track::board::Shape>>,
+}
+
+/// Whether what joins two phones holds no frame any more after this command.
+pub(crate) fn empties(code: i32, arg: &str, answer: &str) -> bool {
+    code == cmd::CLOUD_CLEAR || code == cmd::PHOTOS_START && answer.starts_with("photos on") && serde_json::from_str::<PhotosStartArg>(arg).is_ok_and(|a| a.fresh)
 }
 
 /// Who leads the engine.
@@ -366,6 +396,7 @@ struct Ready {
     f: Decoded,
     ts_ns: i64,
     meta: FrameMeta,
+    flash: Option<Flash>,
 }
 
 enum Control {
@@ -436,11 +467,13 @@ struct Shared {
     /// The ids of the `STILL_REQUEST`s whose `STILL` has not come.
     asked_stills: Mutex<BTreeSet<String>>,
     seen: Mutex<Seen>,
-    strobe: OnceLock<Strobe>,
+    strobe: OnceLock<Box<dyn Light>>,
     /// Set once somebody looks.
     view: Arc<View>,
     readout_ns: Option<i64>,
     calibrations: Option<PathBuf>,
+    /// What the engine was configured with at the start.
+    config: Value,
     done: Mutex<Option<StreamSummary>>,
     done_cv: Condvar,
 }
@@ -456,6 +489,8 @@ struct Seen {
     boardless: Value,
     /// The newest result's header.
     header: Vec<f32>,
+    /// Why the last connection was lost.
+    lost: String,
 }
 
 /// The numbers of a result's header a status gives, by name.
@@ -507,13 +542,8 @@ impl Shared {
                     self.ask_key_frame("a frame did not decode");
                 }
                 let Some(mut fed) = fed else { return };
-                if let Some(s) = self.strobe.get() {
-                    let mut core = s.core();
-                    if core.wants(fed.ts_ns) {
-                        core.picture(fed.ts_ns, &strobe::brightness(d.w, d.h, &d.planes, d.colour.range == Range::Limited));
-                    }
-                    core.light(fed.ts_ns, &mut fed.meta);
-                }
+                let rows = || strobe::brightness(d.w, d.h, &d.planes, d.colour.range == Range::Limited);
+                let flash = self.strobe.get().and_then(|s| s.decoded(fed.ts_ns, &rows, &mut fed.meta));
                 let now_us = self.clock.now_us();
                 {
                     let mut st = lock(&self.stats);
@@ -523,7 +553,7 @@ impl Shared {
                     st.all_decode.push(ms);
                 }
                 let mut ein = lock(&self.engine_in);
-                if ein.frame.replace(Ready { f: d, ts_ns: fed.ts_ns, meta: fed.meta }).is_some() {
+                if ein.frame.replace(Ready { f: d, ts_ns: fed.ts_ns, meta: fed.meta, flash }).is_some() {
                     lock(&self.stats).skipped += 1;
                 }
                 drop(ein);
@@ -562,7 +592,7 @@ impl Shared {
 }
 
 /// What a panic said.
-fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+pub(crate) fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
     p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "a panic".into())
 }
 
@@ -708,6 +738,11 @@ impl Stream {
     /// starts its threads; its connections are given with
     /// [`Stream::attach`].
     pub fn create(o: &LiveOptions, role: Role, capture_id: &str, clock: &RefClock, opening: Opening) -> Result<Arc<Stream>, String> {
+        Stream::create_tapped(o, role, capture_id, clock, opening, None)
+    }
+
+    /// [`Stream::create`], its frames given to `tap` and not fitted here.
+    pub fn create_tapped(o: &LiveOptions, role: Role, capture_id: &str, clock: &RefClock, opening: Opening, tap: Option<Box<dyn Tap>>) -> Result<Arc<Stream>, String> {
         if !(o.chunk_s.is_finite() && o.chunk_s > 0.0) {
             return Err(format!("chunk_s {}: a time above 0 is needed", o.chunk_s));
         }
@@ -772,12 +807,12 @@ impl Stream {
         cap.notes.extend(notes);
 
         // the engine: new, its log open before anything else
-        let adjust = if o.boardless.is_some() && o.adjust == When::Off { When::Live } else { o.adjust };
+        let adjust = if tap.is_some() { When::Off } else if o.boardless.is_some() && o.adjust == When::Off { When::Live } else { o.adjust };
         let mut cfg = json!({});
         let mut engine = match role {
             Role::Hosted => {
                 cfg = hosted_config(o.config.as_ref(), &hj);
-                if adjust != When::Off {
+                if adjust != When::Off || tap.is_some() {
                     Refiner::needs(&mut cfg);
                 }
                 Engine::with_config(engine_dir.clone(), &cfg.to_string())?
@@ -819,6 +854,7 @@ impl Stream {
             view: Arc::default(),
             readout_ns: o.readout_ns,
             calibrations: o.calibrations.clone(),
+            config: cfg,
             done: Mutex::new(None),
             done_cv: Condvar::new(),
         });
@@ -850,7 +886,7 @@ impl Stream {
             .name("stream-engine".into())
             .spawn(move || {
                 // a panic of the engine's ends the stream, failed, its capture written
-                let r = panic::catch_unwind(AssertUnwindSafe(|| run_engine(&eng_sh, engine, follow, refine, plan))).unwrap_or_else(|p| {
+                let r = panic::catch_unwind(AssertUnwindSafe(|| run_engine(&eng_sh, engine, follow, refine, tap, plan))).unwrap_or_else(|p| {
                     eng_sh.input(Input::Failed(format!("the engine failed: {}", panic_text(&*p))));
                     EngineReport::default()
                 });
@@ -909,8 +945,8 @@ impl Stream {
 
     /// The strobe that lights the stream's frames, given before its first
     /// connection: run in step with them, and dark at the stream's end.
-    pub fn light_with(&self, s: Strobe) {
-        let _ = self.sh.strobe.set(s);
+    pub fn light_with(&self, s: impl Light + 'static) {
+        let _ = self.sh.strobe.set(Box::new(s));
     }
 
     pub fn stream_id(&self) -> &str {
@@ -1034,6 +1070,21 @@ impl Stream {
             "connected": self.is_connected(), "over": self.is_done(),
             "last_second": seen.second, "messages": seen.messages, "numbers": numbers, "adjust": seen.adjust, "boardless": seen.boardless,
         })
+    }
+
+    /// What the engine was configured with at the start.
+    pub fn config(&self) -> &Value {
+        &self.sh.config
+    }
+
+    pub fn engine_dir(&self) -> &Path {
+        &self.sh.engine_dir
+    }
+
+    /// Why the last connection was lost, or how the stream ended.
+    pub fn why_lost(&self) -> String {
+        let ended = lock(&self.sh.done).as_ref().and_then(|s| s.end.as_ref().map(|e| e.reason().to_string()));
+        ended.unwrap_or_else(|| lock(&self.sh.seen).lost.clone())
     }
 
     /// What is seen, for [`crate::view::serve`].
@@ -1217,6 +1268,7 @@ impl Ingest {
     /// The connection is lost: the stream's 60 s begin, unless a newer
     /// connection is attached already.
     fn lose(&mut self, why: String) {
+        lock(&self.sh.seen).lost = why.clone();
         {
             let mut live = lock(&self.sh.liveness);
             if self.sh.latest.load(Ordering::SeqCst) <= self.current {
@@ -1345,7 +1397,7 @@ impl Ingest {
                 }
                 self.queue_ms = s.get("queue_ms").and_then(Value::as_f64);
                 if let Some(b) = self.sh.strobe.get() {
-                    b.core().status(&s);
+                    b.status(&s);
                 }
                 self.last_status = Some(s);
             }
@@ -1477,7 +1529,7 @@ impl Ingest {
             let rec = &f.record;
             let meta = FrameMeta { exposure_ns: rec.i64("exposure_ns"), skew_ns: self.sh.readout_ns.or(rec.i64("skew_ns")), duration_ns: rec.i64("duration_ns"), ..FrameMeta::default() };
             if let Some(s) = self.sh.strobe.get() {
-                s.core().frame(ts, &meta);
+                s.frame(ts, &meta);
             }
             fed.1.insert(k, Fed { ts_ns: ts, arrival_us: t_us, meta });
         }
@@ -1607,9 +1659,8 @@ impl Ingest {
         let mut seen = second(&status, &line);
         self.log("second", line);
         let said = self.sh.strobe.get().map(|s| {
-            let mut c = s.core();
-            seen["strobe"] = c.describe();
-            c.said()
+            seen["strobe"] = s.describe();
+            s.said()
         });
         for (text, line) in said.into_iter().flatten() {
             eprintln!("strobe: {text}");
@@ -1807,6 +1858,7 @@ struct Driver<'a> {
     e: Engine,
     follow: Option<Boardless>,
     refine: Option<Refiner>,
+    tap: Option<Box<dyn Tap>>,
     plan: Plan,
     /// The phone's session folders and export files, and the engine's.
     sessions: Vec<(String, PathBuf)>,
@@ -1822,13 +1874,14 @@ struct Driver<'a> {
     r: EngineReport,
 }
 
-fn run_engine(sh: &Shared, e: Engine, follow: Option<Boardless>, refine: Option<Refiner>, plan: Plan) -> EngineReport {
+fn run_engine(sh: &Shared, e: Engine, follow: Option<Boardless>, refine: Option<Refiner>, tap: Option<Box<dyn Tap>>, plan: Plan) -> EngineReport {
     let steps = plan.script.iter().map(|&s| (s, None)).collect();
     let mut d = Driver {
         sh,
         e,
         follow,
         refine,
+        tap,
         plan,
         sessions: Vec::new(),
         exports: Vec::new(),
@@ -1882,6 +1935,9 @@ impl Driver<'_> {
             if let Some(r) = &mut self.refine {
                 r.imu(kind, &ts, &xyz);
             }
+            if let Some(t) = &mut self.tap {
+                t.imu(kind, &ts, &xyz);
+            }
         }
     }
 
@@ -1911,11 +1967,15 @@ impl Driver<'_> {
         if self.sh.view.asked() {
             self.sh.view.frame(r.ts_ns, (r.f.w, r.f.h), r.f.planes.clone(), r.f.colour, &out);
         }
-        let kept = self.refine.is_some().then(|| out.clone());
+        let kept = (self.refine.is_some() || self.tap.is_some()).then(|| out.clone());
         let sent = self.sh.send(Message::Result(FrameOut { ts_ns: r.ts_ns, header_len: h::LEN as u32, floats: out }));
         let sent_us = self.sh.clock.now_us();
         let doubt = self.follow.as_mut().and_then(Boardless::doubt);
-        let parts = self.follow.as_mut().map(Boardless::parts).unwrap_or_default();
+        let mut parts = self.follow.as_mut().map(Boardless::parts).unwrap_or_default();
+        if let (Some(t), Some(out)) = (&mut self.tap, &kept) {
+            let shape = self.follow.as_ref().and_then(Boardless::shape).cloned();
+            t.frame(Tapped { ts_ns: r.ts_ns, meta: r.meta, flash: r.flash, out, frame: &f.frame(), parts: std::mem::take(&mut parts), doubt, shape });
+        }
         // the phone has its result: the fit costs it no time
         if let Some(out) = kept
             && let Some((status, said)) = self.fitted(|fit| {
@@ -1932,7 +1992,7 @@ impl Driver<'_> {
             }
         }
         // the fitted scan where there is one: the phone's picture of the cloud follows the fit
-        let (serial, levels) = match self.refine.as_ref().and_then(Refiner::preview) {
+        let (serial, levels) = match self.refine.as_ref().and_then(Refiner::preview).or_else(|| self.tap.as_ref().and_then(|t| t.preview())) {
             Some((n, levels)) => ((true, n), levels),
             None => {
                 let (n, levels) = self.e.cloud_preview();
@@ -2034,7 +2094,8 @@ impl Driver<'_> {
     /// The result written anew where the pose without the board is there.
     fn followed(&mut self, f: &YuvFrame, r: &Ready, out: &mut Vec<f32>) {
         let Some(b) = &mut self.follow else { return };
-        let dots = self.refine.as_ref().and_then(Refiner::preview).map_or_else(|| self.e.cloud_preview().1, |p| p.1);
+        let joined = || self.tap.as_ref().and_then(|t| t.preview());
+        let dots = self.refine.as_ref().and_then(Refiner::preview).or_else(joined).map_or_else(|| self.e.cloud_preview().1, |p| p.1);
         b.frame(f, r.ts_ns, &r.meta, dots, self.refine.as_ref().and_then(Refiner::confirmed), out);
         for n in b.notes.drain(..) {
             eprintln!("{n}");
@@ -2064,9 +2125,12 @@ impl Driver<'_> {
         let answer = self.e.command_from(code, arg, from);
         let fitted = self.fitted(|r| (r.after(code, arg, &answer), r.is_empty()));
         if let Some(b) = &mut self.follow {
-            b.after(code, arg, &answer, fitted.as_ref().is_none_or(|f| f.1));
+            b.after(code, arg, &answer, if self.tap.is_some() { empties(code, arg, &answer) } else { fitted.as_ref().is_none_or(|f| f.1) });
             // who asks next is told of this scan, not of the frame before the command
             lock(&self.sh.seen).boardless = b.status();
+        }
+        if let Some(t) = &mut self.tap {
+            t.after(code, arg, &answer);
         }
         match fitted.and_then(|f| f.0) {
             Some(said) => {
@@ -2436,10 +2500,10 @@ pub fn live(url: &str, o: &LiveOptions, ho: &HostedOptions) -> Result<StreamSumm
 }
 
 /// Hosted, the first connection is tried for this long.
-const FIRST_CONNECT: Duration = Duration::from_secs(10);
+pub(crate) const FIRST_CONNECT: Duration = Duration::from_secs(10);
 
 /// One attempt at a hosted connection: the host's `HELLO` first.
-fn connect(addr: SocketAddr, stream_id: &str, clock: &RefClock, capture_id: &str) -> Result<(TcpStream, Reader<BufReader<TcpStream>>, Hello), String> {
+pub(crate) fn connect(addr: SocketAddr, stream_id: &str, clock: &RefClock, capture_id: &str) -> Result<(TcpStream, Reader<BufReader<TcpStream>>, Hello), String> {
     let s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| format!("{addr}: {e}"))?;
     s.set_nodelay(true).map_err(|e| e.to_string())?;
     s.set_read_timeout(Some(life::HELLO_WAIT)).map_err(|e| e.to_string())?;
@@ -2452,7 +2516,7 @@ fn connect(addr: SocketAddr, stream_id: &str, clock: &RefClock, capture_id: &str
 
 /// Commands from the standard input: `end` (or an empty line, or `q`)
 /// ends the stream; `<NAME or code> [arg]` runs an engine command.
-fn stdin_lines() -> mpsc::Receiver<String> {
+pub(crate) fn stdin_lines() -> mpsc::Receiver<String> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
