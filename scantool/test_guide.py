@@ -410,7 +410,8 @@ def test_the_page_picks_the_way(guide):
         port = free.getsockname()[1]
     s = st.serve(stage, port)
     try:
-        for way, then in (("without", "without"), ("nonsense", "without"), ("with", "with")):
+        for screen, way, then in (("home", "without", "without"), ("home", "nonsense", "without"), ("home", "with", "with"), ("work", "without", "with")):
+            stage.guide.ui = stage.guide.ui | {"screen": screen}
             urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/way/{way}", data=b"")).read()
             assert stage.guide.way == then
     finally:
@@ -540,6 +541,18 @@ def test_a_brightness_that_cannot_be_had_is_said(bare):
     bare.shade = lambda: 8
     shown(bare, "Too dark", lambda: setattr(bare, "shade", lambda: 110))
     bare.expose()
+
+
+def test_a_flash_out_of_step_is_no_brightness(bare, monkeypatch):
+    bare.run, bare.without, bare.iso, told, begin = Head(), True, 100, [], bare.start
+    monkeypatch.setattr(bare, "still_bright", told.append)
+    monkeypatch.setattr(bare, "start", lambda *a: (begin(*a)[0], len(bare.streams) > 2))
+    bare.expose()
+    assert [iso for _, iso in bare.streams] == [400] * 3 and len(told) == 2 and bare.kept()["iso_no_board"] == 400
+    monkeypatch.setattr(bare, "start", lambda *a: (begin(*a)[0], False))
+    bare.iso = 100
+    with pytest.raises(st.Trouble, match="dark enough"):
+        bare.expose()
 
 
 def test_no_brightness_is_looked_for_on_the_board_or_in_a_film(walk, tmp_path):

@@ -41,7 +41,7 @@ WAKING = 125  # s a card has to come up; build.py goes on without those that tak
 
 # ── a walk with no board anywhere ──
 
-TRUE_TO = "size within 1 to 2 %"  # what the screens say of such a room, all of them from here
+TRUE_TO = "on the walks tried the size was within 2 %"  # what the screens say of such a room, all of them from here
 BESIDE = {"sharp", "light", "camera", "laser"}  # the steps on the board, whatever the walk after them goes without
 LINE = 20  # points of the laser's line in a picture: with fewer it is not seen
 SPOT = "Point at something with a pattern on it, a metre or a metre and a half away, the laser’s line on it, and move the phone slowly sideways, a hand’s width."
@@ -148,7 +148,7 @@ class ScanTool(room.Room):
     ORDER = STEPS = None
     FLOWS = {"scan": ("dark", "walk", "room"), "calibrate": ("sharp", "light", "camera", "laser", "walk", "room")}
     TITLES = strobed.Guide.TITLES | {"walk": "Walk", "room": "Room"}
-    WAYS = {"with": ("With a board", "The board gives zero, the way up and exact millimetres."), "without": ("Without a board", f"Nothing is laid out. The laser gives the size. For reference, not for measuring: {TRUE_TO}.")}
+    WAYS = {"with": ("With a board", "The board gives zero, the way up and the size: a room to a centimetre or two."), "without": ("Without a board", f"Nothing is laid out. The laser gives the size. For reference, not for measuring: {TRUE_TO}.")}
     WORDS = room.Room.WORDS
     AIMING, PATIENCE = 2.5, 60  # s to point the phone before the brightness is looked at, and till it is given up
     built, listed, lost, asked, said, file = None, None, 0, 0.0, {}, None
@@ -351,13 +351,22 @@ class ScanTool(room.Room):
                     tries, self.iso = tries + 1, iso
                     self.show(title="Hold it there", alert="", small=f"once more, {'brighter' if dark else 'darker'}")
                     self.voice.say("Hold it there.")
-                    self.start("room", f"a={self.a.led_us}", f"d={self.a.laser_us}")
+                    self.lit_again()
                     self.show(title=title, text=text, small="")
                     continue
                 self.show(title="Too dark, go nearer" if dark else "Too bright", alert="Too dark" if dark else "Too bright", text="Or point at something less dark." if dark else "Another light than the flash. Turn it off, or go where it is darker.")
                 self.voice.say(f"{self.ui['title']}. {self.ui['text']}", every=12)
             if time.monotonic() > end:
                 raise Trouble("The brightness could not be found", "" if got else "No picture came.", ["Is what you point at about a metre away, and not black?", "Is another light on it than the flash?", "Do the LEDs point where the camera looks?"])
+
+    def lit_again(self):
+        """The stream anew, with the flashes in step: without them what is seen says nothing of the brightness."""
+        for _ in range(4):
+            ratio, lit = self.start("room", f"a={self.a.led_us}", f"d={self.a.laser_us}")
+            if lit:
+                return
+            self.still_bright(ratio)
+        raise Trouble("It does not get dark enough", "The flash has to outshine everything else.", self.word("not_dark"))
 
     def level(self, g):
         # outdoors most of the picture may be black for good: the brightest of it tells, brought to what the middle of a room's picture has
@@ -506,7 +515,7 @@ class ScanTool(room.Room):
         r, self.out, self.file = self.built.state(), None, self.built.folder / "room.ply"
         off, t, out, bare = r["judged"], r["t"] - r.get("since", 0), r.get("left_out") or {}, bool(r.get("no_board"))
         more = f"\n{n} stretch{'es' if n > 1 else ''} of the walk, {out.get('seconds') or 0:.0f} s, {'are' if n > 1 else 'is'} left out: nothing in {'them' if n > 1 else 'it'} was seen twice." if (n := out.get("stretches") or 0) else ""
-        more += f"\nMade without a board: {TRUE_TO}. For reference, not for measuring." if bare else ""
+        more += f"\nMade without a board, for reference and not for measuring: {TRUE_TO}." if bare else ""
         self.show("room", "The room is ready", ("It broke off before the walk was over: what there was till then is kept." if r.get("broken") else "It is as it was built during the walk: it could not be straightened. A wall seen twice, minutes apart, can stand there double." if r.get("unsettled") else "Built during the walk, then straightened by the places you came back to." if r.get("known_again") else "Built during the walk, then straightened by all the laser saw. No place was seen twice, so what the walk drifted is still in it.") + more, view="room", done=True, progress=None, no_board=bare,
                   nums=[["walk", f"{int(t) // 60}:{int(t) % 60:02d}"], ["walked, m", number(r.get("walked_m"), 1)], ["points", number(r["points"])], ["off the laser, mm", number(off.get("median_mm"), 0)], ["90% within, mm", number(off.get("p90_mm"), 0)], ["pictures used", number(r["used"])]],
                   buttons=[["folder", "Show in folder"], ["scan", "Walk another room"], ["home", "Back to the start"]], say="The room is ready.")
