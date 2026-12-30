@@ -6,8 +6,9 @@ around the object the scan goes on: the app learns where they are while the
 board is in view, and takes the pose from them where it is not.
 
 The markers ([`markers/`](../markers/README.md)) and their detector
-(`android/core/algo/src/ring.rs`) come from a two-phone scanner. What is new here is one
-camera instead of two: `android/core/algo/src/marker_map.rs`.
+(`android/core/algo/src/ring.rs`) come from a two-phone scanner; why they are as they
+are is in [`markers/DESIGN.md`](../markers/DESIGN.md). What is new here is one camera
+instead of two: `android/core/algo/src/marker_map.rs`.
 
 ## Using it
 
@@ -92,7 +93,7 @@ reference, when the gate would take it too.
 `MarkerMap::locate` takes points in the board's frame and where they were seen.
 A second camera rigidly mounted to the first adds its own sightings through
 the stereo pose; the map, the solver's shape and the gate stay. It also gives
-the map its scale without a board, as a two-phone scanner's map does.
+the map its scale without a board: the distance between the two cameras is a length.
 
 ## iOS
 
