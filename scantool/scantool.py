@@ -144,7 +144,7 @@ class Built:
 
 
 class ScanTool(room.Room):
-    LEADS, WISHES = {"tool"}, {"setup", "check"}
+    LEADS, WISHES = {"tool"}, {"setup", "check", "things"}
     ORDER = STEPS = None
     FLOWS = {"scan": ("dark", "walk", "room"), "calibrate": ("sharp", "light", "camera", "laser", "walk", "room")}
     TITLES = strobed.Guide.TITLES | {"walk": "Walk", "room": "Room"}
@@ -382,7 +382,7 @@ class ScanTool(room.Room):
         self.folder = Path(self.a.out) / time.strftime("room-%Y%m%d-%H%M%S")
         self.folder.mkdir(parents=True, exist_ok=True)
         self.build = build = subprocess.Popen([self.a.gpy, str(HERE / "build.py"), "--led", "--live", f"http://127.0.0.1:{strobed.VIEW}", "--calibrations", str(self.a.calibrations), "--farm", str(self.a.farm),
-                                  "--out", str(self.folder), "--port", str(PORT), "--rate", str(self.rate()), *(["--no-board"] if self.alone else [])],
+                                  "--out", str(self.folder), "--port", str(PORT), "--rate", str(self.rate()), *(["--no-board"] if self.alone else []), *(["--seen"] if self.a.names else [])],
                                  stdin=subprocess.PIPE, stdout=open(self.folder / "build.log", "w", encoding="utf8"), stderr=subprocess.STDOUT)
         self.built = Built(self.folder, build)
         hold = "keep the phone still" if self.alone else "keep the phone over the board"
@@ -518,11 +518,43 @@ class ScanTool(room.Room):
         more += f"\nMade without a board, for reference and not for measuring: {TRUE_TO}." if bare else ""
         self.show("room", "The room is ready", ("It broke off before the walk was over: what there was till then is kept." if r.get("broken") else "It is as it was built during the walk: it could not be straightened. A wall seen twice, minutes apart, can stand there double." if r.get("unsettled") else "Built during the walk, then straightened by the places you came back to." if r.get("known_again") else "Built during the walk, then straightened by all the laser saw. No place was seen twice, so what the walk drifted is still in it.") + more, view="room", done=True, progress=None, no_board=bare,
                   nums=[["walk", f"{int(t) // 60}:{int(t) % 60:02d}"], ["walked, m", number(r.get("walked_m"), 1)], ["points", number(r["points"])], ["off the laser, mm", number(off.get("median_mm"), 0)], ["90% within, mm", number(off.get("p90_mm"), 0)], ["pictures used", number(r["used"])]],
-                  buttons=[["folder", "Show in folder"], ["scan", "Walk another room"], ["home", "Back to the start"]], say="The room is ready.")
+                  buttons=self.next_steps(), say="The room is ready.")
         note(f"result: {self.file}")
         while True:
-            self.check()
-            time.sleep(0.1)
+            try:
+                while True:
+                    self.check()
+                    time.sleep(0.1)
+            except Stop as s:
+                if str(s) != "things":
+                    raise
+                self.things()
+
+    def next_steps(self):
+        """The buttons under a finished room."""
+        named = self.a.names and (self.built.folder / "seen.npz").is_file() and "things" not in self.built.state()
+        return [*([["things", "Name the things", "What stands in the room. Takes minutes on this PC’s card."]] if named else []), ["folder", "Show in folder"], ["scan", "Walk another room"], ["home", "Back to the start"]]
+
+    def things(self):
+        """What stands in the room (label.py): the page can colour it by that then."""
+        was = {k: self.ui[k] for k in ("title", "text")}
+        self.show(title="Naming the things", text="Every picture is looked through, then the room is sorted into what stands in it.", progress=0.0, buttons=[["home", "Stop, back to the start"]])
+        last = ""
+        try:
+            for x in self.program(self.a.gpy, "-u", HERE / "label.py", self.built.folder, "--nets", self.a.names, *(["--live"] if self.a.names_live else [])):
+                try:
+                    j = json.loads(x)
+                    left = f" About {max(1, round(j['left_s'] / 60))} min left." if j["share"] < 1 else ""
+                    self.show(text=f"Every picture is looked through, then the room is sorted into what stands in it.{left}", progress=j["share"])
+                except (ValueError, KeyError, TypeError):
+                    last = x
+                    note(x)
+        except (OSError, subprocess.CalledProcessError) as e:
+            last = last or str(e)
+        self.built.kept = None  # room.json says now how many there are
+        n = self.built.state().get("things")
+        self.show(**was, progress=None, error="" if n else f"The things could not be named: {last}", buttons=self.next_steps())
+        note(f"things: {n}")
 
     def open(self, name):
         c = self.shelf.capture(name)

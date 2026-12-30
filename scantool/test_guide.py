@@ -33,7 +33,7 @@ def guide(tmp_path, monkeypatch):
     (tmp_path / "cal").mkdir()
     (tmp_path / "out").mkdir()
     a = Namespace(phone="http://127.0.0.1:9", strobe="http://127.0.0.1:9", config=str(tmp_path / "engine.json"), out=str(tmp_path / "out"), calibrations=str(tmp_path / "cal"), iso=None, boardless=True, board_s=None, voice=False, start=None, show=None,
-                  led_us=1500, laser_us=2500, bitrate=None, gpy=sys.executable, farm=str(tmp_path / "farm.json"), mode=None)
+                  led_us=1500, laser_us=2500, bitrate=None, gpy=sys.executable, farm=str(tmp_path / "farm.json"), mode=None, names=None, names_live=False)
     return st.Guide(a)
 
 
@@ -139,6 +139,44 @@ def test_a_room_of_the_list_is_shown_from_what_it_left(guide, tmp_path):
     assert (row["mode"], row["name"], row["points"], row["size"]) == ("tool", "Room", 3, [3000, 4000, 2500])
     assert json.loads(got["state"])["version"] == 7 and got["cloud"] == body and got["none"] == np.array([7], "<i8").tobytes()
     assert got["ui"]["title"] == "The room is ready" and ["walk", "1:15"] in got["ui"]["nums"] and [b[0] for b in got["ui"]["buttons"]] == ["folder", "scan", "home"]
+
+
+LABEL = """
+import json, pathlib, sys
+out = pathlib.Path(sys.argv[1])
+print(json.dumps({"share": 0.5, "left_s": 100}), flush=True)
+if len(sys.argv) > 2:
+    sys.exit("the card is full")
+(out / "room.json").write_text(json.dumps(json.loads((out / "room.json").read_text()) | {"things": 5}))
+print("5 things in 1 s")
+"""
+
+
+@pytest.mark.parametrize("full", (False, True))
+def test_what_stands_in_a_room_is_named_when_it_is_asked_for(guide, tmp_path, monkeypatch, full):
+    folder, _ = left(tmp_path)
+    (folder / "seen.npz").write_bytes(b"")
+    (tmp_path / "label.py").write_text(LABEL)
+    guide.a.names, asked, seen = "models", [], []
+
+    def program(self, *command):
+        asked.append([str(c) for c in command])
+        return st.Guide.program(self, sys.executable, "-u", tmp_path / "label.py", folder, *(["full"] if full else []))
+    monkeypatch.setattr(scantool.ScanTool, "program", program)
+    ready = lambda g: g.ui.get("title") == "The room is ready" and g.ui.get("done")  # noqa: E731
+
+    def listed(g):
+        g.shelf.look()
+        return home(g) and g.shelf.rows
+    run(guide, lambda g: home(g) and seen, [
+        (listed, lambda g: g.open("room-1")),
+        (ready, lambda g: (seen.append(g.ui), setattr(g, "wish", "things"))),
+        (lambda g: g.ui.get("progress") == 0.5, lambda g: seen.append(g.ui)),
+        (lambda g: ready(g) and g.ui.get("progress") is None, lambda g: (seen.append(g.ui), setattr(g, "wish", "home")))])
+    first, meanwhile, last = seen
+    assert first["buttons"][0][:2] == ["things", "Name the things"] and "About 2 min left." in meanwhile["text"]
+    assert asked[0][-3:] == [str(folder), "--nets", "models"]
+    assert ("the card is full" in last["error"] and last["buttons"][0][0] == "things") if full else (not last["error"] and last["buttons"][0][0] == "folder")
 
 
 def test_a_scan_of_the_table_is_opened_from_the_scan_tool_s_list(guide, tmp_path):
