@@ -285,6 +285,9 @@ impl Bench {
             }
             line.sort_by(|a, b| a.0[s].total_cmp(&b.0[s]));
             line.dedup_by(|a, b| a.0[s] == b.0[s]);
+            // no more than 400, as the detector
+            let step = if line.len() > 400 { line.len() / 400 + 1 } else { 1 };
+            let line = line.into_iter().step_by(step).collect();
             let corners = (0..49)
                 .filter_map(|i| {
                     let x = [36.0 * (1 + i % 7) as f64, 36.0 * (1 + i / 7) as f64, 0.0];
@@ -341,7 +344,7 @@ fn both_cameras_of_the_scene_see_the_part_and_the_line() {
         assert!(norm(sub(pose.to_board(b.cross), TARGET)) < 1e-9);
         for (eye, l) in looks.iter().enumerate() {
             let (n, d) = b.rig().plane_of(eye).unwrap();
-            assert!(l.line.len() > 500 && l.corners.len() > 15, "{layout:?} {eye}: {} {}", l.line.len(), l.corners.len());
+            assert!(l.line.len() > 200 && l.corners.len() > 15, "{layout:?} {eye}: {} {}", l.line.len(), l.corners.len());
             // back through the lens, the plane and the pose they are on the surface
             for (px, part) in &l.line {
                 let x = scan_algo::geom::ray_plane(b.k[eye].ray(px[0], px[1]), n, d).unwrap();
