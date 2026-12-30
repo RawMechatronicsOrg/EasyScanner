@@ -41,6 +41,7 @@ sys.path += [str(Path(__file__).resolve().parents[1] / "boardless"), str(Path(__
 import cover  # noqa: E402
 import phone as sensors  # noqa: E402
 import shelf  # noqa: E402
+import window  # noqa: E402
 from shared import boardcode, ply  # noqa: E402
 
 CONTROL, VIEW = 8191, 8192
@@ -1580,6 +1581,8 @@ class Guide:
 class Stage:
     """Who leads now, for the page: the guide of the two modes at the table, or the scan tool's."""
 
+    window = None          # the one beside the page (window.py)
+
     def __init__(self, guide):
         self.guide = self.first = guide
         self.tool, self.pair = guide if "tool" in guide.LEADS else None, None
@@ -1653,7 +1656,7 @@ def serve(stage, port):
                 last, lines = LOG.since(asked.get("l", 0))
                 with e.lock:
                     j = {"n": e.n, "size": e.size, "cloud": e.cloud, "solid": e.solids, "ui": guide.ui, "muted": guide.voice.muted, "live": e.live, "lit": guide.run is not None, "dim": guide.dim, "mode": guide.of if guide.old else guide.mode, "l": last, "log": lines,
-                         "board": [guide.board["squares_x"], guide.board["squares_y"], guide.board["square_mm"]]}
+                         "board": [guide.board["squares_x"], guide.board["squares_y"], guide.board["square_mm"]], "window": stage.window and stage.window.told()}
                     if e.n != n:
                         j.update(jpg=base64.b64encode(e.jpg).decode(), draw=base64.b64encode(e.draw).decode())
                     j.update(guide.second(asked))
@@ -1691,6 +1694,9 @@ def serve(stage, port):
                 guide.shelf.note(which, name=" ".join(body.split())[:60])
             elif what == "do" and which == "mute":
                 guide.voice.muted = not guide.voice.muted
+            elif what == "do" and which == "window":
+                if stage.window:
+                    stage.window.toggle()
             elif what == "do" and which in ("stay", "turn"):
                 guide.reply = which
             elif what == "do" and which in ("folder", "blender", "report"):
@@ -1741,6 +1747,8 @@ def parser(about):
     p.add_argument("--no-board", action="store_true", help="the scan tool: no board anywhere, the laser gives the size (default: the way picked last)")
     p.add_argument("--voice", action="store_true", help="it speaks from the start; else once it is switched on in the page")
     p.add_argument("--open", action="store_true", help="opens the page in the browser once it is there")
+    p.add_argument("--window", nargs="?", const="stay", choices=("stay", "scan"), help="a walk or a scan is shown in a window beside the page too, ../../viewer/README.md, which stays with what was made; `scan`: it closes when that is over (default: by the button in the page)")
+    p.add_argument("--viewer", help="the program that draws the window (default: where cargo left it in ../../viewer)")
     p.add_argument("--iso", type=int, help="the first tried")
     p.add_argument("--show", help="a cloud to begin with, .ply")
     p.add_argument("--led-us", type=int, default=300, help="how long the LEDs light the table: with more the laser's line drowns on a white thing; a room has 2000")
@@ -1770,7 +1778,9 @@ def lead(kind, a):
     for d in (a.out, a.calibrations):
         Path(d).mkdir(parents=True, exist_ok=True)
     stage = Stage(kind(a))
+    stage.window = window.Window(a.window, window.built(a.viewer), a.port, VIEW, Path(a.out) / "window.log", note)
     serve(stage, a.port)
+    stage.window.watch(stage)
     if a.open:
         webbrowser.open(f"http://127.0.0.1:{a.port}")
     try:

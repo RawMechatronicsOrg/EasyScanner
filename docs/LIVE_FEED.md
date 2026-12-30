@@ -149,6 +149,18 @@ if __name__ == "__main__":
         time.sleep(1)
 ```
 
+## A layer of your own
+
+A program that knows something of the room can have it drawn in [the window](../viewer/README.md), over the cloud: lines and words. It answers a `GET` at an address of its own on `127.0.0.1`, or writes a file, with
+
+```json
+{"lines": [{"colour": "#4c9be8", "closed": true, "points": [[0.0, 0.0, 0.0], [0.36, 0.0, 0.0], [0.36, -0.45, 0.0]]}],
+ "words": [{"colour": "#4c9be8", "at": [0.18, -0.2, 0.05], "text": "the board"}]}
+```
+
+metres, z up, as `/state` has them; and the window is started with `--layer http://127.0.0.1:9000/layer` or `--layer FILE.json`, as often as there are such. It asks twice a second or so and draws
+what came last, all of it anew each time; while nobody answers there is nothing. Up to 20,000 places of lines and 64 words of 60 letters are shown.
+
 ## Without a scan
 
 [`viewer/tape.py`](../viewer/tape.py) writes the feed of a scan down and plays it again, and makes a tape of a room that never was:
