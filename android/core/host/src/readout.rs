@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::live::{LiveOptions, Opening, Role, Stream};
 use crate::pair::Open;
 use crate::pair_strobe::GAP_NS;
-use crate::strobe::{Board, Conductor, Core, Flash, Light, Pulse, Reply, Rows, Runner, Train, edge, held};
+use crate::strobe::{Board, Conductor, Core, Light, Moment, Pulse, Reply, Rows, Runner, Train, edge, held};
 
 /// Slow enough for every row to be open at once for a long time, whatever the readout.
 const FPS: i64 = 15;
@@ -179,7 +179,7 @@ impl Light for Lamp {
         held(&self.m).core.status(s);
     }
 
-    fn decoded(&self, ts_ns: i64, rows: &dyn Fn() -> Vec<f32>, _meta: &mut FrameMeta) -> Option<Flash> {
+    fn decoded(&self, ts_ns: i64, rows: &dyn Fn() -> Vec<f32>, _meta: &mut FrameMeta) -> Option<Moment> {
         held(&self.m).picture(ts_ns, &rows());
         None
     }

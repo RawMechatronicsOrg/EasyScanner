@@ -43,6 +43,8 @@ struct Run {
     c: Vec<u8>,
     /// Where each part's own frame is on the board.
     parts: Pose,
+    /// The frames given have no number and no moment on a's clock.
+    unknown: bool,
 }
 
 fn start(name: &str, bench: Bench, there: Option<Bench>, adjust: When) -> Run {
@@ -67,7 +69,7 @@ fn start(name: &str, bench: Bench, there: Option<Bench>, adjust: When) -> Run {
     // both are there from the start
     joint.back(A);
     joint.back(B);
-    Run { joint, dir, bench: there.unwrap_or(bench), r: Rand::new(11), gyro: [0; 2], y: vec![90; 1440 * 1080], c: vec![128; 720 * 540], parts }
+    Run { joint, dir, bench: there.unwrap_or(bench), r: Rand::new(11), gyro: [0; 2], y: vec![90; 1440 * 1080], c: vec![128; 720 * 540], parts, unknown: false }
 }
 
 /// The lines of the log of a pair that is closed.
@@ -158,7 +160,8 @@ impl Run {
         }
         let meta = FrameMeta { exposure_ns: Some(66_000_000), skew_ns: Some(29_650_000), duration_ns: Some(FLASH_NS), flash_at_ns: Some(AT_NS), flash_ns: Some(300_000), laser: Some(true) };
         let frame = YuvFrame { width: 1440, height: 1080, y: &self.y, y_stride: 1440, u: &self.c, v: &self.c, uv_stride: 720, uv_pixel_stride: 1 };
-        self.joint.frame(Seen { eye, n: Some(n), t_ns: Some(n * FLASH_NS), ts_ns: self.ts(eye, n), meta, out: &out, frame: &frame, parts, doubt, shape: None });
+        let (n, known) = (n, !self.unknown);
+        self.joint.frame(Seen { eye, n: known.then_some(n), t_ns: known.then_some(n * FLASH_NS), ts_ns: self.ts(eye, n), meta, out: &out, frame: &frame, parts, doubt, shape: None });
     }
 
     /// The time of a phone's frame of flash `n` on its own clock.
@@ -362,6 +365,41 @@ fn of_two_poses_apart_the_right_one_is_taken_or_none() {
     assert!(l["by"] == "a" && l["apart_mm"].as_f64().unwrap() > 5.0 && l["points"][1].as_u64().unwrap() > 50, "b's points go by a's pose: {l}");
     let l = lines.last().unwrap();
     assert!(l["by"].is_null() && l["r"].is_null() && l["points"] == json!([0, 0]) && l["how"] == json!(["map", "map"]), "{l}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Before the clocks are known b's frames have a place on none but its own: the way that begins after them is followed all the same.
+#[test]
+fn frames_from_before_the_clocks_are_known_do_not_lead_the_way_astray() {
+    let bench = Bench::new(Layout::Upright, Part::Mixed);
+    let mut r = start("early", bench.clone(), None, When::Off);
+    let sweep = Sweep::new(&bench, &mut Rand::new(9), 30.0, 40.0);
+    let way = |t: i64| sweep.pose(t as f64 * 1e-9 - 3.0);
+    let bad = Says::Pose(How::Map, [0.012, 0.0, 0.01], [3.0, -4.0, 5.0]);
+    // no line is seen: of two poses apart only the way so far can tell which is right
+    let flash = |r: &mut Run, n: i64, known: bool, says: [Says; 2]| {
+        let rig = way(n * FLASH_NS);
+        r.feel(n * FLASH_NS, &way);
+        let mut sees = r.bench.flash(&rig, &mut r.r);
+        for eye in [A, B] {
+            sees[eye].line.clear();
+            r.unknown = !known;
+            r.give(eye, n, &rig, &sees[eye], says[eye], Parts::default(), None);
+        }
+        r.unknown = false;
+    };
+    for n in 1..10 {
+        flash(&mut r, n, false, [GOOD, GOOD]);
+    }
+    for n in 10..30 {
+        flash(&mut r, n, true, [GOOD, GOOD]);
+    }
+    for n in 30..40 {
+        flash(&mut r, n, true, [GOOD, bad]);
+    }
+    r.flush();
+    assert_eq!((r.by("ab"), r.by("a"), r.by("none")), (20, 10, 0), "{}", r.joint.status());
+    let (_, dir) = r.end();
     let _ = fs::remove_dir_all(&dir);
 }
 

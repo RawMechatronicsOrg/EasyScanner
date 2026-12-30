@@ -24,7 +24,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use easyscanner_engine::h;
-use easyscanner_engine::synth::{H, W, truth_k, truth_plane};
+use easyscanner_engine::synth::{H, W, pose, truth_k, truth_plane};
 use easyscanner_host::capture::Capture;
 use fake_phone::stream::{BOARD0, Camera, Streamer, Strobe, ready};
 use scan_algo::config;
@@ -39,6 +39,11 @@ fn root(name: &str) -> PathBuf {
 
 /// `two/` with both phones' lens and plane, and the pair's calibration: b beside a, looking the same way.
 fn calibrations(root: &Path) -> PathBuf {
+    calibrations_with(root, true)
+}
+
+/// The same, or without the laser's plane anywhere.
+fn calibrations_with(root: &Path, laser: bool) -> PathBuf {
     let k = truth_k();
     let lens = json!({"fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "dist": k.dist, "calibrated": true, "width": W, "height": H, "camera_id": "0", "rms_px": 0.1});
     let (n, d) = truth_plane();
@@ -46,11 +51,16 @@ fn calibrations(root: &Path) -> PathBuf {
     for e in ["a", "b"] {
         fs::create_dir_all(two.join(e)).unwrap();
         fs::write(two.join(e).join("live_intrinsics.json"), lens.to_string()).unwrap();
-        config::save_plane(&two.join(e), "0", &config::SavedPlane { n, d, k: Some(k) }, 0.05, 1000).unwrap();
+        if laser {
+            config::save_plane(&two.join(e), "0", &config::SavedPlane { n, d, k: Some(k) }, 0.05, 1000).unwrap();
+        }
     }
     let of = json!({"width": W, "height": H, "fx": k.fx});
-    let pair = json!({"schema": "easyscanner.pair.v1", "b_in_a": {"r": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "t_mm": [150, 0, 0]},
+    let mut pair = json!({"schema": "easyscanner.pair.v1", "b_in_a": {"r": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "t_mm": [150, 0, 0]},
                       "sure": {"turn_deg": 0.01, "shift_mm": 0.05}, "laser": {"n": n, "d": d, "rms_mm": 0.1}, "a": of, "b": of});
+    if !laser {
+        pair["laser"] = Value::Null;
+    }
     fs::write(two.join("pair.json"), pair.to_string()).unwrap();
     root.join("calibrations")
 }
@@ -139,14 +149,14 @@ fn of(l: &Value) -> usize {
 /// Every frame said to be lit was, whole, by one flash alone, the same for the same number. How many of each phone's were, how
 /// many flashes both saw, and how near one came to the edge of the time every row is open, us.
 fn check_flashes(pair: &Path, phones: [&Streamer; 2], board: &Strobe) -> ([usize; 2], usize, f64) {
-    let (leds, laser) = (board.flashes('a'), board.flashes('d'));
+    let (leds, laser) = (board.lamp.flashes('a'), board.lamp.flashes('d'));
     let mut by_number: BTreeMap<i64, (i64, [usize; 2])> = BTreeMap::new();
     let (mut lit, mut nearest) = ([0; 2], f64::INFINITY);
     for l in lines(&pair.join("pair.jsonl")).iter().filter(|l| l["k"] == "flash") {
         let (e, ts, n) = (of(l), l["ts_ns"].as_i64().unwrap(), l["n"].as_i64().unwrap());
         let p = phones[e];
         let (skew, exposure) = (p.camera.readout_ns, p.opened()[0]["exposure_ns"].as_i64().unwrap());
-        let at = |ns: i64| p.clock.us_after(board.start, ts + ns) + BOARD0 as f64;
+        let at = |ns: i64| p.clock.us_after(board.lamp.start, ts + ns) + BOARD0 as f64;
         for (what, pulses) in [("LEDs", &leds), ("laser", &laser)] {
             let touch: Vec<&(i64, i64)> = pulses.iter().filter(|f| (f.1 as f64) > at(0) && (f.0 as f64) < at(skew + exposure)).collect();
             assert_eq!(touch.len(), 1, "{l}: the {what} {touch:?}");
@@ -233,7 +243,7 @@ fn two_phones_share_the_flashes_and_the_replay_gives_the_joint_the_same() {
     assert_eq!((&ob["fps"], &ob["exposure_ns"], &ob["iso"], &ob["clock"]), (&json!(15), &json!(66_346_666), &json!(320), &clock));
     assert_eq!((a.closes(), b.closes()), (1, 1));
     // the board: every train keeps the laser's driver awake, and it is dark at the end
-    let asked = board.asked();
+    let asked = board.lamp.asked();
     assert_eq!(asked.last().unwrap().1, "/stop?");
     let trains: Vec<_> = asked.iter().filter(|a| a.1.contains("t0_us")).collect();
     assert!(trains.len() > 10 && trains.iter().all(|t| t.1.ends_with("&keep=500") && t.1.contains("&d=2500,")), "{asked:?}");
@@ -372,7 +382,7 @@ fn a_phone_drops_out_and_comes_back_and_the_other_ends_and_the_scan_goes_on() {
     for e in ["a", "b"] {
         assert!(Capture::open(&pair.join(e)).unwrap().complete());
     }
-    assert_eq!(board.asked().last().unwrap().1, "/stop?");
+    assert_eq!(board.lamp.asked().last().unwrap().1, "/stop?");
     // and it is replayed, the drops where they were
     let (ok, text, again) = Host::start(&["replay-pair", pair.to_str().unwrap(), "--out", root.join("replay").to_str().unwrap()]).finish();
     assert!(ok, "{text}");
@@ -399,7 +409,7 @@ fn a_phone_that_does_not_open_leaves_the_other_closed_and_the_board_dark() {
     assert!(!ok && log.contains("phone b: POST /stream/open: no encoder takes the sensor's aspect"), "{log}");
     assert_eq!((a.closes(), b.closes()), (1, 0));
     assert_eq!(a.opened()[0]["fps"], 15, "two A23 with a laser's pulse of 2.5 ms");
-    assert_eq!(board.asked().iter().map(|a| a.1.as_str()).collect::<Vec<_>>(), ["/stop?"]);
+    assert_eq!(board.lamp.asked().iter().map(|a| a.1.as_str()).collect::<Vec<_>>(), ["/stop?"]);
     assert!(!out.exists(), "nothing was written");
     // one that is not there: nothing is opened at all
     let (ok, _, log) = run(&nobody, &[]);
@@ -424,7 +434,84 @@ fn a_readout_that_cannot_be_measured_is_said_and_everything_is_closed() {
     assert!(!ok && log.contains("easyscanner-host readout: the flash ends nowhere in the picture"), "{log}");
     let asked = a.opened()[0].clone();
     assert_eq!((&asked["fps"], &asked["exposure_ns"], &asked["iso"]), (&json!(15), &json!(66_346_666), &json!(400)));
-    assert_eq!((a.closes(), board.asked().last().unwrap().1.as_str()), (1, "/stop?"));
-    assert!(board.asked().iter().any(|a| a.1.contains("&a=500,") && !a.1.contains("&d=")), "the LEDs alone");
+    assert_eq!((a.closes(), board.lamp.asked().last().unwrap().1.as_str()), (1, "/stop?"));
+    assert!(board.lamp.asked().iter().any(|a| a.1.contains("&a=500,") && !a.1.contains("&d=")), "the LEDs alone");
     assert!(!fs::read_dir(std::env::temp_dir()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(&folder)));
+}
+
+/// With the flash measured in the pictures, a's first, then b's: both see the board all that time, and none of their frames has a
+/// number yet. b's camera clock is far ahead of a's. The first flash they share is joined, and all after it.
+#[test]
+fn the_flash_is_measured_in_both_and_what_they_see_meanwhile_is_not_in_the_way() {
+    if !ready() {
+        return;
+    }
+    let root = root("measured");
+    let cal = calibrations(&root);
+    let board = Strobe::start(true);
+    // the board in the middle between the two, 150 mm apart
+    let see = |x: f64| Some((pose(520.0, 0.25, 0.15, 0.1, [x, 0.0]), board.lamp.clone()));
+    let [a, b] = two_phones();
+    let (a, b) = (Streamer::start(Camera { looks: see(75.0), ..a }), Streamer::start(Camera { looks: see(-75.0), slower_ppm: 0.0, ..b }));
+    let (out, control) = (root.join("out"), free_port());
+    let host = Host::start(&[
+        "pair", &a.url, &b.url, "--out", out.to_str().unwrap(), "--calibrations", cal.to_str().unwrap(), "--strobe", &board.url, "--lock", "--no-stdin",
+        "--fps", "15", "--readout-ns", "20000000", "--readout-ns-b", "12000000", "--control", &control.to_string(), "--quiet",
+    ]);
+    wait_for(control, "measuring", |s| s["strobe"]["state"] == "measuring" && s["strobe"]["by"] == "b");
+    wait_for(control, "flashes for both", |s| s["strobe"]["state"] == "running" && s["strobe"]["by"] == "ab");
+    thread::sleep(Duration::from_secs(5));
+    let s = ask(control, "status").unwrap()["ok"].clone();
+    assert_eq!(ask(control, "end").unwrap(), json!({"ok": "ending"}));
+    let (ok, text, log) = host.finish();
+    assert!(ok, "{text}");
+    for e in ["a", "b"] {
+        assert!(log.contains(&format!("strobe: phone {e}: the flash's moment measured")), "{e}");
+    }
+    assert!(s["strobe"]["problem"].is_null(), "{}", s["strobe"]);
+    let pair = the_pair(&out);
+    let (lit, shared, nearest) = check_flashes(&pair, [&a, &b], &board);
+    // the frames from before: b saw the board in them, and the joint was told when they were as soon as the clocks were known
+    let told = lines(&pair.join("pair.jsonl"));
+    let first = told.iter().find(|l| l["k"] == "flash" && l["eye"] == "b").unwrap()["ts_ns"].as_i64().unwrap();
+    let seen: Vec<i64> = lines(&pair.join("b").join("engine.jsonl")).iter().filter(|l| l["k"] == "frame" && l["check"]["corners"].as_u64() > Some(12)).map(|l| l["ts_ns"].as_i64().unwrap()).collect();
+    let before = seen.iter().filter(|t| **t < first).count();
+    let placed = told.iter().filter(|l| l["k"] == "frame" && l["eye"] == "b" && l["ts_ns"].as_i64().unwrap() < first).count();
+    eprintln!("lit: {lit:?}, {shared} in both, the nearest {:.1} ms inside; before the first b saw the board in {before} frames, {placed} were placed; joint: {}", nearest / 1000.0, s["joint"]);
+    assert!(before > 60 && placed > 60, "{before} {placed}");
+    let calls = joint_calls(&log);
+    assert!(calls.iter().any(|l| l.starts_with("frame b ") && l.ends_with(" None None")) && calls.iter().any(|l| l.starts_with("frame b ") && l.contains(" None Some(")));
+    // the flashes are joined, and the two agree where they are; one or the other late is this machine's doing
+    let j = &s["joint"];
+    let count = |v: &Value| v.as_u64().unwrap();
+    assert!(count(&j["by"]["ab"]) > 15 && count(&j["by"]["none"]) == 0 && count(&j["late"]) * 5 < count(&j["by"]["ab"]), "{j}");
+    assert!(j["apart_mm"].as_f64().is_some_and(|mm| mm < 3.0), "{j}");
+}
+
+/// What joins the two is an extra: where it cannot be made that is said, and the phones are filmed all the same.
+#[test]
+fn a_joint_that_cannot_be_made_does_not_end_the_run() {
+    if !ready() {
+        return;
+    }
+    let root = root("no-joint");
+    let cal = calibrations_with(&root, false);
+    let board = Strobe::start(true);
+    let [a, b] = two_phones().map(Streamer::start);
+    let out = root.join("out");
+    let (ok, text, log) = Host::start(&[
+        "pair", &a.url, &b.url, "--out", out.to_str().unwrap(), "--calibrations", cal.to_str().unwrap(), "--strobe", &board.url, "--lock", "--no-measure", "--no-stdin",
+        "--fps", "15", "--readout-ns", "20000000", "--readout-ns-b", "12000000", "--seconds", "9", "--quiet",
+    ])
+    .finish();
+    let why = "the two phones are not joined, each goes by itself: phone a: no laser plane, and none in the pair's calibration";
+    assert!(ok && log.matches(why).count() == 1 && text.contains(why), "{text}");
+    let pair = the_pair(&out);
+    let about: Value = serde_json::from_slice(&fs::read(pair.join("pair.json")).unwrap()).unwrap();
+    assert!(about["rig"].is_null(), "what was not used is not written as used");
+    for (e, p) in [("a", &a), ("b", &b)] {
+        assert!(Capture::open(&pair.join(e)).unwrap().complete() && p.got(|g| g.results.len()) > 20, "{e}");
+    }
+    let (ok, text, _) = Host::start(&["replay-pair", pair.to_str().unwrap(), "--out", root.join("replay").to_str().unwrap(), "--calibrations", cal.to_str().unwrap()]).finish();
+    assert!(ok && text.contains(why), "{text}");
 }

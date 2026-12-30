@@ -834,8 +834,8 @@ pub trait Light: Send + Sync {
     /// A `STATUS` of the phone's.
     fn status(&self, s: &Json);
     /// The frame is decoded: what the light did in it is added to `meta`; `rows` gives the mean brightness of its rows, should
-    /// that be wanted. The flash that lit it, where two phones have to know which it was.
-    fn decoded(&self, ts_ns: i64, rows: &dyn Fn() -> Vec<f32>, meta: &mut FrameMeta) -> Option<Flash>;
+    /// that be wanted. When the frame was, where two phones have to know that of each other's.
+    fn decoded(&self, ts_ns: i64, rows: &dyn Fn() -> Vec<f32>, meta: &mut FrameMeta) -> Option<Moment>;
     fn describe(&self) -> Value;
     /// What there is to tell since the last time: for a person, and for the log.
     fn said(&self) -> Vec<(String, Value)>;
@@ -843,10 +843,13 @@ pub trait Light: Send + Sync {
     fn stop(&self);
 }
 
-/// A flash two phones saw: its number, the same for both and growing by one a flash, and its moment on phone a's camera clock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Flash {
-    pub n: i64,
+/// When a frame of one of two phones was ([`crate::pair_strobe`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Moment {
+    /// The number of the flash that lit it, all of it and alone: the other phone's frame of that flash has the same, and the
+    /// numbers grow with the flashes. `None` where that is not sure, or where something else exposed the frame.
+    pub n: Option<i64>,
+    /// On phone a's camera clock: the flash's, else the middle of the frame's own exposure. `None` until the clocks are known.
     pub t_ns: Option<i64>,
 }
 
@@ -882,7 +885,7 @@ impl Light for Strobe {
         self.core().status(s);
     }
 
-    fn decoded(&self, ts_ns: i64, rows: &dyn Fn() -> Vec<f32>, meta: &mut FrameMeta) -> Option<Flash> {
+    fn decoded(&self, ts_ns: i64, rows: &dyn Fn() -> Vec<f32>, meta: &mut FrameMeta) -> Option<Moment> {
         let mut core = self.core();
         if core.wants(ts_ns) {
             core.picture(ts_ns, &rows());

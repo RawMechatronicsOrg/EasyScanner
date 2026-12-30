@@ -4,9 +4,10 @@
 //! a strobe board that answers and keeps what it was asked.
 //!
 //! The film is the engine's synthetic board from some known poses, encoded
-//! once by FFmpeg's libx264 and played round and round. The cameras' clocks
-//! and the board's are all functions of [`Instant`], so that a test can hold
-//! each frame against each flash.
+//! once by FFmpeg's libx264 and played round and round; or one pose that is
+//! brighter in the rows the board's flash reached ([`Still`]). The cameras'
+//! clocks and the board's are all functions of [`Instant`], so that a test can
+//! hold each frame against each flash.
 
 use std::io::{BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -93,6 +94,58 @@ fn film() -> &'static Film {
     })
 }
 
+/// Rows in a slice of a [`Still`]'s pictures.
+const SLICE: usize = 16;
+
+/// One place seen by the room's light alone and by the flash, each picture encoded in slices that stand by themselves: one whose
+/// upper rows the flash reached and whose lower ones it did not is put together of the slices of both.
+struct Still {
+    config: Vec<u8>,
+    /// Dark or lit, for even and odd frames (two key pictures in a row differ in their number), the slices from above.
+    slices: [[Vec<Vec<u8>>; 2]; 2],
+}
+
+impl Still {
+    fn new(pose: &Pose) -> Still {
+        let lit = Renderer::new().render_rgb(&truth_k(), pose, None);
+        let dark: Vec<u8> = lit.iter().map(|v| (*v as f32 * 0.35) as u8).collect();
+        let mut c = Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{W}x{H}"), "-r", "15", "-i", "-"])
+            .args(["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-qp", "22", "-bf", "0", "-g", "1"])
+            .args(["-x264-params", &format!("aud=1:keyint=1:slices={}:no-deblock=1:threads=1", H / SLICE)])
+            .args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-f", "h264", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = c.stdin.take().unwrap();
+        let feeder = thread::spawn(move || [&dark, &dark, &lit, &lit].iter().for_each(|p| stdin.write_all(p).unwrap()));
+        let mut es = Vec::new();
+        std::io::Read::read_to_end(c.stdout.as_mut().unwrap(), &mut es).unwrap();
+        feeder.join().unwrap();
+        assert!(c.wait().unwrap().success());
+        let mut s = Still { config: Vec::new(), slices: Default::default() };
+        let mut frame = 0;
+        for nal in annexb::nals(&es) {
+            let bytes = [&[0, 0, 0, 1], nal].concat();
+            match Codec::Avc.nal_type(nal) {
+                9 => frame += 1,
+                7 | 8 if frame == 1 => s.config.extend(bytes),
+                5 => s.slices[(frame - 1) / 2][(frame - 1) % 2].push(bytes),
+                _ => {}
+            }
+        }
+        assert!(s.slices.iter().flatten().all(|p| p.len() == H / SLICE), "{:?}", s.slices.iter().flatten().map(Vec::len).collect::<Vec<_>>());
+        s
+    }
+
+    /// Frame `i`, its rows lit where `lit` says so.
+    fn picture(&self, i: i64, lit: impl Fn(f64) -> bool) -> Vec<u8> {
+        let of = |y: usize| &self.slices[usize::from(lit((y * SLICE + SLICE / 2) as f64))][i as usize % 2][y];
+        std::iter::once(&self.config).chain((0..H / SLICE).map(of)).flatten().copied().collect()
+    }
+}
+
 /// FFmpeg is there, and the film is made before any phone answers a host.
 pub fn ready() -> bool {
     let ok = easyscanner_host::film::ffmpeg_available()
@@ -121,11 +174,13 @@ pub struct Camera {
     pub ends: Option<(f64, &'static str)>,
     /// `/stream/open` is refused, for this reason.
     pub refuses: Option<&'static str>,
+    /// It looks at one place from here, and its pictures show the flashes of this board.
+    pub looks: Option<(Pose, Arc<Lamp>)>,
 }
 
 impl Camera {
     pub fn new(number: i64) -> Camera {
-        Camera { number, readout_ns: 20_000_000, phase: 0.0, drift_ppm: 0.0, slower_ppm: 0.0, away: None, ends: None, refuses: None }
+        Camera { number, readout_ns: 20_000_000, phase: 0.0, drift_ppm: 0.0, slower_ppm: 0.0, away: None, ends: None, refuses: None, looks: None }
     }
 }
 
@@ -140,6 +195,11 @@ pub struct CamClock {
 impl CamClock {
     pub fn now(&self) -> i64 {
         self.at_start + (self.start.elapsed().as_nanos() as f64 * self.rate) as i64
+    }
+
+    /// What the camera's clock shows `us` after `since`, ns.
+    fn at(&self, since: Instant, us: f64) -> f64 {
+        self.at_start as f64 + (us * 1000.0 - self.us_after(since, self.at_start) * 1000.0) * self.rate
     }
 
     /// How long after `since` the camera's clock shows `ns`, us.
@@ -214,7 +274,7 @@ struct Conn {
 }
 
 impl Conn {
-    fn accept(l: &TcpListener, number: i64, body: &Value, cam: CamClock, got: &Arc<Mutex<Got>>, stop: &AtomicBool) -> Option<Conn> {
+    fn accept(l: &TcpListener, number: i64, config: &[u8], body: &Value, cam: CamClock, got: &Arc<Mutex<Got>>, stop: &AtomicBool) -> Option<Conn> {
         l.set_nonblocking(true).unwrap();
         loop {
             if stop.load(Ordering::SeqCst) {
@@ -233,11 +293,11 @@ impl Conn {
                 continue;
             }
             got.lock().unwrap().connections += 1;
-            return Some(Conn::start(s, r, w, cam, got.clone()));
+            return Some(Conn::start(s, r, w, config, cam, got.clone()));
         }
     }
 
-    fn start(stream: TcpStream, mut r: Reader<BufReader<TcpStream>>, w: Writer<TcpStream>, cam: CamClock, got: Arc<Mutex<Got>>) -> Conn {
+    fn start(stream: TcpStream, mut r: Reader<BufReader<TcpStream>>, w: Writer<TcpStream>, config: &[u8], cam: CamClock, got: Arc<Mutex<Got>>) -> Conn {
         stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let (w, over) = (Arc::new(Mutex::new(w)), Arc::new(AtomicBool::new(false)));
         let (rw, ro) = (w.clone(), over.clone());
@@ -265,7 +325,7 @@ impl Conn {
             }
         });
         let c = Conn { stream, w, over, threads: vec![reader, pinger] };
-        send(&c.w, &Message::CodecConfig(film().config.clone()));
+        send(&c.w, &Message::CodecConfig(config.to_vec()));
         c
     }
 
@@ -285,10 +345,11 @@ impl Conn {
 }
 
 /// The phone's camera and its connection, from `/stream/open` to `/stream/close` or its own end.
-fn film_it(c: Camera, cam: CamClock, body: Value, l: TcpListener, got: Arc<Mutex<Got>>, stop: Arc<AtomicBool>) {
+fn film_it(c: Camera, still: Option<Arc<Still>>, cam: CamClock, body: Value, l: TcpListener, got: Arc<Mutex<Got>>, stop: Arc<AtomicBool>) {
+    let config = still.as_ref().map_or_else(|| &film().config, |s| &s.config);
     let port = l.local_addr().unwrap().port();
     let mut listener = Some(l);
-    let Some(first) = Conn::accept(listener.as_ref().unwrap(), c.number, &body, cam, &got, &stop) else { return };
+    let Some(first) = Conn::accept(listener.as_ref().unwrap(), c.number, config, &body, cam, &got, &stop) else { return };
     let mut conn = Some(first);
     let period = 1e9 / body["fps"].as_f64().unwrap() * (1.0 + c.slower_ppm * 1e-6);
     let (exposure_ns, t0) = (body["exposure_ns"].as_i64().unwrap(), cam.now() + (c.phase * period) as i64);
@@ -309,7 +370,7 @@ fn film_it(c: Camera, cam: CamClock, body: Value, l: TcpListener, got: Arc<Mutex
                 thread::sleep(Duration::from_millis(20));
             }
             let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
-            conn = Conn::accept(&l, c.number, &body, cam, &got, &stop);
+            conn = Conn::accept(&l, c.number, config, &body, cam, &got, &stop);
             listener = Some(l);
             started = false;
         }
@@ -357,15 +418,28 @@ fn film_it(c: Camera, cam: CamClock, body: Value, l: TcpListener, got: Arc<Mutex
                             "clock": {"exchanges": std::mem::take(&mut exchanges), "failed": 0, "last_error": null}});
             send(&now.w, &Message::Status(Json::from_value(st).unwrap()));
         }
-        let u = &film().units[i as usize % FRAMES];
-        started |= u.key;
+        let (au, key) = match (&still, &c.looks) {
+            (Some(s), Some((_, lamp))) => {
+                let flashes: Vec<f64> = lamp.flashes('a').iter().map(|f| cam.at(lamp.start, (f.0 + f.1) as f64 / 2.0 - BOARD0 as f64)).collect();
+                let lit = |y: f64| {
+                    let open = ts as f64 + c.readout_ns as f64 * y / H as f64;
+                    flashes.iter().any(|f| (open..open + exposure_ns as f64).contains(f))
+                };
+                (s.picture(i, lit), true)
+            }
+            _ => {
+                let u = &film().units[i as usize % FRAMES];
+                (u.au.clone(), u.key)
+            }
+        };
+        started |= key;
         if !started {
             continue;
         }
         let record = json!({"ts_ns": ts, "frame_number": 4000 + i, "exposure_ns": exposure_ns, "iso": body["iso"], "skew_ns": c.readout_ns,
                             "duration_ns": period as i64, "focus_diopters": null, "physical_id": null, "focal_length_mm": 5.43,
                             "lens_state": "stationary", "intrinsic": null});
-        let f = Frame { pts_us: ts / 1000, flags: u32::from(u.key), record: Json::from_value(record).unwrap(), access_unit: u.au.clone() };
+        let f = Frame { pts_us: ts / 1000, flags: u32::from(key), record: Json::from_value(record).unwrap(), access_unit: au };
         if send(&now.w, &Message::Frame(f)) {
             got.lock().unwrap().sent.push(ts);
         }
@@ -378,6 +452,7 @@ impl Streamer {
         let (state, got) = (Arc::new(Mutex::new(State::default())), Arc::<Mutex<Got>>::default());
         let stop = Arc::new(AtomicBool::new(false));
         let (st, g, c) = (state.clone(), got.clone(), camera.clone());
+        let still = camera.looks.as_ref().map(|(p, _)| Arc::new(Still::new(p)));
         let handler = move |r: &Request| -> Answer {
             let mut s = st.lock().unwrap();
             match (r.method.as_str(), r.path.as_str()) {
@@ -406,8 +481,8 @@ impl Streamer {
                     let l = TcpListener::bind("127.0.0.1:0").unwrap();
                     let port = l.local_addr().unwrap().port();
                     let a = json!({"stream_id": stream_id(c.number), "port": port, "state": "listening", "camera": camera_block(&body)});
-                    let (c, g, stop) = (c.clone(), g.clone(), stop.clone());
-                    s.phone = Some(thread::spawn(move || film_it(c, clock, body, l, g, stop)));
+                    let (c, g, stop, still) = (c.clone(), g.clone(), stop.clone(), still.clone());
+                    s.phone = Some(thread::spawn(move || film_it(c, still, clock, body, l, g, stop)));
                     Answer::json(200, &a)
                 }
                 ("POST", "/stream/close") => {
@@ -447,12 +522,19 @@ impl Drop for Streamer {
     }
 }
 
-/// A strobe board: its clock, and what it was asked and when, by that clock, us.
+/// What a board was asked and when, by its clock, us, and so when it flashed.
+#[derive(Debug)]
+pub struct Lamp {
+    /// When its clock showed [`BOARD0`].
+    pub start: Instant,
+    asked: Mutex<Vec<(i64, String)>>,
+}
+
+/// A strobe board.
 pub struct Strobe {
     server: Server,
     pub url: String,
-    pub start: Instant,
-    asked: Arc<Mutex<Vec<(i64, String)>>>,
+    pub lamp: Arc<Lamp>,
 }
 
 /// The board's clock when it started, us.
@@ -460,16 +542,16 @@ pub const BOARD0: i64 = 5_000_000;
 
 impl Strobe {
     pub fn start(keep: bool) -> Strobe {
-        let asked: Arc<Mutex<Vec<(i64, String)>>> = Arc::default();
-        let (log, start) = (asked.clone(), Instant::now());
+        let lamp = Arc::new(Lamp { start: Instant::now(), asked: Mutex::default() });
+        let l = lamp.clone();
         let handler = move |r: &Request| -> Answer {
-            let now = start.elapsed().as_micros() as i64 + BOARD0;
+            let now = l.start.elapsed().as_micros() as i64 + BOARD0;
             if r.path == "/clock" {
                 return Answer::json(200, &json!({"t2_us": now, "t3_us": now, "boot": 77}));
             }
             if r.method == "POST" {
                 let q: Vec<String> = r.query.iter().map(|(k, v)| format!("{k}={v}")).collect();
-                log.lock().unwrap().push((now, format!("{}?{}", r.path, q.join("&"))));
+                l.asked.lock().unwrap().push((now, format!("{}?{}", r.path, q.join("&"))));
             }
             let hold = r.query("hold_ms").and_then(|h| h.parse::<i64>().ok()).unwrap_or(0);
             let mut a = json!({"device": "easyscanner-strobe", "version": 1, "boot": 77, "now_us": now, "until_us": now + hold * 1000});
@@ -479,9 +561,11 @@ impl Strobe {
             Answer::json(200, &a)
         };
         let server = Server::start(TcpListener::bind("127.0.0.1:0").unwrap(), Arc::new(handler)).unwrap();
-        Strobe { url: format!("http://{}", server.addr()), server, start, asked }
+        Strobe { url: format!("http://{}", server.addr()), server, lamp }
     }
+}
 
+impl Lamp {
     pub fn asked(&self) -> Vec<(i64, String)> {
         self.asked.lock().unwrap().clone()
     }
