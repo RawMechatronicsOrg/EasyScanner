@@ -42,7 +42,7 @@ told its poses, with 1 to 2.5 mm for their error. (From 127 to 134 s the referen
 | B, its own room | 67 % | none was | 0 % of 1402 | 0 |
 | B, the other day's | 57 % | none was | 11 % of 1203 | 4, 7.3 s |
 
-(Every third frame; with the laser's own part taken off, as below.) What B has false is a table that is not where it was, or not as empty: for two spells of 7 s the line is on it, 35 to 41 cm away. One surface cannot tell
+(Every third frame; with the laser's own part taken off, as below. `judge.py` on the log of every frame, nothing taken off, with the other day's rooms: A 92 % and falsely 2.0 % of 2405, B falsely 13 % of 4059, the longest 9.6 s.) What B has false is a table that is not where it was, or not as empty: for two spells of 7 s the line is on it, 35 to 41 cm away. One surface cannot tell
 a slip from a thing that was moved. At 20 mm the other day's room is wrong in 10 % (A) and 31 % (B), at 40 in 0.8 and 5 %, and the slip is told at 132.1 s still.
 
 **Which way it can tell, and which not.** A wall tells how far the camera is off across it, and nothing along it. So one wall gives one of three directions; the floor or the ceiling gives the second,
@@ -78,6 +78,7 @@ those measured well enough to be taken only the large ones, floor, walls and cei
 
 The table that cried wolf on B is not among the large ones: that is the gain. What they say is less exact, 16 mm from the truth at the median during the slip against 8 by the mesh, for a plane's direction is good to a
 degree only and so is how one walk lies on the other; so with planes of another day the laser's own part must be taken off: without that of A's readings over 30 mm off 57 % are told, not 92.
+They are hardly faster: the points in 0.29 ms at the median where the mesh takes 0.40 over the same 30 s, for each outline has some 150 corners; that is not where the time goes.
 
 Whether planes of the **same walk, so far**, would do was only looked at for one wall, chosen because it is the one at which A slips. A plane goes on past the piece of it that was seen, and the line had been on this wall from 95 s on. Fitted to what the line
 had shown of it before 121 s (1.9 by 0.5 m), by the tracker's own poses, and without an end, it tells the slip at 133.1 s, a second late, and 31 mm of 55: it is a degree askew. Fitted until 126 s, when the map wavers already, it tells a third of the
