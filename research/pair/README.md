@@ -76,5 +76,11 @@ normals; `part`: 0 board, 1 body, 2 the rest; `mm2`: what each stands for; `seen
 `lit_b`: it saw it when the laser passed over it), `two/` (the true calibration) and `engine.json` (the engine's settings).
 
 `a/engine.jsonl` holds what an engine would have been given, frame by frame, and when the scan ran, but not what it answered:
-`easyscanner-host replay` follows it and says at every frame that its answer is another. `--no-log` leaves it out, for
-`replay --script scan --config <folder>/engine.json --sidecar-meta`: the film's records have the flash's fields.
+`easyscanner-host replay` follows it, and says at every frame that the answer is another. So a rendered scan is run through the host:
+
+```
+easyscanner-host replay-pair <folder> --out <folder>.replay --script scan --config <folder>/engine.json --sidecar-meta --boardless --calibrations <folder>
+easyscanner-host replay <folder>-one --out <folder>-one.replay --boardless <folder>-one/two/a/boardless.json --adjust end
+```
+
+With one phone it has to be the log: `replay --script` does not read the flash from the film's records, and without it no frame is one moment.

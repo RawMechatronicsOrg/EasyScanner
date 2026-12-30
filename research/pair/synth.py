@@ -378,7 +378,7 @@ def capture(folder, phone, fps, bitrate, seconds, imu, calibration):
     sensors = [{"kind": 1, "name": "gyroscope", "vendor": "synth.py"}, {"kind": 2, "name": "accelerometer", "vendor": "synth.py"}]
     device = {"platform": "android", "manufacturer": "synth", "model": "rendered", "sdk": 34, "app_version": "0.7.0", "phone_number": phone.number}
     lens = calibration.get("live_intrinsics.json")
-    record = {"mode": "stream", "writer": {"app": "easyscanner-host", "version": "0.1.0"}, "chunk_s": 5, "fps": fps, "imu_hz": 200, "film": True, "stills": False, "engine_log": (folder / "engine.jsonl").is_file(), "yuv": False,
+    record = {"mode": "stream", "writer": {"app": "easyscanner-host", "version": "0.1.0"}, "chunk_s": 5, "fps": fps, "imu_hz": 200, "film": True, "stills": False, "engine_log": True, "yuv": False,
               "analysis_size": None, "rec_id": None, "stream_id": "synth", "address": f"http://192.168.0.{9 + phone.number}:8080", "session_id": None, "notes": ["rendered by research/pair/synth.py"]}
     hello = {"schema": "easyscanner.stream.v1", "calibration": {"live_intrinsics.json": lens} if lens else {}, "device": device, "engine_camera": {"id": "0", "timestamp_source": "realtime", "focus_diopters": 1.862, "guess": GUESS}}
     cap = {"schema": "easyscanner.capture.v1", "capture_id": folder.name, "started_utc": UTC, "record": record, "device": device, "clocks": clocks, "camera": camera, "imu": {"requested_hz": 200, "sensors": sensors},
@@ -540,7 +540,7 @@ class Filming:
         return self.cams[p.eye].develop(im)
 
 
-def make(out, bitrate=None, logged=True, two=None, dark=0.5, size=1, say=print, **filming):
+def make(out, bitrate=None, two=None, dark=0.5, size=1, say=print, **filming):
     """`two`: the folder of the calibration the captures carry; `dark`: s until the flash is in step; `size`: how much further
     apart the samples of the surface are; the rest is what `Filming` takes. The folder."""
     start, out = time.monotonic(), Path(out)
@@ -581,12 +581,11 @@ def make(out, bitrate=None, logged=True, two=None, dark=0.5, size=1, say=print, 
     for p in phones:
         folder, told = folders[p.eye], [r for r, _ in rows[p.eye]]
         samples = p.sensors(f.hand, *rig.cam(p.eye), f.seconds, away[1:] if away and away[0] == p.eye else None)
-        if logged:
-            engine_log(f.what, folder, told, samples, next(i for i, (_, n) in enumerate(rows[p.eye]) if n is not None) + fps // 2, round(p.readout * 1e9))
+        engine_log(f.what, folder, told, samples, next(i for i, (_, n) in enumerate(rows[p.eye]) if n is not None) + fps // 2, round(p.readout * 1e9))
         # the film a calibration is made from has none yet
         counts = capture(folder, p, fps, bitrate, f.seconds, samples, {} if calib else {k[2:]: v for k, v in given.items() if k.startswith(p.eye + "/")})
         run = {"outcome": "done", "reason": "", "ended_utc": UTC, "video_chunks": films[p.eye].chunk, "film": [{"t_start_ns": told[0]["ts_ns"], "t_end_ns": told[-1]["ts_ns"]}], "physical_ids": [], "imu_dropped": 0, "stills": 0,
-               "boot_minus_mono_ns_end": 0, **counts} | ({"engine_frames": len(told)} if logged else {})
+               "boot_minus_mono_ns_end": 0, "engine_frames": len(told), **counts}
         (folder / "run.json").write_text(json.dumps(run, indent=1), encoding="utf8")
 
     t = np.array([s[0] for s in shots])
@@ -639,7 +638,6 @@ def main():
     p.add_argument("--gone", nargs=3, metavar=("EYE", "FROM", "SECONDS"), help="a phone that drops out")
     p.add_argument("--slip", type=float, nargs=2, metavar=("AT", "DEG"), help="the mount gives way: phone b turns by so much")
     p.add_argument("--two", type=Path, help="calibrate.py's folder: the calibration the captures carry")
-    p.add_argument("--no-log", action="store_true", help="no engine.jsonl: for a replay by its --script")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--still", type=int, nargs="+", metavar="N", help="these flashes' pictures only, as OUT.png")
     x = p.parse_args()
@@ -650,11 +648,10 @@ def main():
         rows = [np.hstack([f.picture(p, f.shots[n][1][p.eye], f.shots[n][0]).permute(1, 2, 0).cpu().numpy() for p in f.phones]) for n in x.still]
         cv2.imwrite(str(x.out.with_suffix(".png")), np.vstack(rows)[..., ::-1].astype(np.uint8))
         return
-    files = dict(logged=not x.no_log, two=x.two)
     if not x.one_only:
-        make(x.out, **files, **k, **two)
+        make(x.out, two=x.two, **k, **two)
     if x.one or x.one_only:
-        make(x.out if x.one_only else x.out.with_name(x.out.name + "-one"), fps=x.one_fps, eyes="a", readouts=x.readouts[:1], **files, **k)
+        make(x.out if x.one_only else x.out.with_name(x.out.name + "-one"), fps=x.one_fps, eyes="a", readouts=x.readouts[:1], two=x.two, **k)
 
 
 if __name__ == "__main__":
