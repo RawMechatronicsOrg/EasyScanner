@@ -361,7 +361,7 @@ def test_a_number_in_the_list_of_cards(guide, tmp_path):
 
 # ── without a board ──
 
-GROWING = {"points": 40, "points_needed": 80, "depths": 15, "depths_needed": 30, "aside_mm": 0.0, "aside_needed_mm": 50.0}
+GROWING = {"points": 40, "points_needed": 80, "depths": 15, "depths_needed": 30, "aside_mm": 0.0, "aside_needed_mm": 50.0, "fits": 0, "fits_needed": 3}
 
 
 def word(**more):
@@ -478,7 +478,7 @@ def test_what_the_first_map_lacks_is_said():
     assert told((0, word(aside_mm=60.0, points=80)), (3, word(aside_mm=60.0, points=80)))[1] == "The laser’s line on the pattern"
     falls = [(0, word(aside_mm=30.0)), (1, word()), (2, word(aside_mm=30.0)), (3, word())]  # begun again twice: nothing to follow
     assert told(*falls) == ("board", "Too plain")
-    assert [round(scantool.Young()(b, 0)[3], 2) for b in (word(), wide, word(aside_mm=99.0, points=99, depths=99))] == [0.33, 0.67, 1.0]
+    assert [round(scantool.Young()(b, 0)[3], 2) for b in (word(), wide, word(aside_mm=99.0, points=99, depths=99), word(aside_mm=99.0, points=99, depths=99, fits=3))] == [0.25, 0.5, 0.75, 1.0]
 
 
 def test_the_walk_begins_once_the_map_tells_poses(bare, monkeypatch):
@@ -497,7 +497,7 @@ def test_the_walk_begins_once_the_map_tells_poses(bare, monkeypatch):
     shown(bare, "Steady", lambda: setattr(bare, "wish", "next"))
     bare.walk()
     a, b = seen
-    assert (a["view"], a["text"].startswith(scantool.SPOT), a["alert"], round(a["progress"], 2)) == ("range", True, "", 0.33) and ["sideways, mm", "0 of 50"] in a["nums"]
+    assert (a["view"], a["text"].startswith(scantool.SPOT), a["alert"], round(a["progress"], 2)) == ("range", True, "", 0.25) and ["sideways, mm", "0 of 50"] in a["nums"] and ["pictures its size fits in", "0 of 3"] in a["nums"]
     assert (b["alert"], b["progress"]) == ("The laser’s line is not seen", None) and "board" not in (a["title"] + a["text"] + b["text"])
     assert bare.ui["view"] == "room" and bare.ui["no_board"]
 

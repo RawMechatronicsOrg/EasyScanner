@@ -68,7 +68,7 @@ class Young:
         need = g.get("aside_needed_mm") or 50.0  # nobody knows it before the laser has told how far off things are
         part = lambda name, of: min(1.0, (g.get(name) or 0) / of)  # noqa: E731
         aside, points, depths = part("aside_mm", need), part("points", g.get("points_needed") or 80), part("depths", g.get("depths_needed") or 30)
-        done, at = (aside + points + depths) / 3, g.get("aside_mm") or 0.0
+        done, at = (aside + points + depths + part("fits", g.get("fits_needed") or 3)) / 4, g.get("aside_mm") or 0.0
         if self.went is None or at > self.aside + 2:
             self.aside, self.went = at, now
         elif self.aside > 10 and at < 0.5 * self.aside:  # it could not be followed, and is begun again
@@ -458,7 +458,7 @@ class ScanTool(room.Room):
             if text == SPOT and self.voice.muted:
                 text += " Switch the voice on, above: it tells you when you are lost."
             self.show(title=title, text=text, alert=title if tone == "board" else "", progress=done, error=str(b.get("why") or ""), range=room.from_above(self.lit()[1], 3000),
-                      nums=[["sideways, mm", f"{g['aside_mm']:.0f}" + (f" of {g['aside_needed_mm']:.0f}" if g.get("aside_needed_mm") else "")], ["points known", f"{g['points']} of {g['points_needed']}"], ["depths by the laser", f"{g['depths']} of {g['depths_needed']}"]] if g else [])
+                      nums=[["sideways, mm", f"{g['aside_mm']:.0f}" + (f" of {g['aside_needed_mm']:.0f}" if g.get("aside_needed_mm") else "")], ["points known", f"{g['points']} of {g['points_needed']}"], ["depths by the laser", f"{g['depths']} of {g['depths_needed']}"], ["pictures its size fits in", f"{g['fits']} of {g['fits_needed']}"]] if g else [])
         raise Trouble("The walk did not begin", "The tracker found nothing to hold on to.", ["Is the laser’s line on something about a metre away?", "Is there something to see on it: print, wood, stone, leaves? A blank wall will not do.", "Did the phone go sideways, a hand’s width, and not only turn?", "Is it dark but for the flash?"], str(b.get("why") or ""))
 
     def amiss(self, h, unseen):
