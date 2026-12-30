@@ -54,6 +54,9 @@ def check(status, can):
     else:
         out.append((False, f"The stream: no. {can.get('stream_refusal') or 'It does not say why'}."))
         out.append((None, "Gyroscope and accelerometer: it says so only where it can stream."))
+    # an app says it in the answer to /stream/open and in what it films, nowhere before
+    out.append((None, "Optical stabilisation: it tells that only once it streams. Film a second with it and look at \"ois\" under \"camera\" in the capture's capture.json: true means that it cannot be switched off. "
+                      "Then it will not do: the lens floats as the phone tilts, and 0.05 deg are 1.2 mm of depth."))
     if can.get("lens") not in (None, "main"):
         out.append((None, f"It uses its {can['lens'].replace('_', ' ')} lens: choose the main one in the app."))
     if d.get("thermal") in ("severe", "critical", "emergency", "shutdown"):

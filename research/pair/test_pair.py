@@ -24,6 +24,7 @@ import evaluate  # noqa: E402
 import phone_check  # noqa: E402
 import scene  # noqa: E402
 import synth  # noqa: E402
+from phone_check import two  # noqa: E402
 from shared import charuco, ply  # noqa: E402
 from shared.film import Film, pictures  # noqa: E402
 from shared.lens import project  # noqa: E402
@@ -331,9 +332,10 @@ def asked(status, can, monkeypatch, capsys, *more):
 
 def test_a_phone_is_told_whether_it_will_do(monkeypatch, capsys):
     code, said = asked(STATUS, CAN, monkeypatch, capsys)
-    assert code == 0 and "It will do" in said and "Readouts of 29.65 and 29.65 ms: 14 frames a second" in said and "NO " not in said
+    assert code == 0 and "It will do" in said and f"Readouts of 29.65 and 29.65 ms: {two.fastest(29.65, 29.65, two.LASER)} frames a second" in said and "NO " not in said
+    assert re.search("^look .*Optical stabilisation: it tells that only once it streams", said, re.M)
     code, said = asked(STATUS, CAN, monkeypatch, capsys, "--readouts", "29.65", "10")
-    assert code == 0 and "20 frames a second" in said
+    assert code == 0 and f"{two.fastest(29.65, 10, two.LASER)} frames a second" in said and said.count("Readouts") == 1
     # the two of the old scanner: no manual exposure, and one without a gyroscope
     code, said = asked(STATUS, CAN | {"manual_sensor": False, "stream": None, "stream_refusal": "no manual exposure"}, monkeypatch, capsys)
     assert code == 1 and "Manual exposure: no" in said and "no manual exposure" in said and "will not do" in said

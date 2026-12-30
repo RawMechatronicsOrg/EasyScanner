@@ -29,6 +29,7 @@ import torch
 from scipy.interpolate import CubicSpline
 
 from calibrate import two_files, write
+from phone_check import two as shutters  # strobe/two.py
 from scene import BOARD, Eye, Light, Scene, corners, to_engine, yuv
 from shared.film import IMU
 from shared.space import exp, log
@@ -37,9 +38,6 @@ W, H = 1440, 1080
 EYES = "a", "b"
 # two lenses of one kind of phone, as their calibrations came out
 LENS = {"a": [1078.71, 1078.59, 746.26, 544.71, 0.2276, -1.0287, -0.00048, 0.00031, 1.3843], "b": [1089.42, 1089.17, 731.84, 536.12, 0.2107, -0.9554, 0.00062, -0.00041, 1.2618]}
-GAP = 0.33  # ms of every frame's period in which a row is closed
-OFF = 0.65  # ms a flash may come early or late (strobe/two.py)
-LED = 0.3  # ms
 PERIOD = 0.99965  # an A23 films a little faster than it says
 TOLD_READOUT = 20087867  # ns, what the phone says of its shutter; it is not so
 LEAD = 50_000_000  # ns of the sensors that a phone has sent when a frame is worked off
@@ -218,7 +216,7 @@ class Phone:
         self.eye, self.number, self.fps, self.lens = eye, EYES.index(eye) + 1, fps, LENS[eye]
         self.ppm, self.zero = ppm, int(3e14 + 2e14 * r.random())
         self.T = PERIOD / fps  # s, by its own clock
-        self.readout, self.exposure, self.phase = readout * 1e-3, self.T - GAP * 1e-3, phase * self.T
+        self.readout, self.exposure, self.phase = readout * 1e-3, self.T - shutters.GAP * 1e-3, phase * self.T
         self.axes = exp(np.radians(r.normal(0, 0.6, 3))) @ np.array([[0, -1, 0], [-1, 0, 0], [0, 0, -1.0]])
         self.felt = exp(np.radians(r.normal(0, 0.4, 3))) @ self.axes * (1 + r.normal(0, 0.002))
         self.lever = np.array([-4.6, 21.2, -6.4]) + r.normal(0, 3, 3)
@@ -267,7 +265,7 @@ def flashes(phones, seconds, gone=None):
             own = begins[p.eye]
             o = np.minimum(hi, own + p.exposure) - np.maximum(lo, own + p.readout)
             j = int(o.argmax())
-            if o[j] < (LED + 2 * OFF) * 1e-3:
+            if o[j] < (shutters.LED + 2 * shutters.OFF) * 1e-3:
                 if 0 < j < len(own) - 1:
                     raise SystemExit(f"at {s:.0f} s one flash cannot reach every row of both: {max(0, 1000 * o[j]):.1f} ms are left where both are open. Fewer frames a second, or another --phase")
                 continue
@@ -568,7 +566,7 @@ def make(out, bitrate=None, logged=True, two=None, dark=0.5, size=1, say=print, 
         r = dict(ts_ns=int(p.ns(s)), frame_number=i, exposure_ns=round(p.exposure * 1e9), iso=200, skew_ns=TOLD_READOUT, duration_ns=round(1e9 / fps), focus_diopters=1.862, physical_id=None, focal_length_mm=4.0,
                  lens_state="stationary", intrinsic=[3125.0, 3125.0, 2040.0, 1530.0, 0.0])
         if t is not None:
-            r |= dict(flash_at_ns=int(p.ns(t)) - r["ts_ns"], flash_ns=round(LED * 1e6), laser=bool(t >= f.laser_from))
+            r |= dict(flash_at_ns=int(p.ns(t)) - r["ts_ns"], flash_ns=round(shutters.LED * 1e6), laser=bool(t >= f.laser_from))
         films[p.eye].put(yuv(f.picture(p, i, t)), r)
         rows[p.eye].append((r, n))
         if m % 200 == 0:
