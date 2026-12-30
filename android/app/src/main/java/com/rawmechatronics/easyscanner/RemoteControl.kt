@@ -138,7 +138,7 @@ class RemoteControl : ContentProvider() {
         return JSONArray(lenses.map { l ->
             JSONObject().put("id", l.id).put("lens", l.kind).put("hosted", l.id == chosen)
                 .put("still_size", l.stillSize?.let { JSONArray(listOf(it.first, it.second)) } ?: JSONObject.NULL)
-                .put("focus_fixed", l.focusFixed).put("manual_sensor", l.manualSensor)
+                .put("focus_fixed", l.focusFixed).put("manual_sensor", l.manualSensor).put("exposure_by_trial", l.byTrial)
         })
     }
 

@@ -51,17 +51,23 @@ data class HostedProfile(
     val wbGains: List<Float> = emptyList(),
     /** The lens does not move: [focusDiopters] is 0 and says nothing, and no still is held against it. */
     val focusFixed: Boolean = false,
+    /** `manual`: set by hand; `auto_locked`: [exposureNs] and [iso] are what auto exposure came to when it was frozen, on a camera that takes neither. */
+    val exposureMode: String = "manual",
 ) {
+    val exposureFrozen: Boolean get() = exposureMode != "manual"
+    /** Something of it is only frozen where the metering left it: it does not outlive the camera's session, and is metered anew in the next. */
+    val frozen: Boolean get() = exposureFrozen || wbMode != "manual"
+
     /** The same for the same settings: the host keeps it with each capture to tell profiles apart. */
     val fingerprint: String
         get() {
             val gains = wbGains.joinToString(",") { String.format(Locale.ROOT, "%.4f", it) }
-            val text = String.format(Locale.ROOT, "%d/%d/%.3f/%s/%s/%s", exposureNs, iso, focusDiopters, wbMode, torch, gains)
+            val text = String.format(Locale.ROOT, "%d/%d/%.3f/%s/%s/%s", exposureNs, iso, focusDiopters, wbMode, torch, gains) + if (exposureFrozen) "/$exposureMode" else ""
             return MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).take(6).joinToString("") { "%02x".format(it) }
         }
 
     fun toJson(): JSONObject = JSONObject()
-        .put("exposure_ns", exposureNs).put("iso", iso).put("focus_diopters", focusDiopters.toDouble())
+        .put("exposure_ns", exposureNs).put("iso", iso).put("exposure_mode", exposureMode).put("focus_diopters", focusDiopters.toDouble())
         .put("focus_fixed", focusFixed)
         .put("wb_mode", wbMode).put("wb_gains", if (wbGains.isEmpty()) JSONObject.NULL else JSONArray(wbGains.map { it.toDouble() }))
         .put("torch", torch)
@@ -99,17 +105,46 @@ class HostedControls(
     val exposureRangeNs: LongRange? = null,
     /** The lens does not move. A camera that gives no closest focus may focus by itself all the same: then this is false. */
     val focusFixed: Boolean = focusMinDiopters <= 0f,
+    /**
+     * The camera promises no exposure by hand and may take one all the same (`exposure_by_trial`): the first lock makes a
+     * [trial] of it and looks at the pictures. Where it does not take it, what auto exposure comes to is frozen.
+     */
+    val byTrial: Boolean = false,
 ) {
-    /** Why this camera cannot be locked on a profile; null when it can. */
+    /** Why this camera cannot be locked on a profile; null when it can, or may. */
     fun refusal(): String? = when {
-        !manualSensor -> "camera $cameraId has no manual exposure control"
+        !manualSensor && !byTrial -> "camera $cameraId has no manual exposure control"
         // it focuses by itself and takes no distance by hand: nothing would hold its lens between stills
         !focusFixed && focusMinDiopters <= 0f -> "camera $cameraId has autofocus but no manual focus control"
         else -> null
     }
 
-    /** Where the lens stands: as the camera reports it; a lens that does not move stands at 0, whatever is reported. */
-    fun focus(reported: Float?): Float? = if (focusFixed) 0f else reported
+    /** What a camera on trial is asked for ([trial]): two pictures that must come out darker than the first. */
+    class Trial(val bright: HostedProfile, val lessIso: HostedProfile, val lessTime: HostedProfile)
+
+    /**
+     * About [p]'s brightness at another sensitivity; then a quarter of that sensitivity; then a quarter of that exposure. What the camera
+     * reports is not enough: one was met (Galaxy M31) that repeats the sensitivity it is asked for and leaves it where it was.
+     */
+    fun trial(p: HostedProfile): Trial {
+        val iso = isoRange!!
+        val time = exposureRangeNs!!
+        val high = clampIso(maxOf(p.iso * 2, iso.first * 4))
+        val e = clampExposure(maxOf(p.exposureNs * p.iso / high, time.first * 4))
+        return Trial(p.copy(exposureNs = e, iso = high), p.copy(exposureNs = e, iso = high / 4), p.copy(exposureNs = e / 4, iso = high))
+    }
+
+    /** Where [frame] is not on [p]'s exposure and sensitivity. A camera on trial has to report both: what it does not say it does not do. */
+    fun exposureIssues(p: HostedProfile, frame: HostedFrame): List<String> = listOfNotNull(
+        "exposure".takeIf { byTrial && frame.exposureNs == null || !HostedProfile.near(p.exposureNs.toDouble(), frame.exposureNs?.toDouble(), HostedProfile.EXPOSURE_TOLERANCE, 0.0) },
+        "iso".takeIf { byTrial && frame.iso == null || !HostedProfile.near(p.iso.toDouble(), frame.iso?.toDouble(), HostedProfile.ISO_TOLERANCE, 1.0) },
+    )
+
+    /**
+     * Where the lens stands: as the camera reports it; a lens that does not move stands at 0, whatever is reported. Beyond infinity,
+     * where a Galaxy A12 says it is when it finds nothing to focus on (-1.12), no lens can be asked to stand.
+     */
+    fun focus(reported: Float?): Float? = if (focusFixed) 0f else reported?.coerceAtLeast(0f)
 
     fun clampIso(v: Int): Int = isoRange?.let { v.coerceIn(it.first, it.last) } ?: v
     fun clampExposure(v: Long): Long = exposureRangeNs?.let { v.coerceIn(it.first, it.last) } ?: v
@@ -148,6 +183,7 @@ class HostedControls(
      */
     fun patched(base: HostedProfile?, patch: JSONObject): HostedProfile {
         checkPatch(patch)
+        if (base?.exposureFrozen == true && (patch.has("exposure_ns") || patch.has("iso"))) throw HostedCameraException(FROZEN.format(cameraId))
         val whole = patch.has("exposure_ns") && patch.has("iso") && (focusFixed || patch.has("focus_diopters"))
         val from = base
             ?: if (whole) HostedProfile(0, 0, 0f, "auto_locked", false)
@@ -163,6 +199,17 @@ class HostedControls(
 
     companion object {
         val PROFILE_KEYS = setOf("exposure_ns", "iso", "focus_diopters", "torch")
+        /** Why a camera whose exposure is only frozen takes none; `%s`: its id. */
+        const val FROZEN = "camera %s takes no exposure_ns and no iso: it holds what it metered; POST /lock without them, in the light it is to film in"
+
+        /**
+         * Whether a camera on trial does what it was asked for, by the brightness (0 to 255) of the three pictures of a [Trial]. Null: too
+         * dark to tell. A quarter of the light is about half as bright in a picture; a camera that does nothing stays within a few hundredths.
+         */
+        fun obeys(bright: Double, lessIso: Double, lessTime: Double): Boolean? =
+            if (bright < TOO_DARK) null else lessIso < 0.8 * bright && lessTime < 0.8 * bright
+
+        const val TOO_DARK = 24.0
 
         /** A lock's body: `iso` or `exposure_ns`, not both, a positive number; else a [HostedRequestException]. */
         fun checkHint(hint: JSONObject) {
@@ -202,6 +249,8 @@ data class HostedLens(
     val manualSensor: Boolean,
     /** Several lenses behind one camera, which the phone switches between: it opens on its main one. */
     val logical: Boolean = false,
+    /** [HostedControls.byTrial]. */
+    val byTrial: Boolean = false,
 ) {
     /** `main`, `ultra_wide` or `tele`; `unknown` for a camera that does not say. */
     val kind: String

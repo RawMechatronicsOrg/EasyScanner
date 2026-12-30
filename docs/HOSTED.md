@@ -155,7 +155,9 @@ What the open camera is and can do.
 | `lens` | `main`, `ultra_wide`, `tele` or `unknown`, by the focal length on a 35 mm frame (under 20 mm ultra-wide, over 40 mm tele). A camera of several lenses that the phone switches between is `main` |
 | `equivalent_focal_mm` | That focal length, 0.1 mm; `null` when the camera does not say enough |
 | `sensor_orientation` | 0, 90, 180 or 270: Android's `SENSOR_ORIENTATION`, the clockwise turn that makes the sensor-native image upright in the phone's natural orientation. Stills, preview and film are all sensor-native: the host turns them |
-| `manual_sensor` | Exposure time and ISO can be set. A camera without it cannot be locked |
+| `manual_sensor` | The camera promises that exposure time and ISO can be set. One without it can be locked only with `exposure_by_trial` |
+| `exposure_by_trial` | Added within version 1. The camera does not promise it, but lists auto exposure as something that can be off, and both ranges: the first [lock](#post-lock) tries it. Absent on a phone from before it, which refuses such a camera |
+| `exposure_by_hand` | Added with it. Whether exposure time and ISO can be set, `manual_sensor` or as the trial came out; `null` until there was one. `false` with `exposure_by_trial`: the camera locks on what it meters, and takes no `exposure_ns` and no `iso` |
 | `focus_fixed` | The lens does not move (closest focus 0 dpt): its focus is 0 everywhere and is never checked |
 | `focus_min_diopters` | The closest focus, diopters (1/m) |
 | `iso_range`, `exposure_range_ns` | `[min, max]`, or `null` when the camera does not say |
@@ -244,12 +246,13 @@ balance. A host locks before it shoots anything it will measure.
 
 ```json
 {"exposure_ns": 4000000, "iso": 200, "focus_diopters": 2.22, "focus_fixed": false,
- "wb_mode": "manual", "wb_gains": [1.92, 1.0, 1.0, 1.71], "torch": false}
+ "exposure_mode": "manual", "wb_mode": "manual", "wb_gains": [1.92, 1.0, 1.0, 1.71], "torch": false}
 ```
 
 | Key | Meaning |
 |---|---|
 | `exposure_ns`, `iso` | Exposure time and sensitivity |
+| `exposure_mode` | Added within version 1; absent is `manual`: both are set by hand. `auto_locked`: the camera takes neither by hand; both are what auto exposure came to when it was frozen |
 | `focus_diopters` | The lens distance, diopters; 0 and meaningless with `focus_fixed` |
 | `focus_fixed` | As in `/capabilities` |
 | `wb_mode` | `manual`: the white balance the lock measured, set by hand from then on (`wb_gains`: R, G even, G odd, B). `auto_locked`: the camera takes no gains by hand; the white balance is frozen where the metering left it, and `wb_gains` is `null` |
@@ -275,6 +278,18 @@ many frames in the dark as in good light: the metered exposure is at most a
 with the `exposure_ns` hint). It freezes exposure time, ISO, focus distance
 and white balance, and waits until a frame is on the new profile, up to 3 s.
 
+A camera with `exposure_by_trial` is tried at its first lock, which takes some two seconds longer: the phone sets another exposure and
+ISO, then a quarter of that ISO, then a quarter of that exposure, then more red and blue, and looks at its own
+preview each time. What it reports is not enough: the Galaxy M31 repeats the ISO it is asked for and leaves it where it was. If the
+pictures bear it out the camera is locked by hand like any other (Galaxy A12). If not, or while it is too dark to tell, the phone
+meters again and freezes what auto exposure came to (`exposure_mode` `auto_locked`), and the white balance likewise; a hint is
+then refused. What was found is kept on the phone until its system is updated; in the dark nothing is, and the next lock tries again.
+`research/pair/phone_check.py --exposure` looks at the same from the PC.
+
+What is only frozen does not outlive the camera's session. A [stream](#stream-post-streamopen-post-streamclose) begins a new one: the
+phone meters and freezes anew before it answers, so the light has to be the film's by then, and after the stream it is back in
+`metering`: lock again.
+
 `200`:
 
 ```json
@@ -287,7 +302,7 @@ A refused lock leaves the camera as it was.
 |---|---|
 | `400` | The body is not a JSON object; both hints; a hint that is not a positive number |
 | `409` | A recording is filming; a stream is open |
-| `503` | The camera is not ready; it has no manual exposure; it focuses by itself but takes no distance by hand; another operation is under way (`busy: …`); autofocus did not finish within 4 s (the text adds the AF state of the lock's latest frame in Camera2's words, such as `active_scan`, and how many of its frames came); no frame; not settled within 3 s |
+| `503` | The camera is not ready; it has no manual exposure; a hint for one that takes none by hand; it focuses by itself but takes no distance by hand; another operation is under way (`busy: …`); autofocus did not finish within 4 s (the text adds the AF state of the lock's latest frame in Camera2's words, such as `active_scan`, and how many of its frames came); no frame; not settled within 3 s |
 
 ### `POST /profile`
 
@@ -314,7 +329,7 @@ null, "profile_fingerprint": null}`. `409` while filming or while a stream is op
 Another app that opens the camera takes it: `state` becomes `error`, every
 still on its way fails, and the phone opens the camera again once it is free
 (after 1 s, then doubling up to 30 s), locked on the profile it had. A white
-balance that was only frozen (`auto_locked`) cannot be put back without
+balance or an exposure that was only frozen (`auto_locked`) cannot be put back without
 metering: such a camera comes back `metering`, shots answer `409`, and the
 host must lock again.
 

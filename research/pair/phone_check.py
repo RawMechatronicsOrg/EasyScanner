@@ -1,15 +1,19 @@
 """Whether a phone will do as the second one, and how fast the pair can film (docs/TWO_PHONES.md, "The second phone").
 
-  python phone_check.py http://PHONE:8080 [--readouts 29.65 20]
+  python phone_check.py http://PHONE:8080 [--readouts 29.65 20] [--exposure]
 
 The app runs on the phone in hosted mode (docs/HOSTED.md). A line for each thing it has to have; exit code 1 when one is missing.
 `--readouts`: ms, phone a's and this one's, measured (strobe/README.md, "The camera's readout"): what a phone says of its own
 shutter may be wrong by half. Without them the frame rates are given for several.
+`--exposure`: sets three exposures and looks at the pictures, whether the camera does what it says. The phone lies still and sees
+something lit that stays as it is; the camera is unlocked afterwards. It needs OpenCV.
 """
 
 import argparse
 import json
+import statistics
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -26,6 +30,68 @@ def ask(url, path):
         return json.load(r)
 
 
+def post(url, path, body=None):
+    r = urllib.request.Request(url.rstrip("/") + path, json.dumps(body or {}).encode(), {"Content-Type": "application/json"})
+    with urllib.request.urlopen(r, timeout=20) as a:
+        return json.load(a)
+
+
+def pictures(url, seconds):
+    """The preview's JPEGs of so many seconds: it is a stream that never ends (docs/HOSTED.md, "Preview")."""
+    with urllib.request.urlopen(url.rstrip("/") + "/preview", timeout=5) as r:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            line = r.readline()
+            if not line:
+                return
+            if line.lower().startswith(b"content-length:"):
+                n = int(line.split(b":")[1])
+                while r.readline().strip():
+                    pass
+                yield r.read(n)
+
+
+def brightness(url, seconds=1.6):
+    """The preview's mean, 0 to 1 and in proportion to the light as far as a picture's usual curve goes; the middle one of those that come."""
+    import cv2
+    import numpy as np
+    got = [float((cv2.imdecode(np.frombuffer(b, np.uint8), 0).astype(np.float32) / 255).mean()) for b in pictures(url, seconds)]
+    if len(got) < 4:
+        raise OSError("no preview comes")
+    return statistics.median(got[len(got) // 2:]) ** 2.2  # the first ones were exposed before
+
+
+def obeys(whole, half, quarter):
+    """(True, False, or None: it cannot be told, what to say) of the brightness at an exposure, half and a quarter of it."""
+    if whole < 0.003:
+        return None, "Exposure in the pictures: too dark to tell. Let it look at something lit."
+    a, b = half / whole, quarter / whole
+    said = f"half the exposure is {a:.2f} times as bright and a quarter {b:.2f}"
+    # the curve is only roughly known: what counts is that each step takes light away, and about as much as it should
+    if 0.3 < a < 0.75 and 0.1 < b < 0.5 and b < 0.8 * a:
+        return True, f"Exposure in the pictures: it does what it says, {said}."
+    return False, f"Exposure in the pictures: it does not do what it says, {said}."
+
+
+def exposure(url):
+    try:
+        p = post(url, "/lock")["profile"]
+        if p.get("exposure_mode") == "auto_locked":
+            return None, f"Exposure in the pictures: it takes none by hand and holds what it metered, {p['exposure_ns'] / MS:.1f} ms at ISO {p['iso']}."
+        light = [brightness(url)]
+        for part in (2, 4):
+            post(url, "/profile", {"exposure_ns": p["exposure_ns"] // part, "iso": p["iso"]})
+            light.append(brightness(url))
+        return obeys(*light)
+    except urllib.error.HTTPError as e:
+        return False, f"Exposure in the pictures: it is refused: {json.loads(e.read() or b'{}').get('error', e)}."
+    finally:
+        try:
+            post(url, "/unlock")
+        except (urllib.error.URLError, OSError):
+            pass
+
+
 def check(status, can):
     """[(it is there: True, False, or None: worth a look, what to say)]"""
     if status.get("app") != "easyscanner" or status.get("protocol_version") != 1:
@@ -38,6 +104,11 @@ def check(status, can):
         out.append((False, f"Its camera does not work now: {status.get('last_error')}."))
     if can.get("manual_sensor"):
         out.append((True, "Manual exposure: yes, the exposure can be as long as the frame and stay so."))
+    elif can.get("exposure_by_hand"):
+        out.append((True, "Manual exposure: yes. The phone does not promise it, but the app has tried it and seen it in the pictures."))
+    elif can.get("exposure_by_trial"):
+        out.append((None, "Manual exposure: " + ("not known yet: lock the camera once in the light (--exposure does)." if can.get("exposure_by_hand") is None else
+                                                 "no, it only holds what it has metered. Lock it in the dark, so that its shutter stays open for the flash, and look at the exposure it then tells.")))
     else:
         out.append((False, "Manual exposure: no. It cannot hold its shutter open for the flash, so it will not do."))
     longest = (can.get("exposure_range_ns") or [None, None])[1]
@@ -80,11 +151,14 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("url", metavar="http://PHONE:8080")
     p.add_argument("--readouts", type=float, nargs=2, metavar="MS")
+    p.add_argument("--exposure", action="store_true")
     a = p.parse_args()
     try:
         got = check(ask(a.url, "/status"), ask(a.url, "/capabilities"))
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise SystemExit(f"{a.url} does not answer as EasyScanner does ({e}). Open the app on the phone, turn on hosted mode, and look that both are on one Wi-Fi.") from None
+    if a.exposure:
+        got.append(exposure(a.url))
     for ok, said in got:
         print({True: "ok   ", False: "NO   ", None: "look "}[ok] + said)
     bad = any(ok is False for ok, _ in got)

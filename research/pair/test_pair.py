@@ -426,10 +426,22 @@ def test_a_phone_is_told_whether_it_will_do(monkeypatch, capsys):
     # the two of the old scanner: no manual exposure, and one without a gyroscope
     code, said = asked(STATUS, CAN | {"manual_sensor": False, "stream": None, "stream_refusal": "no manual exposure"}, monkeypatch, capsys)
     assert code == 1 and "Manual exposure: no" in said and "no manual exposure" in said and "will not do" in said
+    # one that promises nothing and is tried by the app: not yet, borne out, and found to hold only what it meters
+    for by_hand, line in ((None, "look Manual exposure: not known yet"), (True, "ok   Manual exposure: yes. The phone does not promise it"), (False, "look Manual exposure: no, it only holds")):
+        code, said = asked(STATUS, CAN | {"manual_sensor": False, "exposure_by_trial": True, "exposure_by_hand": by_hand}, monkeypatch, capsys)
+        assert code == 0 and re.search("^" + re.escape(line), said, re.M)
     code, said = asked(STATUS, CAN | {"stream": CAN["stream"] | {"imu": {"kinds": [2]}}}, monkeypatch, capsys)
     assert code == 1 and "Gyroscope: no" in said and "Accelerometer: yes" in said
     code, said = asked({"app": "something else"}, {}, monkeypatch, capsys)
     assert code == 1 and "not EasyScanner" in said
+
+
+def test_a_phone_that_only_says_it_obeys_is_found_out_by_its_pictures():
+    assert phone_check.obeys(0.2, 0.1, 0.05)[0] is True
+    assert phone_check.obeys(0.2, 0.13, 0.08)[0] is True  # a picture's curve is not a plain power
+    assert phone_check.obeys(0.2, 0.2, 0.2)[0] is False
+    assert phone_check.obeys(0.2, 0.1, 0.1)[0] is False
+    assert phone_check.obeys(0.001, 0.001, 0.001)[0] is None
 
 
 if __name__ == "__main__":

@@ -178,7 +178,7 @@ in the phone's [`HELLO`](#hello-1-and-64).
 | `400` | A bad body or value; `clock` not an [acceptable URL](HOSTED.md#the-reference) |
 | `404` | The phone cannot stream (`stream` is `null`) |
 | `502` | The `clock` did not answer |
-| `409` | A stream is open already (its id in the text); a recording is open; a scan of the app's own is open; no locked profile; the white balance is only frozen; the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 without a gyroscope or an accelerometer |
+| `409` | A stream is open already (its id in the text); a recording is open; a scan of the app's own is open; no locked profile; the exposure is only frozen ([`exposure_mode`](HOSTED.md#profile)) and `exposure_ns` or `iso` was sent; the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 without a gyroscope or an accelerometer |
 | `503` | The camera is not ready, or busy with another operation; no encoder takes the sensor's aspect at `fps` within `max_long_side`; the camera refuses video next to full-size stills; the stream port cannot be opened |
 
 While a stream is open, `POST /lock`, `/profile`, `/unlock`, `/shots` and
