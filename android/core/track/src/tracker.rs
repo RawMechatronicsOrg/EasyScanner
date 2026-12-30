@@ -66,24 +66,32 @@ const YOUNG_LOST: usize = 8;
 /// With no board also not before the camera has gone so far aside, a share of how far off the scene is. Of a camera that only turned a map
 /// was once made 57 % too small: every known point was believed, and none was.
 const ASIDE: f64 = 0.05;
+/// A map with no board is as large as the laser says once so many of its known points were lit by it, and most are as deep now as they were
+/// lit, to this share: seen from other places since, they would not be in a map of another size.
+const LIT_KNOWN: usize = 15;
+const LIT_SHARE: f64 = 0.02;
 /// With no board the laser's line is what is seen between these, mm, in pieces with no gap of so many px, and so many long.
 const NEAREST_MM: f64 = 60.0;
 const FARTHEST_MM: f64 = 1500.0;
 const PIECE_PX: (f64, f64) = (14.0, 50.0);
 /// The known points so near the laser's line, px, that were found in the pictures of so long, s, tell how deep it is against the map, when
-/// they are so many on either side of it and the quarters of each no farther apart than this. A floor is deeper above the line and less deep
-/// below. Is it off by more than `WRONG` to the same side by both, in so many pictures in a row, then the map is not as large as what it
-/// shows, and grows on like that.
+/// they are so many on either side of it, each with one voice, the quarters of each side no farther apart than this, and spread over so many px.
+/// A floor is deeper above the line and less deep below; a thing before a wall is not so wide. Is it off by more than `WRONG` to the same side
+/// by both, in so many more pictures than not, then the map is not as large as what it shows, and grows on like that. No pose is told once it was
+/// so in `DOUBTED`.
 const BESIDE_PX: f64 = 25.0;
 const SAID_S: f64 = 1.0;
-const SAYS: (usize, f64) = (20, 1.12);
-const WRONG: f64 = 0.05;
-const DENIED: usize = 45;
+const SAYS: (usize, f64, f64) = (8, 1.12, 200.0);
+/// A map that is right was said to be 7 % off for two seconds and 20 % for one, at the edges of things; one that had slipped, 18 to 25 % for
+/// half a minute.
+const WRONG: f64 = 0.08;
+const DOUBTED: usize = 45;
+const DENIED: usize = 90;
 /// With no board a pose that less than this share of the points looked for agree with, and those no better than to so many px, is not told:
 /// at a blank wall the map falls apart by half a metre within seconds, and each picture agrees with it a little. After so many such pictures
 /// more than good ones the way goes on in a new part. On the films the good poses have half of the points, to a pixel or two.
 const POOR: (f64, f64) = (0.22, 3.0);
-const POOR_LONG: usize = 20;
+const POOR_LONG: usize = 30;
 /// It is laid on another when two places found apart agree so well, mm and deg.
 const AGREE_MM: f64 = 4.0;
 const AGREE_DEG: f64 = 1.0;
@@ -493,19 +501,20 @@ pub struct Tracker {
     denied: usize,
     /// How many more poor poses there were of late than good ones.
     worn: usize,
-    /// When known points were beside its line, whether below it, and how deep it was against them, a share.
-    beside: std::collections::VecDeque<(f64, bool, f64)>,
-    /// What these say of the map in hand ([`Tracker::against`]).
-    says: Option<[f64; 2]>,
+    /// When known points were beside its line, which, whether below it, how deep it was against them, a share, and where in the picture.
+    beside: std::collections::VecDeque<(f64, usize, bool, f64, V2)>,
     /// Kept pictures it had when its points were last compared with those of another part.
     compared: usize,
     /// How much deeper the laser shows known points of the board's map, shares; and the scene than the board's face, about.
     deeper: std::collections::VecDeque<f64>,
     scene: f64,
-    /// How far off what the laser lights is, mm: new points of a map with no board are as deep as that.
+    /// How far off what the laser lights is, mm, and was at most since the map began: new points of a map with no board are as deep as the
+    /// one, and by the other it is told how far aside is far enough.
     before: Option<f64>,
-    /// What the laser lights in this picture: where, and how deep, mm.
+    farthest: f64,
+    /// What the laser lights in this picture: where, and how deep, mm; every fourth of `line` points.
     shown: Vec<(V2, f64)>,
+    line: usize,
     /// When the laser's line was last told.
     lit: f64,
     /// When a pose was last found on a grown map, and where.
@@ -566,12 +575,13 @@ impl Tracker {
             denied: 0,
             worn: 0,
             beside: Default::default(),
-            says: None,
             compared: 0,
             deeper: Default::default(),
             scene: 1.0,
             before: None,
+            farthest: 0.0,
             shown: Vec::new(),
+            line: 0,
             lit: f64::NEG_INFINITY,
             sighted: None,
             from: usize::MAX,
@@ -590,6 +600,11 @@ impl Tracker {
     /// Which way things fall, in the frame of the map in hand, as the sensors have it by now: a unit vector.
     pub fn down(&self) -> Option<V3> {
         self.inertia.as_ref()?.down()
+    }
+
+    /// With no board: how many points of the laser's line it found in the last picture, once what is none of it is left out.
+    pub fn line(&self) -> usize {
+        self.line
     }
 
     /// Whether the way goes on in a part that is not laid on the board's map: the board's pose, where it is seen, would lay it.
@@ -612,7 +627,6 @@ impl Tracker {
         (self.aside, self.met, self.relay, self.hint, self.left, self.young) = (Vec::new(), Vec::new(), None, None, None, false);
         (self.compared, self.scene, self.mute, self.denied, self.worn) = (0, 1.0, 0, 0, 0);
         self.beside.clear();
-        self.says = None;
         if let Some(i) = &mut self.inertia {
             i.forget();
         }
@@ -1287,7 +1301,7 @@ impl Tracker {
                 self.relay = None;
                 self.adjust(RELAID, 5)
             }
-            _ => self.adjust(if self.now.laid { self.opt.window } else { LOOSE }, 3),
+            _ => self.adjust(if self.now.laid || self.opt.alone { self.opt.window } else { LOOSE }, 3),
         };
         let c = pose.camera_position();
         for f in seen {
@@ -1413,8 +1427,6 @@ impl Tracker {
         if self.opt.alone && self.young {
             self.resize(laser, pose, motion);
         }
-        // where the points on either side of the line are all off alike it is the map that is: they are put right
-        let agreed = self.says.filter(|k| (k[0] > 1.0) == (k[1] > 1.0)).map_or(1.0, |k| (k[0] * k[1]).sqrt());
         let off = 1.0 + if self.deeper.len() >= 100 { median(&mut self.deeper.iter().copied().collect::<Vec<_>>()) } else { 0.0 };
         let k = self.keyframes.len() - 1;
         let kept = self.keyframes[k].pose;
@@ -1435,7 +1447,7 @@ impl Tracker {
             let Some((_, l)) = near.filter(|n| n.0 < LINE_PX) else { continue };
             let share = motion.of_row(laser[l].x, laser[l].px[1], self.cam.h)[2] / y[2];
             let known = p.known(&self.opt);
-            if known && (share / off / agreed - 1.0).abs() > OTHER {
+            if known && (share / off - 1.0).abs() > OTHER {
                 continue;
             }
             if self.now.laid && !self.opt.alone {
@@ -1472,24 +1484,39 @@ impl Tracker {
     }
 
     /// How deep the laser's line is against the known points about it that were found in the pictures of the last second: the share by those
-    /// above it and by those below, where both are enough and of one mind.
+    /// above it and by those below, where both are enough and of one mind. A point seen in all these pictures says no more than once.
     fn against(&mut self, laser: &[Lit], pose: &Pose, motion: &Motion, seen: &[Found]) -> Option<[f64; 2]> {
         let t = self.t;
         while self.beside.front().is_some_and(|b| t - b.0 > SAID_S) {
             self.beside.pop_front();
         }
         let line: Vec<&Lit> = laser.iter().step_by(4).collect();
-        for f in seen.iter().filter(|f| self.points[f.i].known(&self.opt)) {
+        for f in seen {
+            let p = &self.points[f.i];
             let near = line.iter().map(|l| (distance(l.px, f.px), l)).min_by(|a, b| a.0.total_cmp(&b.0)).filter(|n| n.0 < BESIDE_PX);
-            if let Some((_, l)) = near {
-                self.beside.push_back((t, f.px[1] > l.px[1], motion.of_row(l.x, l.px[1], self.cam.h)[2] / pose.to_cam(self.points[f.i].x)[2]));
+            if let Some((_, l)) = near.filter(|_| p.known(&self.opt)) {
+                self.beside.push_back((t, p.id, f.px[1] > l.px[1], motion.of_row(l.x, l.px[1], self.cam.h)[2] / pose.to_cam(p.x)[2], f.px));
             }
         }
         let side = |below: bool| {
-            let mut k: Vec<f64> = self.beside.iter().filter(|b| b.1 == below).map(|b| b.2).collect();
-            (k.len() >= SAYS.0 && percentile(&mut k, 75.0) < SAYS.1 * percentile(&mut k, 25.0)).then(|| median(&mut k))
+            let mut of: std::collections::BTreeMap<usize, Vec<f64>> = Default::default();
+            let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+            for b in self.beside.iter().filter(|b| b.2 == below) {
+                of.entry(b.1).or_default().push(b.3);
+                (0..2).for_each(|i| (lo[i], hi[i]) = (lo[i].min(b.4[i]), hi[i].max(b.4[i])));
+            }
+            let mut k: Vec<f64> = of.into_values().map(|mut v| median(&mut v)).collect();
+            (k.len() >= SAYS.0 && (hi[0] - lo[0]).max(hi[1] - lo[1]) > SAYS.2 && percentile(&mut k, 75.0) < SAYS.1 * percentile(&mut k, 25.0)).then(|| median(&mut k))
         };
         Some([side(false)?, side(true)?])
+    }
+
+    /// Whether the map in hand is as large as the laser says: by its known points that were lit, as deep now in the picture they were lit in
+    /// as the line was there.
+    fn sized(&self) -> bool {
+        let known: std::collections::HashMap<usize, V3> = self.points.iter().filter(|p| p.known(&self.opt)).map(|p| (p.id, p.x)).collect();
+        let off: Vec<f64> = self.keyframes.iter().flat_map(|k| k.deep.iter().filter_map(|d| Some((k.pose.to_cam(*known.get(&d.0)?)[2] / d.1 - 1.0).abs()))).collect();
+        off.len() >= LIT_KNOWN && 2 * off.iter().filter(|e| **e < LIT_SHARE).count() > off.len()
     }
 
     /// A young map's size is as good as the guess of how far off its first points are, and once they are known no line of the laser that
@@ -1531,7 +1558,6 @@ impl Tracker {
         self.pose = self.pose.map(|p| of(&p));
         self.speed = scale(self.speed, k);
         self.beside.clear();
-        self.says = None;
         let rate = self.rate(self.t);
         if let (Some(i), Some(p)) = (&mut self.inertia, &self.pose) {
             i.again(p, self.t, &doubt(0.05, 0.5), Some((self.speed, rate)));
@@ -1543,7 +1569,7 @@ impl Tracker {
     fn aside_mm(&self) -> (f64, f64) {
         let c = self.keyframes.first().map_or([0.0; 3], |k| k.pose.camera_position());
         let far = self.keyframes.iter().map(|k| norm(sub(k.pose.camera_position(), c))).fold(0.0, f64::max);
-        (far, ASIDE * self.before.unwrap_or(f64::INFINITY))
+        (far, if self.farthest > 0.0 { ASIDE * self.farthest } else { f64::INFINITY })
     }
 
     /// While the map in hand tells no poses yet: what it has and what it lacks.
@@ -1556,7 +1582,10 @@ impl Tracker {
     fn sound(&mut self, laser: &[Lit], pose: &Pose, motion: &Motion) {
         if self.opt.alone {
             let mut z: Vec<f64> = laser.iter().map(|l| l.x[2]).collect();
-            self.before = if z.len() >= 10 { Some(median(&mut z)) } else { self.before };
+            if z.len() >= 10 {
+                let z = median(&mut z);
+                (self.before, self.farthest) = (Some(z), self.farthest.max(z));
+            }
             return;
         }
         let c = pose.camera_position();
@@ -1612,7 +1641,7 @@ impl Tracker {
         (self.hint, self.left) = (None, None);
         (self.compared, self.mute, self.denied, self.worn) = (0, 0, 0, 0);
         self.beside.clear();
-        self.says = None;
+        self.farthest = 0.0;
         self.speed = hands(self.speed);
         if let Some(i) = &mut self.inertia {
             // its frame is told by where the camera is believed to be: that is no guess in it
@@ -1620,15 +1649,18 @@ impl Tracker {
         }
     }
 
-    /// The first map where there is no board, with this picture for its first: once the line is in it and the sensors tell the way down.
+    /// The first map where there is no board, with this picture for its first: once the line is in it and the sensors tell the way down. Until
+    /// then there is none: what was begun before came to nothing.
     fn first(&mut self, s: &Scene, laser: &[Lit], out: &mut Out) {
+        if self.pose.is_some() {
+            self.forget();
+            // it is the same one, begun again
+            self.begun -= 1;
+            self.now.number = self.begun;
+        }
         let Some(r) = self.inertia.as_ref().and_then(|i| i.level(s.t)).filter(|_| !laser.is_empty()) else { return };
-        self.forget();
-        // it is the same one, begun again
-        self.begun -= 1;
-        self.now.number = self.begun;
         let pose = Pose { r, t: [0.0; 3] };
-        (self.pose, self.t, self.young, self.before) = (Some(pose), s.t, true, None);
+        (self.pose, self.t, self.young, self.before, self.farthest) = (Some(pose), s.t, true, None, 0.0);
         if let Some(i) = &mut self.inertia {
             i.again(&pose, s.t, &doubt(0.01, 0.01), None);
         }
@@ -1799,7 +1831,6 @@ impl Tracker {
         self.from = usize::MAX;
         (self.compared, self.scene, self.mute, self.denied, self.worn) = (0, 1.0, 0, 0, 0);
         self.beside.clear();
-        self.says = None;
         self.met.clear();
     }
 
@@ -1969,6 +2000,7 @@ impl Tracker {
             self.lit = f.t;
         }
         if self.opt.alone {
+            self.line = laser.len();
             self.shown = laser.iter().step_by(4).map(|l| (l.px, l.x[2])).collect();
         }
         if board.is_none() && self.pose.is_none() {
@@ -2020,13 +2052,14 @@ impl Tracker {
                     self.bridge(&s, &new, out);
                 }
                 let over = if self.young { YOUNG_LOST } else { self.opt.anew };
-                if (self.opt.anew > 0 || self.young) && self.lost >= over && f.t - self.lit < 0.5 && self.gyro.as_ref().is_some_and(|g| g.rate(f.t).is_some()) {
+                if (self.opt.anew > 0 || self.opt.alone && self.young) && self.lost >= over && f.t - self.lit < 0.5 && self.gyro.as_ref().is_some_and(|g| g.rate(f.t).is_some()) {
                     self.anew(&s, &laser, out);
                 }
                 return;
             };
             self.mute = if self.told(out) { 0 } else { self.mute + 1 };
             let poor = self.poor(out);
+            let doubted = poor || self.denied > DOUBTED;
             self.worn = if poor { self.worn + 1 } else { self.worn.saturating_sub(1) };
             if self.opt.anew > 0 && self.worn >= POOR_LONG {
                 return self.anew(&s, &laser, out);
@@ -2036,8 +2069,8 @@ impl Tracker {
                 // not a pose to give or to map from, but a better guess of where to look next than none
                 return;
             }
-            // the map learns by a poor one all the same: it may be got over, and the map would starve
-            if !self.young && !poor {
+            // the map learns by one in doubt all the same: it may be got over, and the map would starve
+            if !self.young && !doubted {
                 (out.pose, out.how) = (Some(got.pose), if self.now.laid { How::Map } else { How::Apart });
             }
             if (out.points as f64) < self.opt.learn * out.found as f64 {
@@ -2053,11 +2086,12 @@ impl Tracker {
         }
         let seen: Vec<Found> = found.into_iter().filter(|f| f.ok).collect();
         if self.opt.alone {
-            self.says = self.against(&laser, &pose, &motion, &seen);
-            out.laser = self.says;
-            if let Some(k) = self.says {
-                self.denied = if k.iter().all(|k| *k > 1.0 + WRONG) || k.iter().all(|k| *k < 1.0 - WRONG) { self.denied + 1 } else { 0 };
-            }
+            out.laser = self.against(&laser, &pose, &motion, &seen);
+            self.denied = match out.laser {
+                Some(k) if k.iter().all(|k| *k > 1.0 + WRONG) || k.iter().all(|k| *k < 1.0 - WRONG) => self.denied + 1,
+                Some(_) => 0,
+                None => self.denied.saturating_sub(1),
+            };
             if self.opt.anew > 0 && !self.young && self.denied >= DENIED {
                 // the map is not as large as what it shows, and grows on like that: from here on by one that is
                 (out.pose, out.how) = (None, How::Lost);
@@ -2083,7 +2117,10 @@ impl Tracker {
         if self.now.laid && board.is_none() && !self.aside.is_empty() {
             self.gather(&s, &pose, out);
         }
-        self.young &= self.size().1 < GROWN || self.keyframes.iter().map(|k| k.deep.len()).sum::<usize>() < DEPTHS || self.opt.alone && (self.aside_mm().0 < self.aside_mm().1 || self.denied > 0);
+        if self.young {
+            let few = self.size().1 < GROWN || self.keyframes.iter().map(|k| k.deep.len()).sum::<usize>() < DEPTHS;
+            self.young = few || self.opt.alone && (self.aside_mm().0 < self.aside_mm().1 || self.denied > 0 || !self.sized());
+        }
         if self.young && self.keyframes.len() > YOUNG_KEPT {
             self.anew(&s, &laser, out);
         }
@@ -2106,9 +2143,14 @@ fn within(here: &Pose, there: &Pose) -> Pose {
 /// on it has specks as green, which lie where the line would be seen a hand before the lens.
 fn lines(mut laser: Vec<Lit>, nearest: f64, farthest: f64) -> Vec<Lit> {
     laser.retain(|l| l.x[2] > nearest && l.x[2] < farthest);
-    laser.sort_by(|a, b| a.px[0].total_cmp(&b.px[0]));
-    let next = |a: &Lit, b: &Lit| b.px[0] - a.px[0] < PIECE_PX.0 && (b.px[1] - a.px[1]).abs() < PIECE_PX.0;
-    laser.chunk_by(next).filter(|p| p[p.len() - 1].px[0] - p[0].px[0] > PIECE_PX.1).flatten().copied().collect()
+    let next = |a: &Lit, b: &Lit| (0..2).all(|k| (b.px[k] - a.px[k]).abs() < PIECE_PX.0);
+    // it may run across the picture or down it, as the laser sits on the phone
+    let mut along = |k: usize| -> Vec<Lit> {
+        laser.sort_by(|a, b| a.px[k].total_cmp(&b.px[k]));
+        laser.chunk_by(next).filter(|p| p[p.len() - 1].px[k] - p[0].px[k] > PIECE_PX.1).flatten().copied().collect()
+    };
+    let (across, down) = (along(0), along(1));
+    if down.len() > across.len() { down } else { across }
 }
 
 fn clamped(px: V2, cam: &Camera) -> V2 {
@@ -2638,6 +2680,45 @@ mod tests {
         assert!(g.points >= g.points_needed && g.depths >= g.depths_needed && g.aside_mm < g.aside_needed_mm, "{g:?}");
     }
 
+    /// The line of the laser at `t`, as deep as `by` times what is there, and only the piece of it from `from` to `to`, px.
+    fn lit(t: f64, by: f64, (from, to): (f64, f64)) -> Vec<Lit> {
+        line(t, 0.0).into_iter().filter(|l| l.px[0] >= from && l.px[0] <= to).map(|l| Lit { x: scale(l.x, by), ..l }).collect()
+    }
+
+    /// A short piece of the line that lies on something before what the few points about it are on is no word about the map.
+    #[test]
+    fn a_shelf_before_the_wall_denies_no_map() {
+        let scene = blots();
+        let mut k = alone(7.0);
+        for i in 0..165 {
+            let t = 1.0 + i as f64 / 30.0;
+            let mut f = filmed(&scene, &hand, t, 0.0);
+            f.laser = if t < 3.5 { lit(t, 1.0, (0.0, W as f64)) } else { lit(t, 0.8, (440.0, 510.0)) };
+            let o = k.step(f, None, None);
+            assert!(o.part == 0 && (t < 3.0 || o.pose.is_some()), "{t}: {:?}", o.laser);
+        }
+    }
+
+    /// The laser goes out before the first map is grown: it is given up, and one begins when the line is back.
+    #[test]
+    fn a_first_map_without_the_laser_waits_for_it() {
+        let scene = blots();
+        let mut k = alone(16.0);
+        let mut told = Vec::new();
+        for i in 0..435 {
+            let t = 1.0 + i as f64 / 30.0;
+            let mut f = filmed(&scene, &hand, t, 0.0);
+            if t < 1.2 || t > 13.0 {
+                f.laser = line(t, 0.0);
+            }
+            let o = k.step(f, None, None);
+            assert!(k.keyframes.len() <= YOUNG_KEPT + 1 || !k.young, "{t}: {} kept", k.keyframes.len());
+            assert!(o.pose.is_none() || t > 13.0, "{t}");
+            told.extend(o.pose.map(|p| (t, p)));
+        }
+        assert!(told.len() > 10 && (against_truth(&told).0 - 1.0).abs() < 0.02, "{}", told.len());
+    }
+
     /// What a map that falls apart gives: a few of its points agree, and badly. With a board such a pose is told, for the board mends it.
     #[test]
     fn with_no_board_a_poor_pose_is_known_for_one() {
@@ -2658,22 +2739,27 @@ mod tests {
         let near = (0..60).map(|i| lit([1200.0 + 2.0 * i as f64, 1000.0], 150.0));
         let got = lines(near.chain(speck).chain(line).collect(), 240.0, 6000.0);
         assert!(got.len() == 200 && got.iter().all(|l| l.x[2] == 1200.0), "{}", got.len());
+        // the same on its side
+        let got = lines(got.into_iter().map(|l| lit([l.px[1] / 5.0, l.px[0]], l.x[2])).chain([lit([900.0, 100.0], 900.0)]).collect(), 240.0, 6000.0);
+        assert_eq!(got.len(), 200);
     }
 
     /// The laser says that the map is not as large as what it shows: the way goes on in one that is.
     #[test]
     fn a_map_that_the_laser_denies_is_left() {
         let scene = blots();
-        let mut k = alone(8.5);
+        let mut k = alone(11.5);
         let mut told: Vec<(f64, Pose)> = Vec::new();
         let mut parts = Vec::new();
-        for i in 0..210 {
+        for i in 0..300 {
             let t = 1.0 + i as f64 / 30.0;
             let mut f = filmed(&scene, &hand, t, 0.0);
             let by = if t < 4.0 { 0.8 } else { 1.0 };
             f.laser = line(t, 0.0).into_iter().map(|l| Lit { x: scale(l.x, by), ..l }).collect();
             let o = k.step(f, None, None);
             parts.push(o.part);
+            // for some seconds it is only doubted: nothing is told by it then, and before the new one is grown
+            assert!(o.pose.is_none() || t < 6.8 || o.part > 0, "{t}");
             if let (How::Apart, Some(p)) = (o.how, o.pose) {
                 told.push((t, p));
             }
@@ -2695,7 +2781,10 @@ mod tests {
             let mut f = filmed(if t < 4.5 { &left } else { &right }, &hand, t, 0.0);
             f.laser = line(t, 0.0);
             let o = k.step(f, None, None);
-            assert!(o.joined.is_empty() && (o.part == 0) == (o.how != How::Apart || o.pose.is_none() && t < 4.5) || o.pose.is_none(), "{t}: {:?} {}", o.how, o.part);
+            assert!(o.joined.is_empty());
+            if o.pose.is_some() {
+                assert_eq!(o.how, if o.part == 0 { How::Map } else { How::Apart }, "{t}");
+            }
             if let (How::Apart, Some(p)) = (o.how, o.pose) {
                 told.push((t, p));
             }

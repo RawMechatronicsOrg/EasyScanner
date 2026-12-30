@@ -135,7 +135,7 @@ After a loss the walk goes on in a new part, with a frame and a size by the lase
 
 | Key | Means |
 |---|---|
-| `part` | The number of the part the frame's pose is in: 0 is the first map, a later part has a higher one. Numbers may be left out |
+| `part` | The number of the part the frame's pose is in: 0 is the first map, a later part has a higher one, also where all was begun anew, for the camera's clock went back or another laser plane was calibrated. Numbers may be left out |
 | `down` | Which way is down in that part's frame, `[x, y, z]`, a unit vector; `null` where the sensors do not tell |
 | `laid` | Every part whose place on the first map is known so far, `[{"part": k, "r": [[…], […], […]], "t": […]}]`: `x_map = r x_part + t`, mm. The whole list each time, so a reader who misses frames misses none. Poses are told in the first map's frame from then on. Today's tracker lays none: it stays empty |
 
@@ -153,7 +153,7 @@ frame without a pose too. A board that is in sight all the same is told of nowhe
 | `pose` | `map`: in the first map; `apart`: in a later part; `lost` |
 | `part` | As above |
 | `growing` | What the map in hand has and what it needs before it tells poses, `null` once it does: `points`, `points_needed`; `depths` told by the laser, `depths_needed`; how far the camera went aside, `aside_mm`, `aside_needed_mm` (`null` until it is known how far off the scene is) |
-| `line` | How many points of the laser's line the last lit frame had |
+| `line` | How many points of the laser's line the last lit frame had, without the green specks that are none of it |
 
 ## Over adb, not over the network
 

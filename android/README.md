@@ -1439,7 +1439,7 @@ faster and farther off, and the laser's line is looked for in the whole picture 
 `--room --no-board` is for such a walk with no board anywhere; `live` wants `--script none` with it, for the engine's own steps need
 one. One that lies there all the same is not looked at. The walk begins with the first picture that shows the laser's line: its zero is
 where the camera is then, its z points down by the accelerometer, and how large all is the laser tells. So the laser's plane must be known well:
-it is the `laser_plane.json` beside `<file>`, or the engine's where there is none, and is read again each second. Poses are told once
+it is the `laser_plane.json` beside `<file>`, or the engine's own, worse one where there is none, and is read again each second. A sensor that stops is said. Poses are told once
 the map has grown, which takes some steps aside: from a turn alone no depth is known. After a loss the walk goes on in a part of its own, `"part"` in
 `boardless.jsonl`, 0 being the first, with the way down in its frame, `"down"`; where the parts lie to each other is not found out here. What a program is told of
 it: [docs/REMOTE.md](../docs/REMOTE.md#a-walk-with-no-board).

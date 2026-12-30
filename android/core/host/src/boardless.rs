@@ -132,8 +132,10 @@ const HOME_FRAMES: usize = 10;
 const HOME_STILL_MM: f64 = 15.0;
 /// In a room the board gives poses for so long once the map is begun, s.
 const ROOM_BOARD_S: f64 = 12.0;
-/// With no board what a walk lacks to begin is looked for again each so many frames.
+/// With no board what a walk lacks to begin is looked for again each so many frames …
 const AGAIN: usize = 30;
+/// … and a motion sensor that has told nothing for so long, s, is one of these things.
+const QUIET_S: f64 = 2.0;
 
 /// `boardless.json`.
 #[derive(Clone, Debug, Deserialize)]
@@ -456,12 +458,16 @@ struct Follower {
     for_fit: Parts,
     /// The number the tracker gave the first map; that of the part the last pose is in, counted from there, and with no board the parts
     /// laid so far, by the same count.
+    /// `gone`: how many numbers were given out before all was begun anew.
     first: usize,
     part: usize,
+    gone: usize,
     laid: Vec<Joined>,
-    /// How many points of the laser's line the last lit frame had; and the frames so far.
+    /// How many points of the laser's line the last lit frame had, by the tracker's word; the frames so far; and the last times the
+    /// gyroscope and the accelerometer told of, s.
     on_line: usize,
     frames: usize,
+    heard: [f64; 2],
     /// Which of the last 30 frames passed it.
     passed: VecDeque<bool>,
     log: Option<BufWriter<File>>,
@@ -551,7 +557,9 @@ impl Follower {
             first: 0,
             part: 0,
             laid: Vec::new(),
+            gone: 0,
             on_line: 0,
+            heard: [f64::NEG_INFINITY; 2],
             frames: 0,
             passed: VecDeque::new(),
             log: Some(BufWriter::new(log)),
@@ -618,12 +626,24 @@ impl Follower {
         let k = config::load_intrinsics(&self.dir, id).map(|f| f.intrinsics());
         let (before, lens) = (self.plane, self.phone.lens());
         self.plane = if self.no_board {
-            // what calibrates it for a room writes no lens with it; the engine's own is taken near the board
-            [&self.folder, &self.dir].into_iter().find_map(|d| config::load_plane(d, id).filter(|p| p.k.is_none_or(|k| k.same_model(&lens))))
+            // what calibrates it for a room writes no lens with it; the engine's own, taken near the board, is worse. One that cannot be
+            // read is being written, or was spoiled: that is no other plane
+            let of = |d: &Path| config::load_plane(d, id);
+            let fits = |p: &config::SavedPlane| p.k.is_none_or(|k| k.same_model(&lens));
+            match of(&self.folder) {
+                None if before.is_some() && self.folder.join(config::PLANE_FILE).exists() => before,
+                room => {
+                    let own = room.filter(fits);
+                    let engines = if own.is_none() { of(&self.dir).filter(fits) } else { None };
+                    if engines.is_some() {
+                        self.note(format!("no {} of this lens beside {PHONE_JSON}: the engine's own is taken, which was found near the board and is worse for a room", config::PLANE_FILE));
+                    }
+                    own.or(engines).map(|p| (p.n, p.d)).or(before)
+                }
+            }
         } else {
-            config::load_plane(&self.dir, id).filter(|p| k.is_some_and(|k| p.fits(&k)))
-        }
-        .map(|p| (p.n, p.d));
+            config::load_plane(&self.dir, id).filter(|p| k.is_some_and(|k| p.fits(&k))).map(|p| (p.n, p.d))
+        };
         self.lens_ok = k.is_some_and(|k| k.same_model(&lens));
         self.why = None;
         if k.is_some() && !self.lens_ok {
@@ -648,10 +668,14 @@ impl Follower {
             Some(format!("the laser's plane is not known: no {} of this lens beside {PHONE_JSON} or in the engine's folder. With no board only the laser tells how large things are, so nothing begins", config::PLANE_FILE))
         } else if self.phone.accelerometer.is_none() {
             Some(format!("{PHONE_JSON} does not tell how the accelerometer sits. With no board only that tells which way is down, so nothing begins"))
-        } else if self.tracker.is_none() && self.frames >= IDLE {
+        } else if self.frames < IDLE {
+            None
+        } else if self.tracker.is_none() {
             Some("no motion sensors come with the pictures".into())
         } else {
-            None
+            let quiet = |k: usize| self.last_t.is_some_and(|t| t - self.heard[k] > QUIET_S);
+            let of = [(0, "gyroscope", "is not begun again after a loss"), (1, "accelerometer", "does not begin")];
+            of.into_iter().find(|s| quiet(s.0)).map(|(_, name, so)| format!("the {name} tells nothing any more, and without it a walk with no board {so}"))
         }
     }
 
@@ -673,6 +697,9 @@ impl Follower {
         let Some(t) = &mut self.tracker else { return };
         for (t_ns, v) in ts.iter().zip(xyz.chunks_exact(3)) {
             let (at, v) = ((t_ns - self.ahead - base) as f64 * 1e-9, [v[0] as f64, v[1] as f64, v[2] as f64]);
+            if let Some(h) = [KIND_GYRO, KIND_ACCEL].iter().position(|k| *k == kind) {
+                self.heard[h] = at;
+            }
             match kind {
                 KIND_GYRO => t.gyro.iter_mut().for_each(|g| g.push(at, v)),
                 // m/s2 as Android has it
@@ -782,9 +809,6 @@ impl Follower {
         let lit = self.cfg.laser.enabled && given.laser != Some(false);
         let stripe = lit.then(|| stripe_mask(f, self.cfg.laser.laser_color()));
         let line = if lit && (self.no_board || !unsure && !self.room) { self.line(f) } else { Vec::new() };
-        if lit {
-            self.on_line = line.len();
-        }
         let laser = line.iter().filter(|_| !unsure).map(|p| Lit { px: p.px.map(f64::from), x: p.x }).collect();
         let tracker = self.tracker.as_mut()?;
         if !self.no_board {
@@ -798,6 +822,9 @@ impl Follower {
             Some(f) => f(t, o),
             None => o,
         };
+        if lit {
+            self.on_line = tracker.line();
+        }
         let motion = match (&o.pose, &board) {
             (Some(_), Some((_, m))) => *m,
             (Some(p), None) if readout != 0.0 => tracker.moving(p, t, readout),
@@ -884,8 +911,10 @@ impl Follower {
             }
         };
         let round = |v: f64, k: f64| if v.is_finite() { json!((v * k).round() / k) } else { Value::Null };
+        // a first map begun again is another world than the one before
+        let how = if self.no_board && o.how == How::Map && self.part > 0 { How::Apart } else { o.how };
         self.last = json!({
-            "pose": o.how, "points": o.points, "looked": o.looked, "ms": round(o.ms, 10.0), "sure_mm": round(o.sure_mm, 100.0),
+            "pose": how, "points": o.points, "looked": o.looked, "ms": round(o.ms, 10.0), "sure_mm": round(o.sure_mm, 100.0),
             "off_mm": off.map(|v| round(v, 100.0)),
         });
         let mut line = json!({"ts_ns": ts_ns, "t_s": round(t, 1e6), "gate": verdict.name(), "wide": o.wide, "kept": o.kept, "px": round(rms, 1000.0),
@@ -1054,7 +1083,7 @@ impl Follower {
 
     /// A part's number, that of the first map being 0: where all was begun anew the tracker counts on. With a board, its own number.
     fn count(&self, part: usize) -> usize {
-        part.saturating_sub(self.first)
+        self.gone + part.saturating_sub(self.first)
     }
 
     /// A frame of a part that is not laid on the map, at `pose` in it, for the fit to keep.
@@ -1097,7 +1126,9 @@ impl Follower {
         }
         (self.beside, self.carried) = ((0, 0.0, 0.0), 0);
         (self.began, self.walks, self.alone, self.away, self.learnt, self.lost, self.anchor, self.good, self.map) = (None, self.no_board, self.no_board, None, 0.0, false, 0, 0, (0, 0));
-        (self.first, self.part, self.laid) = (0, 0, Vec::new());
+        // the numbers go on, for who reads them knows only by them that it is another map
+        self.gone = if self.counts[How::Map as usize] + self.counts[How::Apart as usize] > 0 { self.part + 1 } else { 0 };
+        (self.first, self.part, self.laid) = (0, self.gone, Vec::new());
         self.served = false;
         self.way.clear();
         self.way_part = 0;
@@ -1458,6 +1489,9 @@ fn without(out: &mut Vec<f32>, accepted: f64, corners: bool) {
         o.set(i, f64::NAN);
     }
     o.set(h::DETECTED, 0.0);
+    if !corners {
+        o.set(h::POSE_FROM_MARKERS, 0.0);
+    }
     o.set(h::GATE_REASON, Verdict::Reject(Reject::NoPose).code());
     o.set(h::GATE_ACCEPT_PCT, accepted);
     o.set(h::IN_VOLUME, 0.0);
@@ -2536,7 +2570,7 @@ mod tests {
         let mut r = nowhere("planeless", true);
         let lacks = |r: &Rig| r.b.status()["why"].as_str().is_some_and(|w| w.contains("laser's plane is not known"));
         fs::remove_file(r.dir.join("room").join(config::PLANE_FILE)).unwrap();
-        r.f().reload();
+        r.b = Boardless::new(&Options { phone: r.dir.join("room").join(PHONE_JSON), board_s: None, room: true, no_board: true, wait: true }, &r.dir, &r.cfg).unwrap();
         assert!(lacks(&r) && r.b.status()["ready"] == json!(false) && r.b.status()["needs_board"] == json!(false), "{}", r.b.status());
         let k = truth_k();
         let lens = |fx: f64| json!({"fx": fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "dist": k.dist, "width": k.width, "height": k.height});
@@ -2570,6 +2604,36 @@ mod tests {
         r.sent = Some(r.t);
         r.until(10.0, by_map);
         assert_eq!(r.b.status()["why"], Value::Null);
+    }
+
+    /// The plane's file is half written when it is read again, a sensor stops, the camera's clock begins anew: the walk is not thrown away
+    /// for the first, the second is said, and after the third nobody takes the new map for the old one.
+    #[test]
+    fn with_no_board_what_goes_wrong_on_the_way_is_no_other_walk() {
+        let mut r = nowhere("trouble", true);
+        r.until(10.0, by_map);
+        let plane = r.f().plane;
+        fs::write(r.dir.join("room").join(config::PLANE_FILE), "{\"n\": [0.1, ").unwrap();
+        for _ in 0..2 * AGAIN {
+            assert_eq!(r.next()[h::DETECTED], 1.0, "at {}", r.t);
+        }
+        assert!(r.f().plane == plane && by_map(r.f()) && r.b.part().unwrap()["part"] == json!(0));
+        r.sent = None;
+        let at = r.t;
+        while r.t < at + QUIET_S + 1.5 {
+            r.next();
+        }
+        let s = r.b.status();
+        assert!(s["why"].as_str().is_some_and(|w| w.contains("the gyroscope tells nothing")) && s["ready"] == json!(false), "{s}");
+        // they tell again, and the clock is back by some seconds
+        r.t -= CLOCK_S + 1.0;
+        r.sent = Some(r.t - 0.5);
+        r.until(10.0, |f| f.last["pose"] == "apart");
+        assert!(r.b.part().unwrap()["part"].as_u64().unwrap() > 0 && r.b.status()["why"] == Value::Null, "{}", r.b.status());
+        r.f().log.as_mut().unwrap().flush().unwrap();
+        let log = fs::read_to_string(r.dir.join(LOG_JSONL)).unwrap();
+        let of: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|l: &Value| l.get("r").is_some()).collect();
+        assert!(of.iter().all(|l| (l["pose"] == "map") == (l["part"] == json!(0))), "{log}");
     }
 
     /// The line of a program that watches.

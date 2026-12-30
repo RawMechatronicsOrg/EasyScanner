@@ -1480,7 +1480,8 @@ def serve(stage, port):
             if what == "mode":
                 guide.pick(which)
             elif what == "way":
-                guide.choose(which)
+                if guide.ui.get("screen") == "home":  # what comes after it is begun for the one or the other
+                    guide.choose(which)
             elif what == "open":
                 guide.open(which)
             elif what == "name" and guide.shelf.capture(which) and body.strip():

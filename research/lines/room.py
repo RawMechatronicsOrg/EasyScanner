@@ -229,7 +229,7 @@ class Room(strobed.Guide):
         self.dim = True
         self.expose()
         self.wake()
-        self.run.ask("PLANE_STOP")          # from here on the tracker may begin its map
+        self.run.ask("PLANE_STOP")          # with a board the tracker may begin its map from here on
         self.ready()
         self.voice.say(self.word("walk"))
         t0, dark, old, slow, ends = time.monotonic(), None, None, 0.0, 0
