@@ -105,7 +105,8 @@ the Galaxy M31 nor the A12 has manual exposure, and the A12 has no gyroscope.
 phone still films at 17 to 21 frames a second; two quick ones, 15 ms or less each,
 at 26 to 30, and one that also streams 60 frames with manual exposure is worth
 most, to one phone alone too. The A23 streams 30 at most (31 to 120 are refused, at
-640 px too, 2026-12-30). Whether a phone does 60:
+640 px too; Android's constrained high-speed mode opens at 120 and gives 10,
+2026-12-30). Whether a phone does 60:
 
     easyscanner-probe hosted http://PHONE:8080 --fps 60 --exposure-ns 16000000 --iso 200 --seconds 5
 
