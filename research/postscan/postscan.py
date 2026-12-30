@@ -17,6 +17,8 @@ def main():
     p.add_argument("--out", help="default: <capture>.post beside the last")
     p.add_argument("--poses", metavar="boardless.jsonl", help="the tracker's poses, for frames without the board (default: the live run's own, <capture>.engine/boardless.jsonl)")
     p.add_argument("--seconds", nargs=2, type=float, metavar=("FROM", "TO"), help="this part of the film instead of the scan's own start and stop")
+    p.add_argument("--curve", metavar="camera_curve.json", help="the camera's curve from light to video as curve.py found it (default: the capture's own calibration/camera_curve.json, else what this film tells where its flashes differ, else a screen's)")
+    p.add_argument("--by-exposure", action="store_true", help="colours by how well each pixel was lit, nothing by burnt ones, also where every flash was as long as the next; done by itself where they differ")
     p.add_argument("--again", action="store_true", help="every step anew, also those whose files are there")
     a = p.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
@@ -28,7 +30,7 @@ def main():
     name = Path(a.capture[-1]).name
     kind, why = passport.write(job, passport.newest(job), name)  # now already: what follows needs Blender and a free graphics card
     if a.level != "cloud":
-        M = make_model(cap, job, poses, stripes, s, ground, M, full=a.level == "full")
+        M = make_model(cap, job, poses, stripes, s, ground, M, full=a.level == "full", curve=a.curve, weigh=a.by_exposure)
         kind, why = passport.write(job, M, name)
     print("", passport.WORDS[kind], *why, job.out / "passport.html", sep="\n")
 

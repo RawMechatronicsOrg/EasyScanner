@@ -148,8 +148,12 @@ def make_mesh(job, s, ground, faces=None):
     return mesh.Mesh.load(job.work / "mesh.npz")
 
 
-def make_model(cap, job, poses, stripes, s, ground, M, full=False):
-    """The mesh's colour, the .blend and the .glb; `full`: stereo first, and the mesh again with it. -> the final mesh"""
+def make_model(cap, job, poses, stripes, s, ground, M, full=False, curve=None, weigh=False):
+    """The mesh's colour, the .blend and the .glb; `full`: stereo first, and the mesh again with it; `curve`: the camera's, a file
+    (default: the capture's own calibration, else found in the film where its flashes differ); `weigh`: colours by how well each
+    pixel was lit, asked for also where every flash was as long as the next. -> the final mesh"""
+    import curve as curve_
+    import exposure
     import gaps
     import texture
     from views import Views, prepare
@@ -186,10 +190,22 @@ def make_model(cap, job, poses, stripes, s, ground, M, full=False):
     def colour(r):
         dv = texture.card()
         uv = texture.unwrap(M)
+        ms, bend = cap.flash_ms()[V.frame], curve and exposure.Curve.load(curve)
+        if exposure.Exposure(ms).several and not curve:  # then the film itself tells it
+            r["camera_curve"] = c = {}
+            try:
+                bend = curve_.find(cap, c)
+            except ValueError as e:
+                c["not_found"] = str(e)
+        V.exposure = exposure.Exposure(ms, bend, weigh or None)
+        r.update(V.exposure.report(V.pictures))
         lamp, white = texture.find_lamp(cap, V, M, ground.height, r)
         np.savez(w / "lamp.npz", p=lamp.p, white=white)
-        light = [(lamp, white)] * len(V)
+        light = [(lamp.lit(ms), white) for ms in V.exposure.ms]
         b = texture.Baker(M, uv, 2048, V, light, dv)
+        if V.exposure.weigh:
+            texture.weigh(b, r)
+        V.exposure.save(w / "exposure.npz")
         texture.align_views(b, r)
         rgb, unseen = texture.bake(b, r)
         if 3 * r["finest_real_pairs_per_mm"] > 1.15 * b.per_mm:  # the frames hold more than these texels can
@@ -200,7 +216,9 @@ def make_model(cap, job, poses, stripes, s, ground, M, full=False):
         np.savez(w / "laid.npz", R=V.R, t=V.t)
         cv2.imwrite(str(job.out / "colour.png"), rgb[..., ::-1])
         cv2.imwrite(str(job.out / "guessed.png"), unseen)
-    job.step("colour", ["colour.png", "guessed.png", "work/uv.npz", "work/lamp.npz", "work/final.npz", "work/laid.npz"], colour, full)
+    curve = curve or exposure.found(cap)
+    on = [full, Path(curve).read_text(encoding="utf8") if curve else None, weigh]
+    job.step("colour", ["colour.png", "guessed.png", "work/uv.npz", "work/lamp.npz", "work/final.npz", "work/laid.npz"], colour, on if any(on[1:]) else full)
     job.step("blender", ["model.blend", "model.glb"], lambda r: blender(job, r))
     return M
 

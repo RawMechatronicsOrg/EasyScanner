@@ -14,6 +14,7 @@ gpy postscan.py <capture> <capture>        scans that go on with each other, boa
 gpy join.py <A.post> <B.post> --out <dir>  two scans of an object, turned over in between, into one model
 gpy join.py <part.post> <whole.post> --out <dir> --whole    a thin part and the whole thing it belongs to: the car's body alone from inside, the car from outside
 gpy passport.py <folder>                   the page again
+gpy curve.py <capture> --to <dir>          the camera's curve from light to video, out of a film with flashes of two lengths or more
 ```
 
 The board, the lens and the film are read and solved by [`../shared/`](../shared/__init__.py), as in the tracker's programs.
@@ -54,12 +55,67 @@ is refused.
 | | if that fails, as the other side of a **thin part** (`thin.py`): laid so that it runs evenly behind the first, with its lowest place on the paper the first scan saw | a fifth of one side has the other behind it at an even depth, what both saw agrees, neither lies where the other's camera looked through, and the next way is far worse (`--best`: taken all the same, for a chassis with its wheels fits both ways round) |
 | | a thin part is given one skin round both sides, without the carving, which eats walls of a millimetre; rims that no scan saw stay open | |
 | colour | the lamp's place found on the white paper, its light and shadows undone | light on kept back frames is told better than by a lamp at the camera |
+| | where the flash was longer in one frame than in the next: brightness divided by its length, each pixel counted by how well it was lit ([below](#flashes-of-several-lengths)) | counted so, a fifth of the frames that had no part in it are told better by the rest |
 | | frames laid on each other by the picture | a third of the frames that had no part in it is then more like the texture |
 | | 2048 texels, or 4096 | the halves agree on finer detail than 2048 can hold |
 
 What is guessed is always guessed the same way: the underside is flat, a hole is closed smoothly, colour is carried over
 from beside it. Wires, rings and other parts thinner than 3 mm that stick out are left out, and the passport says so; of two
 scans joined, what they measured of such a part stays.
+
+## Flashes of several lengths
+
+The flash may be regulated during a scan, or short and long in turn: the short one shows what is white and near, the long one what
+is black and far. The log has `flash_ns` for every frame, and the colour step (`exposure.py`, `texture.py`) goes by it:
+
+- The lamp found on the white paper is that of **one millisecond**; each view has it for as long as its flash was. What the room
+  gives, however long the flash is, is found beside it; one length alone cannot tell the two apart.
+- A pixel with **any** channel at its end is burnt, hue and all, and so is what lies within two pixels of it. It counts for next to
+  nothing, but not for nothing: where every frame is burnt it is still the best there is. `colour_only_burnt` in the report is the
+  share of such surface.
+- Any other pixel counts by its noise: the same few levels are a tenth of what is dark and a hundredth of what is bright.
+- For the pictures, a short and a long flash from one place are two views; both are taken.
+
+A film with one length comes out as before. `--by-exposure` asks for the same weighing there; it is taken only if it tells frames
+kept back better.
+
+**The camera's curve.** A phone does not draw as a screen asks for: it lifts the middle and softens both ends. `curve.py` finds
+what it does from frames next to each other whose flashes differ by a known ratio (Debevec and Malik, 1997), on the paper and
+the ink of the board, and writes `camera_curve.json`. Of every five pairs of frames one chooses how smooth the curve is and one
+judges it; it is written only if it tells the numbers in that last fifth better than a screen's curve does. `postscan.py` takes
+it from `--curve` or the capture's `calibration/`, else finds it in the film itself where the flashes differ, else takes a
+screen's, as before. A new capture does not get it from the calibrations by itself yet: the host copies only the files it knows.
+`curve.py` warns where the light found differs from pair to pair: then the phone bends its curve to each picture, and no single
+curve is right.
+
+**The room ([`../../scantool/`](../../scantool/README.md)) does not know of this yet.** With flashes of several lengths its grid
+would mix bright and dark pictures as they are. What would have to change there: `Room.add` (`fuse.py`) averages the video's
+numbers, and should average `Curve.light` of them divided by the frame's milliseconds, by `worth`, with burnt pixels kept out
+like the laser's line is; the colour goes back to a screen's only on the way out. `Pictures.detail` (`skin.py`) asks the nearest
+and straightest picture for what is fine: its choice wants the same two factors, or a burnt picture is asked and tells of no
+detail at all. `build.py` has to hand both the frame's `flash_ns`.
+
+### Later: light from several sides
+
+The owner wants flashes from several directions in turn, to read a surface's relief: scratches, grain, print, all finer than the
+laser's line. None of it is built. What the colour step would need:
+
+- **A lamp for each direction.** `Baker` already takes a lamp for every view, and shadows are drawn from that view's own lamp, so
+  several fit in. `find_lamp` would run once for each direction, on the frames which that direction lit, and the log must say which
+  outputs were on in a frame. Each needs a dozen frames that show the paper; how strong they are to each other comes with it.
+- **Shading as information.** Now it is undone: the light is divided by the cosine to the mesh's normal, `even` smooths away what is
+  left, and `average` throws out what disagrees with the rest. A groove lit from the left and then from the right is just such a
+  disagreement. The brightness must be kept for each texel and each lamp, before any averaging, and `even` must not be fitted per
+  direction, or it swallows the slope.
+- **Photometric stereo on the laser's surface.** With three or more directions a texel's brightnesses give its colour and its normal
+  by least squares (Woodham, 1980), shadowed, burnt and shining ones left out. The lamps are near, so direction and distance differ
+  from place to place: the mesh gives both. The laser stays right about the shape on the whole, and the normals only add what is
+  finer than its line (Nehab and others, 2005): a normal map for the model, or the mesh itself moved by some tenths of a millimetre.
+- **Frames that lie on each other to a fraction of a pixel.** `align` compares pictures by their fine detail, and under light from
+  another side that detail changes. It would have to compare frames of one direction only, or the frontal flash's.
+- **Every direction in what is read.** Of a film with more than 4000 lit frames `Capture` takes every third, or fifth: with three
+  directions in turn that would be one of them only. The step must not share a divisor with the cycle.
+- **A judge.** As everywhere here, data kept back: leave one direction out and tell its pictures from the others.
 
 ## The numbers in the passport
 
@@ -118,6 +174,7 @@ film with the board really out of sight was tried.** The thing itself must still
 gpy test_postscan.py                        the parts, on known data; some five minutes
 gpy synth.py <dir> --body box --frames 800  a synthetic scan (`--down 180`: turned over)
 gpy synth.py <dir> --judge <dir>.post       what came out of it against the truth
+gpy synth_flash.py <dir>                    the colours alone, under every way to flash; `--only` for one of them, some four minutes each
 ```
 
 ## Known to be weak

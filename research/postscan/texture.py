@@ -10,7 +10,10 @@ import torch.nn.functional as F
 from scipy.optimize import least_squares
 from scipy.sparse.linalg import splu
 
+from exposure import SURE
+
 PAPER = 0.82  # what white paper gives back
+BURNT = 1e-4  # what a burnt pixel counts for: where there is no other it is still the best there is
 
 
 def card(share=0.45):
@@ -20,11 +23,6 @@ def card(share=0.45):
     torch.set_default_dtype(torch.float32)
     torch.cuda.set_per_process_memory_fraction(share, d)
     return d
-
-
-def linear(x):
-    """The phone draws for a screen: undone as a screen would."""
-    return torch.where(x < 0.04045, x / 12.92, ((x + 0.055) / 1.055).clamp(min=0) ** 2.4)
 
 
 def screen(x):
@@ -52,11 +50,15 @@ def unwrap(mesh, size=2048):
 
 
 class Lamp:
-    """Light of the lamps (and of the room) on white paper anywhere in the camera's frame. p: place (mm), a share from
-    all round, a steady one, log brightness, two of falling off to the picture's corners."""
+    """Light of the lamps (and of the room) on white paper anywhere in the camera's frame, from a flash of `ms`. p: place (mm), a share
+    from all round, a steady one, log brightness of a millisecond, two of falling off to the picture's corners, and what the room
+    gives however long the flash is, in milliseconds of it."""
 
-    def __init__(self, p):
-        self.p = np.asarray(p, float)
+    def __init__(self, p, ms=1.0):
+        self.p, self.ms = np.append(p, np.zeros(9 - len(p))).astype(float), ms
+
+    def lit(self, ms):
+        return Lamp(self.p, ms)
 
     def log_white(self, X, N, xp=np):
         p = self.p if xp is np else [float(v) for v in self.p]
@@ -64,11 +66,12 @@ class Lamp:
         d = (L**2).sum(-1) ** 0.5
         c = (N * L).sum(-1) / d
         r2 = (X[..., 0] ** 2 + X[..., 1] ** 2) / X[..., 2] ** 2
-        return xp.log((xp.clip(c, 0, 1) + abs(p[3])) / (d / 300) ** 2 + abs(p[4])) + p[5] + p[6] * r2 + p[7] * r2**2
+        return xp.log((xp.clip(c, 0, 1) + abs(p[3])) / (d / 300) ** 2 + abs(p[4]) + abs(p[8]) / self.ms) + p[5] + np.log(self.ms) + p[6] * r2 + p[7] * r2**2
 
 
 def find_lamp(cap, views, mesh, height, report):
-    """From the white of the board: the only thing in the picture whose colour is known."""
+    """From the white of the board: the only thing in the picture whose colour is known. The lamp is that of a flash of 1 ms."""
+    how = views.exposure
     w, h = cap.board_size
     print_ = cap.board.cv().generateImage((int(w * 2), int(h * 2)))
     white = cv2.erode((print_ > 200).astype(np.uint8), np.ones((9, 9), np.uint8))
@@ -89,22 +92,23 @@ def find_lamp(cap, views, mesh, height, report):
         c = views.pictures[k][b, a][:, ::-1] / 255.0
         rows.append(np.c_[np.full(len(j), k), j, Y[j], np.broadcast_to(views.R[k] @ up, (len(j), 3)), c])
     A = np.concatenate(rows)
-    rgb = linear(torch.tensor(A[:, 8:])).numpy()
+    rgb = how.light(0, torch.tensor(A[:, 8:])).numpy()
     A, rgb = A[A[:, 8:].max(1) < 0.97], rgb[A[:, 8:].max(1) < 0.97]
-    X, N, y = A[:, 2:5], A[:, 5:8], np.log(rgb @ [0.25, 0.5, 0.25] + 1e-3)
+    X, N, y, ms = A[:, 2:5], A[:, 5:8], np.log(rgb @ [0.25, 0.5, 0.25] + 1e-3), how.ms[A[:, 0].astype(int)]
     back = (A[:, 0] // max(1, len(views) // 120)).astype(int) % 5 == 0
     rng = np.random.default_rng(0)
     use = rng.permutation(np.where(~back)[0])[:30000]
     lit = np.ones(len(A), bool)
-    start = np.array([0, 0, 0, 0.1, 0.05, -1.2, 0, 0])
+    start = np.array([0, 0, 0, 0.1, 0.05, -1.2 - np.log(how.typical), 0, 0, 0])
+    shape = [3, 4, 5, 6, 7] + [8] * how.several  # one length alone does not tell the room's light from the lamp's
 
     def fit(free, starts):
         def f(q):
             p = start.copy()
             p[free] = q
-            return Lamp(p).log_white(X[u], N[u]) - y[u]
+            return Lamp(p, ms[u]).log_white(X[u], N[u]) - y[u]
         u = use[lit[use]]
-        r = min((least_squares(f, s0[free], loss="soft_l1", f_scale=0.12, x_scale=np.array([50, 50, 50, 0.1, 0.05, 1, 0.3, 0.3])[free])
+        r = min((least_squares(f, s0[free], loss="soft_l1", f_scale=0.12, x_scale=np.array([50, 50, 50, 0.1, 0.05, 1, 0.3, 0.3, 0.02])[free])
                  for s0 in starts), key=lambda r: r.cost)
         p = start.copy()
         p[free] = r.x
@@ -115,11 +119,11 @@ def find_lamp(cap, views, mesh, height, report):
         s0[:2] = dx, dy
         return s0
 
-    far = lambda p: float(1.4826 * np.median(np.abs((lambda e: e - np.median(e))(Lamp(p).log_white(X, N) - y)[back & lit])))
-    eye = fit([3, 4, 5, 6, 7], [start])
+    far = lambda p: float(1.4826 * np.median(np.abs((lambda e: e - np.median(e))(Lamp(p, ms).log_white(X, N) - y)[back & lit])))
+    eye = fit(shape, [start])
     lamp = eye
     for _ in range(2):
-        lamp = fit(list(range(8)), [shift(*d) for d in ((0, 0), (90, 0), (-90, 0), (0, 90), (0, -90))] if lamp is eye else [lamp])
+        lamp = fit([0, 1, 2] + shape, [shift(*d) for d in ((0, 0), (90, 0), (-90, 0), (0, 90), (0, -90))] if lamp is eye else [lamp])
         # what the object keeps the lamp from is no evidence of the lamp
         k = A[:, 0].astype(int)
         C = np.einsum("nji,nj->ni", views.R[k], lamp[:3] - views.t[k])
@@ -129,17 +133,20 @@ def find_lamp(cap, views, mesh, height, report):
         lit = ~s.test_occlusions(o3d.core.Tensor(np.c_[Q + up * 0.5, d / r].astype(np.float32))).numpy()
     a, b = far(eye), far(lamp)
     best = lamp if b < a else eye
-    white = np.median((rgb / np.exp(Lamp(best).log_white(X, N))[:, None])[lit], 0)
+    white = np.median((rgb / np.exp(Lamp(best, ms).log_white(X, N))[:, None])[lit], 0)
     report.update(lamp="found" if b < a else "taken at the camera", lamp_mm=[round(float(v)) for v in best[:3]], paper_left_over=min(a, b),
                   paper_left_over_other=max(a, b), white_rgb=[float(v) for v in white])
+    if how.several:
+        report.update(room_ms=float(abs(best[8])))
     return Lamp(best), white
 
 
 class Baker:
-    """`light`: (Lamp, white paper's RGB under it) for each view."""
+    """`light`: (Lamp, white paper's RGB under it) for each view, the lamp lit for as long as it was in that view; views.exposure
+    (exposure.py) says how light is read off a picture and which pixels are believed."""
 
     def __init__(self, mesh, uv, size, views, light, dv):
-        self.mesh, self.uv, self.size, self.views, self.light, self.dv = mesh, uv, size, views, light, dv
+        self.mesh, self.uv, self.size, self.views, self.light, self.dv, self.how = mesh, uv, size, views, light, dv, views.exposure
         self.scene = mesh.scene()
         self.cache, self.gains, self.shadows = {}, {}, True
         flat = np.concatenate([uv.reshape(-1, 2), np.zeros((len(uv) * 3, 1))], 1)
@@ -198,9 +205,12 @@ class Baker:
                 return self._light(k) + (met,)
         return self._light(k)
 
+    def raw(self, k):
+        return (self.cache[k][0].float() / 255).permute(2, 0, 1)[None]
+
     def _light(self, k):
-        i, D, tr = self.cache[k]
-        return linear(i.float() / 255).permute(2, 0, 1)[None], D, tr.float()[None, None] / 255
+        _, D, tr = self.cache[k]
+        return self.how.light(k, self.raw(k)), D, tr.float()[None, None] / 255
 
     def seen(self, k, D, trust):
         """Texels view k shows: which, where in it, cosine, distance, trust."""
@@ -217,33 +227,62 @@ class Baker:
         i = i[ok]
         return i, uv[i], c[i], r[i], t[ok]
 
+    def given(self, k, i):
+        """The lamp's light on white at texels i in view k (n, 1)."""
+        R, t = self.put(self.views.R[k]), self.put(self.views.t[k])
+        return torch.exp(self.light[k][0].log_white(self.P[i] @ R.T + t, self.N[i] @ R.T, torch))[:, None]
+
     def own(self, k, I, i, uv, mode="bicubic"):
         """The cloth's own reflectance at texels i as view k has it."""
-        R, t = self.put(self.views.R[k]), self.put(self.views.t[k])
-        lamp, white = self.light[k]
-        e = lamp.log_white(self.P[i] @ R.T + t, self.N[i] @ R.T, torch)
-        c = sample(I, uv, mode).T.clamp(min=0) * self.put(PAPER / white) / torch.exp(e)[:, None]
+        c = sample(I, uv, mode).T.clamp(min=0) * self.put(PAPER / self.light[k][1]) / self.given(k, i)
         if k in self.gains:
             c = c * torch.exp(sample(F.interpolate(self.gains[k], size=I.shape[2:], mode="bilinear", align_corners=False), uv).T)
         return c
 
     def average(self, views, power=3.0, rounds=2):
-        """Weighted mean over the views, straight and near ones first; each further round leaves out what disagrees."""
+        """Weighted mean over the views, straight and near ones first; each further round leaves out what disagrees. -> it, and how
+        well each texel was looked at; lit: how well it was lit in what looked at it"""
         n, T = len(self.P), None
         for _ in range(rounds):
-            A, Q = torch.zeros(n, 3, device=self.dv), torch.zeros(n, device=self.dv)
+            A, Q, S = torch.zeros(n, 3, device=self.dv), torch.zeros(n, device=self.dv), torch.zeros(n, device=self.dv)
             for k in views:
                 I, D, tr = self.view(k)
                 i, uv, c, r, t = self.seen(k, D, tr)
                 x = self.own(k, I, i, uv)
                 near, sharp = np.median(np.linalg.norm(self.views.C, axis=1)), float(self.views.sharp[k] / np.median(self.views.sharp))
                 w = (c * (near / r) ** 2 * sharp**2).clamp(min=1e-3) ** power * t
+                b, off = self.worth(k, uv), 0.12**2
+                if self.how.weigh:
+                    off = off + 2 * SURE**2 * (1 / b - 1)  # the noise alone may put it so far off
                 if T is not None:
-                    w = w * torch.exp(-(((x - T[i]).abs() / (T[i] + 0.02)).mean(1) / 0.12) ** 2)
-                A[i] += w[:, None] * x
+                    w = w * torch.exp(-(((x - T[i]).abs() / (T[i] + 0.02)).mean(1) ** 2) / off)
                 Q[i] += w
-            T = (A / Q.clamp(min=1e-9)[:, None]).clamp(min=1e-4)
+                w = w * b
+                A[i] += w[:, None] * x
+                S[i] += w
+            T, self.lit = (A / S.clamp(min=1e-12)[:, None]).clamp(min=1e-4), S / Q.clamp(min=1e-9)
         return T, Q
+
+    def foretell(self):
+        """How far off the numbers of pictures that had no say, every fifth, are told from the colours the others give: levels of 255."""
+        back, miss, many = range(2, len(self.views.R), 5), 0.0, 0
+        rest = [k for k in range(len(self.views.R)) if k not in back]
+        T, Q = self.average(rest, 2.5, 2)[0], self.average(rest, 2.5, 1)[1]  # where they looked, also where they do not agree: that is to be paid for
+        for k in back:
+            I, D, tr = self.view(k)
+            i, uv, *_ = self.seen(k, D, tr)
+            i, uv = i[Q[i] > 0.05], uv[Q[i] > 0.05]
+            told = self.how.curves[k].value(T[i] * self.given(k, i) * self.put(self.light[k][1] / PAPER))
+            miss += 255 * float((told - sample(self.raw(k), uv).T).abs().mean(1).sum())
+            many += len(i)
+        return miss / max(many, 1)
+
+    def worth(self, k, uv):
+        """What the pixels of view k at uv count for by how they were lit; all the same where that is not asked."""
+        if not self.how.weigh:
+            return torch.ones(len(uv), device=self.dv)
+        x = self.raw(k)
+        return sample(self.how.worth(k, x) * self.how.sound(x).clamp(min=BURNT), uv)[0]
 
     def even(self, views, T, sig=6):
         """A smooth log gain over each picture (kept at an eighth of its size) that brings it to the common texture."""
@@ -251,13 +290,13 @@ class Baker:
         for k in views:
             I, D, tr = self.view(k)
             i, uv, *_ = self.seen(k, D, tr)
-            e = torch.log((T[i] + 0.004) / (self.own(k, I, i, uv, "bilinear") + 0.004)).clamp(-1.2, 1.2)
+            e, b = torch.log((T[i] + 0.004) / (self.own(k, I, i, uv, "bilinear") + 0.004)).clamp(-1.2, 1.2), self.worth(k, uv)
             j = (uv[:, 1] / 8).long().clamp(max=h - 1) * w + (uv[:, 0] / 8).long().clamp(max=w - 1)
-            n = torch.zeros(h * w, device=self.dv).index_add_(0, j, torch.ones(len(j), device=self.dv))
-            g = torch.zeros(h * w, 3, device=self.dv).index_add_(0, j, e) / n.clamp(min=1)[:, None]
-            q = (n > 0).float().view(1, 1, h, w)
-            b = blur(q, sig)
-            g = blur((g.T.reshape(1, 3, h, w)) * q, sig) / b.clamp(min=2e-3) * (b > 2e-3)
+            n, all_ = (torch.zeros(h * w, device=self.dv).index_add_(0, j, v) for v in (b, torch.ones_like(b)))
+            g = torch.zeros(h * w, 3, device=self.dv).index_add_(0, j, b[:, None] * e) / n.clamp(min=1e-6)[:, None]
+            q = (n / all_.clamp(min=1)).view(1, 1, h, w)  # a place that is burnt out does not tell what is beside it how bright it is
+            q, g = blur(q, sig), blur((g.T.reshape(1, 3, h, w)) * q, sig)
+            g = g / q.clamp(min=2e-3) * (q > 2e-3)
             self.gains[k] = self.gains.get(k, 0) + g
 
     def image(self, X, fill=0.0):
@@ -292,6 +331,9 @@ class Baker:
         for k in views:
             fx, fy, cx, cy = v.K[k][[0, 1, 0, 1], [0, 1, 2, 2]]
             I, D, tr, (z, hit, face, wt) = self.view(k, fresh=True)
+            I = I * float(self.how.typical / self.how.ms[k])
+            if self.how.weigh:
+                tr = tr * self.how.sound(self.raw(k))
             lum = torch.log((I * self.put([0.25, 0.5, 0.25]).view(1, 3, 1, 1)).sum(1, keepdim=True).clamp(min=0) + 0.01)
             hit = torch.tensor(hit, device=self.dv)
             b = self.put(wt)[hit]
@@ -356,6 +398,15 @@ def _turn(w):
 BANDS = ((0.5, 1), (1, 1.5), (1.5, 2), (2, 2.5), (2.5, 3), (3, 4))
 
 
+def weigh(baker, report):
+    """Whether pixels count by how they were lit: only if pictures that had no say are then told better."""
+    miss = {}
+    for baker.how.weigh in (False, True):
+        miss[baker.how.weigh] = baker.foretell()
+    baker.how.weigh = miss[True] < miss[False]
+    report.update(by_exposure=baker.how.weigh, kept_back_levels=miss[True], kept_back_levels_all_alike=miss[False])
+
+
 def align_views(baker, report):
     """Two thirds of the frames, each laid on the texture of the other. The last third has no part in it and judges: kept
     if the first two make a texture that is more like its own. Then it is laid on theirs."""
@@ -393,6 +444,7 @@ def bake(baker, report):
     report.update(halves_alike_by_band=[round(c, 3) for c in alike], finest_real_pairs_per_mm=real, texels_per_mm=round(baker.per_mm, 1))
     del halves
     T, Q = baker.average(views, 4.0, 3)
+    burnt = (baker.lit < 10 * BURNT) & (Q > 0.02)
     baker.shadows = False
     baker.forget()
     gains, baker.gains = baker.gains, {}
@@ -443,7 +495,7 @@ def bake(baker, report):
     unseen = baker.image((~have | torch.tensor(m.unseen[baker.face], device=dv)).float()[:, None])[0, 0]
     side = ~m.under[baker.face]
     share = (m.area[baker.face] / np.bincount(baker.face, minlength=len(m.F))[baker.face])[side]
-    for name, q in (("colour_seen_well", strong), ("colour_never_seen", ~have)):
+    for name, q in (("colour_seen_well", strong), ("colour_never_seen", ~have), ("colour_only_burnt", burnt)):
         report[name] = float((share * q.cpu().numpy()[side]).sum() / share.sum())
     rgb = (rgb[0].permute(1, 2, 0) * 255 + 0.5).byte().cpu().numpy()
     return _mend(rgb), (unseen * 255).byte().cpu().numpy()
