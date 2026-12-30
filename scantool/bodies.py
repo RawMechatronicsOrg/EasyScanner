@@ -15,6 +15,7 @@ ON, DEEP, RIM = 0.022, 0.035, 0.014  # m: a face is measured where the surface i
 SURE = 0.35, 4.0, 18.0  # empty is believed with this share of the weight before the face, never under the second, always over the third: behind a
 # surface only a picture with a wrong depth says anything, and nobody outvotes it
 EDGE = 0.012  # m, one sigma: an end that is known only by where the surface stops
+HIDDEN = 0.10  # m, the same where all of what is beyond the end is hidden: what stands before a thing makes it stop as well
 WIDER, LEAST = 1.5, 0.015  # a box's sizes are off by more than its ends say, m: so two sigma held in 92 to 95 of 100 made-up boxes
 MISFIT = dict(box=4.3, cylinder=3.5)  # of place (8 mm) and facing (20 deg) together, over a thing's points: what parts a body from what is none best. With names that
 # are right in four of five, some 7 or 8 bodies in 100 then are none (made-up rooms); wider, a ball passes for a tube
@@ -69,13 +70,17 @@ class Box:
         return np.stack(np.meshgrid(*g, indexing="ij"), -1).reshape(-1, 3) @ self.R
 
     def deep(self):
-        """Whether it is known how deep it is: two faces were measured, or one and what it stands on. One face with nobody knows what behind it is a plane."""
-        return len(self.faces) > 1 or any("face" in e and "support" in e for e in self.ends)
+        """Whether it is known how large it is: two of its three sizes at least. One face with nobody knows what behind it is a plane."""
+        return np.isfinite(self.sure()).sum() > 1
+
+    def sure(self):
+        """One sigma of each size, m; endless where that is more than a quarter of it, for then nobody knows it."""
+        s = np.maximum(LEAST, WIDER * np.hypot(*self.sigma.T))
+        return np.where(s > np.maximum(self.size / 4, 0.02), np.inf, s)
 
     def shape(self, seen):
-        sure = np.maximum(LEAST, WIDER * np.hypot(*self.sigma.T))
         return dict(kind="box", centre=_out(self.centre), size=self.size.round(4).tolist(), turn=Rotation.from_matrix((self.R * FLIP).T).as_quat().round(5).tolist(), faces=seen,
-                    sure_mm=dict(size=[_mm(a) for a in sure]), sure_deg=1.5)  # made-up boxes: 0.5 deg off at the median, 2 to 3 at 90 %
+                    sure_mm=dict(size=[_mm(a) for a in self.sure()]), sure_deg=1.5)  # made-up boxes: 0.5 deg off at the median, 2 to 3 at 90 %
 
 
 class Cylinder:
@@ -186,8 +191,8 @@ def _end(scene, box, axis, side, most, reach=0.12):
     gain = np.cumsum(on - gone)[:may]
     k = int(np.argmax(gain))
     full = on[: k + 1].mean() + 1e-9
-    if len(g) > k + 3 and gone[k + 1 : k + 6].mean() > 0.35 * full:
-        e, sig = g[k] + 0.005, float(np.hypot(EDGE, 0.01 * np.ptp(np.flatnonzero(gain > gain[k] - 0.06 * full)) / 4))
+    if len(g) > k + 3 and (part := gone[k + 1 : k + 6].mean() / full) > 0.35:
+        e, sig = g[k] + 0.005, float(np.linalg.norm([EDGE, 0.01 * np.ptp(np.flatnonzero(gain > gain[k] - 0.06 * full)) / 4, HIDDEN * max(1 - part, 0)]))
         x = np.concatenate(crossed)
         x = x[(x > e - 0.04) & (x < min(e + 0.03, sign * most + 0.02))]
         return (sign * e, "edge", sig) if len(x) < 12 else (sign * float(np.quantile(x, 0.95)), "edge", max(0.007, 0.6 * sig))
@@ -363,7 +368,7 @@ def _judged(scene, body, X, N):
     why = [text for bad, text in (
         (wrong > 0.15, f"{wrong:.0%} of what is known of its faces was seen to be empty"), (empty > 0.08, f"{empty:.0%} of its inside was seen to be empty"),
         ((np.abs(d) < ON).mean() < 0.7, f"only {(np.abs(d) < ON).mean():.0%} of the thing lies on it"), (len(e) >= 20 and np.median(e) > 0.016, f"the laser is {1000 * np.median(e) if len(e) else 0:.0f} mm off it"),
-        (misfit > MISFIT[body.kind], f"place and facing do not fit, {misfit:.1f}"), (body.kind == "cylinder" and body.arc < 100, f"only {getattr(body, 'arc', 0)} deg of its round seen"), (not body.deep(), "nobody saw how deep it is")) if bad]
+        (misfit > MISFIT[body.kind], f"place and facing do not fit, {misfit:.1f}"), (body.kind == "cylinder" and body.arc < 100, f"only {getattr(body, 'arc', 0)} deg of its round seen"), (not body.deep(), "nobody saw how large it is")) if bad]
     return "; ".join(why[:3]) or None, misfit, seen, round(float(measured / area), 2)
 
 

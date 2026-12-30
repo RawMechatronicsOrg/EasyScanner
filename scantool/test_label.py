@@ -97,6 +97,33 @@ def test_a_room_is_labelled(left, monkeypatch):
     assert box["count"] == (of == box["id"]).sum() > 100
 
 
+def other(out, folder, **new):
+    """The same room elsewhere, with something else in seen.npz."""
+    for f in ("room.json", "room.bin"):
+        (folder / f).write_bytes((out / f).read_bytes())
+    np.savez(folder / "seen.npz", **{**np.load(out / "seen.npz"), **new})
+    return folder
+
+
+def test_a_broken_picture_is_passed_over(left, monkeypatch, tmp_path, capsys):
+    out, _ = left
+    monkeypatch.setattr(names, "Names", Nets)
+    monkeypatch.setattr(label, "Lens", lambda told, size: lambda bgr: bgr)
+    z = np.load(out / "seen.npz")
+    jpg = z["jpg"].copy()
+    jpg[z["ends"][-2]:] = 0  # the last one, so that the made-up nets do not lose their place
+    assert label.label(other(out, tmp_path, jpg=jpg), "home", device="cpu") > 3
+    assert f"1 of {len(z['ends'])} pictures could not be read" in capsys.readouterr().out
+
+
+def test_another_room_s_pictures_are_refused(left, tmp_path):
+    out, _ = left
+    folder = other(out, tmp_path, low=np.load(out / "seen.npz")["low"] + [0.4, 0, 0])
+    with pytest.raises(ValueError, match="not of this room"):
+        label.label(folder, device="cpu")
+    assert not (folder / "things.json").exists()
+
+
 def test_without_nets_there_are_the_planes(left):
     out, _ = left
     n = label.label(out, device="cpu")

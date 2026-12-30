@@ -219,16 +219,24 @@ rules for joining were set on the first walk only; what each model weighs was fo
 | or the other name that is right too (cardboard with notes on it is a panel and paper) | 71 % | 74 % |
 | With `--names-live` | 58, 63 % | 61, 69 % |
 | One thing, seen in two pictures, is one | 65 % | 85 % |
-| Two things are two | 99 % | 99 % |
+| Two things within 30 cm of each other are two | 88 % | 91 % |
+| More than half of a thing is under one number | 57 % | 62 % |
 
+If everything were called a box, 13 to 15 % would be right; the commonest name of its size and height gives 26 to 30 %. Another labeller, who did not know the
+names given, looked at 40 entries of each walk: 72 and 61 % right, but only 22 and 17 of the 40 were one whole thing.
+
+- **The numbers are pieces, not things.** Twelve tables in the file were two in the room: a large thing comes in several pieces. Do not count by them.
 - **It knows 34 names** (`names.py`), chosen for a workshop; what is none of them is `other`. Another room will want others. They are words in that file, but how well
   new ones do is not known, and no other room was tried.
-- **`certainty` errs on the modest side.** Of what it calls 0.7 sure some 85 in 100 were right, of what it calls 0.5 sure half.
+- **`certainty` holds from 0.7 on**: 76 to 93 in 100 of those names were right. Below that it promises too much: of what it calls 0.6 sure 36 to 49 in 100. It speaks of the name,
+  not of whether the piece is a whole thing.
+- **Things it was tuned on do better.** Where the same thing stood in one of the ten tuning pictures 72 to 76 % were right, else 53 to 62 %.
 - **Bad at what is flat on a wall**: a pin board, a poster, a screen close to the wall are in part taken for the wall. Two alike that touch, such as two monitors, can
   become one; a crowded bench comes in pieces. What has less than 7 x 7 cm of surface is left out.
-- **Planes** over 1 m2 lay 3 to 4 mm from where the other walk had them, 9 to 12 at 90 %; small ones up to some cm. Which way one looks is known to a degree or two (`sure_deg`).
+- **Planes** over 1 m2 lay 6 to 8 mm from where the other walk had them, 13 at most; small ones up to some cm. A wall can come as two planes. Which way one looks is known to a degree or two (`sure_deg`).
 - **Boxes and tubes** are fitted only where the name says so, and refused where they do not fit, with the reason in `refused`. In these walks most were: a side nobody saw,
-  or a neighbour's points among theirs. On made-up rooms a box's sizes were 9 mm off at the median, 32 at 90 %.
+  or a neighbour's points among theirs. On made-up rooms a box's sizes were 9 mm off at the median, 32 at 90 %; in the two walks 9 of 15 stood on the right thing with about its size. Since then a box of which
+  only one size is known is refused, and `sure_mm` grows where something hides an end. Still: do not measure by them, and a size whose `sure_mm` is `null` is a guess.
 - **`moves`** says how likely such things are to be moved, not what becomes of yours. That small things are carried about within days comes from these two walks,
   two days apart: 20 of 36 stood elsewhere, of 17 large ones none. The other figures are from other people's tables.
 

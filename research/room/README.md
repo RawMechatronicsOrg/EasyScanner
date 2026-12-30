@@ -92,10 +92,13 @@ a rule, 391 places, 34 names, 130 things. What the nets weigh was chosen on ten 
 
 - **Nets.** On single pictures EoMT, LLMDet, SAM and SigLIP 2 together name 68 to 69 % right, any of them alone 43 to 53. A small language model that looks (Qwen3.5-2B) and Grounding DINO add nothing on top. The best open one by its
 own tables, SAM 3, asks for a sign-in with personal data and was left out.
-- **One thing is one.** Pieces are joined by the cubes they cover in the picture, not by lifted clouds: a depth is off as a whole. What does the most is to take the room's planes out of the pieces first: a net's outline of a frame-like
+- **One thing is one**, for 65 % of the pairs on one walk and 85 on the other; in the end 57 and 62 % of the things have more than half of themselves under one number. Pieces are joined by the cubes they cover in the picture, not by lifted clouds: a depth is off as a whole. What does the most is to take the room's planes out of the pieces first: a net's outline of a frame-like
 thing has the wall in it that is seen through.
 - **How likely it moves.** Two days apart, 20 of 36 things of the kinds that are carried about stood elsewhere, of 17 large ones none. Comparing the two walks the program found 8 of 20 that were moved, with 2 false among 33 that stood.
-- **Shapes.** Planes are good enough to use. Of 154 things whose name says box or round 8 became boxes: a side nobody saw, or a neighbour's points among theirs. Looser limits let false ones in.
+- **Shapes.** Planes are good enough to use: those over 1 m2 lay 6 to 8 mm apart between the walks. Boxes are not yet: of 67 to 105 things a walk whose name says box or round 1 to 4 become one, the rest are refused, for a side nobody saw or a
+neighbour's points among theirs. Of 15 looked at 9 stood right. The sizes were told too sure, 15 mm where a chair hid 100; they are told wider now (radiator 614 to 665 mm high, told to 15 to 89), and what has only one known size is refused.
+- **What it is worth beside dull answers.** All "box": 13 to 15 %; the commonest name of its size and height: 26 to 30; this: 66 to 67. But things that stood in one of the ten pictures the weights were chosen on do better, 72 to 76 %, than
+those that did not, 53 to 62: in another room expect the lower.
 - **Back into the first question** it helped nowhere: not as planes for the depth, not as weights for knowing places again. It is good for order, and for comparing days.
 
 ## Worth building next

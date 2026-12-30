@@ -115,14 +115,20 @@ def named(z, P, eyes, nets, live, device, say):
     from names import Names
 
     names, lens = Names(nets, live, device), Lens(told := json.loads(str(z["lens"])), (told["width"], told["height"]))
-    things, at, end, t = Things(P, eyes, names.certain), 0, 0, time.monotonic()
+    things, at, end, t, broken = Things(P, eyes, names.certain), 0, 0, time.monotonic(), 0
     jpg, ends, depth = z["jpg"], z["ends"], z["depth"]
     for i in range(len(ends)):
         shape, begin, at_, end, at = z["shape"][i], end, at, int(ends[i]), at + int(np.prod(z["shape"][i]))
-        rgb = np.ascontiguousarray(np.rot90(lens(cv2.imdecode(jpg[begin:end], 1)), -int(z["turned"][i])))
+        filmed = cv2.imdecode(jpg[begin:end], 1) if end > begin else None
+        if filmed is None:
+            broken += 1
+            continue
+        rgb = np.ascontiguousarray(np.rot90(lens(filmed), -int(z["turned"][i])))
         things.see(Picture(int(z["n"][i]), float(z["t"][i]), depth[at_:at].reshape(shape).astype(np.float32) / UNIT, z["K"][i], z["pose"][i]), *names(rgb))
         if i % 20 == 19:
             say((i + 1) / len(ends), (time.monotonic() - t) / (i + 1) * (len(ends) - i - 1))
+    if broken:
+        print(f"! {broken} of {len(ends)} pictures could not be read", flush=True)
     return things.finish()
 
 
@@ -156,14 +162,19 @@ def shaped(things, P, label, scene):
 def label(folder, nets=None, live=False, device="cuda:0", say=lambda share, left: None):
     """-> how many things"""
     folder = Path(folder)
+    (folder / "room.new").write_bytes((folder / "room.json").read_bytes())  # what cannot be written is better known now than in half an hour
     z = np.load(folder / "seen.npz")
     z = {k: z[k] for k in z.files}  # each once
     P, pose = points(folder), z["pose"].reshape(-1, 4, 4)
+    cubes = grid(z, device)
+    far = cubes.far[tuple(((torch.from_numpy(P[:: max(1, len(P) // 50_000)]).to(device) - cubes.low) / cubes.size).long().clamp_min(0).clamp_max(torch.tensor(cubes.dim, device=device) - 1).T)]
+    if len(P) and (far.abs() < 0.8).float().mean() < 0.9:  # a point lies within a cube of the surface, 0.4 of the band
+        raise ValueError("seen.npz is not of this room")
     eyes = -np.einsum("nji,nj->ni", pose[:, :3, :3], pose[:, :3, 3])
     of, things = named(z, P, eyes, nets, live, device, say) if nets else (np.full(len(P), -1), [])
     torch.cuda.empty_cache()
     told = lambda a: (a[:, :3], a[:, 3], a[:, 4])  # noqa: E731
-    n = write(folder, of, shaped(things, P, of, Scene(grid(z, device), told(z["laser"]), told(z["held"]), eyes)))
+    n = write(folder, of, shaped(things, P, of, Scene(cubes, told(z["laser"]), told(z["held"]), eyes)))
     r = json.loads((folder / "room.json").read_text(encoding="utf8")) | {"things": n}
     (folder / "room.new").write_text(json.dumps(r, indent=1))
     os.replace(folder / "room.new", folder / "room.json")

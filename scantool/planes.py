@@ -351,7 +351,7 @@ def planes(scene, least=0.05, seed=0):
     P = P[np.random.default_rng(0).permutation(len(P))[:60_000]]
     for name, side in (("floor", 1), ("ceiling", -1)):  # level, large, and next to nothing of the room is beyond them: a ceiling hardly looked at is none
         h = side * (P @ scene.up)
-        some = [p for p in ps if side * (p.n @ scene.up) > LEVEL and p.area > 0.3 and np.mean(h < side * (p.middle @ scene.up) - 0.12) < 0.03]
+        some = [p for p in ps if side * (p.n @ scene.up) > LEVEL and p.area > 0.3 and np.mean(h < side * (p.middle @ scene.up) - 0.12) < 0.05]
         if some:
             some[0].name = name
     for p in ps:

@@ -8,7 +8,7 @@ import pytest
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bodies import shape_of  # noqa: E402
+from bodies import Box, _end, shape_of  # noqa: E402
 from fuse import Room  # noqa: E402
 from planes import Scene, planes, shapes  # noqa: E402
 
@@ -144,6 +144,28 @@ def test_a_box_comes_out_in_its_size_and_says_what_of_it_was_seen(noise):
     assert (off < 3 * np.array(shape["sure_mm"]["size"], float)[np.argsort(size)] / 1000).all()
     assert sorted(shape["faces"].values())[0] < 0.1 < 0.8 < sorted(shape["faces"].values())[-2]  # nobody saw what it stands on
     assert np.linalg.norm(np.array(shape["centre"]) - [-0.4, 0.2, 0.09]) < 0.02
+
+
+def test_an_end_that_something_hides_in_part_is_less_sure():
+    R = np.array([[np.cos(TURN), np.sin(TURN), 0], [-np.sin(TURN), np.cos(TURN), 0], [0, 0, 1.0]])
+    b = Box(R, R @ [-0.4, -0.2, 0] + [-0.15, -0.1, -0.18], R @ [-0.4, -0.2, 0] + [0.15, 0.1, 0])
+    b.faces = [(1, 1)]  # one side of it, which ends at 0.15; of its height of 0.18 the lower part is hidden there
+    got = []
+    for hidden in (0.0, 0.07, 0.2):
+        s = Scene(made("box", unseen=lambda X: ((X @ R.T)[..., 0] > b.high[0] + 0.005) & (X[..., 2] > -hidden)), None, None, EYES)
+        got.append(_end(s, b, 0, 1, b.high[0] + 0.01))
+    assert [g[1] for g in got] == ["edge", "edge", "open"] and all(abs(g[0] - b.high[0]) < 0.02 for g in got)
+    assert got[0][2] < 0.02 and 2 * got[0][2] < got[1][2] < 0.08
+
+
+def test_a_box_of_which_one_size_is_known_is_none():
+    b = Box(np.eye(3), np.zeros(3), np.array([0.2, 0.2, 0.2]))
+    b.faces, b.sigma = [(0, 1), (1, 1), (2, 1)], np.array([[0.006, 0.006], [np.inf, 0.006], [np.inf, 0.006]])
+    assert not b.deep()
+    b.sigma[1, 0] = 0.012
+    assert b.deep() and np.isfinite(b.sure()).tolist() == [True, True, False]
+    b.sigma[1, 0] = 0.05  # as good as unknown
+    assert not b.deep()
 
 
 def test_a_tube_comes_out_round():
