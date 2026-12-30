@@ -341,8 +341,8 @@ class Pair(st.Guide):
         """What a program says of phone a and b, in the words of the screen."""
         return re.sub(r"\b([Pp])hone ([ab])\b", lambda m: ("The " if m[1] == "P" else "the ") + self.called(EYES.index(m[2])), text)
 
-    def phone(self, method, path, body=None):
-        return super().phone(method, path, body, self.urls[self.at], self.called(self.at))
+    def whom(self):
+        return self.urls[self.at], self.called(self.at)
 
     # ── what the page gets ──
 

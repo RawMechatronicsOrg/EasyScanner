@@ -517,15 +517,19 @@ class Guide:
             self.kept(mode=mode)
             note(f"mode    {self.MODES[mode][0]}")
 
-    def phone(self, method, path, body=None, at=None, name="phone"):
-        """The phone's answer to a request. `at`: its address, where it is not the only one, and what it is called."""
-        at = at or self.a.phone
+    def phone(self, method, path, body=None):
+        """The phone's answer to a request."""
+        at, name = self.whom()
         try:
             return json.loads(http(method, at + path, body)[1])
         except urllib.error.HTTPError as e:
             raise Trouble(f"The {name} refused", f"{method} {path}: {e.read()[:300].decode('utf8', 'replace')}") from e
         except OSError as e:
             raise Trouble(f"The {name} does not answer", "", ["Is EasyScanner open on it, in Hosted mode?", "Are the phone and this PC on the same Wi-Fi?", f"Is its address still {at}?"], str(e)) from e
+
+    def whom(self):
+        """The address of the phone that is asked, and what it is called."""
+        return self.a.phone, "phone"
 
     def leads(self):
         """Whether what is picked on the start screen is for this guide."""
