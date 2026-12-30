@@ -8,6 +8,8 @@ use std::process::ExitCode;
 use easyscanner_host::boardless;
 use easyscanner_host::live::{self, HostedOptions, LiveOptions, ServeOptions};
 use easyscanner_host::net::{self, Net};
+use easyscanner_host::pair;
+use easyscanner_host::readout;
 use easyscanner_host::record::{self, RecordOptions, Until};
 use easyscanner_host::refine::When;
 use easyscanner_host::replay::{self, Options, Source, Step};
@@ -19,6 +21,10 @@ easyscanner-host record <phone> --out <dir> (--seconds <s> | --until-enter) [opt
 easyscanner-host replay <capture> [options]
 easyscanner-host live <phone> --out <dir> [options]
 easyscanner-host serve --out <dir> [--port 8090] [options]
+easyscanner-host pair <phone a> <phone b> --out <dir> --calibrations <dir>
+                 --strobe <board> [options]
+easyscanner-host replay-pair <pair capture> [options]
+easyscanner-host readout <phone> --strobe <board> [--lock] [--iso <n>]
 
 record: drives a phone in hosted mode (protocol easyscanner.hosted 1, the
 app's hosted mode switched on; <phone> is http://<ip>[:<port>], port 8080 by
@@ -177,6 +183,71 @@ live and serve:
 The film is decoded with ffmpeg and ffprobe, which must be on the PATH.
 Log level: EASYSCANNER_LOG=error|warn|info|debug (default warn).";
 
+const USAGE_PAIR: &str = "
+pair: two phones on one mount in one scan (docs/TWO_PHONES.md), both in
+hosted mode as for live: a is the left one, seen from behind the scanner.
+One strobe board lights both: each flash comes while every row of both
+shutters is open. Each phone's stream is a capture with an engine of its own,
+<dir>/<pair_id>/a and b, with pair.json, pair.jsonl (which flash lit which
+frame) and joint/, what both gave together. A phone that drops out does not
+end the scan, the other goes on. An engine command goes to both engines.
+
+  --strobe <board>   http://<ip> of the strobe board, as live's
+  --calibrations <folder>
+                     its folder two/ is the pair's: two/pair.json, and in two/a
+                     and two/b each phone's own files, read at the start and
+                     written as its engine saves them. Without two/pair.json
+                     each phone goes by itself, as while they are calibrated
+  --readout-ns <n>, --readout-ns-b <n>
+                     from the first row of the shutter to the last, of a and of
+                     b: 29650000 for a Galaxy A23, whatever the phone reports
+  --fps <n>          both phones' frame rate (default: the highest whole one, 30
+                     at most, at which one flash fits both shutters however they
+                     stand to each other: 15 for two A23, 19 with a readout of
+                     15 ms beside one)
+  --exposure-ns <n>  default: a frame less 0.32 ms
+  --iso <n>, --iso-b <n>
+                     a's and b's; b's is a's where it is not given
+  --flash <o>=<us>   as live's; the laser goes with every flash. Default a=300
+                     b=300 c=300 d=2500
+  --no-measure       do not measure the flash's moment in the pictures first
+  --script <steps>   scan (the default) or none: only commands typed
+  --boardless        carry the scan on where the board is out of sight, by
+                     two/a/boardless.json and two/b/boardless.json
+  --adjust <when>    live (the default), end or off: both phones' frames fitted
+                     to each other
+  --seconds, --lock, --lock-iso, --lock-exposure-ns, --bitrate,
+  --bitrate-mode, --max-long-side, --key-frame-s, --imu-hz, --no-results,
+  --config, --chunk-s, --max-side, --quiet, --no-stdin, --board-s, --room
+                     as live's, for both phones
+  --control <port>   as live's: a command's answer has both engines' ({\"a\",
+                     \"b\"}), status has eyes.a and eyes.b, joint, strobe, gone
+  --view <port>      as live's: /frame?eye=b is b's, /cloud what both gave
+
+replay-pair: a pair's capture through two new engines and what joins them,
+the frames in the order of their flashes, the same every time. Into <dir>/a
+and <dir>/b, each as replay writes one, and <dir>/joint.
+
+  --out <dir>        default <pair capture>.replay
+  --calibrations <folder>
+                     two/pair.json and boardless.json from there, not from the
+                     capture
+  --boardless, --adjust <when> (default end)
+                     as pair's
+  --script <steps>   as replay's, though the captures have an engine's log
+  --source, --config, --sidecar-meta, --force, --board-s, --room
+                     as replay's, for both phones; without a log a frame's flash
+                     is what pair.jsonl and its sidecar record say, and the
+                     readout is pair.json's
+
+readout: how long the phone's camera takes from its first row to its last,
+by the board's flashes: a minute or less, nothing is kept. Phones report it
+wrong. Hold the phone still before something plain that the LEDs light, in a
+dark room. What it prints goes to live and pair as --readout-ns.
+
+  --strobe <board>, --lock, --lock-iso <n>, --lock-exposure-ns <n>, --iso <n>
+                     as live's";
+
 /// Log lines of the engine to stderr.
 struct StderrLog(log::LevelFilter);
 
@@ -284,12 +355,60 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        Some("pair") => match pair_options(&args[1..]) {
+            Ok((phones, o)) => match pair::run([&phones[0], &phones[1]], &o) {
+                Ok(s) => {
+                    println!("{s}");
+                    if s.done() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+                }
+                Err(e) => {
+                    eprintln!("easyscanner-host pair: {e}");
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => {
+                eprintln!("easyscanner-host: {e}\n{USAGE_PAIR}");
+                ExitCode::from(2)
+            }
+        },
+        Some("replay-pair") => match replay_pair_options(&args[1..]) {
+            Ok(o) => match pair::replay(&o) {
+                Ok(s) => {
+                    println!("{s}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("easyscanner-host replay-pair: {e}");
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => {
+                eprintln!("easyscanner-host: {e}\n{USAGE_PAIR}");
+                ExitCode::from(2)
+            }
+        },
+        Some("readout") => match readout_options(&args[1..]) {
+            Ok((phone, board, lock, iso)) => match readout::run(&phone, &board, lock.as_ref(), iso) {
+                Ok(r) => {
+                    println!("{r}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("easyscanner-host readout: {e}");
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => {
+                eprintln!("easyscanner-host: {e}\n{USAGE_PAIR}");
+                ExitCode::from(2)
+            }
+        },
         Some("--version" | "-V") => {
             println!("easyscanner-host {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         Some("--help" | "-h" | "help") | None => {
-            println!("{USAGE}");
+            println!("{USAGE}\n{USAGE_PAIR}");
             ExitCode::SUCCESS
         }
         Some(other) => {
@@ -603,6 +722,183 @@ fn serve_options(args: &[String]) -> Result<(std::net::SocketAddr, LiveOptions, 
     });
     so.allow = if allow.is_empty() { net::default_allow(bind) } else { allow };
     Ok((std::net::SocketAddr::new(bind, port), o, so))
+}
+
+/// What `--boardless` of a pair begins with: each phone's own file is found in its folder.
+fn pair_boardless(wait: bool) -> boardless::Options {
+    boardless(String::new(), wait)
+}
+
+fn pair_options(args: &[String]) -> Result<([String; 2], pair::Options), String> {
+    let mut phones: Vec<String> = Vec::new();
+    let (mut strobe, mut pulses, mut measure) = (None::<String>, Vec::new(), true);
+    let (mut trial, mut out, mut calibrations) = (Trial::default(), None, None);
+    let pulse = |output, width_us| strobe::Pulse { output, width_us, every: 1, phase: 0 };
+    let mut o = pair::Options {
+        out: PathBuf::new(),
+        calibrations: PathBuf::new(),
+        strobe: strobe::Options { url: String::new(), pulses: vec![pulse('a', 300), pulse('b', 300), pulse('c', 300), pulse('d', 2500)], measure: true },
+        lock: None,
+        open: json!({}),
+        fps: None,
+        exposure_ns: None,
+        iso: [None; 2],
+        readout_ns: [None; 2],
+        config: None,
+        scan: true,
+        adjust: When::Live,
+        boardless: None,
+        chunk_s: 5.0,
+        max_side: None,
+        print: true,
+        seconds: None,
+        stdin: true,
+        control: None,
+        view: None,
+        give_up: easyscanner_stream::life::GIVE_UP,
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
+        match a.as_str() {
+            "--out" => out = Some(PathBuf::from(value("--out")?)),
+            "--calibrations" => calibrations = Some(PathBuf::from(value("--calibrations")?)),
+            "--strobe" => strobe = Some(value("--strobe")?),
+            "--flash" => pulses.push(strobe::Pulse::parse(&value("--flash")?).map_err(|e| format!("--flash {e}"))?),
+            "--no-measure" => measure = false,
+            "--lock" => {
+                o.lock.get_or_insert_with(|| json!({}));
+            }
+            "--lock-iso" => o.lock.get_or_insert_with(|| json!({}))["iso"] = number::<i64>("--lock-iso", value("--lock-iso")?)?.into(),
+            "--lock-exposure-ns" => o.lock.get_or_insert_with(|| json!({}))["exposure_ns"] = number::<i64>("--lock-exposure-ns", value("--lock-exposure-ns")?)?.into(),
+            "--fps" => o.fps = Some(number::<std::num::NonZeroU32>("--fps", value("--fps")?)?.get()),
+            "--exposure-ns" => o.exposure_ns = Some(number("--exposure-ns", value("--exposure-ns")?)?),
+            "--iso" => o.iso[0] = Some(number("--iso", value("--iso")?)?),
+            "--iso-b" => o.iso[1] = Some(number("--iso-b", value("--iso-b")?)?),
+            "--readout-ns" => o.readout_ns[0] = Some(number("--readout-ns", value("--readout-ns")?)?),
+            "--readout-ns-b" => o.readout_ns[1] = Some(number("--readout-ns-b", value("--readout-ns-b")?)?),
+            "--bitrate" => o.open["bitrate"] = number::<i64>("--bitrate", value("--bitrate")?)?.into(),
+            "--bitrate-mode" => o.open["bitrate_mode"] = Value::from(value("--bitrate-mode")?),
+            "--max-long-side" => o.open["max_long_side"] = number::<i64>("--max-long-side", value("--max-long-side")?)?.into(),
+            "--key-frame-s" => o.open["key_frame_s"] = number::<i64>("--key-frame-s", value("--key-frame-s")?)?.into(),
+            "--imu-hz" => o.open["imu_hz"] = number::<i64>("--imu-hz", value("--imu-hz")?)?.into(),
+            "--no-results" => o.open["results"] = json!(false),
+            "--config" => o.config = Some(json_file(&value("--config")?)?),
+            "--script" => {
+                o.scan = match value("--script")?.as_str() {
+                    "scan" => true,
+                    "none" => false,
+                    s => return Err(format!("--script {s:?}: scan or none (a pair is calibrated by commands)")),
+                }
+            }
+            "--adjust" => o.adjust = when(value("--adjust")?)?,
+            "--boardless" => o.boardless = Some(pair_boardless(false)),
+            "--board-s" => trial.board_s = Some(number("--board-s", value("--board-s")?)?),
+            "--room" => trial.room = true,
+            "--no-board" => trial.no_board = true,
+            "--chunk-s" => o.chunk_s = number("--chunk-s", value("--chunk-s")?)?,
+            "--max-side" => o.max_side = Some(number("--max-side", value("--max-side")?)?),
+            "--quiet" => o.print = false,
+            "--seconds" => o.seconds = Some(number("--seconds", value("--seconds")?)?),
+            "--control" => o.control = Some(number("--control", value("--control")?)?),
+            "--view" => o.view = Some(number("--view", value("--view")?)?),
+            "--no-stdin" => o.stdin = false,
+            s if s.starts_with("--") => return Err(format!("no option {s}")),
+            s => phones.push(s.to_string()),
+        }
+    }
+    trial.of(&mut o.boardless)?;
+    if !pulses.is_empty() {
+        if pulses.iter().enumerate().any(|(i, p)| pulses[..i].iter().any(|q| q.output == p.output)) {
+            return Err("--flash: one pulse an output".into());
+        }
+        o.strobe.pulses = pulses;
+    }
+    (o.strobe.url, o.strobe.measure) = (strobe.ok_or("--strobe: the board whose flashes the two phones share")?, measure);
+    o.out = out.ok_or("--out: where the capture goes")?;
+    o.calibrations = calibrations.ok_or("--calibrations: the folder whose two/ is the pair's")?;
+    o.iso[1] = o.iso[1].or(o.iso[0]);
+    let phones = <[String; 2]>::try_from(phones).map_err(|p| format!("two phones, a and b: http://<ip>[:<port>] each ({} given)", p.len()))?;
+    Ok((phones, o))
+}
+
+fn replay_pair_options(args: &[String]) -> Result<pair::ReplayOptions, String> {
+    let (mut capture, mut out, mut trial) = (None::<PathBuf>, None, Trial::default());
+    let mut o = pair::ReplayOptions {
+        pair: PathBuf::new(),
+        out: PathBuf::new(),
+        calibrations: None,
+        source: Source::Auto,
+        config: None,
+        script: None,
+        sidecar_meta: false,
+        force: false,
+        adjust: When::End,
+        boardless: None,
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
+        match a.as_str() {
+            "--out" => out = Some(PathBuf::from(value("--out")?)),
+            "--calibrations" => o.calibrations = Some(PathBuf::from(value("--calibrations")?)),
+            "--source" => {
+                o.source = match value("--source")?.as_str() {
+                    "auto" => Source::Auto,
+                    "raw" => Source::Raw,
+                    "film" => Source::Film,
+                    s => return Err(format!("--source {s:?}: auto, raw or film")),
+                }
+            }
+            "--config" => o.config = Some(json_file(&value("--config")?)?),
+            "--script" => o.script = Some(value("--script")?.split(',').map(|s| Step::named(s.trim()).ok_or_else(|| format!("--script: no step {s:?}"))).collect::<Result<_, _>>()?),
+            "--sidecar-meta" => o.sidecar_meta = true,
+            "--force" => o.force = true,
+            "--adjust" => o.adjust = when(value("--adjust")?)?,
+            "--boardless" => o.boardless = Some(pair_boardless(true)),
+            "--board-s" => trial.board_s = Some(number("--board-s", value("--board-s")?)?),
+            "--room" => trial.room = true,
+            "--no-board" => trial.no_board = true,
+            s if s.starts_with("--") => return Err(format!("no option {s}")),
+            s if capture.is_none() => capture = Some(PathBuf::from(s)),
+            s => return Err(format!("one pair's capture at a time ({s:?})")),
+        }
+    }
+    trial.of(&mut o.boardless)?;
+    o.pair = capture.ok_or("which pair's capture?")?;
+    o.out = out.unwrap_or_else(|| {
+        let mut name = o.pair.file_name().map(|n| n.to_os_string()).unwrap_or_else(|| "pair".into());
+        name.push(".replay");
+        o.pair.with_file_name(name)
+    });
+    Ok(o)
+}
+
+/// The phone, the board, the lock and the ISO.
+fn readout_options(args: &[String]) -> Result<(String, String, Option<Value>, Option<i64>), String> {
+    let (mut phone, mut board, mut lock, mut iso) = (None::<String>, None, None::<Value>, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
+        match a.as_str() {
+            "--strobe" => board = Some(value("--strobe")?),
+            "--lock" => {
+                lock.get_or_insert_with(|| json!({}));
+            }
+            "--lock-iso" => lock.get_or_insert_with(|| json!({}))["iso"] = number::<i64>("--lock-iso", value("--lock-iso")?)?.into(),
+            "--lock-exposure-ns" => lock.get_or_insert_with(|| json!({}))["exposure_ns"] = number::<i64>("--lock-exposure-ns", value("--lock-exposure-ns")?)?.into(),
+            "--iso" => iso = Some(number("--iso", value("--iso")?)?),
+            s if s.starts_with("--") => return Err(format!("no option {s}")),
+            s if phone.is_none() => phone = Some(s.to_string()),
+            s => return Err(format!("one phone at a time ({s:?})")),
+        }
+    }
+    Ok((phone.ok_or("which phone? http://<ip>[:<port>]")?, board.ok_or("--strobe: the board that flashes")?, lock, iso))
+}
+
+fn json_file(p: &str) -> Result<Value, String> {
+    let text = std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("{p}: {e}"))
 }
 
 #[cfg(test)]

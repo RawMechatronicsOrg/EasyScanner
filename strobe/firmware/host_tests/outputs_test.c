@@ -91,6 +91,20 @@ int main(void)
     CHECK(llabs(rises[25] - frames) <= 1 && llabs(2 * rises[33] - frames) <= 2);
     CHECK(longest[25] <= 2050 && outputs_state().late_max_us <= 45);
 
+    /* the same with a laser kept awake halfway, asked for again at any moment, right after that pulse too: no flash is lost by it */
+    outputs_stop();
+    until(now + 100000, 0);
+    forget();
+    t0 = now + 1000, begun = now;
+    while (now < begun + 1000 * FRAME) {
+        t = train(t0, 60 * FRAME);
+        t.ch[3] = (strobe_channel_t){ .width_us = 1500, .delay_us = 250, .every = 1, .keep_us = 500 };
+        outputs_run(&t);
+        until(now + 20 * FRAME + rand() % FRAME, 40);
+    }
+    frames = (now - t0) / FRAME + 1;
+    CHECK(llabs(rises[25] - frames) <= 1 && llabs(rises[33] - 2 * frames) <= 4);
+
     /* its phase moved about at random moments: never two flashes within half a frame, none longer than asked */
     int64_t last = fell[25], gap = INT64_MAX;
     int seen = rises[25];

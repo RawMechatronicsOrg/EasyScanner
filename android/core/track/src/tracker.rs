@@ -45,6 +45,8 @@ const STRAYS: (f64, f64) = (0.08, 0.03);
 /// A pose found after a loss that is turned by more of these than the gyroscope says, or by more than so many deg, is not taken before
 /// another was looked for: the one that more of the points agree with. On the films the wrong one had nine tenths of the right one's.
 const TURNED: (f64, f64) = (2.0, 0.3);
+/// How far off, deg, another camera's word on this one's turn may be, 1 sigma.
+const GUESS_DEG: f64 = 0.2;
 /// Looks a point keeps.
 const REFS: usize = 6;
 /// The coarse search's level of the pyramid, how many pieces it asks, and how far, in that level's pixels, for a frame's
@@ -654,6 +656,23 @@ impl Tracker {
         if let Some(i) = &mut self.inertia {
             i.forget();
         }
+    }
+
+    /// Where the camera was at the last picture by somebody who still knows, good to `mm`: another camera on the same mount. It is for a
+    /// way that is lost, and no pose of this map: the next picture is looked at from there, and only what is found in it counts.
+    pub fn guess(&mut self, pose: &Pose, mm: f64) {
+        let Some(here) = self.pose.filter(|_| self.lost > 0) else { return };
+        if !self.now.laid {
+            // a part begun since has no place on the board's map yet: that one goes on, with this place in it
+            let Some(i) = self.aside.iter().position(|p| p.laid) else { return };
+            self.back(i, &within(&here, pose));
+        }
+        let rate = self.rate(self.t);
+        if let Some(i) = &mut self.inertia {
+            i.again(pose, self.t, &doubt(GUESS_DEG, mm.max(1.0)), Some((hands(self.speed), rate)));
+        }
+        // as after the first picture without a pose: what the sensors say from here is worth something again
+        (self.pose, self.lost) = (Some(*pose), 1);
     }
 
     // ── motion ──
@@ -2457,6 +2476,52 @@ mod tests {
     }
 
     /// As a quick turn to a wall it never saw: from one picture to the next nothing it knows is left.
+    /// Three seconds of dark with a gyroscope that strays, then another camera's word on where this one is, `aside` mm wrong: how many
+    /// frames until a pose is told, and how far off the worst of them is.
+    fn helped(aside: Option<f64>) -> (Option<usize>, f64) {
+        let mut k = knocked(Broken::Not, Broken::Not, 9.0, None, 0.9);
+        let (scene, mut dark, mut back, mut worst) = (blots(), 0, None, 0f64);
+        for i in 0..240 {
+            let t = 1.0 + i as f64 / 30.0;
+            let mut f = filmed(&scene, &hand, t, 0.0);
+            if (5.0..8.0).contains(&t) {
+                f.grey.px.fill(90);
+            }
+            if let Some(mm) = aside.filter(|_| t >= 8.0 && k.lost > 0) {
+                let p = hand(t - 1.0 / 30.0);
+                k.guess(&Pose { r: mat_mul(&rodrigues([0.0, 0.002, 0.0]), &p.r), t: add(p.t, [mm, 0.0, 0.0]) }, 1.0);
+            }
+            let truth = hand(t);
+            let got = k.step(f, (t < 4.0).then_some((truth, STILL)), None);
+            if t < 8.0 {
+                dark = i;
+            } else if let Some(p) = &got.pose {
+                back.get_or_insert(i - dark - 1);
+                worst = worst.max(crate::board::off(p, &truth, 360.0, 450.0));
+            }
+        }
+        (back, worst)
+    }
+
+    #[test]
+    fn another_cameras_word_brings_a_lost_way_back_at_once_and_a_wrong_one_does_no_harm() {
+        let (alone, _) = helped(None);
+        let (told, worst) = helped(Some(1.5));
+        assert!(told.is_some_and(|n| n <= 1) && worst < 1.2, "{told:?} {worst:.2}");
+        assert!(alone.is_none_or(|n| n > 3), "it finds back as soon by itself: {alone:?}");
+        // where it is not, nothing is found, or the true place is
+        let (_, worst) = helped(Some(60.0));
+        assert!(worst < 1.2, "{worst:.2}");
+    }
+
+    #[test]
+    fn a_way_that_is_not_lost_takes_nobodys_word() {
+        let (mut k, p) = learnt(&blots());
+        let believed = k.believed();
+        k.guess(&Pose { r: p.r, t: add(p.t, [50.0, 0.0, 0.0]) }, 1.0);
+        assert_eq!(k.believed().map(|p| p.t), believed.map(|p| p.t));
+    }
+
     #[test]
     fn a_place_never_seen_is_mapped_from_where_the_sensors_put_it() {
         let (seen, turned) = (blots(), Grey { px: blots().px.into_iter().rev().collect(), ..blots() });

@@ -265,7 +265,8 @@ def main():
         light = []
         for side, v in ((a, va), (b, vb)):
             f = np.load(side.folder / "work" / "lamp.npz")
-            light += [(texture.Lamp(f["p"]), f["white"])] * len(v)
+            lamps = [(texture.Lamp(p), white) for p, white in zip(np.atleast_2d(f["p"]), np.atleast_2d(f["white"]))]  # a phone's each
+            light += [lamps[n] for n in v.phone]
         k = texture.Baker(J, texture.unwrap(J), 2048, Both([va, vb]), light, texture.card())
         texture.align_views(k, r)
         rgb, unseen = texture.bake(k, r)

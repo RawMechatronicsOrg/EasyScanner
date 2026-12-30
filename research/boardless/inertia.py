@@ -40,7 +40,8 @@ class Accelerometer:
         ts, felt, nearest = self.s[near, 0], self.s[near, 1:] @ gyro.R.T, nearest[near]
         place = -np.einsum("nji,nj->ni", R, T)
         first = np.searchsorted(times, np.arange(times[0], times[-1] - window, window))
-        spans = [np.arange(a, b) for a, b in zip(first, np.searchsorted(times, times[first] + window)) if b - a > 0.6 * 30 * window]
+        often = 1 / np.median(np.diff(times))  # frames a second
+        spans = [np.arange(a, b) for a, b in zip(first, np.searchsorted(times, times[first] + window)) if b - a > 0.6 * often * window]
         if len(spans) < 8:
             return None
 

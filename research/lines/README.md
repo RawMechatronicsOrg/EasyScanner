@@ -22,6 +22,7 @@ leaves the new calibrations on the phone in place of its own.
 | `size.py` | A box's length, width and height in a cloud: `size.py scan.ply scan_adjusted.ply --true LxWxH` |
 | `test_size.py` | `size.py` on boxes whose sizes are known |
 | `strobed.py`, `strobed.html`, `shelf.py` | A scan in a dark room by flashes ([strobe/](../../strobe/README.md)), guided on this PC's screen, http://127.0.0.1:8770: [below](#the-guided-scan) |
+| `twophones.py` | The same with two phones on one mount: [below](#with-two-phones) |
 | `cover.py` | What a running scan has not reached yet, by its live points, for the guide |
 | `test_strobed.py` | The guide without a phone, on frames made up there |
 | `room.py` | A walk through a room, the laser's plane calibrated from 0.7 to 1.6 m. By itself it leaves a film for [splat/](../splat/README.md); the guide's third mode, the [Scan Tool](../../scantool/README.md), stands on it and builds the room meanwhile |
@@ -69,6 +70,45 @@ The numbers and the log on the screen are the engine's, the tracker's and the ho
 or `--voice` switches it on.
 
 `python research/lines/test_strobed.py` tests it without a phone. What only a phone can show, the flash, the picture and the engine, it does not.
+
+### With two phones
+
+```
+python research/lines/strobed.py --phone http://LEFT:8080 --phone http://RIGHT:8080 --strobe http://BOARD --config engine.json --out DIR --open
+```
+
+`--phone` twice: two phones on one mount with the laser between them ([TWO_PHONES.md](../../docs/TWO_PHONES.md)), the left one first, seen from
+behind the scanner. The start screen then has **One phone / Two phones** beside the way to scan; what was picked last is kept. One phone is the first one,
+with the calibration it always had. The scan tool walks with one. `--readout-ns` and `--readout-ns-b` are the readouts of the first and the second.
+
+**The start screen** lists both phones, a on the left and b on the right, with the number each shows on its screen, and what one lacks: it does not answer,
+cannot stream, has no gyroscope, or its app is too old for the flash. "Swap left and right" where they stand the other way round. As long as anything is
+missing there is no start.
+
+**Both pictures** are on every screen that has one, with a mark on the phone that sees no board, no line, has lost its way or is gone. The phones stand on the
+mount, so the pictures, the calibration's maps and the phones on the stage are turned upright (`sensor_orientation` of `/capabilities`): what the hand does to
+the left is to the left there too. That is for the screen alone; everything that is computed is in the sensor's own picture.
+
+The calibration of the two is one of their own, in `calibrations/two`; it is made in one go, and one phone's is left alone:
+
+| Step | |
+|---|---|
+| Focus, Lights | As with one phone, for each. The shutters stay open twice as long, so the room has to be twice as dark. The flash is measured for the one and then for the other: half a minute |
+| Cameras | A map for each phone, both filled by the same hand. One slice blinks at a time, on the map that is further behind. Then a minute of film in which both see the board |
+| Laser | The line drawn over the bare board until both have found its plane and have seen it for half a minute |
+| Mount | [`calibrate.py`](../pair/) works out both cameras, the laser and how the phones sit, from the two films; the phones may be put down. What it refuses it says, and what to film again |
+
+It is gathered in `calibrations/two-new`, and takes the place of the one before it only when it is good. **It holds as long as both phones stay in the mount
+as they are.** Where the host finds during a scan that they moved, a line on every screen says so until it is calibrated again, or told that all is well.
+
+**The scan** is that of one phone. The mount is steady when one of the two holds it: a phone that lost its way while the other holds is marked and that is
+all. The sides and what is still missing are counted by the lines of both. A phone that drops out is said once, the scan goes on with the other, and its
+coming back is said. While the two contradict each other about where they are, nothing is scanned and nothing counts: it asks to show both the board.
+The cloud that is shown and measured is `scan_adjusted_laser.ply` ([why](../../docs/TWO_PHONES.md#the-plane-of-light)). The gaps and the model are worked
+out from what both filmed, also where the host could not join them; in the list of scans it is one row, "two phones".
+
+`twophones.py` is the part for two: what of the guide there is two of, and how what two say is made one word.
+**No two phones have been led by it yet**: it was tried with phones, a flash controller and a host that were made up.
 
 ## How to read it
 

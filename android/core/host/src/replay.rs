@@ -47,7 +47,9 @@ use serde_json::{Value, json};
 use crate::boardless::{self, Boardless};
 use crate::capture::{CAPTURE_JSON, Capture, LogCmd, LogFrame, LogLine, RUN_JSON};
 use crate::film::Film;
+use crate::live::{Tap, Tapped, empties};
 use crate::refine::{Refiner, When};
+use crate::strobe::Moment;
 use crate::view::View;
 use crate::yuv::{Clips, Colour, I420, MAX_SIDE};
 
@@ -381,12 +383,26 @@ fn unused_by(p: PathBuf, taken: impl Fn(&Path) -> bool) -> PathBuf {
     nth(hi)
 }
 
+/// One of two replays that run in turns, and what is known of its frames ([`crate::pair`]).
+pub(crate) trait InTurn: Tap {
+    /// By the script, though the capture has an engine's log.
+    fn by_script(&self) -> bool;
+    /// The engine, in this folder, is configured with this; before anything else is given to it.
+    fn begin(&mut self, engine_dir: &Path, config: &Value) -> Result<(), String>;
+    /// Before anything that comes with the frame at `ts_ns`.
+    fn wait(&mut self, ts_ns: i64);
+    /// Without a log: what lit the frame.
+    fn lit(&self, ts_ns: i64, meta: &mut FrameMeta);
+    fn flash(&self, ts_ns: i64) -> Option<Moment>;
+}
+
 struct Replay<'a> {
     cap: &'a Capture,
     out: PathBuf,
     engine: Engine,
     follow: Option<Boardless>,
     refine: Option<Refiner>,
+    pair: Option<Box<dyn InTurn>>,
     source: Source,
     clips: Clips,
     film: Option<Film>,
@@ -406,7 +422,7 @@ struct Replay<'a> {
 }
 
 /// `p` with its longest existing part's links resolved, the rest appended.
-fn resolved(p: &Path) -> PathBuf {
+pub(crate) fn resolved(p: &Path) -> PathBuf {
     let mut tail = Vec::new();
     let mut at = p.to_path_buf();
     loop {
@@ -424,8 +440,17 @@ fn resolved(p: &Path) -> PathBuf {
 }
 
 pub fn run(o: &Options) -> Result<Summary, String> {
-    let cap = Capture::open(&o.capture)?;
+    run_in_turn(o, None)
+}
+
+/// [`run`], as one of two.
+pub(crate) fn run_in_turn(o: &Options, mut pair: Option<Box<dyn InTurn>>) -> Result<Summary, String> {
+    let mut cap = Capture::open(&o.capture)?;
+    if pair.as_ref().is_some_and(|p| p.by_script()) {
+        cap.engine_log = None;
+    }
     let adjust = match o.adjust {
+        _ if pair.is_some() => When::Off,
         When::Off if o.boardless.is_some() => if o.pace { When::Live } else { When::End },
         a => a,
     };
@@ -443,7 +468,7 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         }
         None => {
             let mut cfg = script_config(&cap, o.config.clone().unwrap_or_else(|| json!({})));
-            if adjust != When::Off {
+            if adjust != When::Off || pair.is_some() {
                 Refiner::needs(&mut cfg);
             }
             (Some(cfg.to_string()), false)
@@ -487,6 +512,9 @@ pub fn run(o: &Options) -> Result<Summary, String> {
     if answer != "ok" {
         return Err(format!("the replay's own log: {answer}"));
     }
+    if let Some(p) = &mut pair {
+        p.begin(&out.join("engine"), &given)?;
+    }
     let results = out.join("results.jsonl");
     let results = BufWriter::new(File::create(&results).map_err(|e| format!("{}: {e}", results.display()))?);
     let clips = if o.source == Source::Film { Clips::default() } else { Clips::index(&cap.yuv)? };
@@ -499,6 +527,7 @@ pub fn run(o: &Options) -> Result<Summary, String> {
         engine,
         follow,
         refine,
+        pair,
         source: o.source,
         clips,
         film,
@@ -621,6 +650,9 @@ impl Replay<'_> {
         if let Some(r) = &mut self.refine {
             r.imu(kind, &ts, &xyz);
         }
+        if let Some(p) = &mut self.pair {
+            p.imu(kind, &ts, &xyz);
+        }
         self.s.imu_given += ts.len();
     }
 
@@ -638,7 +670,11 @@ impl Replay<'_> {
         // what is said of the frame, and compared with a log, is the engine's own
         let o = out[..h::LEN].to_vec();
         if let Some(b) = &mut self.follow {
-            let dots = self.refine.as_ref().and_then(Refiner::preview).map_or_else(|| self.engine.cloud_preview().1, |p| p.1);
+            let joined = || self.pair.as_ref().and_then(|p| p.preview());
+            let dots = self.refine.as_ref().and_then(Refiner::preview).or_else(joined).map_or_else(|| self.engine.cloud_preview().1, |p| p.1);
+            if b.is_lost() && let Some((pose, mm)) = self.pair.as_ref().and_then(|p| p.elsewhere()) {
+                b.guess(&pose, mm);
+            }
             b.frame(&f.frame(), ts_ns, meta, dots, self.refine.as_ref().and_then(Refiner::confirmed), &mut out);
             if let Some(r) = &mut self.refine {
                 r.print(b.shape());
@@ -650,6 +686,11 @@ impl Replay<'_> {
             if let Some(since) = self.follow.as_mut().and_then(Boardless::doubt) {
                 self.s.notes.extend(r.doubt(since));
             }
+        }
+        if let Some(p) = &mut self.pair {
+            let b = self.follow.as_mut();
+            let (parts, doubt, shape) = b.map(|b| (b.parts(), b.doubt(), b.shape().cloned())).unwrap_or_default();
+            p.frame(Tapped { ts_ns, meta: *meta, flash: p.flash(ts_ns), out: &out, frame: &f.frame(), parts, doubt, shape });
         }
         if self.view.asked() {
             self.view.frame(ts_ns, (f.w, f.h), [&f.y[..], &f.u, &f.v].concat(), Colour::CAMERA, &out, self.follow.as_ref().and_then(Boardless::part));
@@ -697,7 +738,14 @@ impl Replay<'_> {
             self.s.notes.push(said);
         }
         if let Some(b) = &mut self.follow {
-            b.after(code, arg, answer, self.refine.as_ref().is_none_or(Refiner::is_empty));
+            b.after(code, arg, answer, if self.pair.is_some() { empties(code, arg, answer) } else { self.refine.as_ref().is_none_or(Refiner::is_empty) });
+        }
+        self.paired(code, arg, answer);
+    }
+
+    fn paired(&mut self, code: i32, arg: &str, answer: &str) {
+        if let Some(p) = &mut self.pair {
+            p.after(code, arg, answer);
         }
     }
 
@@ -756,6 +804,9 @@ impl Replay<'_> {
                 }
                 LogLine::Cmd(c) => self.command(c),
                 LogLine::Frame(fl) => {
+                    if let Some(p) = &mut self.pair {
+                        p.wait(fl.ts_ns);
+                    }
                     for kind in [KIND_GYRO, KIND_ACCEL] {
                         if let Some(&hi) = fl.imu.get(&kind) {
                             self.give_imu(kind, prev.get(&kind).copied(), hi);
@@ -974,6 +1025,9 @@ impl Replay<'_> {
         self.enter(steps, &mut at, 0, &mut scanning);
         let mut given: [Option<i64>; 2] = [None, None];
         for (i, &ts) in times.iter().enumerate() {
+            if let Some(p) = &mut self.pair {
+                p.wait(ts);
+            }
             self.wait_for_solve();
             let hi = ts + base + IMU_LEAD_NS;
             for (j, kind) in [KIND_GYRO, KIND_ACCEL].into_iter().enumerate() {
@@ -988,7 +1042,10 @@ impl Replay<'_> {
             };
             // asked for: the capture result's numbers from the film's record of the frame, raw or not
             let record = self.film.as_ref().filter(|_| self.sidecar_meta).and_then(|fm| fm.record(ts));
-            let meta = record.map(|r| FrameMeta { exposure_ns: r.exposure_ns, skew_ns: r.skew_ns, duration_ns: r.duration_ns, ..FrameMeta::default() }).unwrap_or_default();
+            let mut meta = record.map(|r| FrameMeta { exposure_ns: r.exposure_ns, skew_ns: r.skew_ns, duration_ns: r.duration_ns, ..FrameMeta::default() }).unwrap_or_default();
+            if let Some(p) = &self.pair {
+                p.lit(ts, &mut meta);
+            }
             let o = self.step(ts, &f, src, &meta)?;
             let e = o[h::EVENTS] as u32;
             let done = match steps.get(at) {
@@ -1017,7 +1074,8 @@ impl Replay<'_> {
             match step {
                 Step::Calib => {
                     let code = if self.cap.calibration.has(scan_algo::config::INTRINSICS_FILE) { cmd::CALIB_CHECK } else { cmd::CALIB_START };
-                    self.engine.command_from(code, "", "host");
+                    let answer = self.engine.command_from(code, "", "host");
+                    self.paired(code, "", &answer);
                     return;
                 }
                 Step::Plane => {
@@ -1026,7 +1084,8 @@ impl Replay<'_> {
                         *at += 1;
                         continue;
                     }
-                    self.engine.command_from(cmd::PLANE_START, "", "host");
+                    let answer = self.engine.command_from(cmd::PLANE_START, "", "host");
+                    self.paired(cmd::PLANE_START, "", &answer);
                     return;
                 }
                 Step::Scan => {
@@ -1046,6 +1105,7 @@ impl Replay<'_> {
                     let opened = self.engine.command_from(cmd::PHOTOS_START, &arg.to_string(), "host");
                     self.refined(cmd::PHOTOS_START, &arg.to_string(), &opened);
                     let started = self.engine.command_from(cmd::SCAN_START, "", "host");
+                    self.paired(cmd::SCAN_START, "", &started);
                     *scanning = opened.starts_with("photos on");
                     if !started.starts_with("scanning") {
                         self.s.notes.push(format!("scan: {started}"));

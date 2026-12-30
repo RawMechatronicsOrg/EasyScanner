@@ -28,6 +28,12 @@ There are three ways to scan with it:
 The second and the third are research, in one workshop with one phone; the third
 has so far run on the film of a walk, not yet with a phone in the hand.
 
+The second takes [two phones on one mount](docs/TWO_PHONES.md) as well, lit by
+the same flashes, the laser between them. **Tried on rendered films and with
+made-up phones only.** By those it reaches more of a thing where the hand cannot go
+round it, 65 % instead of 47 from one side; all round, two phones at 15 frames a
+second are no better than one at 30.
+
 This is **not a finished product**. It's a kit of working pieces — an Android
 app and printable parts — so other people can build something similar without
 re-deriving everything from scratch. Adapt it to whatever phone, laser and
@@ -243,10 +249,12 @@ EasyScanner/
 ├── cad/             ← printable parts, CadQuery sources + STL
 │   ├── LICENSE      ← CERN-OHL-S-2.0 (hardware)
 │   ├── assembly/    ← the whole scanner: STEP, FreeCAD, glTF, render script
-│   └── phone-clamp/ ← the phone clamp, a remix of a third-party model
-│       └── LICENSE  ← CC BY-NC-SA 4.0
+│   ├── phone-clamp/ ← the phone clamp, a remix of a third-party model
+│   │   └── LICENSE  ← CC BY-NC-SA 4.0
+│   └── two-phones/  ← a mount for two phones with the laser between them
+│       └── phone-mount/LICENSE ← CC BY-NC-SA 4.0
 ├── charuco/         ← ChArUco board generator and ready PDFs (A4–A0)
-├── markers/         ← ring marker sheet and code table
+├── markers/         ← ring markers: the sheet, the code table and what makes them
 ├── scantool/        ← Scan Tool: a room built up while you walk through it, on your own graphics cards
 ├── strobe/          ← an ESP32 that flashes LEDs and the laser in step with a phone's frames: circuit, firmware
 └── docs/            ← ring-marker pose, the core shared with iOS, the hosted mode's protocol, the scan session, raw capture and live stream formats; images/: renders used here
@@ -259,6 +267,7 @@ EasyScanner/
 | Source code (Android app, Rust core, scripts, configs, `charuco/`) | [Apache-2.0](LICENSE)               |
 | Hardware designs in `cad/` (CadQuery models, `export_stl.py`, STL, the assembly) | [CERN-OHL-S-2.0](cad/LICENSE) |
 | The phone clamp in `cad/phone-clamp/` and its parts in `cad/assembly/` | [CC BY-NC-SA 4.0](cad/phone-clamp/LICENSE) |
+| `cad/two-phones/phone-mount/`, a remix of that clamp, and the assembly's files and renders in `cad/two-phones/assembly/` | [CC BY-NC-SA 4.0](cad/two-phones/phone-mount/LICENSE) |
 | Renders in `docs/images/` (they show the phone clamp)    | [CC BY-NC-SA 4.0](cad/phone-clamp/LICENSE)    |
 
 The phone clamp is [Tripod Mobile Phone Clamp V2](https://www.printables.com/model/25969-tripod-mobile-phone-clamp-v2)
