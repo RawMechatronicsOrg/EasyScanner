@@ -58,7 +58,7 @@ use crate::annexb::{self, Codec, ParamSets, Picture};
 use crate::boardless::{self, Boardless, Parts};
 use crate::capture::{CalibrationInfo, Clocks, Device, ImuInfo, RecordInfo, Writer as CaptureApp};
 use crate::decode::{self, Decoded, Feed, LiveDecoder};
-use crate::flash::Luma;
+use crate::flash::{self, Luma};
 use crate::hosted::Phone;
 use crate::refine::{Refiner, When};
 use crate::replay::{Step, base_name, object, unused, unused_export};
@@ -1967,10 +1967,7 @@ impl Driver<'_> {
         self.r.processed += 1;
         self.followed(&f.frame(), &r, &mut out);
         if let Some(s) = self.sh.strobe.get() {
-            let known = |i: usize| Some(out[i] as f64).filter(|v| v.is_finite());
-            // what the tracker sees; without it the board
-            let far = self.follow.as_ref().and_then(Boardless::far_mm).or(known(h::DISTANCE).filter(|_| out[h::DETECTED] == 1.0));
-            let px_s = far.zip(known(h::CAM_SPEED)).zip(known(h::CAM_TURN)).map(|((mm, v), deg)| out[h::FX] as f64 * (v / mm + deg.to_radians()));
+            let (far, px_s) = flash::sight(&out, self.follow.as_ref());
             s.seen(r.ts_ns, far, px_s, r.f.w);
         }
         lock(&self.sh.seen).header = out[..h::LEN].to_vec();

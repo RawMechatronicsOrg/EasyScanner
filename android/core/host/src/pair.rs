@@ -1131,6 +1131,7 @@ pub fn replay(o: &ReplayOptions) -> Result<ReplaySummary, String> {
             boardless: follow(&o.boardless, &told)?,
             pace: false,
             view: None,
+            flash: false,
         });
     }
     let ran: Vec<Result<replay::Summary, String>> = std::thread::scope(|s| {

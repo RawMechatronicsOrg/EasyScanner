@@ -199,7 +199,7 @@ impl Pulse {
     }
 }
 
-/// The longest of an instant's LEDs in frame `n`, us; `None`: none is lit.
+/// How long the LEDs light frame `n`, us, the longest of them; `None`: none does.
 pub(crate) fn lit_for(pulses: &[Pulse], n: i64) -> Option<u32> {
     pulses.iter().filter(|p| p.is_led()).map(|p| p.width(n)).max().filter(|us| *us > 0)
 }
@@ -248,9 +248,9 @@ impl Options {
     }
 
     /// What is to be told before anything flashes.
-    fn warning(&self, cycles: bool) -> Option<&'static str> {
+    fn warning(&self) -> Option<&'static str> {
         let turns = self.two.is_some() || self.pulses.iter().any(|p| p.is_led() && (p.widths.steps().len() > 1 || p.every > 1));
-        (turns && cycles).then_some(
+        turns.then_some(
             "WARNING: flashes of different lengths in turn flicker at half the frame rate or less, 15 times a second at 30 frames. For people with photosensitive epilepsy that is worse than 30: nobody who has it may be in the room",
         )
     }
@@ -288,8 +288,9 @@ impl Lamps {
     pub(crate) fn pulses(&self) -> Vec<Pulse> {
         let [short, long] = self.dial.us;
         let first = self.given.iter().filter(|p| p.is_led()).map(Pulse::longest).max().unwrap_or(0).max(1);
+        // outputs of different lengths stay so to each other
         let turned = |p: &Pulse| match self.two {
-            Some(_) => Widths::of(&[short, long]).unwrap_or(p.widths),
+            Some(_) => Widths::of(&[short, long]).map_or(p.widths, |w| w.times(p.longest() as f64 / first as f64)),
             None if self.auto => p.widths.times(short as f64 / first as f64),
             None => p.widths,
         };
@@ -306,13 +307,13 @@ impl Lamps {
         want(self.two, most).filter(|w| self.dial.turn(w, now_ns, due))
     }
 
-    /// Of flash `n`: is it the long one of two, and what share of the one that is regulated is it?
-    pub(crate) fn part(&self, n: i64) -> (bool, f64) {
+    /// Of flash `n`: the how manieth of the LEDs' cycle is it, and what share of the one that is regulated?
+    pub(crate) fn part(&self, n: i64) -> (usize, f64) {
         let leds = || self.given.iter().filter(|p| p.is_led());
-        match self.two {
-            Some(_) => (leds().any(|p| p.fires(n) && (n - p.phase as i64).div_euclid(p.every as i64).rem_euclid(2) == 1), 1.0),
-            None => (false, lit_for(&self.given, n).unwrap_or(0) as f64 / leds().map(Pulse::longest).max().unwrap_or(0).max(1) as f64),
-        }
+        let round = leds().fold(1, |m, p| lcm(m, p.round() * if self.two.is_some() { 2 } else { 1 }));
+        // of two each is what it is for: the short one is regulated, and the long one says "no more than" of it
+        let share = if self.two.is_some() { 1.0 } else { lit_for(&self.given, n).unwrap_or(0) as f64 / leds().map(Pulse::longest).max().unwrap_or(0).max(1) as f64 };
+        (n.rem_euclid(round) as usize, share)
     }
 
     pub(crate) fn describe(&self) -> Value {
@@ -836,8 +837,8 @@ impl Core {
     /// How bright the picture of a frame is whose flash is known ([`Core::light`]).
     pub fn shows(&mut self, ts_ns: i64, meta: &FrameMeta, l: &Levels) {
         if let (Some(n), Some(ns)) = (self.under(ts_ns), meta.flash_ns) {
-            let (long, share) = self.lamps.part(n);
-            self.light.picture(ts_ns, (ns / 1000) as u32, share, long, l);
+            let (step, share) = self.lamps.part(n);
+            self.light.picture(ts_ns, (ns / 1000) as u32, share, step, l);
         }
     }
 
@@ -1013,7 +1014,7 @@ impl Board {
     /// What it is to run of what was asked for, how long an LED's pulse may be, and what a person is told of it.
     pub(crate) fn fit(&self, o: &Options) -> (Options, u32, Vec<(String, Value)>) {
         let (o, less) = if self.cycles { (o.clone(), None) } else { o.without_cycles() };
-        let mut told: Vec<(String, Value)> = o.warning(self.cycles).map(|w| (w.to_string(), json!({"what": "warning"}))).into_iter().collect();
+        let mut told: Vec<(String, Value)> = o.warning().map(|w| (w.to_string(), json!({"what": "warning"}))).into_iter().collect();
         told.extend(less.map(|t| (t, json!({"what": "no cycle"}))));
         (o, self.led_most_us, told)
     }

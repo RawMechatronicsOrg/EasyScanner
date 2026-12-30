@@ -15,10 +15,14 @@
 //! longer in steps, and not for a little, since each change may cost a frame.
 //!
 //! No clock, no network and no camera in here: times are of the frames.
+//! [`Report`] looks at a recorded scan the same way.
 
 use std::collections::VecDeque;
 
+use easyscanner_engine::h;
 use serde_json::{Value, json};
+
+use crate::boardless::Boardless;
 
 /// A place of the picture is burnt out from this level on, of 255, and nearly black up to this one.
 pub const BURNT: u8 = 230;
@@ -41,9 +45,10 @@ const TIMES: f64 = 4.0;
 /// The picture is looked at in so many squares along its long side.
 const SQUARES: usize = 45;
 
-/// Longer only where every picture of so long says so, and shorter where two of so long do.
+/// Longer only where every picture of so long says so, and shorter where two of so long do that had the same flash of the cycle.
 const LONGER_NS: i64 = 600_000_000;
-const SHORTER_NS: i64 = 300_000_000;
+/// The flashes of a cycle are told apart, so many at most (strobe/firmware/main/plan.h).
+const STEPS: usize = 8;
 
 /// The flash is asked for so much ahead of the newest frame: the way of the train to the board, and the frame that comes then.
 const AHEAD_NS: i64 = 100_000_000;
@@ -121,6 +126,16 @@ impl Levels {
         self.share(..=DARK as usize)
     }
 
+    /// As the picture would have been by so many times the light: what is burnt out has at least a level of 245.
+    fn by(&self, times: f64) -> Levels {
+        let mut l = Levels { of: [0; 256], n: self.n };
+        for (v, n) in self.of.iter().enumerate() {
+            let light = light_of((v as f64).min(FULL)) * times;
+            l.of[(255.0 * light.powf(1.0 / GAMMA)).min(255.0).round() as usize] += n;
+        }
+        l
+    }
+
     /// The level that no more than `share` of the picture is brighter than.
     fn below(&self, share: f64) -> f64 {
         let mut brighter = 0;
@@ -137,8 +152,8 @@ impl Levels {
 /// The longest flash that suits a part of the picture, µs for each mm² of the distance.
 struct Suits {
     us: f64,
-    /// What the last pictures said, by their times.
-    said: VecDeque<(i64, f64)>,
+    /// What the last pictures said: their times, which flash of the cycle they had, and that.
+    said: VecDeque<(i64, usize, f64)>,
 }
 
 impl Suits {
@@ -147,26 +162,24 @@ impl Suits {
     }
 
     /// A picture says `us`, or, where it is too bright to tell, no more than that.
-    fn say(&mut self, ts_ns: i64, us: f64, at_most: bool) {
+    fn say(&mut self, ts_ns: i64, step: usize, us: f64, at_most: bool) {
         // "no more than" what is not asked for anyway tells nothing
         if at_most && us >= self.us {
             return;
         }
         self.said.retain(|s| (0..LONGER_NS).contains(&(ts_ns - s.0)));
-        self.said.push_back((ts_ns, us));
-        let lately = |ns: i64| self.said.iter().filter(move |s| ts_ns - s.0 < ns).map(|s| s.1);
-        let two = lately(SHORTER_NS).collect::<Vec<_>>();
-        if let [.., a, b] = two[..] {
-            self.us = self.us.min(a.max(b));
+        if let Some(before) = self.said.iter().rev().find(|s| s.1 == step) {
+            self.us = self.us.min(us.max(before.2));
         }
+        self.said.push_back((ts_ns, step, us));
         if self.said.len() >= 3 {
-            self.us = self.us.max(lately(LONGER_NS).fold(f64::INFINITY, f64::min));
+            self.us = self.us.max(self.said.iter().map(|s| s.2).fold(f64::INFINITY, f64::min));
         }
     }
 
     fn scale(&mut self, by: f64) {
         self.us *= by;
-        self.said.iter_mut().for_each(|s| s.1 *= by);
+        self.said.iter_mut().for_each(|s| s.2 *= by);
     }
 }
 
@@ -233,31 +246,31 @@ pub struct Regulator {
     far: Option<Far>,
     /// The fastest the picture went lately, px/s of a frame 1280 wide.
     fast: Option<(i64, f64)>,
-    /// Of the last frame with a short and with a long flash: its time, the flash, and the shares burnt out and nearly black.
-    last: [Option<(i64, u32, f64, f64)>; 2],
+    /// Of the last frame with each flash of the cycle: its time, the flash, and the shares burnt out and nearly black.
+    last: [Option<(i64, u32, f64, f64)>; STEPS],
 }
 
 impl Default for Regulator {
     fn default() -> Regulator {
-        Regulator { bright: Suits::new(), most: Suits::new(), far: None, fast: None, last: [None; 2] }
+        Regulator { bright: Suits::new(), most: Suits::new(), far: None, fast: None, last: [None; STEPS] }
     }
 }
 
 impl Regulator {
-    /// A frame that a flash of `us` lit. `share`: so much of the flash asked for that is, where the steps of a cycle differ; `long`:
-    /// it is the longer one of two.
-    pub fn picture(&mut self, ts_ns: i64, us: u32, share: f64, long: bool, l: &Levels) {
+    /// A frame that a flash of `us` lit: the `step`-th of a cycle, and `share` of the one that is regulated.
+    pub fn picture(&mut self, ts_ns: i64, us: u32, share: f64, step: usize, l: &Levels) {
         if us == 0 || share <= 0.0 || l.n == 0 {
             return;
         }
-        self.last[long as usize] = Some((ts_ns, us, l.burnt(), l.dark()));
+        let step = step % STEPS;
+        self.last[step] = Some((ts_ns, us, l.burnt(), l.dark()));
         let per = us as f64 / share / self.square(ts_ns);
         for (suits, part, aim) in [(&mut self.bright, GLINTS, AIM), (&mut self.most, LONG_BURNT, LONG_AIM)] {
             let level = l.below(part);
             let full = level >= FULL;
             // how much more light than the camera can show is not seen: the more of the picture is burnt out, the more it will be
             let less = if full { 1.0 - 0.7 * (l.burnt() - part).max(0.0) } else { 1.0 };
-            suits.say(ts_ns, per * (light_of(aim) / light_of(level) * less).min(TIMES), full);
+            suits.say(ts_ns, step, per * (light_of(aim) / light_of(level) * less).min(TIMES), full);
         }
     }
 
@@ -309,16 +322,83 @@ impl Regulator {
         Some(Want { us: [short, long.max(short)], by: if long <= least { "shortest" } else { by } })
     }
 
-    /// The last frame's flash and what it showed, of either kind.
+    /// The last frames' flashes and what they showed.
     pub fn describe(&self) -> Value {
         let share = |v: f64| (v * 1000.0).round() / 1000.0;
         let newest = self.last.iter().flatten().map(|l| l.0).max().unwrap_or(0);
-        // of two flashes that have become one the other says nothing any more
+        // what no frame has any more says nothing
         let last = self.last.iter().flatten().filter(|l| newest - l.0 < 1_000_000_000);
         json!({
             "lit": last.map(|&(_, us, burnt, dark)| json!({"us": us, "burnt": share(burnt), "dark": share(dark)})).collect::<Vec<_>>(),
             "far_mm": self.far.as_ref().map(|f| f.now.exp().round()),
         })
+    }
+}
+
+/// What is told of a frame's result, `out`: how far off what is seen is, mm, by the tracker, else the board, and how fast the picture
+/// goes, px/s.
+pub(crate) fn sight(out: &[f32], tracker: Option<&Boardless>) -> (Option<f64>, Option<f64>) {
+    let known = |i: usize| Some(out[i] as f64).filter(|v| v.is_finite());
+    let far = tracker.and_then(Boardless::far_mm).or(known(h::DISTANCE).filter(|_| out[h::DETECTED] == 1.0));
+    let px_s = far.zip(known(h::CAM_SPEED)).zip(known(h::CAM_TURN)).map(|((mm, v), deg)| out[h::FX] as f64 * (v / mm + deg.to_radians()));
+    (far, px_s)
+}
+
+/// A recorded scan's flashes: what its pictures show, and what `--auto-flash` would have asked for (`replay --flash`). It is only
+/// asked: the film stays as it is, so how it would have looked is reckoned from it.
+#[derive(Default)]
+pub struct Report {
+    light: Regulator,
+    dial: Option<Dial>,
+    told_ns: i64,
+    /// Of each frame with a flash: us, burnt, dark; us asked for, and burnt and dark by that.
+    frames: Vec<[f64; 6]>,
+}
+
+impl Report {
+    /// A frame that a flash of `us` lit, and its result; the line of `flash.jsonl`.
+    pub(crate) fn frame(&mut self, ts_ns: i64, us: u32, p: Luma, (far, px_s): (Option<f64>, Option<f64>)) -> Value {
+        let l = Levels::of(p);
+        self.light.picture(ts_ns, us, 1.0, 0, &l);
+        self.light.seen(ts_ns, far, px_s, p.w);
+        let dial = self.dial.get_or_insert(Dial::new([us; 2]));
+        let due = ts_ns - self.told_ns >= 500_000_000;
+        if due {
+            self.told_ns = ts_ns;
+        }
+        // the dial is where it was before this picture as the frame is taken
+        let asked = dial.us[0];
+        if let Some(w) = self.light.want(ts_ns, None, 2500.0) {
+            dial.turn(&w, ts_ns, due);
+        }
+        let then = l.by(asked as f64 / us as f64);
+        let of = [us as f64, l.burnt(), l.dark(), asked as f64, then.burnt(), then.dark()];
+        self.frames.push(of);
+        let round = |v: f64| (v * 1000.0).round() / 1000.0;
+        json!({"ts_ns": ts_ns, "us": us, "burnt": round(of[1]), "dark": round(of[2]), "far_mm": far.map(f64::round), "px_s": px_s.map(f64::round),
+            "auto": {"us": asked, "burnt": round(of[4]), "dark": round(of[5])}})
+    }
+
+    /// For a person; `None`: no frame has a flash.
+    pub fn told(&self) -> Option<String> {
+        let n = self.frames.len() as f64;
+        if n == 0.0 {
+            return None;
+        }
+        let share = |i: usize, over: f64| 100.0 * self.frames.iter().filter(|f| f[i] > over).count() as f64 / n;
+        let mut asked: Vec<f64> = self.frames.iter().map(|f| f[3]).collect();
+        asked.sort_by(f64::total_cmp);
+        let at = |q: f64| asked[((n - 1.0) * q) as usize];
+        Some(format!(
+            "the flash in {n} frames: more than 2 % of the picture burnt out in {:.0} % of them, more than a third nearly black in {:.0} %; --auto-flash would have asked for {:.0} us ({:.0} to {:.0} in eight of ten), and by reckoning {:.0} % and {:.0} %",
+            share(1, 0.02),
+            share(2, 1.0 / 3.0),
+            at(0.5),
+            at(0.1),
+            at(0.9),
+            share(4, 0.02),
+            share(5, 1.0 / 3.0)
+        ))
     }
 }
 
@@ -418,7 +498,7 @@ mod tests {
             let mut trains = 0;
             for n in 0..300 {
                 let ts = n * FRAME;
-                r.picture(ts, d.us[0], 1.0, false, &plain(level(2.0, d.us[0] as f64, 300.0)));
+                r.picture(ts, d.us[0], 1.0, 0, &plain(level(2.0, d.us[0] as f64, 300.0)));
                 if let Some(w) = r.want(ts, None, 2500.0) {
                     trains += usize::from(d.turn(&w, ts, n % 15 == 0));
                 }
@@ -434,7 +514,7 @@ mod tests {
         let (mut r, mut d) = (Regulator::default(), Dial::new([300; 2]));
         for n in 0..120 {
             let ts = n * FRAME;
-            r.picture(ts, 300, 1.0, false, &plain(if n % 20 == 19 { 255 } else { 180 }));
+            r.picture(ts, 300, 1.0, 0, &plain(if n % 20 == 19 { 255 } else { 180 }));
             assert!(!r.want(ts, None, 2500.0).is_some_and(|w| d.turn(&w, ts, true)), "frame {n}: {:?}", d.us);
         }
     }
@@ -446,7 +526,7 @@ mod tests {
         for _ in 0..30 {
             ts += FRAME;
             r.seen(ts, Some(400.0), Some(100.0), 1280);
-            r.picture(ts, 800, 1.0, false, &plain(180));
+            r.picture(ts, 800, 1.0, 0, &plain(180));
         }
         let at_first = r.want(ts, None, 2500.0).unwrap().us[0];
         assert!((at_first - 800.0).abs() < 1.0, "{at_first}");
@@ -477,13 +557,13 @@ mod tests {
     fn a_quick_hand_has_a_short_flash_and_a_slow_one_the_long_one_again() {
         let mut r = Regulator::default();
         for n in 0..30 {
-            r.picture(n * FRAME, 500, 1.0, false, &plain(180));
+            r.picture(n * FRAME, 500, 1.0, 0, &plain(180));
         }
         let now = 30 * FRAME;
         assert_eq!(r.want(now, Some(4.0), 2500.0).unwrap().by, "light");
         // a picture that is dark but for a few places: the long one is as long as it may be
         for n in 30..60 {
-            r.picture(n * FRAME, 500, 1.0, false, &levels(|x, _| if x < 40 { 180 } else { 30 }));
+            r.picture(n * FRAME, 500, 1.0, 0, &levels(|x, _| if x < 40 { 180 } else { 30 }));
         }
         let now = 60 * FRAME;
         let slow = r.want(now, Some(4.0), 2500.0).unwrap();
@@ -508,7 +588,7 @@ mod tests {
             for n in 0..200 {
                 let long = n % 2 == 1;
                 let us = d.us[long as usize];
-                r.picture(n * FRAME, us, 1.0, long, &see(us));
+                r.picture(n * FRAME, us, 1.0, long as usize, &see(us));
                 if let Some(w) = r.want(n * FRAME, Some(4.0), 2500.0) {
                     d.turn(&w, n * FRAME, n % 15 == 0);
                 }
@@ -521,12 +601,34 @@ mod tests {
         for n in 0..200 {
             let long = n % 2 == 1;
             let us = d.us[long as usize];
-            r.picture(n * FRAME, us, 1.0, long, &see(us));
+            r.picture(n * FRAME, us, 1.0, long as usize, &see(us));
             if let Some(w) = r.want(n * FRAME, Some(4.0), 2500.0) {
                 d.turn(&w, n * FRAME, n % 15 == 0);
             }
         }
         assert!(see(d.us[0]).burnt() == 0.0 && (3.4..=4.6).contains(&(d.us[1] as f64 / d.us[0] as f64)), "{:?}", d.us);
+    }
+
+    /// Light from the left and from the right in turn: what is lit from the right is twice as bright, and that is what counts.
+    #[test]
+    fn of_several_sides_the_brightest_decides() {
+        let (mut r, mut d) = (Regulator::default(), Dial::new([900; 2]));
+        for n in 0..90 {
+            let side = n as usize % 2;
+            r.picture(n * FRAME, d.us[0], 1.0, side, &plain(level([1.0, 2.0][side], d.us[0] as f64, 300.0)));
+            if let Some(w) = r.want(n * FRAME, None, 2500.0) {
+                d.turn(&w, n * FRAME, n % 15 == 0);
+            }
+        }
+        let v = [1.0, 2.0].map(|albedo| level(albedo, d.us[0] as f64, 300.0));
+        assert!((160..=195).contains(&v[1]) && v[0] < 140, "{:?} {v:?}", d.us);
+        // a side that is lit for half as long asks for the same
+        let mut r = Regulator::default();
+        for n in 0..30 {
+            let side = n as usize % 2;
+            r.picture(n * FRAME, [800, 400][side], [1.0, 0.5][side], side, &plain(180));
+        }
+        assert!((r.want(30 * FRAME, None, 2500.0).unwrap().us[0] - 800.0).abs() < 1.0);
     }
 
     #[test]

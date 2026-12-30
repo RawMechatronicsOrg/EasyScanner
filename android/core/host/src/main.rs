@@ -95,6 +95,10 @@ every frame.
                      board: seen for some twelve seconds, it is not asked any
                      more, and the laser's line is told wherever it falls
   --view <port>      what is seen, for a program on this PC (docs/REMOTE.md)
+  --flash            with a log of a run with a strobe: how much of each picture
+                     its flash burnt out or left black, and how long a flash
+                     live's --auto-flash would have asked for: flash.jsonl and a
+                     line that sums it up
   --pace             with a log: each frame no sooner than it came to the
                      camera, and one let go when the next is there before its
                      turn, as a live run does: whether this PC keeps up
@@ -438,6 +442,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         boardless: None,
         pace: false,
         view: None,
+        flash: false,
     };
     let (mut out, mut board_s, mut room) = (None, None, false);
     let mut it = args.iter();
@@ -470,6 +475,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--boardless" => o.boardless = Some(boardless(value("--boardless")?, true)),
             "--board-s" => board_s = Some(number("--board-s", value("--board-s")?)?),
             "--pace" => o.pace = true,
+            "--flash" => o.flash = true,
             "--room" => room = true,
             "--view" => o.view = Some(number("--view", value("--view")?)?),
             s if s.starts_with("--") => return Err(format!("no option {s}")),

@@ -259,8 +259,9 @@ impl Pair {
         let (Some((newest, line)), true) = (lead.frames.seen.back().zip(lead.ready().ok()).map(|(f, r)| (f.1, r.0)), of.iter().all(|&e| eyes[e].lit)) else { return };
         // each on its own camera's clock
         let want = |two: Option<f64>, most: f64| of.iter().filter_map(|&e| eyes[e].light.want(eyes[e].frames.seen.back()?.1, two, most)).reduce(Want::both);
-        // the laser's pulse has to fit as well, and no LED's needs to be longer
-        let open_us = self.pulses.iter().filter(|p| !p.is_led()).map(|p| p.longest() as f64).reduce(f64::max).unwrap_or(f64::INFINITY);
+        // the laser's pulse has to fit as well, and no LED's needs to be longer. Without one, what the last train left room for
+        let laser = self.pulses.iter().filter(|p| !p.is_led()).map(|p| p.longest() as f64).reduce(f64::max);
+        let open_us = laser.or(self.overlap_ns.map(|ns| (ns - SPARE_NS as f64) / 1000.0)).unwrap_or(self.longest_ns() as f64 / 1000.0);
         let Some(w) = self.lamps.turn(want, open_us, line.period, newest, due) else { return };
         self.pulses = self.lamps.pulses();
         let light = json!({"a": eyes[A].light.describe(), "b": eyes[B].light.describe()});
@@ -424,8 +425,8 @@ impl Pair {
     /// How bright the picture of a frame is that a flash lit ([`Pair::light`]).
     pub fn shows(&mut self, eye: usize, ts_ns: i64, meta: &FrameMeta, f: &Flash, l: &Levels) {
         if let Some(ns) = meta.flash_ns {
-            let (long, share) = self.lamps.part(f.n);
-            self.eyes[eye].light.picture(ts_ns, (ns / 1000) as u32, share, long, l);
+            let (step, share) = self.lamps.part(f.n);
+            self.eyes[eye].light.picture(ts_ns, (ns / 1000) as u32, share, step, l);
         }
     }
 

@@ -759,7 +759,9 @@ reconnection goes on in the same capture.
   frames missing by `frame_number`, the phone's `queue_ms`, and each
   connection, reconnection and `KEY_FRAME` asked. With a
   [strobe](../strobe/README.md), a `strobe` line for each thing it did:
-  `what` `measured` (`trim_us`), `not measured` (`why`) or `running`; `lit`,
+  `what` `measured` (`trim_us`), `not measured` (`why`), `flash` (the LEDs
+  flash for another time from now on: `us`, one or two in turn, `by` what, and
+  `of`, what the last pictures showed) or `running`; `lit`,
   whether the flash and not the room exposes the frames; and with `running`
   `period_ns` and the `laser`: the `ts_ns` of one frame it is on in, and that
   it is on in every `every`-th from there.

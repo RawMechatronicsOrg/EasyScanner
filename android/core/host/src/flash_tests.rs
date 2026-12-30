@@ -230,7 +230,7 @@ fn sum(s: &Scene, r: &Run) -> Sum {
         if let Some(b) = &before
             && x.t - of[k - 1].t < 0.05
         {
-            let bad = |v: u8| v >= BURNT || v < POOR;
+            let bad = |v: u8| !(POOR..BURNT).contains(&v);
             a.unseen += all.iter().zip(b).filter(|(p, q)| bad(**p) && bad(**q)).count() as f64 / all.len() as f64;
             a.us[0] += x.us.min(of[k - 1].us);
             a.us[1] += x.us.max(of[k - 1].us);
