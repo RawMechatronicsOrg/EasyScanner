@@ -357,6 +357,17 @@ cells or 10 s of the walk anew; they are rather too narrow, for both walks are o
 By every tenth picture, as in "What it came to", it is 25.9 against 16.4 mm at 90 %. That flatters `--steady`: seven in ten of the points near the camera lie within 4 mm of a line
 that was used, and its lines are loud.
 
+**The finished room is eased**, once, before the specks are taken out. A point of the laser counts up to five times as much as a pixel, and so the laser's lines stood out of the walls as ridges of 1 to 3 mm: the walls were
+rougher than without the switch, though truer. So each cube near the surface is told what those within two cubes of it say of the plane through it, as far as they agree with it to 10 mm. In places of
+10 cm that are flat in one of the rooms (the median of how thick the surface is there; both walks):
+
+| | Without | `--steady` as it was | eased |
+|---|---|---|---|
+| First walk, second walk, mm | 1.1, 1.5 | 1.8, 2.1 | 1.1, 1.3 |
+
+It costs something: the first surface along the light is over 30 mm off, or missing, at 0.3 to 0.6 % more of the points held back (with whole cells of the second walk at 0.1 % fewer), 0.1 to 0.7 % where they lie on edges and thin or bent things, and the surface has 6 to 8 % fewer
+points. It takes 2 to 3 s and 0.4 GB of the card. The tables above were made without it. Making the lines less loud instead cost more and helped less. While you walk the ridges are there.
+
 **The pace**, at the camera's speed; the first two through this PC and three cards of others, one run each on 2026-12-30:
 
 | | Without | `--steady` |

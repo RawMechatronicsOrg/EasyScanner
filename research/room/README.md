@@ -126,14 +126,27 @@ neighbour's points among theirs. Of 15 looked at 9 stood right. The sizes were t
 those that did not, 53 to 62: in another room expect the lower.
 - **Back into the first question** it helped nowhere: not as planes for the depth, not as weights for knowing places again. It is good for order, and for comparing days.
 
+## Built since, the same day
+
+Three of what stood here as worth building next, each by a line of its own, then put together and attacked once more. All numbers and what speaks against each are in [`scantool/README.md`](../../scantool/README.md).
+
+| | What came of it | Where |
+|---|---|---|
+| METRIC-LARGE in place of BASE | A third of the time. One RTX 2060 SUPER does the net and the room, and no mend is lost for want of memory. The finished room is as good, with a larger picture better where whole cells were held back; worse in one case far from any laser | [Which model](../../scantool/README.md#which-model) |
+| Cubes only near surfaces | 0.15 to 0.27 GB of the card in place of 1.0, for a room that may be as large as a house; the same to the last bit in whatever order things come. The light that went through is told in cells of 3 cm, which costs less than a tenth of a per cent | [A larger room](../../scantool/README.md#a-larger-room) |
+| The lens and the laser's plane by a film of the room | The lens 1.0 to 1.6 px from that of the other film in place of 2 to 9, the end of the laser's line straight, facing walls of the two walks 4 to 20 mm apart in place of 10 to 36 | [Calibrate for a room](../../scantool/README.md#calibrate-for-a-room) |
+
+Two things came out by the way:
+
+- **`--steady` had made the walls rougher**, 1.8 to 2.1 mm in place of 1.1 to 1.5, by the laser's loud points. No measure of ours had looked at that; somebody who looked at the pictures saw it. The finished room is eased now.
+- **The print was 2.7 % too small.** The phone's accelerometer had said so on both walks (2.0 and 2.1 %), nobody believed it, and a ruler proved it right. Every length in this report is too long by as much; shares, and what is held against what, stay.
+
 ## Worth building next
 
-1. **METRIC-LARGE at 392 x 294 in place of the net in use.** The room was no worse in two trials, and it takes one picture at a time, without poses: 25 to 35 ms for a new picture against some 94 on an RTX 2060 SUPER. With one card that is a
-denser room. To be tried in the live path first.
-2. **Cubes only near surfaces**, and pieces of the way of some seconds kept as sums in place of their pictures: a room several times as large, or a walk several times as long.
-3. **The laser and the lens calibrated over the whole picture**, and a warning after a walk when the laser no longer agrees with itself.
-4. **A slip that nobody notices**: the blank wall of 12-27 is 5 cm off still. No older picture and no other line saw it.
-5. **Cleaner outlines of things** where they touch, before anything else about boxes.
+1. **A slip that nobody notices**: the blank wall of 12-27 is 5 cm off still. No older picture and no other line saw it.
+2. **The laser that moves on the phone.** On 12-27 it seems to have turned by a thousandth when the phone was picked up for the walk. No calibration before a walk can know of that; the walk itself could tell, once the first point is solved.
+3. **Pieces of the way of some seconds kept as sums** in place of their pictures: what waits to be put better, and the time of a solve, grow with the walk still.
+4. **Cleaner outlines of things** where they touch, before anything else about boxes.
 
 ## What is owed
 
