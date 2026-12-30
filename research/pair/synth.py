@@ -163,16 +163,17 @@ class Round(Hand):
         u, s, c = t * self.speed, np.sin, np.cos
         if self.calib:
             draw = 1 / (1 + np.exp(-(t - self.calib) * 2))
-            az, tilt = 0.55 + 0.23 * u, np.radians(29 + 20 * s(0.31 * u + 0.6))
+            az, tilt = 0.55 + 0.13 * u, np.radians(29 + 20 * s(0.31 * u + 0.6))
             range_ = 385 + 85 * s(0.23 * u + 1) * (1 - draw) + 95 * s(0.55 * u) * draw
             side, out = 85 * s(0.62 * u) * (1 - draw) + 120 * s(0.9 * u) * draw, 105 * s(0.47 * u + 2) * (1 - draw) + 60 * s(0.4 * u) * draw
-            roll = 0.6 * s(0.19 * u) + 0.35 * u * (1 - draw) + 0.35 * self.calib * self.speed * draw
+            roll = 0.9 * s(0.17 * u) + 0.06 * u
         else:
-            az = -0.4 + 2 * np.pi * 1.35 * u / max(self.T * self.speed, 45)
-            tilt, range_ = np.radians(36 + 15 * s(0.33 * u - 0.7)), 365 + 42 * s(0.27 * u)
-            side, out = 62 * s(0.86 * u), 26 * s(0.41 * u + 1)
+            # a full round in 80 s, and the line swept to and fro at an even pace: the engine takes no points above 15 deg/s
+            az = -0.4 + 2 * np.pi * u / 80
+            tilt, range_ = np.radians(36 + 15 * s(0.23 * u - 0.7)), 365 + 42 * s(0.19 * u)
+            side, out = 66 * np.arcsin(0.96 * s(0.52 * u)) / np.arcsin(0.96), 26 * s(0.29 * u + 1)
             # in the second half the mount is turned, so that the line crosses what it ran along before
-            roll = 0.3 * s(0.21 * u) + 1.15 / (1 + np.exp(-(t - 0.6 * self.T) * 1.2))
+            roll = 0.3 * s(0.17 * u) + 1.15 / (1 + np.exp(-(t - 0.55 * self.T) * 0.8))
         e = np.stack([c(az), s(az), 0 * az], 1)
         a = np.stack([-s(az), c(az), 0 * az], 1)
         at = self.mid + side[:, None] * a + out[:, None] * e
@@ -189,7 +190,7 @@ class Walk(Hand):
         super().__init__(seed, speed)
         self.lying = lying
         first = 12.0
-        (_, eye), at = Round(1e9, seed, speed, lying).pose(np.linspace(0, first, 5)), np.tile([180.0, 225, 30], (5, 1))
+        (_, eye), at = Round(seconds, seed, speed, lying).pose(np.linspace(0, first, 5)), np.tile([180.0, 225, 30], (5, 1))
         # places it goes by, and what it looks at there
         way = np.array([[250, 500, 700, 300, 1500, 300], [100, 900, 700, -600, 2000, 200], [0, 1000, 650, -1400, 1300, -100], [500, 1100, 650, 400, 2300, 100], [1200, 1000, 700, 2000, 2200, 200],
                         [1700, 900, 750, 2200, 2100, 500], [1700, 500, 700, 2600, 700, 500], [1600, 0, 650, 2500, -400, 150], [1300, -200, 650, 1200, -1200, -300], [500, -350, 700, -100, -1300, 600],
