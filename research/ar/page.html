@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Way back</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #cfd6d4; font: 14px/1.4 system-ui, sans-serif; overflow: hidden }
+  canvas { display: block; margin: 0 auto; max-width: 100vw; max-height: 100vh }
+  p { position: fixed; left: 12px; bottom: 8px; margin: 0; text-shadow: 0 1px 2px #000 }
+</style>
+<canvas id="c"></canvas>
+<p id="t">Waiting for the PC</p>
+<script>
+// The way back's page: decodes what comes, draws it, and tells when. research/ar/serve.py
+const $ = id => document.getElementById(id), canvas = $("c"), say = t => $("t").textContent = t;
+const upright = innerHeight > innerWidth;            // a phone held upright: the camera lies on its side in it
+let H, gl, clock = { rtt: Infinity, off: 0 }, begin = null, rows = [], told = 0;
+const at = t => t + clock.off;                        // this page's ms as the PC's
+const ws = new WebSocket(`ws://${location.host}/ws`); ws.binaryType = "arraybuffer";
+const up = () => {                                    // as much as a phone's film sends up
+  if (!H.uplink) return;
+  const s = new WebSocket(`ws://${location.host}/ws?part=up`), b = new Uint8Array(H.uplink * 1e6 / 8 / 30); s.binaryType = "arraybuffer";
+  for (let i = 0; i < b.length; i += 65536) crypto.getRandomValues(b.subarray(i, i + 65536));
+  s.onopen = () => { const n = setInterval(() => { if (s.readyState !== 1) return clearInterval(n); if (s.bufferedAmount < 3 * b.length) s.send(b); }, 1000 / 30); };
+};
+const ping = () => ws.readyState === 1 && ws.send(JSON.stringify({ ping: performance.now() }));
+
+// ── drawing: one picture, and over it the layer, turned to the picture's moment ──
+const VERT = `#version 300 es
+in vec2 p, ray; uniform mat3 turn; uniform float layer; uniform vec2 f, c, size; uniform float k[5]; uniform bool upright; out vec2 a, b;
+vec2 bent(vec2 q){ float r = min(dot(q, q), 1.2); float g = 1. + r*(k[0] + r*(k[1] + r*k[4])); return vec2(q.x*g + 2.*k[2]*q.x*q.y + k[3]*(r + 2.*q.x*q.x), q.y*g + k[2]*(r + 2.*q.y*q.y) + 2.*k[3]*q.x*q.y); }
+void main(){ a = p; b = p; if (layer > .5) { vec3 d = turn * vec3(ray, 1.); b = (bent(d.xy / d.z) * f + c + .5) / size; }
+  vec2 s = upright ? vec2(1. - p.y, p.x) : p; gl_Position = vec4(s.x*2. - 1., 1. - s.y*2., 0, 1); }`;
+const FRAG = `#version 300 es
+precision highp float; in vec2 a, b; uniform sampler2D film, cover; uniform vec3 colour; uniform float layer; out vec4 o;
+void main(){ vec3 x = texture(film, a).rgb; if (layer > .5 && all(greaterThan(b, vec2(0.))) && all(lessThan(b, vec2(1.)))) { float w = texture(cover, b).r; x = mix(x, colour, w); } o = vec4(x, 1); }`;
+let u = {}, tex = [];
+function setup() {
+  const s = Math.min(1, 1440 / Math.max(H.w, H.h));
+  [canvas.width, canvas.height] = upright ? [H.h * s, H.w * s] : [H.w * s, H.h * s];
+  gl = canvas.getContext("webgl2", { alpha: false, antialias: false, desynchronized: true, preserveDrawingBuffer: true });
+  const g = gl.createProgram();
+  for (const [t, x] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, FRAG]]) { const h = gl.createShader(t); gl.shaderSource(h, x); gl.compileShader(h); if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(h); gl.attachShader(g, h); }
+  gl.bindAttribLocation(g, 0, "p"); gl.bindAttribLocation(g, 1, "ray"); gl.linkProgram(g); if (!gl.getProgramParameter(g, gl.LINK_STATUS)) throw gl.getProgramInfoLog(g); gl.useProgram(g);
+  for (const n of ["turn", "layer", "f", "c", "size", "k", "upright", "film", "cover", "colour"]) u[n] = gl.getUniformLocation(g, n);
+  const nx = 32, ny = 24, v = [], e = [], [k1, k2, p1, p2, k3] = H.dist;
+  for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) {     // where each corner of a net over the picture looks to, without the lens
+    const px = i / nx, py = j / ny, X = (px * H.w - .5 - H.c[0]) / H.f[0], Y = (py * H.h - .5 - H.c[1]) / H.f[1]; let x = X, y = Y;
+    for (let n = 0; n < 20; n++) { const r = x * x + y * y, g = 1 + r * (k1 + r * (k2 + r * k3)); x = (X - 2 * p1 * x * y - p2 * (r + 2 * x * x)) / g; y = (Y - p1 * (r + 2 * y * y) - 2 * p2 * x * y) / g; }
+    v.push(px, py, x, y);
+  }
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const q = j * (nx + 1) + i; e.push(q, q + 1, q + nx + 1, q + 1, q + nx + 2, q + nx + 1); }
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(e), gl.STATIC_DRAW); u.n = e.length;
+  for (const i of [0, 1]) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 2, gl.FLOAT, false, 16, 8 * i); }
+  for (const i of [0, 1]) { tex[i] = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, tex[i]); for (const [a, b] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, a, b); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); }
+  gl.uniform1i(u.film, 0); gl.uniform1i(u.cover, 1); gl.uniform1i(u.upright, upright); gl.uniform2f(u.f, ...H.f); gl.uniform2f(u.c, ...H.c); gl.uniform2f(u.size, H.w, H.h); gl.uniform1fv(u.k, H.dist);
+  gl.uniform3f(u.colour, ...H.colour.map(x => x / 255)); gl.viewport(0, 0, canvas.width, canvas.height);
+}
+function into(i, frame) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, tex[i]); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame); }
+// from the shown picture's rays to the layer's: R(layer) R(shown)^T; the turns are rows first, WebGL takes columns first
+function turnTo(k, shown) { const A = H.turns[k], B = H.turns[shown], m = new Float32Array(9); for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) m[c * 3 + r] = A[r * 3] * B[c * 3] + A[r * 3 + 1] * B[c * 3 + 1] + A[r * 3 + 2] * B[c * 3 + 2]; return m; }
+const paint = (m) => { gl.uniform1f(u.layer, m ? 1 : 0); if (m) gl.uniformMatrix3fv(u.turn, false, m); gl.drawElements(gl.TRIANGLES, u.n, gl.UNSIGNED_SHORT, 0); };
+function read() {                                     // the number, from what is drawn (whole) or from the layer as it came
+  const n = H.bits + 2, side = canvas[upright ? "width" : "height"] / 30, px = new Uint8Array(4), on = i => {
+    const a = (i + .5) * side, b = .5 * side, [x, y] = upright ? [canvas.width - b, a] : [a, b];
+    gl.readPixels(x | 0, canvas.height - 1 - (y | 0), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); return px[1] > 128; };
+  if (!on(0) || on(1)) return -1; let k = 0; for (let b = 0; b < H.bits; b++) if (on(b + 2)) k |= 1 << b; return k;
+}
+
+// ── the films ──
+const NAMES = { avc: "avc1.42E028", hevc: "hev1.1.6.L120.B0" };
+let came = {}, waiting = null, decoder, own = [], ownDecoder, shown = {}, lastOwn = -1, layerNow = null;
+function decoding(codec, w, h, take) {
+  const d = new VideoDecoder({ output: take, error: e => say("The decoder: " + e.message) });
+  d.configure({ codec: NAMES[codec], codedWidth: w, codedHeight: h, optimizeForLatency: true, hardwareAcceleration: new URLSearchParams(location.search).get("by") || "no-preference" });
+  return d;
+}
+function tellAll(last) { ws.send(JSON.stringify({ rows: rows.splice(0), last, rtt: clock.rtt, agent: navigator.userAgent, screen: [innerWidth, innerHeight, devicePixelRatio], canvas: [canvas.width, canvas.height] })); }
+let queue = [];                                       // drawn, and not yet known to be out
+function frame(t) {
+  requestAnimationFrame(frame);
+  for (const r of queue.splice(0)) { r.next = at(t); rows.push(r); }
+  if (rows.length > 60) tellAll(false);
+  if (H.back === "whole") {
+    if (!waiting) return;
+    const f = waiting; waiting = null; into(0, f); f.close(); paint(null); const r = came[f.k]; r.drawn_there = at(performance.now());
+    if (f.k % H.read_every === 0) r.mark = read();
+    queue.push(r); return;
+  }
+  if (begin === null) return;
+  // the page's own camera: the walk's picture of this moment, some ms old as a preview's is
+  const k = Math.floor((at(performance.now()) - begin - H.preview_ms) * H.fps / 1000);
+  if (k > lastOwn && k < own.length) { while (lastOwn < k) { lastOwn++; ownDecoder.decode(new EncodedVideoChunk({ type: lastOwn ? "delta" : "key", timestamp: lastOwn * 1e6 / H.fps, data: own[lastOwn] })); } }
+  if (waiting) { const f = waiting; waiting = null; into(1, f); f.close(); layerNow = came[f.k]; layerNow.fresh = true; }
+  if (shown.k === undefined || !(shown.fresh || layerNow && layerNow.fresh)) return;
+  shown.fresh = false; paint(layerNow ? turnTo(layerNow.k, shown.k) : null);
+  if (layerNow && layerNow.fresh) { layerNow.fresh = false; layerNow.drawn_there = at(performance.now()); layerNow.age = (shown.k - layerNow.k) * 1000 / H.fps; queue.push(layerNow); }
+}
+ws.onmessage = ({ data }) => {
+  const t = performance.now();
+  if (typeof data === "string") {
+    const j = JSON.parse(data);
+    if ("ping" in j) { const rtt = t - j.ping; if (rtt < clock.rtt) clock = { rtt, off: j.pc - (t + j.ping) / 2 }; return; }
+    if ("begin" in j) { begin = j.begin; say(""); if (H.uplink) up(); return; }
+    if ("film" in j) { ownDecoder = decoding("avc", H.w, H.h, f => { into(0, f); shown = { k: Math.round(f.timestamp * H.fps / 1e6), fresh: true }; f.close(); }); ws.send(JSON.stringify({ ready: true, film: true })); return; }
+    if (j.end) { tellAll(true); say("Done"); return; }
+    H = j; setup(); for (let i = 0; i < 30; i++) setTimeout(ping, 20 * i); setInterval(ping, 500);
+    const [w, h] = H.back === "layer" ? H.layer : [H.w, H.h];
+    decoder = decoding(H.codec, w, h, f => { f.k = Math.round(f.timestamp * H.fps / 1e6); came[f.k].decoded = at(performance.now()); if (waiting) waiting.close(); waiting = f; });
+    setTimeout(() => ws.send(JSON.stringify({ ready: true })), 1200); requestAnimationFrame(frame); return;
+  }
+  const v = new DataView(data), k = v.getUint32(0, true), kind = v.getUint8(4), bytes = new Uint8Array(data, 13);
+  if (kind >= 2) { own[k] = bytes; return; }
+  came[k] = { k, got: at(t) }; decoder.decode(new EncodedVideoChunk({ type: kind ? "key" : "delta", timestamp: k * 1e6 / H.fps, data: bytes }));
+};
+ws.onclose = () => say("The PC has ended");
+</script>
+</html>
