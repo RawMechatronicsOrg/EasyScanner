@@ -995,12 +995,11 @@ complete.
     parameter sets or SEI alone; or slices of a picture begun in the unit
     before) is neither written into the film nor decoded, and noted;
     parameter sets alone are taken as a `CODEC_CONFIG`, and the rest of a
-    picture asks for a `KEY_FRAME`. FFmpeg 6.1 decodes each unit as it
-    comes but writes a frame out only when a later one has gone through
-    its filters: decoding takes about one frame interval more than the
-    decoder needs (38 ms median at 30 frames a second, 1280 x 960, on the
-    dev box), and on a loaded machine it can fall a frame or more further
-    behind for the rest of the stream (`host/tests/live_decode.rs`). A
+    picture asks for a `KEY_FRAME`. A frame comes out as soon as it is
+    decoded and waits for no later unit (`host/tests/live_decode.rs`): some
+    15 ms after its unit went in for the A23's 1440 x 1080
+    ([LATENCY.md](LATENCY.md#the-hosts-decoder-2026-12-31)). Pictures of
+    another size in the middle of a stream come out at their own size. A
     unit fed before the decoder's first key frame is not fed: the host asks
     for a `KEY_FRAME` instead.
   - `KEY_FRAME` is asked (at most once a second) when no key frame came
