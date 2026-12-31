@@ -367,6 +367,65 @@ dots; medians over the seconds of each second's median / p95, ms:
 - **Not measured: the A23**, which streams at `moderate` to `severe` with no
   layer at all.
 
+## Experiment 10: the engine's model on the phone's screen (2026-12-31)
+
+The same screen shows the room as an engine draws it on the PC
+([HOSTED.md](HOSTED.md#the-room-over-the-picture)): for each pose that goes to
+the phone a picture of 1632x768 (A12: 1680x768) with its cover and its depth
+below it, H.264 at 6 Mbit/s at most, comes down while the film goes up. The two phones of
+experiment 9, on their batteries, lying on a desk; the way and the room of a recorded
+walk (`easyscanner-probe … --trial --view`, `viewer/tape.py`), for decoding and
+tracking a fixed 60 ms; the PC a Ryzen 7 9700X with an RTX 5060 Ti.
+
+**On the PC**, from a pose's coming to the drawing program, median / 95 %, ms, over
+the ten-second stretches of five minutes: drawn 9 to 12 / 12 to 16, laid out
+18 to 22 / 23 to 30, encoded 22 to 28 / 28 to 37. FFmpeg behind two pipes gives a
+single picture back in 2 to 4 ms. In those minutes the card was busy 9 %
+of the time at the median against 1 % at rest, its encoder 5 %, and held 0.3 GB more. A
+net that ran on the same card without a pause worked out 22.0 pictures a second beside it and
+22.6 alone (15 and 17 stretches of 5 s in turns), 3 % fewer. Beside a real scan it was not measured.
+
+**On a card that a net keeps busy the film began late**: in three goes some 12, 17 and
+23 s after the stream had, and the first pictures were
+2 to 3 s old, for they had queued behind the encoder's start. Of what waits only the
+newest is encoded now. After that it was tried once: the film began after 3.2 s.
+
+**On the phone**, five minutes, medians over the seconds of each second's median / 95 %, ms:
+
+| | M31 | A12, while the model was shown (84 s) |
+|---|---|---|
+| Pictures a second, the least in any second | 30.0, 28 | 30.0, 24 |
+| Different ones of the engine's among them | 22 | 24 |
+| A picture's drawing, until the chip is done | 17 / 27 | 26 / 29 |
+| From an engine's picture's coming to its being drawn | 42 / 61 | 57 / 84 |
+| From its frame's `POSE`'s coming to that | 67 / 91 | 87 / 119 |
+| From the camera's frame to that | 254 / 273 | 265 / 328 |
+| Film frames, missing | 8995, 0 | 9069, 0 |
+| Battery, °C; Android's thermal state | 33.4 → 34.0; `none` | 31.4 → 32.5; `light` at the start, `moderate` after 40 s, `severe` after 110 |
+
+- The A12 let the model go at `severe`, as it is to, and drew what is missing for the
+  rest, 30 a second; the film lost nothing. It had been in use on and off for half an hour before.
+- The panel's own delay is not in any of it.
+- **The film, model on and off in turns**, three times 40 s each: M31 3579 frames and
+  3579, none missing, exposure to arrival 102 / 139 / 175 ms (median / p95 / p99)
+  with it, 100 / 135 / 165 without; A12 3612 and 3610, none missing, 107 / 144 / 170
+  with, 110 / 148 / 178 without.
+- The M31's decoder (`OMX.Exynos.avc.dec`) took 9 ms at the mean, by Android's own count, for a picture of 1296x960.
+- **How well it lies.** The M31's screen was filmed for 34 s with the walk's own
+  frames and gyroscope in the place of its camera's (a build that is not in the
+  repository). Of 57 moments the grey part said which frame of the camera was on the screen,
+  and 454 patches of the model were looked for in that frame: 7 px off at the median, 13 at
+  75 %, 34 at 95 %, of 1440, wrong finds among them; 1 px on the mean, so it does not
+  lag behind.
+- At the screen's full 1080x2257 a picture took the M31 39 ms, 23 a second. It is drawn at 720 across
+  now, and 540 on a phone that is still too slow: the A12 went from 34 to 27 ms.
+- **WSL's relay held every picture back for 46 ms**: it sends the last part of a
+  request only when those before are acknowledged, and Linux takes 40 ms for that.
+  The host acknowledges at once now: 0.4 ms for 25 kB there and back. The room's
+  pieces came the same slow way. The five minutes above were run against a stand-in for the host
+  on Windows, without the relay.
+- **Not measured: the A23, and any live walk.**
+
 ## Also seen
 
 - The hosted node already holds `WIFI_MODE_FULL_LOW_LATENCY`

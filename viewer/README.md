@@ -48,6 +48,21 @@ epilepsy, and the room flashes enough.
 A **scan of a thing** on the board is shown too, by the host's preview: points that are the lighter the surer they are, the phone, length, width and height in mm. Nothing of the
 laser's line, and no surface: the preview tells neither.
 
+## On the phone's screen
+
+`easyscanner-viewer --phone http://127.0.0.1:8192` opens no window. It draws the room from where the phone is, for the phone's own screen, where the real room turns into its model
+as one walks ([docs/HOSTED.md](../docs/HOSTED.md#the-room-over-the-picture)). The guide starts it with every walk through a room and ends it with that; it is a process of its own, whether the window is open or not. Until somebody asks for the model on the
+phone it does nothing but ask twice a second whether anybody does, and leaves the graphics card alone.
+
+It wants an [FFmpeg](https://ffmpeg.org) with `h264_nvenc`, and an NVIDIA card: `--ffmpeg` here and at the guide says which; else it is the one on the `PATH`. FFmpeg is called as a program and nothing of it is built in.
+
+For each pose that goes to the phone it draws one picture, some 1.25 million pixels in the shape of the phone's screen, an eighth more on every side, from where the phone will be when the picture is seen: as much later as the phone says pictures come, at the speed it goes now.
+Holes up to 24 px are closed, specks left out, the edge is made soft, and what is newly there comes in over half a second. How much is covered and how far it all is go along in the same frame, below the picture. Then the card encodes it, H.264, 6 Mbit/s at
+most, a key picture every second, and the host passes it on ([docs/REMOTE.md](../docs/REMOTE.md#what-it-sees---view), [docs/STREAM.md](../docs/STREAM.md#picture-77)). What goes past what the Wi-Fi carries is left out.
+
+Every ten seconds it says to its standard error how long that takes (the guide keeps it in `phone.log`); what it takes of the card and what it does to the phone is in [docs/LATENCY.md](../docs/LATENCY.md#experiment-10-the-engines-model-on-the-phones-screen-2026-12-31).
+Nobody has walked with it yet: it was tried with recorded walks.
+
 ## What the numbers mean
 
 | Number | How it is worked out | How right it is |
@@ -92,6 +107,7 @@ The window took a fifth of one processor, some 3 % of the card at 30 pictures a 
 | `words.rs` | The numbers, and what is said |
 | `rig.rs` | The four views, and the way between them |
 | `window.rs`, `inside.rs`, `panel.rs`, `layers.rs` | The window; the lines in the room; the words over it; what other programs add |
+| `eye.rs`, `film.rs`, `h264.rs` | `--phone`: where the phone is and the camera that stands there; a picture, its cover and its depth laid out in one frame, and the encoder; what a decoder has to be told so that it does not wait |
 | `stills.rs` | Pictures and films of it without a window, for whoever works on it |
 
 `tape.py` writes the feed of a scan down and plays it, `read_feed.py` is the smallest reader there is: both are for [other programs](../docs/LIVE_FEED.md) too. Without a scan:

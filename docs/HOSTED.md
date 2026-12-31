@@ -459,20 +459,34 @@ Code: `HostedApi.preview()`, `HostedCamera2.onPreviewImage`, `HostedPreview`
 
 While a PC streams from the phone and builds a room of it (the
 [Scan Tool](../scantool/README.md)), the hosted screen has a button, "Show
-what is scanned over the picture". It is off until somebody presses it. The
-camera's picture then is as large as the screen, and what is scanned already
-lies over it:
+what is scanned over the picture". It is off until somebody presses it. Then
+what the phone sees fills the screen, in one of three looks:
 
-- **Veil**, the look at first: what is scanned stays as it is, what is
-  missing lies under a dim veil. So one sees where to go.
-- **Tint**: an even wash over what is scanned. It can be told in the dark,
-  where a veil looks like a dark corner.
+- **3D model**, the look at first: where the room is scanned the phone shows
+  its model, drawn by a game engine on the PC from where the phone is, as far as
+  the screen goes, above and below what the camera sees too. Where nothing is scanned yet the camera's own
+  picture shows, grey and dim. So the real room turns into its model as one walks.
+- **What is missing**: the camera's picture as it is, and over all that is
+  not scanned yet an orange wash with a bright rim. This is also what the first look shows
+  while no model comes.
+- **What is scanned**: the camera's picture, and an even wash over what is there.
 
-"Look" changes between the two, and the phone keeps the choice; "Close" or
-Android's back goes to the page. The PC does both too:
-`phone.py layer veil|tint|off` ([REMOTE.md](REMOTE.md)).
+"Look" goes from one to the next, and the phone keeps the choice; "Close" or
+Android's back goes to the page. The PC does all of it too:
+`phone.py layer model|missing|tint|off` ([REMOTE.md](REMOTE.md)).
 
-**What it is made of.** The PC sends the room thinned to a dot every 2 cm and
+**The model comes from the PC as a film.** The [window's program](../viewer/README.md#on-the-phones-screen)
+hears of every pose that goes to the phone, draws the room from there with its graphics card, an eighth wider on
+every side, and sends it as H.264 ([`PICTURE`](STREAM.md#picture-77)). A
+picture is 230 to 300 ms old by its camera's frame when it is seen, and the hand has gone on. So each says from
+where it was drawn, how much of it is covered and how far away all of it is: the phone turns it
+by its own gyroscope to where it looks now, and shifts what is near more than what is
+far. It needs the program built, an FFmpeg with NVIDIA's encoder on the PC, and a phone that decodes
+H.264. Where one of these is missing, or no picture has come for half a second, the
+orange look takes over within 0.3 s, large words say why for some seconds, and the model comes
+back by itself.
+
+**What the other two are made of.** The PC sends the room thinned to a dot every 2 cm and
 where each frame was taken from ([`ROOM`, `POSE`](STREAM.md#pose-75)). Those
 poses are 100 to 200 ms old when they come. The phone turns the newest on by
 its own gyroscope to the moment of the picture its camera has just given,
@@ -482,9 +496,15 @@ what lies behind it and counts as missing: that side was not scanned. What
 nobody has scanned and stands before something that was is shown as scanned; the phone
 cannot know that it is there.
 
-**Nothing in it flashes or jumps.** New parts come in over 0.8 s. A guess that
+**Nothing in it flashes or jumps.** All that lies over the picture goes through
+one gate: it comes and goes within 0.3 s, comes only once the phone's place has been known for
+half a second, and turns from the one to the other no more than twice a
+second, however often the tracker loses its way and finds it. A loss of less than a quarter of a
+second is none. A picture that comes and goes faster is a danger for people with
+photosensitive epilepsy. New parts come in over half a second and more. A guess that
 was a little off is put right within 0.1 s; when the PC has mended the way,
-the layer glides to its new place within half a second. Where a light flashes
+the layer glides to its new place within half a second; where the phone turns out to be somewhere
+else altogether, the layer goes where it was and comes in anew where it is. Where a light flashes
 for another time in every other frame ([strobe](../strobe/README.md)), only
 the brighter pictures are shown: all of them would blink fifteen times a
 second.
@@ -500,22 +520,27 @@ large words say why:
 | The PC is behind | The newest pose is older than half a second |
 | The camera has stopped | It gave no picture for a second and a half |
 | The PC is not connected | |
+| No 3D model from the PC. Orange: not scanned yet | The model was asked for, and no picture of it came for some seconds |
+| This phone cannot show the 3D model. … | Its decoder or its graphics driver does not take it |
+| Too warm for the 3D model. … | At `severe`, and for a minute after |
 
 **The scan comes first.** The layer takes the camera's small picture, which
 goes to the preview anyway, on the preview's own thread; the film, its
 encoder and its times are not touched. It draws when the camera gives a
 picture, 30 times a second at most, and only what is in view; where a phone is slow it takes
-fewer dots. At Android's thermal state `severe` it goes away by itself, and
-the page says so: there the map of the room goes on, a small view one can
-turn ([`CLOUD`](STREAM.md#cloud-68)). What it costs is in
-[LATENCY.md](LATENCY.md#experiment-9-the-room-over-the-picture-2026-12-31).
+fewer dots, or draws the model coarser. At Android's thermal state `severe` the model goes, and
+what is missing is shown until the phone has been cooler for a minute; at
+`critical` all of it goes away by itself, and the page says so: there the map of
+the room goes on, a small view one can turn ([`CLOUD`](STREAM.md#cloud-68)).
+What it costs is in
+[LATENCY.md](LATENCY.md#experiment-9-the-room-over-the-picture-2026-12-31) and, for the model, [below it](LATENCY.md#experiment-10-the-engines-model-on-the-phones-screen-2026-12-31).
 
-It asks for no permission and decodes no film. It needs OpenGL ES 3. A phone
+It asks for no permission. It needs OpenGL ES 3. A phone
 without a gyroscope shows it too, less well: it turns the pose on by what the
 PC says of its last turn.
 
 Code: `app/RoomPose.kt` (the pose moved on), `app/RoomPieces.kt` (the pieces),
-`app/RoomLayer.kt`, `app/RoomView.kt` (the drawing), `HostedActivity`,
+`app/RoomLayer.kt`, `app/RoomFilm.kt` (the model's film, decoded), `app/RoomView.kt` (the drawing), `HostedActivity`,
 `HostedCamera2.pictures`.
 
 ## Tilt: `GET /tilt`

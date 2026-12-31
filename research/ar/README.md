@@ -1,7 +1,7 @@
 # The scan on the phone's own screen
 
 How the part of a room that is scanned already can be shown on the phone, laid over what its camera sees, while one walks: the ways to do it, measured on a recorded walk and on a
-phone, and one that is recommended. What is here is a study and its tools; **what was recommended has been built since**, way c with the veil and the tint, and the map as its fallback: [below](#built).
+phone, and one that is recommended. What is here is a study and its tools; **it has been built since**: way c, which was recommended, and over it a model that an engine draws on the PC, the map as the fallback of both: [below](#built).
 
 | File | |
 |---|---|
@@ -181,9 +181,12 @@ the layer goes over to the map of step 1 by itself: the scan comes first.
 
 ## Built
 
-On 2026-12-31, in the app and the host (`feat/ar-on-phone`): the map (step 1), and way c with the veil and the tint (step 3). [`docs/HOSTED.md`](../../docs/HOSTED.md#the-room-over-the-picture) says what one sees, [`docs/STREAM.md`](../../docs/STREAM.md#pose-75) what goes
+On 2026-12-31, in the app and the host: the map (step 1), and way c with the veil and the tint (step 3). The veil is gone again: on a phone's screen nobody could tell it from a dark room. What is missing lies under an orange wash with a bright rim in its place. [`docs/HOSTED.md`](../../docs/HOSTED.md#the-room-over-the-picture) says what one sees, [`docs/STREAM.md`](../../docs/STREAM.md#pose-75) what goes
 over the wire, [`docs/LATENCY.md`](../../docs/LATENCY.md#experiment-9-the-room-over-the-picture-2026-12-31) what it costs. **Nobody has walked with it**: the two phones it was tried on lay on a desk.
 
+- **The model**: an engine on the PC draws the room from where the phone is, and the phone shows that in the place of the real one. It is the whole way back of this study, way b, with what way c taught: each picture says from where it was drawn and how
+  far all in it is, so the phone lays it where it looks now, though it is 250 ms old. [`viewer/`](../../viewer/README.md#on-the-phones-screen) draws it. On the recorded walk it lay 7 px of 1440 beside the camera's picture at the median and did not lag
+  ([LATENCY.md](../../docs/LATENCY.md#experiment-10-the-engines-model-on-the-phones-screen-2026-12-31)).
 - **Does it lie right?** On the Galaxy M31 and the A12, lying still: discs put 2 m before the lens, 6 cm about the strongest corners of a frame of the phone's film (`trial.py marks`), then a picture of its screen. The discs' middles were 0.8 to 1.9 px from the corners at the median of
   four or five on the M31, in three goes, 1.7 of seven on the A12, 4 at the most, px of the film. So the camera's small picture and the film show the same, and the lens, the turning and the scaling are right, with the phone's own guess of its lens. What a disc covers is 7 px wider all round than
   it was put, 5 of them the dots' own size.
@@ -203,7 +206,7 @@ gpy fit.py CAPTURE --way WAY.npz --tape FOLDER --live
 gpy late.py CAPTURE --way WAY.npz --mended FOLDER/mended.npz --room FOLDER
 gpy serve.py CAPTURE --way WAY.npz --tape FOLDER --from 100 --seconds 20        then http://127.0.0.1:8795/
 gpy serve.py ... --way-back layer --bits 1500000                                only the layer, turned to the page's own picture
-python trial.py tape TAPE walk.trial --from 38 ; easyscanner-probe hosted http://PHONE:8080 --lock --seconds 300 --trial walk.trial ; phone.py layer veil        a real phone draws it
+python trial.py tape TAPE walk.trial --from 38 ; easyscanner-probe hosted http://PHONE:8080 --lock --seconds 300 --trial walk.trial ; phone.py layer missing        a real phone draws it
 gpy show.py CAPTURE --way WAY.npz --tape FOLDER --from 62 --seconds 14 --out FOLDER_THAT_IS_NOT_HERE
 python -m pytest -q test_ar.py
 ```
