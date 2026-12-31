@@ -58,8 +58,10 @@ are of the finished command, run once, and nothing was changed after it that tou
 **No better, or worse, than the older way**
 
 - **Things of many thin parts.** Of two 3D printers one has ragged posts, the other falls apart: most of its frame is gone and black pieces are left on the wall. 4 to 6 dB behind there, fine
-  contrast a quarter of the older way's. On the 29th a printer's frame is gone as well (by eye).
-- **The wall beside things.** Read by a reviewer on 17 kept-back pictures of the 27th, all smooth light surface that the measure above leaves out: 3.5 % against 3.3 %. No gain there.
+  contrast a quarter of the older way's. On the 29th a printer's frame
+  is gone as well (by eye), and what is lost in dB is spread over most of the visits.
+- **The wall beside things.** Read by a reviewer on 17 kept-back pictures of each walk, all smooth light surface that the measure above leaves out: 3.5 % against 3.3 % on the 27th, 4.1 % against 3.9 %
+  on the 29th. No gain there.
 - **Shadows of the moving lamps stay** in part: grey streaks behind the printers' top bars. The picture's own depth explains a third of the plainly dark places on white wall, the rest is only trusted
   less.
 - Pale rims beside posts, and a soft light band along the corners of walls.
