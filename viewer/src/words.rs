@@ -43,6 +43,8 @@ pub struct Own {
     /// Of the card's memory, for the cloud, bytes; and points not on the card yet.
     pub card_bytes: u64,
     pub waiting: usize,
+    /// Pieces that are not drawn, for the card has no room for them.
+    pub refused: usize,
     /// Of all points those in the last picture.
     pub drawn: usize,
 }
@@ -135,6 +137,9 @@ pub fn small(t: &Told, own: &Own) -> Vec<(String, String, bool)> {
         add("free on that card", format!("{} of {}", gb(c.free), gb(c.all)), c.free < TIGHT_MB);
     }
     add("this window on the card", gb(own.card_bytes as f32 / 1e6), false);
+    if own.refused > 0 {
+        add("not drawn here, for want of room", format!("{} pieces", thousands(own.refused as u64)), true);
+    }
     add("this window's points in memory", gb(t.bytes as f32 / 1e6), false);
     add("this window", format!("{:.0} pictures/s, {:.1} ms each", own.pictures, own.card_ms), false);
     for w in &s.workers {
@@ -147,7 +152,13 @@ pub fn small(t: &Told, own: &Own) -> Vec<(String, String, bool)> {
 /// What is to be said across the picture; an empty title: nothing.
 pub fn say_of(t: &Told) -> Say {
     let s = &t.state;
+    if t.stumbled {
+        return say(Tone::Wrong, "This window has lost the thread", "It cannot read what the scan tells, and tries again. The scan goes on without it.");
+    }
     match t.link {
+        Link::TooNew => return say(Tone::Wrong, "This window is older than the scan", "Build it anew: viewer/README.md. The scan goes on without it."),
+        // a room is still there though nobody has one any more: the guide has gone on to something else
+        Link::Waiting | Link::NoRoom if t.dots > 0 => return if s.done { Say::default() } else { say(Tone::Calm, "The walk is over", "What it had at its end stays here.") },
         Link::Waiting => return say(Tone::Calm, "Waiting for the scan", "The room will grow here."),
         Link::NoRoom => return say(Tone::Calm, "No room yet", "It will grow here once a walk begins."),
         // the stream of a scan ends with it
@@ -181,6 +192,9 @@ pub fn say_of(t: &Told) -> Say {
         }
         if s.full > 0 && s.card.is_none_or(|c| c.free < 3.0 * TIGHT_MB) || s.card.is_some_and(|c| c.free < TIGHT_MB) {
             return say(Tone::Wrong, "The graphics card is full", if s.full > 0 { "Some of what you see is missing in the room." } else { "Close what else uses it, or finish the walk." });
+        }
+        if !begun && (s.grid.is_none() || s.workers.iter().any(|w| w.state == "starting")) {
+            return say(Tone::Calm, "Waking the graphics cards", "");
         }
         if !begun {
             return say(Tone::Calm, "Learning the place", "The room begins once the phone knows where it is.");

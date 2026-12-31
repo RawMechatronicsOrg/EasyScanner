@@ -112,12 +112,14 @@ pub struct Rig {
     aside: Vec2,
     nearer: f32,
     scale: f32,
+    /// Since the phone was somewhere else all at once, s.
+    since_jump: f32,
 }
 
 impl Rig {
     pub fn new(view: View) -> Rig {
         let orbit = Orbit { at: Vec3::new(0.0, 0.0, 0.8), round: -0.9, up: 0.9, far: 7.0 };
-        Rig { view, now: orbit.shot(), from: None, orbit, goal: orbit, untouched: true, own: None, behind: None, quarters: 0, aside: Vec2::ZERO, nearer: 1.0, scale: 1.0 }
+        Rig { view, now: orbit.shot(), from: None, orbit, goal: orbit, untouched: true, own: None, behind: None, quarters: 0, aside: Vec2::ZERO, nearer: 1.0, scale: 1.0, since_jump: f32::MAX }
     }
 
     pub fn view(&self) -> View {
@@ -253,9 +255,14 @@ impl Rig {
             }
         }
         let turn = Quat::from_mat3(&Mat3::from_cols(axes.x_axis, -axes.y_axis, -axes.z_axis)) * Quat::from_rotation_z(-self.quarters as f32 * FRAC_PI_2);
+        // it went on somewhere else, and there is no way to be followed: it is there at once. But not again and again, or the picture flickered
+        self.since_jump += dt;
+        let jumps = self.own.is_none_or(|(p, _)| p.distance(place) >= 1.0) && self.since_jump > 1.0;
+        if jumps {
+            self.since_jump = 0.0;
+        }
         self.own = Some(match self.own {
-            // it went on somewhere else: there is no way to be followed
-            Some((p, t)) if p.distance(place) < 1.0 => (p.lerp(place, share(dt, SLOW[0])), t.slerp(turn, share(dt, SLOW[0]))),
+            Some((p, t)) if !jumps => (p.lerp(place, share(dt, SLOW[0])), t.slerp(turn, share(dt, SLOW[0]))),
             _ => (place, turn),
         });
         let flat = axes.z_axis.truncate();
@@ -354,6 +361,22 @@ mod tests {
             let shot = rig.step(1.0 / 60.0, &s);
             assert!((shot.turn * Vec3::Y).z > 0.5, "{i}");
         }
+    }
+
+    #[test]
+    fn where_the_phone_is_told_now_here_now_there_the_picture_does_not_jump_each_time() {
+        let (mut rig, mut s) = (Rig::new(View::Phone), scene());
+        let was = settled(&mut rig, &s);
+        s.phone.as_mut().unwrap().0 += Vec3::new(3.0, 0.0, 0.0);
+        assert!((rig.step(1.0 / 60.0, &s).eye.x - was.eye.x - 3.0).abs() < 1e-3, "once it is there at once");
+        let (mut jumps, mut last) = (0, rig.shot().eye);
+        for i in 0..300 {
+            s.phone.as_mut().unwrap().0.x = if i % 4 < 2 { 0.5 } else { 3.5 };
+            let eye = rig.step(1.0 / 60.0, &s).eye;
+            jumps += i32::from(eye.distance(last) > 1.0);
+            last = eye;
+        }
+        assert!(jumps <= 5, "{jumps} in 5 s");
     }
 
     #[test]

@@ -28,6 +28,7 @@ import numpy as np
 
 DOT = np.dtype([("p", "<u2", 3), ("n", "u1", 2), ("c", "u1", 3), ("who", "u1")])  # scantool/skin.py, KIND
 GONE = 15.0  # s nobody has answered, and the scan is over
+MOST = 256 << 20  # bytes of one answer: a finished room of 20 million points comes in one
 
 
 def get(url, limit=5):
@@ -40,6 +41,8 @@ def pieces(body):
     out, i = [], 8
     while i < len(body):
         number, n = struct.unpack_from("<ii", body, i)
+        if n < 0 or i + 8 + 12 * n > len(body):
+            raise ValueError(f"piece {number} has {n} points")
         out.append((number, body[i + 8:i + 8 + 12 * n]))
         i += 8 + 12 * n
     return struct.unpack_from("<q", body)[0], out
@@ -50,7 +53,11 @@ def records(file):
     with open(file, "rb") as f:
         while line := f.readline():
             j = json.loads(line)
-            yield j["at"], j["path"], zlib.decompress(f.read(j["bytes"]))
+            z = zlib.decompressobj()
+            body = z.decompress(f.read(j["bytes"]), MOST)
+            if not z.eof:
+                raise ValueError(f"{file}: an answer at {j['at']} s breaks off, or is larger than {MOST >> 20} MB")
+            yield j["at"], j["path"], body
 
 
 class Writer:

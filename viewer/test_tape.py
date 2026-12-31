@@ -1,10 +1,13 @@
 """The tape of a feed, and the reader in docs/LIVE_FEED.md: python -m pytest viewer"""
 
 import json
+import struct
+import subprocess
 import sys
 import threading
 import time
 import urllib.request
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -92,6 +95,44 @@ def test_what_is_recorded_is_what_was_told(playing, tmp_path):
         s.shutdown()
         s.server_close()
     assert a["points"] == b["points"] and np.array_equal(np.sort(places(one), 0), np.sort(places(two), 0))
+
+
+def test_a_tape_that_is_no_tape_is_refused(tmp_path):
+    for bad in (struct.pack("<ii", 0, -1) + bytes(40), struct.pack("<iii", 0, -1, -1) + bytes(64), struct.pack("<ii", 0, 5) + bytes(12)):
+        with pytest.raises(ValueError):
+            tape.pieces(struct.pack("<q", 0) + bad)
+    small = zlib.compress(bytes(tape.MOST + 1), 9)
+    for packed in (small, zlib.compress(b"{}")[:-3]):
+        f = tmp_path / "bad.tape"
+        f.write_bytes(json.dumps({"at": 0, "path": "/state", "bytes": len(packed)}).encode() + b"\n" + packed)
+        with pytest.raises(ValueError, match="breaks off, or is larger"):
+            list(tape.records(f))
+
+
+def test_the_reader_waits_where_nobody_answers_and_stops_at_what_it_does_not_know():
+    feed, asked = Feed("nowhere"), []
+    grid = {"pieces": [1, 1, 1], "low": [0, 0, 0], "side": 1, "cube": 0, "span": 1}
+    says = {"state": {"out": "a", "version": 5, "grid": grid}, "cloud": b""}
+
+    def ask(what):
+        asked.append(what)
+        return json.dumps(says["state"]).encode() if what == "/state" else says["cloud"]
+    feed.ask = ask
+    for says["cloud"] in (b"", struct.pack("<q", 0)):  # the guide's answer where the builder gives none; and one that brings nothing
+        asked.clear()
+        assert feed.update()["version"] == 5 and feed.version == 0 and len(asked) == 2
+    says["state"]["feed"] = 2
+    with pytest.raises(RuntimeError, match="version 1"):
+        feed.update()
+
+
+def test_the_reader_outlives_a_feed_that_is_not_there_yet():
+    p = subprocess.Popen([sys.executable, str(HERE / "read_feed.py"), "http://127.0.0.1:9"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        assert all("refused" in p.stdout.readline() for _ in range(2)) and p.poll() is None
+    finally:
+        p.kill()
+        p.communicate()
 
 
 def test_nobody_but_this_pc_is_answered(playing):

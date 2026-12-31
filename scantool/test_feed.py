@@ -120,9 +120,30 @@ def test_a_frame_without_a_pose_says_so_and_no_more():
     b = object.__new__(build.Build)
     b.alone, b.seen = False, (time.monotonic(), Namespace(n=7, t=1.0, sure=False))
     assert b.now(6) | {"age_ms": 0} == {"n": 7, "t": 1.0, "age_ms": 0, "sure": False} and b.now(7) is None
-    # on a walk with no board: of a part that has only just begun nobody knows yet where it lies
-    b.alone, b.leg, b.seen = True, 0, (time.monotonic(), Namespace(n=8, t=1.1, sure=True, part=1))
+    # on a walk with no board: of a part that has only just begun nobody knows yet where it lies, nor of the first of all
+    b.alone, b.leg, b.legs, b.seen = True, 0, [0], (time.monotonic(), Namespace(n=8, t=1.1, sure=True, part=1))
     assert b.now(7)["sure"] is False
+    b.legs, b.seen = [], (time.monotonic(), Namespace(n=9, t=1.2, sure=True, part=0))
+    assert b.now(8)["sure"] is False
+
+
+def test_how_unsure_a_pose_is_is_null_where_the_tracker_does_not_say_it():
+    import build
+    from settle import Mend
+    from walk import UNTOLD, Shot
+    b = object.__new__(build.Build)
+    b.alone, b.mend, b.walk = False, Mend(), Namespace(lens=Namespace(K=np.array([[330.0, 0, 250], [0, 330, 190], [0, 0, 1]])))
+    for n, (unsure, told) in enumerate(((1.234, 1.23), (UNTOLD, None), (float("nan"), None)), 1):
+        b.seen = time.monotonic(), Shot(n, 0.0, None, np.eye(4), np.zeros((0, 3)), True, unsure=unsure)
+        assert b.now(0)["unsure_mm"] == told and json.dumps(b.now(0), allow_nan=False)
+
+
+def test_a_card_that_does_not_tell_its_memory_costs_no_room():
+    import build
+    b = object.__new__(build.Build)
+    b.room = Namespace(device="cuda:0")
+    with mock.patch.object(build.torch.cuda, "mem_get_info", side_effect=RuntimeError("the driver was reset")):
+        assert b.card() is None
 
 
 @cuda
@@ -180,3 +201,35 @@ def test_the_phones_dots_have_the_directions_of_the_rooms():
     v = np.random.default_rng(0).normal(size=(500, 3))
     v /= np.linalg.norm(v, axis=1, keepdims=True)
     assert np.abs(onphone.folded(v).astype(int) - packed(torch.tensor(v)).numpy()).max() <= 1 and np.abs(onphone.unpacked(packed(torch.tensor(v)).numpy()) - v).max() < 0.02
+
+
+def test_how_old_the_newest_picture_is_that_is_drawn_counts_till_all_is_drawn():
+    """After the room was put together anew more pieces have changed than are drawn at once: until the last of them is drawn, what is seen is older."""
+    import build
+    b, left, told = object.__new__(build.Build), [512, 256, 0, 0], []
+    b.stopped, b.newest_in, b.drawn = False, 1.0, 0.0
+
+    def update():
+        b.newest_in += 1  # meanwhile another picture went in
+        told.append(b.drawn)
+        b.stopped = len(left) == 1
+        return left.pop(0)
+    b.skin = Namespace(update=update)
+    with mock.patch.object(build.time, "sleep"):
+        b.show()
+    assert told == [0.0, 0.0, 0.0, 3.0] and b.drawn == 4.0
+
+
+def test_the_reader_keeps_the_room_while_nobody_answers_for_it():
+    feed, says = Feed("nowhere"), [{"out": "a", "version": 3}, {"out": "a"}, {"out": "a", "broken": "it has ended"}, {"out": "a", "version": 3}, {"out": "a", "version": 1}, {"out": "b"}]
+    feed.ask = lambda what: json.dumps(says.pop(0)).encode()
+    feed.update()
+    feed.version, feed.pieces = 3, {1: "points"}
+    for _ in range(3):
+        feed.update()
+        assert feed.version == 3 and feed.pieces == {1: "points"}
+    feed.update()  # begun anew
+    assert feed.version == 0 and not feed.pieces
+    feed.pieces = {1: "points"}
+    feed.update()  # another room, of which there is no more than its name yet
+    assert feed.out == "b" and not feed.pieces

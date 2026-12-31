@@ -66,12 +66,18 @@ pub struct Card {
     pub own: f32,
 }
 
+/// Which version of docs/LIVE_FEED.md this program knows.
+pub const KNOWN: u64 = 1;
+
 /// `/state`. Places are m, z up. `None`: not told.
 #[derive(Clone, Debug, Default)]
 pub struct State {
+    /// The version of docs/LIVE_FEED.md it keeps to.
+    pub feed: Option<u64>,
     /// Which room it is: another one, and all that was there is of no use.
     pub out: Option<String>,
-    pub version: i64,
+    /// Not told where who builds the room does not answer just now, and the guide knows no more than its name.
+    pub version: Option<i64>,
     pub grid: Option<Grid>,
     pub points: Option<u64>,
     pub used: Option<u64>,
@@ -136,7 +142,9 @@ fn grid(v: &Value) -> Option<Grid> {
         span: number(&v["span"])?,
         step: number(&v["step"])?,
     };
-    (g.pieces.iter().all(|n| *n > 0) && g.span > 0.0 && g.step > 0.0).then_some(g)
+    // every piece has a number that an i32 holds, or the grid is none
+    let all = g.pieces.iter().try_fold(1i64, |a, n| a.checked_mul(*n).filter(|a| *n > 0 && *a <= i64::from(i32::MAX)));
+    (all.is_some() && g.side > 0.0 && g.span > 0.0 && g.step > 0.0).then_some(g)
 }
 
 fn eye(v: &Value) -> Option<Eye> {
@@ -145,13 +153,19 @@ fn eye(v: &Value) -> Option<Eye> {
 }
 
 impl State {
+    /// Whether it may mean something else than this program takes it for.
+    pub fn too_new(&self) -> bool {
+        self.feed.is_some_and(|f| f > KNOWN)
+    }
+
     pub fn read(b: &[u8]) -> Option<State> {
         let v = json(b).filter(Value::is_object)?;
         let (n, u, yes) = (|k: &str| number(&v[k]), |k: &str| v[k].as_u64(), |k: &str| v[k].as_bool().unwrap_or(false));
         let word = |v: &Value| v.as_str().unwrap_or_default().to_string();
         Some(State {
+            feed: u("feed"),
             out: v["out"].as_str().map(str::to_string),
-            version: v["version"].as_i64().unwrap_or(0),
+            version: v["version"].as_i64(),
             grid: grid(&v["grid"]),
             points: u("points"),
             used: u("used"),
@@ -292,8 +306,13 @@ mod tests {
     #[test]
     fn a_state_is_read_though_half_of_it_is_missing_or_odd() {
         let s = State::read(br#"{"out": "D:\\a", "version": 3, "points": "many", "behind_ms": NaN, "walked_m": 2.5, "workers": [{"name": "a"}, 5], "path": [[0, 1, 2], "x"], "grid": {}, "later": [1]}"#).unwrap();
-        assert!(s.version == 3 && s.points.is_none() && s.behind_ms.is_none() && s.walked_m == Some(2.5) && s.grid.is_none() && !s.done);
+        assert!(s.version == Some(3) && s.points.is_none() && s.behind_ms.is_none() && s.walked_m == Some(2.5) && s.grid.is_none() && !s.done);
         assert!(s.workers.len() == 2 && s.workers[0].name == "a" && s.path == [Vec3::new(0.0, 1.0, 2.0)] && s.card.is_none());
+        // a grid whose numbers run over is none
+        for pieces in ["[1, 4294967296, 4294967296]", "[2000, 2000, 2000]", "[0, 5, 5]", "[-3, -3, 1]"] {
+            let s = State::read(format!(r#"{{"version": 5, "grid": {{"low": [0,0,0], "pieces": {pieces}, "side": 0.2, "cube": 0.01, "span": 0.3, "step": 0.005}}}}"#).as_bytes()).unwrap();
+            assert!(s.grid.is_none(), "{pieces}");
+        }
         assert!(State::read(b"[]").is_none() && State::read(b"").is_none() && State::read(b"{").is_none());
         let g = made::grid(0.01);
         let s = State::read(&made::state(&g, 4, serde_json::json!({"size_mm": [1, 2, 3], "no_room": 2, "room": {"mb": 200, "full": 3}}))).unwrap();

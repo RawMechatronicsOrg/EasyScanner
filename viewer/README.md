@@ -42,6 +42,9 @@ While the room is walked the window is dim, as the page is: the flash has to out
 **What is amiss is said across the top**, to be read from two metres away, with a rim round the window: lost, no picture from the phone, the graphics card is full, the
 scan does not answer. In that last case what was built stays, and the window goes on by itself once somebody answers.
 
+**It does not flash.** What is on the screen stays there while the feed breaks off and comes back, and at least two seconds before a feed that names another room or another grid may take all of it away; how often one piece may change is held back by the renderer ([faf-cloud](https://github.com/RawMechatronicsOrg/FAF-thegamengine/blob/main/docs/cloud.md)): a picture that comes and goes is a danger for people with photosensitive
+epilepsy, and the room flashes enough.
+
 A **scan of a thing** on the board is shown too, by the host's preview: points that are the lighter the surer they are, the phone, length, width and height in mm. Nothing of the
 laser's line, and no surface: the preview tells neither.
 

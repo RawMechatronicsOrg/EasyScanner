@@ -62,6 +62,14 @@ class Window:
             p.terminate()  # it has nothing to finish
             p.wait(5)
 
+    def gone(self, p):
+        """Whether `p`, which has ended, was still the one there is: a hand may have ended it, and opened another."""
+        with self.lock:
+            mine = self.p is p
+            if mine:
+                self.p = None
+            return mine
+
     def toggle(self):
         if self.open:
             self.closed = True  # a hand did: it does not open by itself again
@@ -73,9 +81,7 @@ class Window:
     def look(self, guide):
         """What becomes of it by what the guide is at."""
         u, p = guide.ui, self.p
-        if p is not None and p.poll() is not None:
-            with self.lock:
-                self.p = None
+        if p is not None and p.poll() is not None and self.gone(p):
             self.closed = True
             self.note("window  closed" if p.returncode == 0 else f"! the window fell over ({p.returncode}), the scan goes on without it: {self.log}")
         goes = guide.run is not None and u.get("view") in ("room", "scan")

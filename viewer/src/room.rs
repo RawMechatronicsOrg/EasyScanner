@@ -89,6 +89,11 @@ impl Room {
         *self = Room::default();
     }
 
+    /// All pieces go, and others are to come that lie as they did.
+    pub fn empty(&mut self) {
+        *self = Room { grid: self.grid.take(), ..Room::default() };
+    }
+
     /// Whether the pieces that are there lie as `grid` has them; if not, all of them go.
     pub fn on(&mut self, grid: &Grid) -> bool {
         let same = self.grid.as_ref() == Some(grid);
@@ -148,6 +153,16 @@ impl Room {
         self.area += area;
         self.pieces.insert(number, Piece { dots, corner, area, walls, upright, some });
         true
+    }
+
+    /// Which pieces there are.
+    pub fn numbers(&self) -> Vec<i32> {
+        self.pieces.keys().copied().collect()
+    }
+
+    /// Where piece `number` lies, over how much, and its points.
+    pub fn piece(&self, number: i32) -> Option<(Vec3, f32, &[Dot])> {
+        Some((self.pieces.get(&number)?.corner, self.grid.as_ref()?.span, &self.pieces[&number].dots))
     }
 
     pub fn seldom(&self, number: i32) -> bool {
