@@ -164,6 +164,8 @@ struct Both {
     told: Mutex<Told>,
     news: Condvar,
     over: AtomicBool,
+    /// Why there is no film any more: the program ends with it, and who began it may begin it anew.
+    failed: Mutex<Option<String>>,
 }
 
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -173,6 +175,11 @@ fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Both {
     fn goes_on(&self) -> bool {
         !self.over.load(Ordering::Relaxed)
+    }
+
+    fn fail(&self, why: String) {
+        held(&self.failed).get_or_insert(why);
+        self.over.store(true, Ordering::Relaxed);
     }
 
     /// Asks the host where the phone is, again and again.
@@ -262,11 +269,12 @@ pub fn run(asked: Eye) -> Result<(), String> {
             break (s.lens, t.view);
         }
     };
+    let asked_for = Instant::now();
     let cloud = Cloud::default();
     let follow = Follow::room(&asked.room, Arc::new(ToCard(cloud.feed()))).map_err(|e| e.to_string())?;
     let (tell, told) = channel();
     let (b, ffmpeg) = (both.clone(), asked.ffmpeg.clone());
-    thread::Builder::new().name("film".into()).spawn(move || film(&b, &told, &ffmpeg, &asked.phone)).map_err(|e| e.to_string())?;
+    thread::Builder::new().name("film".into()).spawn(move || film(&b, &told, &ffmpeg, &asked.phone, asked_for)).map_err(|e| e.to_string())?;
 
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.build().set(WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..default() }).disable::<bevy::winit::WinitPlugin>().disable::<PipelinedRenderingPlugin>())
@@ -276,12 +284,14 @@ pub fn run(asked: Eye) -> Result<(), String> {
         .world_mut()
         .spawn((cloud, CloudLook { hide_backs: true, glow_s: 0.0, ..default() }, Transform::from_rotation(Quat::from_rotation_x(std::f32::consts::PI))));
     let mut eye = Camera::put(app.world_mut(), first);
+    let b = both.clone();
     app.set_runner(move |mut app| {
         while app.plugins_state() == PluginsState::Adding {
             bevy::tasks::tick_global_task_pools_on_main_thread();
         }
         app.finish();
         app.cleanup();
+        eprintln!("film  asked for; the card is ready {:.1} s later", asked_for.elapsed().as_secs_f32());
         let (mut had, mut number, mut restarts) = (0, 0, 0);
         while both.goes_on() {
             let t = both.wait(had);
@@ -313,7 +323,7 @@ pub fn run(asked: Eye) -> Result<(), String> {
         AppExit::Success
     });
     match app.run() {
-        AppExit::Success => Ok(()),
+        AppExit::Success => held(&b.failed).take().map_or(Ok(()), Err),
         AppExit::Error(n) => Err(format!("it ended with {n}")),
     }
 }
@@ -337,7 +347,7 @@ impl Camera {
 }
 
 /// Lays out what was drawn, has it encoded, and gives it to the host.
-fn film(both: &Both, asked: &Receiver<(Asked, PictureDesk)>, ffmpeg: &std::path::Path, phone: &str) {
+fn film(both: &Both, asked: &Receiver<(Asked, PictureDesk)>, ffmpeg: &std::path::Path, phone: &str, asked_for: Instant) {
     let numbers = Arc::<AtomicU32>::default();
     let mut pack: Option<(Pack, Encoder, Sender<(Asked, [f32; 2])>)> = None;
     let (mut waiting, mut before) = (VecDeque::new(), None::<Instant>);
@@ -348,7 +358,8 @@ fn film(both: &Both, asked: &Receiver<(Asked, PictureDesk)>, ffmpeg: &std::path:
             Err(_) => {}
         }
         let Some((_, desk)) = waiting.back() else { continue };
-        let Some(picture) = desk.take() else { continue };
+        // where the encoder held this up, as when it starts on a busy card, what is old by now is not worth its time
+        let Some(picture) = std::iter::from_fn(|| desk.take()).last() else { continue };
         // of those asked for faster than drawn only the newest is
         while waiting.front().is_some_and(|(a, _)| a.number < picture.number) {
             waiting.pop_front();
@@ -362,14 +373,12 @@ fn film(both: &Both, asked: &Receiver<(Asked, PictureDesk)>, ffmpeg: &std::path:
             match Encoder::start(ffmpeg, w, p.all(), KBIT, KEY_EVERY).and_then(|e| Ok((e, Get::new(phone)?))) {
                 Ok(((e, units), post)) => {
                     let ((tell, told), numbers) = (channel(), numbers.clone());
-                    thread::spawn(move || give(units, &told, post, &numbers));
+                    eprintln!("film  {w} x {h}; the first picture {:.1} s after it was asked for", asked_for.elapsed().as_secs_f32());
+                    thread::spawn(move || give(units, &told, post, &numbers, asked_for));
                     before = None;
                     pack = Some((p, e, tell));
                 }
-                Err(e) => {
-                    eprintln!("the phone gets no film: {e}");
-                    return;
-                }
+                Err(e) => return both.fail(format!("the phone gets no film: {e}")),
             }
         }
         let Some((p, encoder, tell)) = &mut pack else { continue };
@@ -378,15 +387,14 @@ fn film(both: &Both, asked: &Receiver<(Asked, PictureDesk)>, ffmpeg: &std::path:
         let laid = ms(Instant::now());
         let _ = tell.send((a, [drawn, laid]));
         if let Err(e) = encoder.put(&p.nv12) {
-            eprintln!("the phone gets no film: the encoder is gone: {e}");
-            return;
+            return both.fail(format!("the phone gets no film: the encoder is gone: {e}"));
         }
     }
 }
 
 /// From the encoder to the host.
-fn give(mut units: crate::film::Units, told: &Receiver<(Asked, [f32; 2])>, mut post: Get, numbers: &AtomicU32) {
-    let mut times = Times::default();
+fn give(mut units: crate::film::Units, told: &Receiver<(Asked, [f32; 2])>, mut post: Get, numbers: &AtomicU32, asked_for: Instant) {
+    let (mut times, mut first) = (Times::default(), true);
     while let (Ok(u), Ok((a, [drawn, laid]))) = (units.picture(), told.recv()) {
         let ms = || a.told.elapsed().as_secs_f32() * 1000.0;
         let encoded = ms();
@@ -407,6 +415,9 @@ fn give(mut units: crate::film::Units, told: &Receiver<(Asked, [f32; 2])>, mut p
         let mut body = Vec::with_capacity(m.payload_len());
         m.write_payload(&mut body);
         let sent = matches!(post.post("/picture", &body), Ok((200, b)) if json(&b).is_some_and(|v| v["sent"] == Value::Bool(true)));
+        if std::mem::take(&mut first) {
+            eprintln!("film  the encoder's first picture {:.1} s after it was asked for", asked_for.elapsed().as_secs_f32());
+        }
         times.lost += usize::from(!sent);
         times.add([drawn, laid, encoded, ms()]);
     }
