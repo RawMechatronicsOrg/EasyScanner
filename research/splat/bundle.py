@@ -55,15 +55,46 @@ def turn(w):
     a = w.norm(dim=1, keepdim=True).clamp(min=1e-12)
     k = cross(w / a)
     a = a[..., None]
-    return torch.eye(3, dtype=w.dtype, device=w.device) + torch.sin(a) * k + (1 - torch.cos(a)) * k @ k
+    return torch.eye(3, dtype=w.dtype, device=w.device) + torch.sin(a) * k + (1 - torch.cos(a)) * by_each(k, k)
 
 
 def add_up(size, index, x):
     return torch.zeros(size, *x.shape[1:], dtype=x.dtype, device=x.device).index_add_(0, index, x)
 
 
+def by_each(a, b):
+    """The products of many small matrices, (n, i, k) and (n, k, j)."""
+    if a.device.type == "cpu":
+        return a @ b
+    return (a[:, :, None] * b.transpose(1, 2)[:, None]).sum(3)  # what `@` calls on a card takes eight times as long for ones so small
+
+
 def times(a, x):
-    return (a @ x[..., None])[..., 0]
+    return by_each(a, x[..., None])[..., 0]
+
+
+def equals(S, g):
+    """x where S x = g. Of S, which is symmetric, the lower half is read, and S is used up. A card factors it in single precision ten times as fast as in double;
+    with that for a guide a few rounds in double (conjugate gradients) lead to the same x. Where they do not, and on a processor, it is done in double."""
+    d = S.diagonal().rsqrt()
+    r = g * d
+    S.mul_(d[:, None]).mul_(d).tril_()
+    if S.is_cuda:
+        F = S.float()
+        F.diagonal().add_(1e-6)  # what is held by next to nothing would be lost in the rounding
+        L, bad = torch.linalg.cholesky_ex(F)
+        x, p, was, first = torch.zeros_like(r), 0, 1, None
+        for _ in range(0 if bad else 40):
+            z = torch.cholesky_solve(r.float()[:, None], L)[:, 0].to(T)
+            now = r @ z
+            first = now if first is None else first
+            if now <= 1e-16 * first:
+                return x * d
+            p = z + now / was * p
+            q = S @ p + p @ S - p  # the half and its mirror image have the diagonal twice, and it is 1
+            step, was = now / (p @ q), now
+            x, r = x + step * p, r - step * q
+    return torch.cholesky_solve((g * d)[:, None], torch.linalg.cholesky(S))[:, 0] * d
 
 
 def unturn(E):
@@ -73,7 +104,7 @@ def unturn(E):
     return v / s * torch.atan2(s[:, 0], (E.diagonal(dim1=1, dim2=2).sum(1) - 1) / 2)[:, None]
 
 
-def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80, px=PX, loose=None, say=True, rest=0.0):
+def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80, px=PX, loose=None, say=True, rest=0.0, enough=2e-6):
     """Bundle adjustment, the points taken out of the equations. `uv` on the plane z = 1, `z` the laser's range or NaN,
     `tied` what else tells how one camera stands to another: (one, two, the turns from one to two, how sure, rad), as the gyroscope does,
     and where it is known also (the moves, m, how sure, m): x_two = turn x_one + move.
@@ -81,16 +112,19 @@ def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80, px=PX, loos
     too (None: it never is).
 
     `rest`: between its rounds it rests for so many times as long as the last took: others have work for the card that cannot wait.
+    `enough`: it ends with the round that takes no more than such a share off what all of it costs.
+    No camera sees a point twice.
 
     Returns R, t, X and each sighting's error in pixels. The first camera stays."""
     o = np.lexsort((cam, pt))
     back = np.argsort(o)
     cam, pt, uv, z = cam[o], pt[o], uv[o], z[o]
     start = np.searchsorted(pt, np.arange(len(X) + 1))
-    n = np.diff(start)
-    # every two sightings of one point tie two cameras
-    a = np.repeat(np.arange(len(pt)), np.repeat(n, n))
-    b = np.concatenate([np.tile(np.arange(start[i], start[i + 1]), n[i]) for i in range(len(X))])
+    # every two sightings of one point tie two cameras. What they add to the equations is the same seen from either: here each with itself and those after it,
+    # which are of later cameras, so it is the lower half
+    after = start[pt + 1] - np.arange(len(pt))
+    a = np.repeat(np.arange(len(pt)), after)
+    b = np.arange(len(a)) - np.repeat(np.cumsum(after) - after, after) + a
     has = torch.tensor(np.isfinite(z), device=dev)
     cam, pt, a, b = (torch.tensor(x, dtype=torch.long, device=dev) for x in (cam, pt, a, b))
     R, t, X, uv, z = (torch.tensor(np.asarray(x), dtype=T, device=dev) for x in (R, t, X, uv, np.nan_to_num(z, nan=1.0)))
@@ -106,9 +140,9 @@ def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80, px=PX, loos
 
     def slip(R, t):
         """What the ties have against the cameras, turn and move, and how these do stand to each other."""
-        M = R[two] @ R[one].transpose(1, 2)
+        M = by_each(R[two], R[one].transpose(1, 2))
         m = t[two] - times(M, t[one])
-        return torch.cat([unturn(M @ D.transpose(1, 2)) / sure[:, None], (m - step) / near[:, None]], 1), M, m
+        return torch.cat([unturn(by_each(M, D.transpose(1, 2))) / sure[:, None], (m - step) / near[:, None]], 1), M, m
 
     def holds(g):
         """What each tie has to say yet, and what all of them cost."""
@@ -137,9 +171,9 @@ def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80, px=PX, loos
         J[:, 0, 0] = J[:, 1, 1] = focal * iz
         J[:, 0, 2], J[:, 1, 2] = -focal * x[:, 0] * iz**2, -focal * x[:, 1] * iz**2
         J[:, 2, 2] = 1 / (SURE * z)
-        Jc, Jp, r = torch.cat([-J @ cross(x), J], 2), J @ R[cam], torch.cat([e, d[:, None]], 1)
+        Jc, Jp, r = torch.cat([-by_each(J, cross(x)), J], 2), by_each(J, R[cam]), torch.cat([e, d[:, None]], 1)
         WJc, WJp = (Jc * w[..., None]).transpose(1, 2), (Jp * w[..., None]).transpose(1, 2)
-        U, V, W = add_up(cams, cam, WJc @ Jc), add_up(len(X), pt, WJp @ Jp), WJc @ Jp
+        U, V, W = add_up(cams, cam, by_each(WJc, Jc)), add_up(len(X), pt, by_each(WJp, Jp)), by_each(WJc, Jp)
         gc, gp = -add_up(cams, cam, times(WJc, r)), -add_up(len(X), pt, times(WJp, r))
         # what the second camera does adds to the slip, what the first does takes away, seen from the second
         g, M, m = slip(R, t)
@@ -148,33 +182,33 @@ def solve(R, t, X, cam, pt, uv, z, focal, dev, tied=None, rounds=80, px=PX, loos
         J2[:, :3, :3], J2[:, 3:, 3:] = eye[:3, :3] / sure[:, None, None], eye[:3, :3] / near[:, None, None]
         J2[:, 3:, :3] = -cross(m) / near[:, None, None]
         h1, h2 = ((J * holds(g)[0][:, None, None]).transpose(1, 2) for J in (J1, J2))
-        U += add_up(cams, one, h1 @ J1) + add_up(cams, two, h2 @ J2)
+        U += add_up(cams, one, by_each(h1, J1)) + add_up(cams, two, by_each(h2, J2))
         gc -= add_up(cams, one, times(h1, g)) + add_up(cams, two, times(h2, g))
-        tie = h2 @ J1
+        tie = by_each(h2, J1)
         while True:
             Vi = torch.linalg.inv(V + torch.diag_embed(damp * torch.diagonal(V, dim1=1, dim2=2) + 1e-6))
-            Y = W @ Vi[pt]
+            Y = by_each(W, Vi[pt])
             S = torch.zeros(cams * cams, 36, dtype=T, device=dev)
             for k in range(0, len(a), AT_ONCE):
                 i, j = a[k:k + AT_ONCE], b[k:k + AT_ONCE]
-                S.index_add_(0, cam[i] * cams + cam[j], -(Y[i] @ W[j].transpose(1, 2)).reshape(-1, 36))
+                S.index_add_(0, cam[j] * cams + cam[i], -by_each(Y[j], W[i].transpose(1, 2)).reshape(-1, 36))
             S = S.reshape(cams, cams, 6, 6)
             S[two, one] += tie
             S[one, two] += tie.transpose(1, 2)
             S[every, every] += U + torch.diag_embed(damp * torch.diagonal(U, dim1=1, dim2=2) + 1e-6)
             S[0, 0] += 1e9 * eye
             g = gc - add_up(cams, cam, times(Y, gp[pt]))
-            dc = torch.cholesky_solve(g.reshape(-1, 1), torch.linalg.cholesky(S.permute(0, 2, 1, 3).reshape(6 * cams, 6 * cams))).reshape(cams, 6)
+            dc = equals(S.permute(0, 2, 1, 3).reshape(6 * cams, 6 * cams), g.reshape(-1)).reshape(cams, 6)
             dp = times(Vi, gp - add_up(len(X), pt, times(W.transpose(1, 2), dc[cam])))
             by = turn(dc[:, :3])
-            R2, t2, X2 = by @ R, times(by, t) + dc[:, 3:], X + dp
+            R2, t2, X2 = by_each(by, R), times(by, t) + dc[:, 3:], X + dp
             new = cost(R2, t2, X2)
             if new < now or damp > 1e6:
                 break
             damp *= 6
         if new >= now:
             break
-        done = now - new < 2e-6 * now
+        done = now - new < enough * now
         R, t, X, now, damp = R2, t2, X2, new, max(damp / 5, 1e-9)
         if done:
             break

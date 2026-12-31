@@ -54,10 +54,12 @@ def matches(db, names):
 
 def off_line(m, first, q, R, t, focal):
     """How far each match is from what the two poses allow, px (Sampson's distance)."""
-    a, b = m[:, 0], m[:, 1]
-    x, y = np.c_[q[first[a] + m[:, 2]], np.ones(len(m))], np.c_[q[first[b] + m[:, 3]], np.ones(len(m))]
+    x, y = np.c_[q[first[m[:, 0]] + m[:, 2]], np.ones(len(m))], np.c_[q[first[m[:, 1]] + m[:, 3]], np.ones(len(m))]
+    # how two pictures stand to each other is worked out once for all matches of them that follow each other
+    new = np.r_[True, (np.diff(m[:, :2], axis=0) != 0).any(1)][:len(m)]
+    (a, b), k = m[new, :2].T, np.cumsum(new) - 1
     Rab = np.einsum("nij,nkj->nik", R[b], R[a])
-    tab = t[b] - np.einsum("nij,nj->ni", Rab, t[a])
+    Rab, tab = Rab[k], (t[b] - np.einsum("nij,nj->ni", Rab, t[a]))[k]
     ex = np.cross(tab, np.einsum("nij,nj->ni", Rab, x))
     ey = np.einsum("nji,nj->ni", Rab, np.cross(y, tab))
     return focal * np.abs((y * ex).sum(1)) / np.sqrt((ex[:, :2] ** 2).sum(1) + (ey[:, :2] ** 2).sum(1) + 1e-12)
@@ -84,20 +86,20 @@ def tracks(m, first, total):
     return k, p
 
 
-def placed(ray, c, p, n, loose, focal, rounds=12):
+def placed(ray, c, p, n, loose, focal, rounds=12, dev="cpu"):
     """Points nearest to the rays that see them, those far off weighing little: where, and each ray's distance in px."""
-    M = np.eye(3) - ray[:, :, None] * ray[:, None]
-    w = np.ones(len(ray))
+    ray, c = (torch.as_tensor(x, dtype=bundle.T, device=dev) for x in (ray, c))
+    p, eye = torch.as_tensor(p, dtype=torch.long, device=dev), torch.eye(3, dtype=bundle.T, device=dev)
+    M = eye - ray[:, :, None] * ray[:, None]
+    sides, w = torch.cat([M.reshape(-1, 9), bundle.times(M, c)], 1), torch.ones(len(ray), dtype=bundle.T, device=dev)
     for i in range(rounds):
-        A, v = np.zeros((n, 3, 3)), np.zeros((n, 3))
-        np.add.at(A, p, M * w[:, None, None])
-        np.add.at(v, p, np.einsum("nij,nj->ni", M, c) * w[:, None])
-        X = np.linalg.solve(A + 1e-9 * np.eye(3), v[..., None])[..., 0]
+        A, v = bundle.add_up(n, p, sides * w[:, None]).split([9, 3], 1)
+        X = torch.linalg.solve(A.reshape(-1, 3, 3) + 1e-9 * eye, v[..., None])[..., 0]
         d = X[p] - c
         far = (d * ray).sum(1)
-        e = focal * np.linalg.norm(d - far[:, None] * ray, axis=1) / np.maximum(far, 0.05)
-        w = np.where(far > 0.05, 1 / (1 + (e / (loose * (3 if i < 4 else 1))) ** 2), 1e-3) / np.maximum(far, 0.1) ** 2
-    return X, np.where(far > 0.05, e, 1e9)
+        e = focal * (d - far[:, None] * ray).norm(dim=1) / far.clamp(min=0.05)
+        w = torch.where(far > 0.05, 1 / (1 + (e / (loose * (3 if i < 4 else 1))) ** 2), 1e-3) / far.clamp(min=0.1) ** 2
+    return X.cpu().numpy(), torch.where(far > 0.05, e, 1e9).cpu().numpy()
 
 
 def wide(ray, p, n):

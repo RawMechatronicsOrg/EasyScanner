@@ -25,8 +25,10 @@ NEXT, AGAIN = 4, 10  # pictures it is held against: those just before it, and of
 REACH, AT, ANGLE = 0.9, 1.2, 50.0  # the same place: what lies 1.2 m ahead is within 0.9 m, and it is looked at from within 50 deg
 FEWEST = 15  # matches that two pictures must have
 BARE = 25  # sightings, with fewer a picture is not solved for but goes with those before and after it
-ROUNDS = ((30, 5, 15), (6, 5, 15), (1.5, 5, 20))  # from coarse to fine: px where the loss lets go, times that where a sighting is left out, steps
-EACH = 100  # points a picture may bring in: the solve takes 5 s for a walk of four minutes, and more tell nothing new
+# from coarse to fine: px where the loss lets go, times that where a sighting is left out, steps, and the share of what all costs that one must take off for another to follow:
+# what the two coarse rounds would do after that is some tenths of a mm, and the round after begins anew. With 1e-3 single pictures came out 8 mm elsewhere
+ROUNDS = (30, 5, 15, 1e-4), (6, 5, 15, 1e-4), (1.5, 5, 20, 2e-6)
+EACH = 100  # points a picture may bring in: the solve takes a second for a walk of four minutes, and more tell nothing new
 MOVE = 0.012  # m that the tracker may be off for each mm that it is unsure of, over a second: it slips without knowing
 BEGUN_S, LASTS_S = 15.0, 10.0  # the way is laid upon what the tracker told of the first seconds of the first of its maps that lasts so long
 SLIPPED = 5.0  # px that matches of long ago are off the way: it is to be solved again
@@ -469,7 +471,7 @@ class Places:
         q, z, of = np.concatenate([k.q for k in keys]), np.concatenate([k.z for k in keys]), np.repeat(when, np.diff(first))
         a, b, *ties = (np.array(x) for x in self._ties(keys))
         begun = self._begun(keys)
-        for px, times, steps in ROUNDS:
+        for px, times, steps, enough in ROUNDS:
             e = off_line(m, first, q, R, t, self.focal)
             fits = m[e < px * times * np.where(m[:, 1] - m[:, 0] > NEXT, 3, 1)]
             if not len(fits):
@@ -479,7 +481,7 @@ class Places:
                 return None
             ray = np.einsum("nji,nj->ni", R[of[k]], np.c_[q[k], np.ones(len(k))])
             ray /= np.linalg.norm(ray, axis=1, keepdims=True)
-            X, e = placed(ray, -np.einsum("nji,nj->ni", R, t)[of[k]], p, p.max() + 1, px, self.focal)
+            X, e = placed(ray, -np.einsum("nji,nj->ni", R, t)[of[k]], p, p.max() + 1, px, self.focal, dev=self.device)
             good = e < px * times
             good &= (np.bincount(p[good], minlength=len(X)) >= 3)[p]
             broad, (ids, j) = np.zeros(len(X)), np.unique(p[good], return_inverse=True)
@@ -501,7 +503,7 @@ class Places:
             as_sure = px / ROUNDS[-1][0] if self.firm else 1.0
             tied = (no[a[s]], no[b[s]], ties[0][s], ties[1][s] / as_sure, ties[2][s], ties[3][s] / as_sure) if s.any() else None
             loose = as_sure * (torch.tensor(ties[4][s], dtype=torch.float64, device=self.device) if self.alone and s.any() else SLIPS)
-            r, v, _, _ = solve(R[who], t[who], X[ids], no[of[k]], j, q[k], z[k], self.focal, self.device, tied, rounds=steps, px=px, loose=loose, say=False, rest=self.rest)
+            r, v, _, _ = solve(R[who], t[who], X[ids], no[of[k]], j, q[k], z[k], self.focal, self.device, tied, rounds=steps, px=px, loose=loose, say=False, rest=self.rest, enough=enough)
             R, t = carried(R0, t0, when, there, r[no[there]], v[no[there]])
         self.wanted = False
         new = np.tile(np.eye(4), (len(keys), 1, 1))

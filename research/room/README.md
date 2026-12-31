@@ -145,7 +145,7 @@ Two things came out by the way:
 
 1. **A slip that nobody notices**: the blank wall of 12-27 is 5 cm off still. No older picture and no other line saw it.
 2. **The laser that moves on the phone.** On 12-27 it seems to have turned by a thousandth when the phone was picked up for the walk. No calibration before a walk can know of that; the walk itself could tell, once the first point is solved.
-3. **Pieces of the way of some seconds kept as sums** in place of their pictures: what waits to be put better, and the time of a solve, grow with the walk still.
+3. **Pieces of the way of some seconds kept as sums** in place of their pictures: what waits to be put better grows with the walk still. (The time of a solve was a reason too; since 31 December 2026 it takes a fifth, see `scantool/README.md`, "A larger room".)
 4. **Cleaner outlines of things** where they touch, before anything else about boxes.
 
 ## What is owed
