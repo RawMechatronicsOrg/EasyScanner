@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
  * easyscanner-stream` builds into `core/target/debug/examples/`) against
  * this side's [StreamClient] (phone-led) and [HostedStream] (hosted). The
  * echo host answers each `FRAME` with a `RESULT` of `[n, access unit
- * bytes]` and every third with a `CLOUD`, asks for one still, and prints
+ * bytes]`, a `POSE` and a piece of a `ROOM`, and every third with a `CLOUD`, asks for one still, and prints
  * what it got as JSON. Skipped when the program is not built; the system
  * property `easyscanner.streamEcho` may name it.
  */
@@ -72,6 +72,8 @@ class StreamCrossTest {
         val connected = CountDownLatch(1)
         val results = LinkedBlockingQueue<StreamMessage.Result>()
         val clouds = LinkedBlockingQueue<StreamMessage.Cloud>()
+        val poses = LinkedBlockingQueue<StreamMessage.Pose>()
+        val rooms = LinkedBlockingQueue<StreamMessage.Room>()
         val stills = LinkedBlockingQueue<String>()
         val closed = CountDownLatch(1)
         @Volatile var closedWhy: String? = null
@@ -83,6 +85,8 @@ class StreamCrossTest {
             when {
                 m is StreamMessage.Result -> results.put(m)
                 m is StreamMessage.Cloud -> clouds.put(m)
+                m is StreamMessage.Pose -> poses.put(m)
+                m is StreamMessage.Room -> rooms.put(m)
                 m is StreamMessage.Json && m.type == StreamProtocol.STILL_REQUEST -> {
                     val id = m.obj().getString("id")
                     stills.put(id)
@@ -166,6 +170,18 @@ class StreamCrossTest {
             assertEquals(7f, r.floats[1])
         }
         assertEquals(4, phone.clouds.size + replaced.getInt(1))
+        // the poses of the frames, the newest where more waited, and every piece of the room
+        val poses = phone.poses.toList()
+        assertEquals(12, summary.getInt("poses"))
+        assertTrue("${poses.size} poses", poses.isNotEmpty() && poses.size <= 12)
+        for (p in poses) {
+            assertEquals(sent[p.place[0].toInt() - 1], p.tsNs)
+            assertTrue(p.known && p.room == 5L && p.turn[0] == 1f)
+        }
+        val pieces = phone.rooms.flatMap { it.pieces }
+        assertEquals(12, summary.getInt("rooms"))
+        assertEquals((1..12).toList(), pieces.map { it.number })
+        for (p in pieces) assertTrue(p.count == p.number && p.low[0] == p.number.toFloat() && p.dots.all { it.toInt() == p.number })
         assertEquals("user", phone.closedWhy)
     }
 

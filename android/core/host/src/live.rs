@@ -524,6 +524,18 @@ impl Shared {
         lock(&self.sender).as_ref().is_some_and(|s| s.accepts(t))
     }
 
+    /// A little more of the room to a phone that draws it: one message at a time, and none while enough is on its way
+    /// ([`link::ROOM_ON_ITS_WAY`]). Asked with every frame and every finished clock exchange.
+    fn more_of_room(&self, seen: Option<&easyscanner_stream::message::Pose>) {
+        let Some(tx) = lock(&self.sender).clone() else { return };
+        if tx.accepts(ty::ROOM)
+            && let left @ 1.. = tx.room_left()
+            && let Some(r) = self.view.next_of_room(left, seen)
+        {
+            tx.send(Message::Room(r));
+        }
+    }
+
     fn input(&self, i: Input) {
         let _ = lock(&self.input).send(i);
     }
@@ -1310,6 +1322,7 @@ impl Ingest {
             Input::Link(n, link, addr) => {
                 self.begin(n);
                 if n == self.current {
+                    self.sh.view.phone_is_new();
                     *lock(&self.sh.sender) = Some(link.sender());
                     self.log("peer", json!({"connection": self.connections, "address": addr}));
                     self.link = Some(link);
@@ -1393,6 +1406,7 @@ impl Ingest {
                     self.note(e);
                 }
                 self.exchanges.push(Exchange::from(&d));
+                self.sh.more_of_room(None);
             }
             Message::Status(s) => {
                 if let Some(d) = s.i64("imu_dropped") {
@@ -1402,6 +1416,8 @@ impl Ingest {
                     self.boot_mm = Some(self.boot_mm.map_or((b, b), |(lo, hi)| (lo.min(b), hi.max(b))));
                 }
                 self.queue_ms = s.get("queue_ms").and_then(Value::as_f64);
+                // what it draws over its picture; an app that knows nothing of that has no such key
+                self.sh.view.draws_room(s.get("layer").is_some_and(|l| !l.is_null()));
                 if let Some(b) = self.sh.strobe.get() {
                     b.status(&s);
                 }
@@ -1878,6 +1894,8 @@ struct Driver<'a> {
     pending: BTreeMap<String, Option<PathBuf>>,
     /// Whose preview the phone has (the fit's, or the engine's), and which.
     preview_serial: (bool, u64),
+    /// How the phone's gyroscope lies to its camera and how late it tells, where that was calibrated.
+    gyro: Option<([f32; 4], f32)>,
     at: usize,
     r: EngineReport,
 }
@@ -1897,6 +1915,7 @@ fn run_engine(sh: &Shared, e: Engine, follow: Option<Boardless>, refine: Option<
         stills_asked: 0,
         pending: BTreeMap::new(),
         preview_serial: (false, 0),
+        gyro: gyro(sh),
         at: 0,
         r: EngineReport { steps, ..EngineReport::default() },
     };
@@ -1925,6 +1944,13 @@ fn run_engine(sh: &Shared, e: Engine, follow: Option<Boardless>, refine: Option<
     }
     d.close();
     d.r
+}
+
+/// The gyroscope's axes and its delay on the frames' `ts_ns`, as the engine's folder has them (`imu_calib.json`).
+fn gyro(sh: &Shared) -> Option<([f32; 4], f32)> {
+    let camera = &sh.config["camera"];
+    let c = scan_algo::imu::load_imu_calib(&sh.engine_dir, camera["id"].as_str()?, camera["timestamp_source"].as_str()?)?;
+    Some((c.q_ci_wxyz.map(|v| v as f32), c.offset_ms as f32))
 }
 
 impl Driver<'_> {
@@ -1980,8 +2006,14 @@ impl Driver<'_> {
             self.sh.view.frame(r.ts_ns, (r.f.w, r.f.h), r.f.planes.clone(), r.f.colour, &out, self.follow.as_ref().and_then(Boardless::part));
         }
         let kept = (self.refine.is_some() || self.tap.is_some()).then(|| out.clone());
+        let part = self.follow.as_ref().and_then(Boardless::part).and_then(|p| p["part"].as_i64());
+        let pose = self.sh.view.pose(r.ts_ns, &out[..h::LEN], part, self.gyro);
         let sent = self.sh.send(Message::Result(FrameOut { ts_ns: r.ts_ns, header_len: h::LEN as u32, floats: out }));
         let sent_us = self.sh.clock.now_us();
+        if let Some(p) = pose {
+            self.sh.send(Message::Pose(p));
+            self.sh.more_of_room(Some(&p));
+        }
         let doubt = self.follow.as_mut().and_then(Boardless::doubt);
         let mut parts = self.follow.as_mut().map(Boardless::parts).unwrap_or_default();
         if let (Some(t), Some(out)) = (&mut self.tap, &kept) {
@@ -2051,6 +2083,9 @@ impl Driver<'_> {
         ] {
             if events & flag != 0 {
                 self.calibration(name);
+                if flag == ev::IMU_CALIB_SAVED {
+                    self.gyro = gyro(self.sh);
+                }
             }
         }
         // the script: the step under way done?

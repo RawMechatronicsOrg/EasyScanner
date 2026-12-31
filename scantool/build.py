@@ -718,6 +718,16 @@ class Build:
             s["apart"] = shot.part not in self.inside
         return s
 
+    def lying(self):
+        """Of the newest frame that the tracker is sure of: its pose as that told it, the part of the walk it is in (None: there is but one), and what takes a point of the room,
+        m, z up, to where the tracker has it, None where nobody knows that yet. Before there is one, None."""
+        shot = self.seen and self.seen[1]
+        if not shot or not shot.sure or self.alone and shot.part != self.leg:
+            return None
+        if self.alone and shot.part not in self.inside:
+            return shot.pose, shot.part, None
+        return shot.pose, shot.part if self.alone else None, np.linalg.inv(shot.pose) @ self.mend.pose(shot.n, shot.pose) @ np.diag([*UP, 1.0])
+
     def cloud(self, have, most=6_000_000):
         """The version somebody has who takes this, <i8, and what they lack who have `have`: Skin.since."""
         version, body = self.skin.since(have, most)

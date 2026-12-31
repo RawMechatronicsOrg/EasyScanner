@@ -37,6 +37,8 @@ pub mod ty {
     pub const CALIBRATION: u8 = 72;
     pub const HOST_STATUS: u8 = 73;
     pub const HOST_END: u8 = 74;
+    pub const POSE: u8 = 75;
+    pub const ROOM: u8 = 76;
 }
 
 /// The two ends of a stream.
@@ -94,6 +96,8 @@ pub fn name(t: u8) -> Option<&'static str> {
         ty::MESSAGES => "MESSAGES",
         ty::CALIBRATION => "CALIBRATION",
         ty::HOST_STATUS => "HOST_STATUS",
+        ty::POSE => "POSE",
+        ty::ROOM => "ROOM",
         _ => return None,
     })
 }
@@ -340,6 +344,107 @@ impl Cloud {
     pub const DOT_BYTES: usize = 16;
 }
 
+/// `POSE` (75): where a frame was taken from, in the room that `ROOM` brings.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pose {
+    /// The frame's `ts_ns`, camera clock.
+    pub ts_ns: i64,
+    /// [`Pose::KNOWN`], [`Pose::APART`], [`Pose::GYRO`]; a reader ignores bits it does not know.
+    pub flags: u32,
+    /// The room's number: only pieces of the same go with it.
+    pub room: u32,
+    /// Rises each time the way was mended, and the pose moved with it.
+    pub mended: u32,
+    /// Camera to room, w, x, y, z; the camera's x right in the picture as it is filmed, y down, z ahead.
+    pub turn: [f32; 4],
+    /// The camera's place, m, z up.
+    pub place: [f32; 3],
+    /// How fast it goes, m/s, in the room.
+    pub going: [f32; 3],
+    /// How fast it turns, rad/s, about the camera's own axes.
+    pub turning: [f32; 3],
+    /// How far off it may be, mm, 1 sigma.
+    pub unsure_mm: f32,
+    /// The picture that `lens` is of, px.
+    pub size: [u32; 2],
+    /// fx, fy, cx, cy, px; the middle of the first pixel is 0, 0.
+    pub lens: [f32; 4],
+    /// k1, k2, p1, p2, k3, as OpenCV has them.
+    pub bend: [f32; 5],
+    /// With [`Pose::GYRO`]: what takes a reading of the gyroscope to the camera's axes, w, x, y, z,
+    pub gyro: [f32; 4],
+    /// and how much later than a frame's `ts_ns` the sensor's clock has its moment, ms.
+    pub gyro_ms: f32,
+}
+
+impl Pose {
+    /// `turn`, `place`, `going`, `turning` and `unsure_mm` hold. Without it the tracker has lost its way, or has not begun.
+    pub const KNOWN: u32 = 1;
+    /// The way goes on, but nobody knows yet where in the room this part of it lies.
+    pub const APART: u32 = 2;
+    /// `gyro` and `gyro_ms` hold.
+    pub const GYRO: u32 = 4;
+    pub const BYTES: usize = 140;
+
+    fn floats(&self) -> ([f32; 14], [f32; 14]) {
+        let mut a = [0.0; 14];
+        a[..4].copy_from_slice(&self.turn);
+        a[4..7].copy_from_slice(&self.place);
+        a[7..10].copy_from_slice(&self.going);
+        a[10..13].copy_from_slice(&self.turning);
+        a[13] = self.unsure_mm;
+        let mut b = [0.0; 14];
+        b[..4].copy_from_slice(&self.lens);
+        b[4..9].copy_from_slice(&self.bend);
+        b[9..13].copy_from_slice(&self.gyro);
+        b[13] = self.gyro_ms;
+        (a, b)
+    }
+
+    fn same(&self, o: &Self) -> bool {
+        let bits = |p: &Self| {
+            let (a, b) = p.floats();
+            (p.ts_ns, p.flags, p.room, p.mended, p.size, a.map(f32::to_bits), b.map(f32::to_bits))
+        };
+        bits(self) == bits(o)
+    }
+}
+
+/// `ROOM` (76): pieces of the room, thinned. Each takes the place of the one with its number.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Room {
+    /// The room's number. When it changes everything before is forgotten.
+    pub room: u32,
+    /// What the bytes of a dot's place go over, m.
+    pub side: f32,
+    /// How far apart the dots are, m.
+    pub apart: f32,
+    pub pieces: Vec<Piece>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    pub number: i32,
+    /// Its low corner, m, z up.
+    pub low: [f32; 3],
+    /// x, y, z of its place in the piece; how well it was seen; the two bytes of its direction; its colour, red in the high bits
+    /// (5, 6, 5), little-endian. None: the piece is empty.
+    pub dots: Vec<[u8; 8]>,
+}
+
+impl Room {
+    pub const HEAD: usize = 16;
+    pub const PIECE_HEAD: usize = 20;
+    pub const DOT_BYTES: usize = 8;
+}
+
+impl Piece {
+    /// Its bytes in a `ROOM`.
+    pub fn bytes(&self) -> usize {
+        Room::PIECE_HEAD + Room::DOT_BYTES * self.dots.len()
+    }
+}
+
 /// Every message of version 1, by its type. The JSON ones keep their text.
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -370,6 +475,8 @@ pub enum Message {
     HostStatus(Json),
     /// 74, the host's.
     HostEnd(Json),
+    Pose(Pose),
+    Room(Room),
 }
 
 impl PartialEq for Message {
@@ -402,6 +509,8 @@ impl PartialEq for Message {
             (Still(a), Still(b)) => a == b,
             (ClockPong(a), ClockPong(b)) => a == b,
             (KeyFrame, KeyFrame) => true,
+            (Pose(a), Pose(b)) => a.same(b),
+            (Room(a), Room(b)) => a == b,
             (Cloud(a), Cloud(b)) => {
                 a.ts_ns == b.ts_ns
                     && a.dots.len() == b.dots.len()
@@ -450,6 +559,14 @@ impl<'a> Cur<'a> {
         Ok(f32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
 
+    fn floats<const N: usize>(&mut self) -> Result<[f32; N], ProtocolError> {
+        let mut a = [0.0; N];
+        for v in &mut a {
+            *v = self.f32()?;
+        }
+        Ok(a)
+    }
+
     fn rest(&mut self) -> &'a [u8] {
         let s = &self.b[self.at..];
         self.at = self.b.len();
@@ -475,6 +592,8 @@ impl Message {
             Still(s) => s.meta.text().len() + s.jpeg.len(),
             Result(r) => r.floats.len() * 4,
             Cloud(c) => c.dots.len() * 16,
+            Pose(_) => self::Pose::BYTES,
+            Room(r) => r.pieces.iter().map(Piece::bytes).sum(),
             ClockPing(_) | ClockDone(_) | ClockPong(_) | KeyFrame => 40,
         }
     }
@@ -505,6 +624,8 @@ impl Message {
             Calibration(_) => ty::CALIBRATION,
             HostStatus(_) => ty::HOST_STATUS,
             HostEnd(_) => ty::HOST_END,
+            Pose(_) => ty::POSE,
+            Room(_) => ty::ROOM,
         }
     }
 
@@ -529,6 +650,8 @@ impl Message {
             KeyFrame => 0,
             Result(r) => FrameOut::HEAD + 4 * r.floats.len(),
             Cloud(c) => self::Cloud::HEAD + self::Cloud::DOT_BYTES * c.dots.len(),
+            Pose(_) => self::Pose::BYTES,
+            Room(r) => self::Room::HEAD + r.pieces.iter().map(Piece::bytes).sum::<usize>(),
         }
     }
 
@@ -600,6 +723,28 @@ impl Message {
                     out.extend_from_slice(&[d.level, 0, 0, 0]);
                 }
             }
+            Pose(p) => {
+                out.extend_from_slice(&p.ts_ns.to_le_bytes());
+                for v in [p.flags, p.room, p.mended] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+                let (a, b) = p.floats();
+                a.iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+                p.size.iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+                b.iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+            }
+            Room(r) => {
+                out.extend_from_slice(&r.room.to_le_bytes());
+                out.extend_from_slice(&r.side.to_le_bytes());
+                out.extend_from_slice(&r.apart.to_le_bytes());
+                out.extend_from_slice(&(r.pieces.len() as u32).to_le_bytes());
+                for p in &r.pieces {
+                    out.extend_from_slice(&p.number.to_le_bytes());
+                    p.low.iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+                    out.extend_from_slice(&(p.dots.len() as u32).to_le_bytes());
+                    out.extend_from_slice(p.dots.as_flattened());
+                }
+            }
         }
     }
 
@@ -625,9 +770,9 @@ impl Message {
     /// version does not know: the reader skips it by its length. A payload
     /// shorter than its fields, a JSON payload that is not one object, an
     /// `IMU` that is not whole records, and the counts of `FRAME`, `STILL`,
-    /// `RESULT` and `CLOUD` that the payload does not hold are refused. The
-    /// fixed-size clock messages may have grown at their end: what follows
-    /// their fields is ignored.
+    /// `RESULT`, `CLOUD` and `ROOM` that the payload does not hold are refused.
+    /// The fixed-size messages (the clock's, `POSE`) may have grown at their
+    /// end: what follows their fields is ignored.
     pub fn decode(t: u8, payload: &[u8]) -> Result<Option<Message>, ProtocolError> {
         Ok(Some(match t {
             ty::HELLO => Message::Hello(json(payload, "HELLO")?),
@@ -730,6 +875,29 @@ impl Message {
             ty::CALIBRATION => Message::Calibration(json(payload, "CALIBRATION")?),
             ty::HOST_STATUS => Message::HostStatus(json(payload, "HOST_STATUS")?),
             ty::HOST_END => Message::HostEnd(json(payload, "END")?),
+            ty::POSE => {
+                let mut c = Cur::new(payload, "POSE", Pose::BYTES)?;
+                let (ts_ns, flags, room, mended) = (c.i64()?, c.u32()?, c.u32()?, c.u32()?);
+                let turn = c.floats()?;
+                let (place, going, turning, [unsure_mm]) = (c.floats()?, c.floats()?, c.floats()?, c.floats()?);
+                let size = [c.u32()?, c.u32()?];
+                let (lens, bend, gyro, [gyro_ms]) = (c.floats()?, c.floats()?, c.floats()?, c.floats()?);
+                Message::Pose(Pose { ts_ns, flags, room, mended, turn, place, going, turning, unsure_mm, size, lens, bend, gyro, gyro_ms })
+            }
+            ty::ROOM => {
+                let mut c = Cur::new(payload, "ROOM", Room::HEAD)?;
+                let (room, [side, apart], k) = (c.u32()?, c.floats()?, c.u32()?);
+                let mut pieces = Vec::new();
+                for _ in 0..k {
+                    let (number, low, n) = (c.u32()? as i32, c.floats()?, c.u32()? as usize);
+                    let bytes = n.checked_mul(Room::DOT_BYTES).ok_or_else(|| ProtocolError(format!("ROOM: a piece of {n} dots")))?;
+                    pieces.push(Piece { number, low, dots: c.take(bytes)?.as_chunks().0.to_vec() });
+                }
+                if !c.rest().is_empty() {
+                    return refuse(format!("ROOM: {k} pieces, and more bytes after them"));
+                }
+                Message::Room(Room { room, side, apart, pieces })
+            }
             _ => return Ok(None),
         }))
     }
@@ -812,14 +980,22 @@ mod tests {
         round_trip(Message::Calibration(obj(json!({"name": "laser_plane.json", "content": null}))));
         round_trip(Message::HostStatus(obj(json!({"writing": true}))));
         round_trip(Message::HostEnd(obj(json!({"reason": "done"}))));
+        round_trip(Message::Pose(Pose { ts_ns: t, flags: Pose::KNOWN | 1 << 31, room: u32::MAX, mended: 3, turn: [1.0, 0.0, -0.0, f32::NAN], size: [1440, 1080], gyro_ms: 21.5, ..Pose::default() }));
+        round_trip(Message::Room(Room { room: 7, side: 0.27, apart: 0.02, pieces: vec![] }));
+        round_trip(Message::Room(Room {
+            room: 7,
+            side: 0.27,
+            apart: 0.02,
+            pieces: vec![Piece { number: -1, low: [1.0, -2.0, 0.5], dots: vec![[1, 2, 3, 4, 5, 6, 7, 8], [255; 8]] }, Piece { number: 9, low: [0.0; 3], dots: vec![] }],
+        }));
     }
 
     #[test]
     fn a_type_it_does_not_know_is_none() {
-        for t in [0u8, 12, 13, 63, 75, 127, 128, 255] {
+        for t in [0u8, 12, 13, 63, 77, 127, 128, 255] {
             assert_eq!(Message::decode(t, b"anything").unwrap(), None, "type {t}");
         }
-        for t in (1..=11).chain(64..=74) {
+        for t in (1..=11).chain(64..=76) {
             assert!(name(t).is_some(), "type {t}");
         }
     }
@@ -834,7 +1010,7 @@ mod tests {
 
     #[test]
     fn a_payload_shorter_than_its_fields_is_refused() {
-        for (t, n) in [(ty::FRAME, 16), (ty::CLOCK_PING, 12), (ty::CLOCK_DONE, 40), (ty::STILL, 4), (ty::CLOCK_PONG, 32), (ty::RESULT, 12), (ty::CLOUD, 12)] {
+        for (t, n) in [(ty::FRAME, 16), (ty::CLOCK_PING, 12), (ty::CLOCK_DONE, 40), (ty::STILL, 4), (ty::CLOCK_PONG, 32), (ty::RESULT, 12), (ty::CLOUD, 12), (ty::POSE, 140), (ty::ROOM, 16)] {
             let short = vec![0u8; n - 1];
             assert!(Message::decode(t, &short).is_err(), "type {t}");
         }
@@ -851,6 +1027,12 @@ mod tests {
             panic!()
         };
         assert_eq!((c.seq, c.t1_ns), (1, 2));
+        let mut p = Vec::new();
+        let pose = Pose { ts_ns: 5, gyro_ms: 2.0, ..Pose::default() };
+        Message::Pose(pose).write_payload(&mut p);
+        assert_eq!(p.len(), Pose::BYTES);
+        p.push(1);
+        assert_eq!(Message::decode(ty::POSE, &p).unwrap(), Some(Message::Pose(pose)));
         // a key frame with bytes in it is still one
         assert_eq!(Message::decode(ty::KEY_FRAME, &[1, 2]).unwrap(), Some(Message::KeyFrame));
     }
@@ -910,6 +1092,17 @@ mod tests {
         c.extend_from_slice(&1i64.to_le_bytes());
         c.extend_from_slice(&u32::MAX.to_le_bytes());
         assert!(Message::decode(ty::CLOUD, &c).is_err());
+        // a ROOM: its pieces, whole, and nothing after them
+        let mut r = Vec::new();
+        Message::Room(Room { room: 1, side: 0.2, apart: 0.02, pieces: vec![Piece { number: 1, low: [0.0; 3], dots: vec![[0; 8]; 2] }] }).write_payload(&mut r);
+        assert!(Message::decode(ty::ROOM, &r).is_ok());
+        assert!(Message::decode(ty::ROOM, &r[..r.len() - 1]).is_err());
+        assert!(Message::decode(ty::ROOM, &[&r[..], &[0]].concat()).is_err());
+        r[12] = 2;
+        assert!(Message::decode(ty::ROOM, &r).is_err(), "a second piece that is not there");
+        r[12] = 1;
+        r[Room::HEAD + 16..Room::HEAD + 20].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(Message::decode(ty::ROOM, &r).is_err(), "more dots than bytes");
         let mut s = Vec::new();
         s.extend_from_slice(&50u32.to_le_bytes());
         s.extend_from_slice(b"{}");

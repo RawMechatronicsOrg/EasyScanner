@@ -1,5 +1,7 @@
 """What the phone's own screen gets of a room: python -m pytest scantool"""
 
+import json
+import struct
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,8 +41,8 @@ def wall(number):
 class Host:
     """Takes what is given to it."""
 
-    def __init__(self, knows=("/cloud",)):
-        self.got = got = []
+    def __init__(self, knows=("/cloud", "/room", "/mend")):
+        self.got, self.draws = got, draws = [], [False]
 
         class Take(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -49,9 +51,10 @@ class Host:
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 got.append((self.path, body))
                 self.send_response(200 if self.path in knows else 404)
-                self.send_header("Content-Length", "2")
+                said = json.dumps({"draws": draws[0]}).encode()
+                self.send_header("Content-Length", str(len(said)))
                 self.end_headers()
-                self.wfile.write(b"{}")
+                self.wfile.write(said)
 
             def log_message(self, *_):
                 pass
@@ -77,8 +80,11 @@ class Skin:
         return self.little
 
 
-def built(skin, now=None):
-    return SimpleNamespace(skin=skin, grid=lambda: GRID, now=lambda: now, stopped=False)
+LENS = {"width": 1440, "height": 1080, "fx": 1100.0, "fy": 1100.0, "cx": 719.5, "cy": 539.5, "dist": [0.1, 0, 0, 0, 0]}
+
+
+def built(skin, now=None, lying=None):
+    return SimpleNamespace(skin=skin, grid=lambda: GRID, now=lambda: now, lying=lambda: lying, stopped=False, walk=SimpleNamespace(told={"lens": LENS}))
 
 
 def test_a_piece_is_thinned_and_lies_where_it_did():
@@ -146,18 +152,128 @@ def test_the_map_has_few_enough_dots_and_says_where_the_phone_is():
 
 @pytest.mark.parametrize("knows", [True, False])
 def test_the_host_may_be_older_or_gone(knows, capsys):
-    host, skin = Host(("/cloud",) if knows else ()), Skin()
+    host, skin = Host() if knows else Host(()), Skin()
     skin.put(1234, wall(1234)[1])
     b = built(skin)
     p = onphone.OnPhone(b, host.at)
     p.start()
     p.join(0.5)
     if knows:
-        assert p.is_alive() and len(host.got) == 1
+        assert p.is_alive() and [path for path, _ in host.got] == ["/cloud"]
         host.server.shutdown()
         host.server.server_close()
         b.stopped = True
         p.join(3)
         assert not p.is_alive() and "Traceback" not in capsys.readouterr().err
     else:
-        assert not p.is_alive() and "no map" in capsys.readouterr().out
+        assert not p.is_alive() and "nothing of the room" in capsys.readouterr().out
+
+
+def rooms(got):
+    """The pieces of all /room bodies as the host reads them: {number: (low, dots)}, and the head of the last."""
+    out, head = {}, None
+    for path, b in got:
+        if path != "/room":
+            continue
+        *head, k = struct.unpack_from("<IffI", b)
+        i = 16
+        for _ in range(k):
+            number, *low, n = struct.unpack_from("<ifffI", b, i)
+            out[number] = low, np.frombuffer(b, onphone.TOLD, n, i + 20)
+            i += 20 + 8 * n
+        assert i == len(b)
+    return out, head
+
+
+def test_a_phone_that_draws_gets_every_piece_and_then_what_changes():
+    host, skin = Host(), Skin()
+    for i in range(30):
+        skin.put(1000 + i, wall(1000 + i)[1])
+    eye = np.eye(4)
+    p = onphone.OnPhone(b := built(skin, None, (eye, None, np.diag([1.0, -1, -1, 1]))), host.at)
+    p.mend()
+    p.follow()
+    p.give()
+    assert [path for path, _ in host.got] == ["/mend"] and len(p.owed) == 30, "nobody draws: nothing of the room goes"
+    host.draws[0] = True
+    p.said = -np.inf
+    p.mend()
+    p.give()
+    got, head = rooms(host.got)
+    assert head == [p.room, pytest.approx(0.27), pytest.approx(0.02)] and set(got) == set(range(1000, 1030)) and not p.owed
+    assert all(np.allclose(got[i][0], p.pieces[i][0]) and (got[i][1] == p.pieces[i][1]).all() for i in got)
+    # the same again, or nearly: nothing. Gone, moved, or seen well at last: told
+    host.got.clear()
+    X, r = wall(1003)
+    skin.put(1003, r)
+    skin.put(1004, piece(wall(1004)[0] + [0.002, 0, 0], np.tile([-1.0, 0, 0], (len(X), 1)), 1004))
+    skin.put(1005, piece(wall(1005)[0] + [0.03, 0, 0], np.tile([-1.0, 0, 0], (len(X), 1)), 1005))
+    skin.put(1006, r[:0])
+    skin.put(5, r[:0])
+    p.follow()
+    p.give()
+    got, _ = rooms(host.got)
+    assert set(got) == {1005, 1006} and len(got[1006][1]) == 0 and len(got[1005][1]) > 100
+    skin.little = [1007]
+    skin.put(1007, wall(1007)[1])
+    p.follow()
+    p.give()
+    assert (rooms(host.got)[0][1007][1]["seen"] == 0).all()
+    assert b.stopped is False
+
+
+def test_where_the_way_lies_is_told_when_it_changes_and_whether_it_jumped():
+    host, by = Host(), np.diag([1.0, -1, -1, 1])
+    far = np.eye(4)
+    far[:3, 3] = [0, 0, 2.0]  # the camera is 2 m from the world's middle: a turn of that moves it
+    b = built(Skin(), None, None)
+    p = onphone.OnPhone(b, host.at)
+    said = lambda: [json.loads(x) for path, x in host.got if path == "/mend"]  # noqa: E731
+    p.mend()
+    assert not said(), "no frame has a pose yet"
+
+    def lies(part, by):
+        b.lying = lambda: (far, part, by)
+        p.mend()
+        return len(said()), said()[-1]
+    n, s = lies(None, by)
+    assert n == 1 and s == {"room": p.room, "mended": 0, "part": None, "by": by[:3].tolist(), "lens": LENS}
+    assert lies(None, by.copy())[0] == 1, "the same: not again"
+    small, large = by.copy(), by.copy()
+    small[0, 3], large[:3, :3] = 0.001, by[:3, :3] @ [[np.cos(0.01), -np.sin(0.01), 0], [np.sin(0.01), np.cos(0.01), 0], [0, 0, 1]]
+    n, s = lies(None, small)
+    assert n == 2 and s["mended"] == 0
+    n, s = lies(None, large)
+    assert n == 3 and s["mended"] == 1
+    # another part of the walk, first nobody knows where it lies
+    n, s = lies(1, None)
+    assert n == 4 and s["by"] is None and s["part"] == 1
+    n, s = lies(1, by)
+    assert n == 5 and s["mended"] == 1
+    p.said = -np.inf
+    assert lies(1, by)[0] == 6, "once a second all the same"
+
+
+def test_the_builder_says_where_the_way_lies_as_it_tells_the_newest_frame():
+    import build
+    from settle import Mend
+    turn = lambda a, t: np.block([[np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]]), np.array(t, float)[:, None]], [np.zeros((1, 3)), 1]])  # noqa: E731
+    pose, solved = turn(0.7, [0.3, -0.2, 1.5]), turn(0.72, [0.33, -0.21, 1.48])
+    b = object.__new__(build.Build)
+    b.alone, b.seen, b.walk = False, None, SimpleNamespace(lens=SimpleNamespace(K=np.eye(3)))
+    assert b.lying() is None
+    shot = SimpleNamespace(n=9, t=1.0, sure=True, part=0, pose=pose, line=np.zeros((0, 3)), unsure=2.0)
+    b.seen, b.mend = (0.0, shot), Mend([7], [pose], [solved], [])
+    P, part, by = b.lying()
+    now = np.array(b.now()["pose"])
+    assert part is None and np.allclose(np.linalg.inv(P @ by)[:3], now, atol=2e-5) and np.allclose(now[:, 3], np.linalg.inv(solved)[:3, 3] * [1, -1, -1], atol=1e-4)
+    # with no board: a part that has just begun is nobody's yet; one that lies apart lies nowhere; one that is in the room lies as a whole where that has it
+    b.alone, b.leg, b.inside, shot.part = True, 0, frozenset([0]), 1
+    assert b.lying() is None
+    b.leg = 1
+    assert b.lying()[1:] == (1, None)
+    b.inside, b.mend = frozenset([0, 1]), Mend((), (), (), [5], [0, 1], {1: turn(0.1, [1, 2, 3])})
+    P, part, by = b.lying()
+    assert part == 1 and np.allclose(by, turn(0.1, [1, 2, 3]) @ np.diag([1, -1, -1, 1])) and np.allclose(np.linalg.inv(P @ by)[:3], b.now()["pose"], atol=2e-5)
+    shot.sure = False
+    assert b.lying() is None

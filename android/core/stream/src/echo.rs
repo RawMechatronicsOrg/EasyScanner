@@ -1,7 +1,8 @@
 //! A host without an engine, to check a phone's side of the stream: it
 //! takes the `HELLO`s either way, answers every ping, counts what comes, and
 //! answers each `FRAME` with a `RESULT` made of the frame's own numbers
-//! (header `[n, access unit bytes]`, `n` from 1) and every third with a
+//! (header `[n, access unit bytes]`, `n` from 1), with a `POSE` at `[n, 0, 0]`
+//! and a `ROOM` of piece `n` with `n` dots, and every third with a
 //! `CLOUD` of one dot (`[n, 0, 0]`, level `n % 4`). When the phone accepts
 //! `STILL_REQUEST`, it asks for one still after the second frame. The crate's
 //! loopback test runs it against a phone in Rust, the example `stream-echo`
@@ -20,7 +21,7 @@ use crate::framing::{Reader, Writer};
 use crate::hello::{self, Expect, HandshakeError, Hello};
 use crate::life::{self, KeyFrameGate};
 use crate::link::{Event, HostLink};
-use crate::message::{Cloud, Dot, FrameOut, Json, Message, Side, ty};
+use crate::message::{Cloud, Dot, FrameOut, Json, Message, Piece, Pose, Room, Side, ty};
 
 /// The types the echo host reads: all of the phone's.
 pub const ACCEPTS: [u8; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
@@ -50,6 +51,8 @@ pub struct Summary {
     pub commands: u64,
     pub results: u64,
     pub clouds: u64,
+    pub poses: u64,
+    pub rooms: u64,
     /// `RESULT`s and `CLOUD`s a newer one replaced in the queue before they went.
     pub replaced: (u64, u64),
     pub key_frames_asked: u64,
@@ -73,7 +76,7 @@ impl Summary {
             "clock_done": self.clock.len(),
             "clock": fit.map(|f| json!({"rms_us": f.rms_us, "min_rtt_us": f.min_rtt_us, "used": f.used})),
             "statuses": self.statuses, "stills": self.stills, "configs": self.configs, "commands": self.commands,
-            "results": self.results, "clouds": self.clouds, "replaced": [self.replaced.0, self.replaced.1], "key_frames_asked": self.key_frames_asked,
+            "results": self.results, "clouds": self.clouds, "poses": self.poses, "rooms": self.rooms, "replaced": [self.replaced.0, self.replaced.1], "key_frames_asked": self.key_frames_asked,
             "still_requests": self.still_requests, "end": self.end, "host_ended": self.host_ended, "lost": self.lost,
         })
     }
@@ -133,6 +136,13 @@ fn run(r: Reader<BufReader<TcpStream>>, stream: &TcpStream, phone: Hello, clock:
                 }
                 if n.is_multiple_of(3) && tx.send(Message::Cloud(Cloud { ts_ns: ts, dots: vec![Dot { p: [n as f32, 0.0, 0.0], level: (n % 4) as u8 }] })) {
                     s.clouds += 1;
+                }
+                if tx.send(Message::Pose(Pose { ts_ns: ts, flags: Pose::KNOWN, room: 5, turn: [1.0, 0.0, 0.0, 0.0], place: [n as f32, 0.0, 0.0], ..Pose::default() })) {
+                    s.poses += 1;
+                }
+                let piece = Piece { number: n as i32, low: [n as f32, 0.0, 0.0], dots: vec![[n as u8; 8]; n as usize] };
+                if tx.room_left() > piece.bytes() && tx.send(Message::Room(Room { room: 5, side: 0.25, apart: 0.02, pieces: vec![piece] })) {
+                    s.rooms += 1;
                 }
                 if n == 2
                     && tx.accepts(ty::STILL_REQUEST)

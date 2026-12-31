@@ -93,6 +93,50 @@ sealed class StreamMessage(val type: Int) {
 
         val count: Int get() = levels.size
     }
+
+    /**
+     * Where a frame was taken from, in the room that [Room] brings (`docs/STREAM.md`, "POSE"). [turn]: camera to room, w, x, y, z; the
+     * camera's x right in the picture as it is filmed, y down, z ahead. [place] m, z up; [going] m/s in the room; [turning] rad/s about
+     * the camera's own axes. [lens] fx, fy, cx, cy and [bend] k1, k2, p1, p2, k3 are of a picture of [width] x [height]. [gyro] takes a
+     * reading of the gyroscope to the camera's axes, and its clock has a frame's moment [gyroMs] later than the frame's `ts_ns`: where
+     * [GYRO] is set.
+     */
+    class Pose(
+        val tsNs: Long, val flags: Int, val room: Long, val mended: Long, val turn: FloatArray, val place: FloatArray, val going: FloatArray,
+        val turning: FloatArray, val unsureMm: Float, val width: Int, val height: Int, val lens: FloatArray, val bend: FloatArray,
+        val gyro: FloatArray, val gyroMs: Float,
+    ) : StreamMessage(StreamProtocol.POSE) {
+        init {
+            require(turn.size == 4 && place.size == 3 && going.size == 3 && turning.size == 3 && lens.size == 4 && bend.size == 5 && gyro.size == 4) { "a pose of other sizes" }
+        }
+
+        /** The tracker knows it: without this nothing but the time, the room's number and the lens holds. */
+        val known: Boolean get() = flags and KNOWN != 0
+        /** The way goes on, but nobody knows yet where in the room this part of it lies. */
+        val apart: Boolean get() = flags and APART != 0
+        val hasGyro: Boolean get() = flags and GYRO != 0
+
+        companion object {
+            const val KNOWN = 1
+            const val APART = 2
+            const val GYRO = 4
+        }
+    }
+
+    /** Pieces of the room, thinned (`docs/STREAM.md`, "ROOM"): [side] m is what a byte of a dot's place goes over, [apart] m how far apart the dots are. */
+    class Room(val room: Long, val side: Float, val apart: Float, val pieces: List<Piece>) : StreamMessage(StreamProtocol.ROOM)
+
+    /**
+     * One piece: it takes the place of the one with its [number]. [low]: its low corner, m, z up; [dots]: 8 bytes each, x, y, z of its place, how
+     * well it was seen, the two bytes of its direction, its colour (5, 6, 5). None: the piece is empty.
+     */
+    class Piece(val number: Int, val low: FloatArray, val dots: ByteArray) {
+        init {
+            require(low.size == 3 && dots.size % StreamProtocol.ROOM_DOT == 0) { "a piece of ${dots.size} bytes" }
+        }
+
+        val count: Int get() = dots.size / StreamProtocol.ROOM_DOT
+    }
 }
 
 /** A `HELLO` that was read and taken: [accepts] the types its side reads. */
@@ -146,6 +190,8 @@ object StreamProtocol {
     const val CALIBRATION = 72
     const val HOST_STATUS = 73
     const val HOST_END = 74
+    const val POSE = 75
+    const val ROOM = 76
 
     /** `FRAME`'s flags: bit 0, a key frame. */
     const val FLAG_KEY = 1
@@ -158,9 +204,13 @@ object StreamProtocol {
     const val RESULT_HEAD = 12
     const val CLOUD_HEAD = 12
     const val CLOUD_DOT = 16
+    const val POSE_BYTES = 140
+    const val ROOM_HEAD = 16
+    const val ROOM_PIECE_HEAD = 20
+    const val ROOM_DOT = 8
 
-    /** The phone reads these; `RESULT` and `CLOUD` only where it draws the host's results, `CALIBRATION` where it keeps them. */
-    val PHONE_ACCEPTS = (64..74).toList()
+    /** The phone reads these; `RESULT`, `CLOUD`, `POSE` and `ROOM` only where it draws what the host makes, `CALIBRATION` where it keeps them. */
+    val PHONE_ACCEPTS = (64..76).toList()
 
     /** The files a `CALIBRATION` may name; the phone ignores any other. */
     val CALIBRATION_FILES = setOf("live_intrinsics.json", "laser_plane.json", "imu_calib.json")
@@ -169,7 +219,7 @@ object StreamProtocol {
     fun isRequired(type: Int): Boolean = type in 1..7 || type == END || type in 64..66 || type == HOST_END
 
     /** A type this version knows. */
-    fun known(type: Int): Boolean = type in 1..11 || type in 64..74
+    fun known(type: Int): Boolean = type in 1..11 || type in 64..76
 
     fun maxLength(type: Int): Int = if (type == STILL) MAX_STILL_LENGTH else MAX_LENGTH
 
@@ -303,6 +353,21 @@ object StreamProtocol {
                 b.put(m.levels[i]).put(0).put(0).put(0)
             }
         }
+        is StreamMessage.Pose -> message(POSE, POSE_BYTES) { b ->
+            fun all(a: FloatArray) = a.forEach { b.putInt(it.toRawBits()) }
+            b.putLong(m.tsNs).putInt(m.flags).putInt(m.room.toInt()).putInt(m.mended.toInt())
+            all(m.turn); all(m.place); all(m.going); all(m.turning); b.putInt(m.unsureMm.toRawBits())
+            b.putInt(m.width).putInt(m.height)
+            all(m.lens); all(m.bend); all(m.gyro); b.putInt(m.gyroMs.toRawBits())
+        }
+        is StreamMessage.Room -> message(ROOM, ROOM_HEAD + m.pieces.sumOf { ROOM_PIECE_HEAD + it.dots.size }) { b ->
+            b.putInt(m.room.toInt()).putInt(m.side.toRawBits()).putInt(m.apart.toRawBits()).putInt(m.pieces.size)
+            for (p in m.pieces) {
+                b.putInt(p.number)
+                for (v in p.low) b.putInt(v.toRawBits())
+                b.putInt(p.count).put(p.dots)
+            }
+        }
     }
 
     // ── decoding ─────────────────────────────────────────────────────────────
@@ -312,9 +377,9 @@ object StreamProtocol {
      * not know. A payload shorter than its fields, JSON that is not one
      * UTF-8 object without a byte-order mark, an `IMU` that is not whole
      * records, a `FRAME` without an integer `ts_ns`, and counts of `FRAME`,
-     * `STILL`, `RESULT` and `CLOUD` the payload does not hold throw
-     * [StreamProtocolException]. The clock messages may have grown at their
-     * end; what follows their fields is not read.
+     * `STILL`, `RESULT`, `CLOUD` and `ROOM` the payload does not hold throw
+     * [StreamProtocolException]. The clock messages and `POSE` may have grown
+     * at their end; what follows their fields is not read.
      */
     fun decode(type: Int, payload: ByteArray): StreamMessage? {
         val b = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
@@ -394,6 +459,32 @@ object StreamProtocol {
                 }
                 StreamMessage.Cloud(ts, xyz, levels)
             }
+            POSE -> {
+                need(POSE_BYTES, "POSE")
+                fun floats(n: Int) = FloatArray(n) { Float.fromBits(b.int) }
+                StreamMessage.Pose(
+                    b.long, b.int, u32(), u32(), floats(4), floats(3), floats(3), floats(3), Float.fromBits(b.int),
+                    b.int, b.int, floats(4), floats(5), floats(4), Float.fromBits(b.int),
+                )
+            }
+            ROOM -> {
+                need(ROOM_HEAD, "ROOM")
+                val room = u32()
+                val side = Float.fromBits(b.int)
+                val apart = Float.fromBits(b.int)
+                val k = u32()
+                val pieces = ArrayList<StreamMessage.Piece>()
+                for (i in 0 until k) {
+                    if (b.remaining() < ROOM_PIECE_HEAD) throw StreamProtocolException("ROOM: $k pieces, but no more than $i in it")
+                    val number = b.int
+                    val low = FloatArray(3) { Float.fromBits(b.int) }
+                    val n = u32()
+                    if (n * ROOM_DOT > b.remaining()) throw StreamProtocolException("ROOM: a piece of $n dots in ${b.remaining()} bytes")
+                    pieces += StreamMessage.Piece(number, low, ByteArray((n * ROOM_DOT).toInt()).also { b.get(it) })
+                }
+                if (b.hasRemaining()) throw StreamProtocolException("ROOM: $k pieces, and ${b.remaining()} bytes after them")
+                StreamMessage.Room(room, side, apart, pieces)
+            }
             else -> null
         }
     }
@@ -452,6 +543,8 @@ object StreamProtocol {
         MESSAGES -> "MESSAGES"
         CALIBRATION -> "CALIBRATION"
         HOST_STATUS -> "HOST_STATUS"
+        POSE -> "POSE"
+        ROOM -> "ROOM"
         else -> "type $type"
     }
 

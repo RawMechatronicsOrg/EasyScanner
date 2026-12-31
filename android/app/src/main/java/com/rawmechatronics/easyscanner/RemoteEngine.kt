@@ -512,8 +512,8 @@ class RemoteEngine(
     }
 
     companion object {
-        /** What the phone reads when its engine is on a PC: everything but `CLOUD`, which the scan screen does not draw (its results carry the cloud's dots). */
-        val ACCEPTS = StreamProtocol.PHONE_ACCEPTS - StreamProtocol.CLOUD
+        /** What the phone reads when its engine is on a PC: everything but `CLOUD`, which the scan screen does not draw (its results carry the cloud's dots), and but `POSE` and `ROOM`: it shows no room. */
+        val ACCEPTS = StreamProtocol.PHONE_ACCEPTS - setOf(StreamProtocol.CLOUD, StreamProtocol.POSE, StreamProtocol.ROOM)
         /** The `END` reason when the screen stops the stream. */
         const val END_REASON = "stop"
         /** A still the camera says nothing more about fails after this plus twice its exposure, as a hosted stream's does. */

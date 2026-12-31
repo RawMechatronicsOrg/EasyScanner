@@ -4,15 +4,19 @@
 //!
 //! `GET /frame?after=<ts_ns>`, with `&full=1` at the picture's own size, and
 //! `GET /cloud?have=<n>`: as [`View::newest`] and [`View::newest_cloud`] give
-//! them, `204` when there is nothing newer. The other way, `POST /cloud`: dots
-//! for the phone's screen in place of the engine's preview ([`View::give_cloud`]).
+//! them, `204` when there is nothing newer. The other way, for the phone's
+//! screen: `POST /cloud`, dots in place of the engine's preview
+//! ([`View::give_cloud`]); `POST /room`, the pieces of a room to lie over its
+//! picture, and `POST /mend`, where the tracker's way lies in that room
+//! ([`View::give_room`], [`View::give_mend`]).
 
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use easyscanner_engine::h;
-use easyscanner_stream::message::{Cloud, Dot};
+use easyscanner_stream::message::{Cloud, Dot, Message, Pose, Room, ty};
+use easyscanner_stream::room::{Shelf, Way};
 use serde_json::{Value, json};
 
 use crate::decode::halved;
@@ -34,6 +38,27 @@ struct Given {
     clouds: bool,
     /// The newest, until it has gone.
     cloud: Option<Vec<Dot>>,
+    room: Shelf,
+    mend: Option<Mend>,
+    way: Way,
+    /// The part of the walk that `way` is of.
+    part: Option<i64>,
+    /// The phone draws the room over its picture: it says so in its `STATUS`.
+    drawn: bool,
+}
+
+/// Where the tracker's way lies in the room, by who builds that.
+#[derive(Clone, Debug, PartialEq)]
+struct Mend {
+    room: u32,
+    mended: u32,
+    /// On a walk with no board: the part of the walk it is of.
+    part: Option<i64>,
+    /// What takes a point of the room, m, z up, to where the tracker has it, m. `None`: nobody knows yet where this part lies.
+    by: Option<[[f64; 4]; 3]>,
+    size: [u32; 2],
+    lens: [f32; 4],
+    bend: [f32; 5],
 }
 
 #[derive(Default)]
@@ -113,6 +138,123 @@ impl View {
         self.given().cloud.take()
     }
 
+    /// Pieces of a room, the payload of a `ROOM` message (docs/STREAM.md): kept, and sent to the phone while it draws them.
+    pub fn give_room(&self, body: &[u8]) -> Result<(), String> {
+        match Message::decode(ty::ROOM, body) {
+            Ok(Some(Message::Room(r))) => self.given().room.put(r),
+            Ok(_) => Err("not a ROOM".into()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// Where the tracker's way lies in the room now: `{"room": n, "mended": n, "part": n or null, "by": three rows of four or null, "lens": {width, height, fx,
+    /// fy, cx, cy, dist}}`.
+    pub fn give_mend(&self, body: &[u8]) -> Result<(), String> {
+        let v: Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+        let number = |v: &Value| v.as_f64().filter(|n| n.is_finite());
+        let whole = |k: &str| v[k].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or(format!("{k} is no number of a u32"));
+        let lens = &v["lens"];
+        let of_lens = |k: &str| number(&lens[k]).ok_or(format!("lens.{k} is no number"));
+        let bend: Vec<f32> = lens["dist"].as_array().map(|a| a.iter().filter_map(number).map(|n| n as f32).collect()).unwrap_or_default();
+        let by = match &v["by"] {
+            Value::Null => None,
+            by => {
+                let rows: Vec<Vec<f64>> = by.as_array().map(|a| a.iter().map(|r| r.as_array().map(|r| r.iter().filter_map(number).collect()).unwrap_or_default()).collect()).unwrap_or_default();
+                let mut m = [[0.0; 4]; 3];
+                if rows.len() != 3 || rows.iter().any(|r| r.len() != 4) {
+                    return Err("by is not three rows of four numbers".into());
+                }
+                for (a, b) in m.iter_mut().zip(&rows) {
+                    a.copy_from_slice(b);
+                }
+                Some(m)
+            }
+        };
+        let (width, height) = (of_lens("width")?, of_lens("height")?);
+        if !(1.0..=16384.0).contains(&width) || !(1.0..=16384.0).contains(&height) {
+            return Err("a lens of no size".into());
+        }
+        let mend = Mend {
+            room: whole("room")?,
+            mended: whole("mended")?,
+            part: v["part"].as_i64(),
+            by,
+            size: [width as u32, height as u32],
+            lens: [of_lens("fx")? as f32, of_lens("fy")? as f32, of_lens("cx")? as f32, of_lens("cy")? as f32],
+            bend: bend.try_into().map_err(|_| "lens.dist is not five numbers")?,
+        };
+        self.given().mend = Some(mend);
+        Ok(())
+    }
+
+    /// The phone draws the room over its picture, or does so no longer. Nothing of it goes up the way to a phone that does not.
+    pub fn draws_room(&self, on: bool) {
+        self.given().drawn = on;
+    }
+
+    /// Another connection: whoever is there has nothing of the room.
+    pub fn phone_is_new(&self) {
+        let mut g = self.given();
+        g.drawn = false;
+        g.room.begin();
+    }
+
+    /// Where the frame at `ts_ns` was taken from in the room, for a phone that draws it: `head`, the result's header; `part`, as [`crate::boardless::Boardless::part`] tells;
+    /// `gyro`, the gyroscope's axes and delay. `None`: there is no room, or nobody draws it.
+    pub fn pose(&self, ts_ns: i64, head: &[f32], part: Option<i64>, gyro: Option<([f32; 4], f32)>) -> Option<Pose> {
+        let mut g = self.given();
+        if !g.drawn {
+            return None;
+        }
+        let m = g.mend.clone()?;
+        let mut p = Pose { ts_ns, room: m.room, mended: m.mended, size: m.size, lens: m.lens, bend: m.bend, unsure_mm: head[h::POSE_SIGMA_MM], ..Pose::default() };
+        if let Some((q, ms)) = gyro {
+            (p.flags, p.gyro, p.gyro_ms) = (Pose::GYRO, q, ms);
+        }
+        let told = &head[h::CAM_X..=h::YAW];
+        if head[h::POSE_FROM_MARKERS] != 1.0 || told.iter().any(|v| !v.is_finite()) {
+            g.way.forget();
+            return Some(p);
+        }
+        // a part that has only just begun: who builds the room has not said a word of it yet
+        let Some(by) = m.by.filter(|_| m.part == part) else {
+            g.way.forget();
+            p.flags |= Pose::APART;
+            return Some(p);
+        };
+        if g.part != part {
+            g.part = part;
+            g.way.forget();
+        }
+        let (turn, place) = in_room(told, &by);
+        let (going, turning) = g.way.step(ts_ns, turn, place);
+        p.flags |= Pose::KNOWN;
+        (p.turn, p.place, p.going, p.turning) = (turn.map(|v| v as f32), place.map(|v| v as f32), going, turning);
+        Some(p)
+    }
+
+    /// What of the room goes to a phone that draws it next, no more than `most` bytes; those pieces before others that lie before the camera at `seen`.
+    pub fn next_of_room(&self, most: usize, seen: Option<&Pose>) -> Option<Room> {
+        let mut g = self.given();
+        if !g.drawn {
+            return None;
+        }
+        // a step ahead of the camera is what somebody looks at
+        let near = seen.filter(|p| p.flags & Pose::KNOWN != 0).map(|p| {
+            let [w, x, y, z] = p.turn;
+            let ahead = [2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y)];
+            [0, 1, 2].map(|i| p.place[i] + 1.2 * ahead[i])
+        });
+        g.room.next(most, near)
+    }
+
+    /// For who gives them: whether the phone draws the room, and how much of it is here.
+    fn told(&self) -> Value {
+        let g = self.given();
+        let (pieces, dots, waiting) = g.room.counts();
+        json!({"draws": g.drawn, "room": g.room.room(), "pieces": pieces, "dots": dots, "waiting": waiting})
+    }
+
     /// The newest frame, when it is later than `after`: a line of JSON (`ts_ns`, `w`, `h` of the picture given, `full_range`,
     /// `header`, how many of the `floats` are the result's header; on a walk with no board `part` and `laid` too), the floats, and the picture in YUV 4:2:0: at half its size,
     /// or as it is (`full`).
@@ -146,6 +288,21 @@ impl View {
         b.extend(v.dots.iter().flat_map(|f| f.to_le_bytes()));
         Some(b)
     }
+}
+
+/// A pose of a result's header (the camera's place, mm, and its turn, degrees; `scantool/live.py`, `pose_of`) in the room: camera to room, w, x, y, z, and the place,
+/// m. `by`: what takes a point of the room to where the tracker has it.
+fn in_room(told: &[f32], by: &[[f64; 4]; 3]) -> ([f64; 4], [f64; 3]) {
+    let [x, y, z, r, p, w] = std::array::from_fn(|i| told[i] as f64);
+    let (sr, cr) = r.to_radians().sin_cos();
+    let (sp, cp) = p.to_radians().sin_cos();
+    let (sy, cy) = w.to_radians().sin_cos();
+    let axes = [[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr], [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr], [-sp, cp * sr, cp * cr]];
+    // x_tracker = B x_room + b, so x_room = Bᵀ (x_tracker - b)
+    let off = [x / 1000.0 - by[0][3], y / 1000.0 - by[1][3], z / 1000.0 - by[2][3]];
+    let place = [0, 1, 2].map(|i| (0..3).map(|k| by[k][i] * off[k]).sum::<f64>());
+    let turn: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| by[k][i] * axes[k][j]).sum()));
+    (scan_algo::geom::quat_from_mat(&turn), place)
 }
 
 pub fn serve(port: u16, view: Arc<View>) -> Result<Server, String> {
@@ -190,9 +347,11 @@ fn answer(view: &View, r: &Request) -> Answer {
         }
         let taken = match r.path.as_str() {
             "/cloud" => view.give_cloud(&r.body),
-            _ => return Answer::error(404, "POST /cloud"),
+            "/room" => view.give_room(&r.body),
+            "/mend" => view.give_mend(&r.body),
+            _ => return Answer::error(404, "POST /cloud, /room or /mend"),
         };
-        return taken.map_or_else(|e| Answer::error(400, &e), |()| Answer::json(200, &json!({})));
+        return taken.map_or_else(|e| Answer::error(400, &e), |()| Answer::json(200, &view.told()));
     }
     let number = |k: &str| r.query(k).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
     let found = match (r.method.as_str(), r.path.as_str()) {
@@ -286,6 +445,82 @@ mod tests {
         assert_eq!(ask_of(&v, "POST", "/cloud", &[("host", "example.com")], &dots(1)).status, 403);
         assert_eq!(ask_of(&v, "POST", "/frame", &own, &dots(1)).status, 404);
         assert!(v.take_cloud().is_none());
+    }
+
+    fn mend(part: Value, by: Value) -> Value {
+        json!({"room": 77, "mended": 3, "part": part, "by": by, "lens": {"width": 1440, "height": 1080, "fx": 1100.0, "fy": 1101.0, "cx": 719.5, "cy": 539.5, "dist": [0.1, -0.2, 0.0, 0.0, 0.05]}})
+    }
+
+    #[test]
+    fn a_pose_is_told_in_the_room_as_its_builder_has_it() {
+        let v = View::default();
+        let own = [("host", "127.0.0.1:8192")];
+        // worked out by scantool's own code: live.pose_of, and build.now for a way that is mended so
+        let by = json!([[0.994829448, 0.088922198, 0.04906335, 0.03], [0.087036299, -0.995428653, 0.039325294, -0.02], [0.052335956, -0.034851668, -0.998021197, 0.05]]);
+        let mut head = vec![0.0f32; h::LEN];
+        head[h::CAM_X..=h::YAW].copy_from_slice(&[350.0, -120.0, -900.0, 170.0, 12.0, -35.0]);
+        (head[h::POSE_FROM_MARKERS], head[h::POSE_SIGMA_MM]) = (1.0, 4.5);
+        v.draws_room(true);
+        assert!(v.pose(1, &head, None, None).is_none(), "no room yet");
+        let a = ask_of(&v, "POST", "/mend", &own, mend(Value::Null, by.clone()).to_string().as_bytes());
+        assert_eq!((a.status, serde_json::from_slice::<Value>(&a.body).unwrap()["draws"].clone()), (200, json!(true)));
+        let p = v.pose(1_000_000_000, &head, None, Some(([0.0, 0.7, -0.7, 0.0], 21.5))).unwrap();
+        assert_eq!((p.flags, p.room, p.mended, p.size, p.unsure_mm, p.gyro_ms), (Pose::KNOWN | Pose::GYRO, 77, 3, [1440, 1080], 4.5, 21.5));
+        assert_eq!((p.lens, p.bend), ([1100.0, 1101.0, 719.5, 539.5], [0.1, -0.2, 0.0, 0.0, 0.05]));
+        for (got, want) in p.turn.iter().chain(&p.place).zip([0.929355, -0.070697, -0.14614, 0.331579, 0.259923, 0.161107, 0.959888]) {
+            assert!((got - want).abs() < 2e-6, "{p:?}");
+        }
+        // the speed is that in the room: 30 mm along the tracker's x in a thirtieth of a second
+        head[h::CAM_X] += 30.0;
+        let q = v.pose(1_033_333_333, &head, None, None).unwrap();
+        for (got, want) in q.going.iter().zip([0.8953465, 0.08003, 0.0441570]) {
+            assert!((got - want).abs() < 1e-3, "{:?}", q.going);
+        }
+        assert!(q.turning.iter().all(|r| r.abs() < 1e-5) && q.flags == Pose::KNOWN);
+        // lost: the phone hears of it with the very next frame
+        head[h::POSE_FROM_MARKERS] = 0.0;
+        let p = v.pose(1_066_666_666, &head, None, None).unwrap();
+        assert_eq!((p.flags, p.ts_ns, p.room, p.turn), (0, 1_066_666_666, 77, [0.0; 4]));
+        head[h::POSE_FROM_MARKERS] = 1.0;
+        assert_eq!(v.pose(1_100_000_000, &head, None, None).unwrap().going, [0.0; 3], "and the speed begins anew");
+        // a part of the walk nobody has placed yet, and one that is known to lie nowhere
+        assert_eq!(v.pose(3, &head, Some(1), None).unwrap().flags, Pose::APART);
+        assert_eq!(ask_of(&v, "POST", "/mend", &own, mend(json!(1), Value::Null).to_string().as_bytes()).status, 200);
+        assert_eq!(v.pose(3, &head, Some(1), None).unwrap().flags, Pose::APART);
+        assert_eq!(ask_of(&v, "POST", "/mend", &own, mend(json!(1), by).to_string().as_bytes()).status, 200);
+        assert_eq!(v.pose(3, &head, Some(1), None).unwrap().flags, Pose::KNOWN);
+        for bad in [json!({}), mend(Value::Null, json!([[1.0, 0.0, 0.0, 0.0]])), mend(Value::Null, json!([[1, 0, 0], [0, 1, 0], [0, 0, 1]])), json!({"room": -1})] {
+            assert_eq!(ask_of(&v, "POST", "/mend", &own, bad.to_string().as_bytes()).status, 400, "{bad}");
+        }
+        assert_eq!(v.pose(3, &head, Some(1), None).unwrap().flags, Pose::KNOWN, "what is refused changes nothing");
+        v.draws_room(false);
+        assert!(v.pose(3, &head, Some(1), None).is_none());
+    }
+
+    #[test]
+    fn a_room_goes_to_a_phone_that_draws_it_and_to_the_next_one_anew() {
+        use easyscanner_stream::message::Piece;
+        let v = View::default();
+        let own = [("host", "127.0.0.1:8192")];
+        let piece = |number: i32| Piece { number, low: [number as f32, 0.0, 0.0], dots: vec![[1; 8]; 100] };
+        let mut body = Vec::new();
+        Message::Room(Room { room: 77, side: 0.27, apart: 0.02, pieces: (0..12).map(piece).collect() }).write_payload(&mut body);
+        let a = ask_of(&v, "POST", "/room", &own, &body);
+        assert_eq!(serde_json::from_slice::<Value>(&a.body).unwrap(), json!({"draws": false, "room": 77, "pieces": 12, "dots": 1200, "waiting": 12}));
+        assert!(v.next_of_room(8192, None).is_none(), "nobody draws it");
+        v.draws_room(true);
+        // looking along x from 6: what lies about 7.2 comes in turn with what has waited longest
+        let seen = Pose { flags: Pose::KNOWN, turn: [0.5, -0.5, 0.5, -0.5], place: [6.0, 0.0, 0.0], ..Pose::default() };
+        let r = v.next_of_room(8192, Some(&seen)).unwrap();
+        assert_eq!(r.pieces.iter().map(|p| p.number).take(4).collect::<Vec<_>>(), [0, 7, 1, 8]);
+        assert_eq!(v.next_of_room(8192, None).unwrap().pieces.len(), 12 - r.pieces.len());
+        assert!(v.next_of_room(8192, None).is_none());
+        v.phone_is_new();
+        assert!(v.next_of_room(8192, None).is_none(), "whether it draws is not known yet");
+        v.draws_room(true);
+        assert_eq!(v.next_of_room(8192, None).unwrap().pieces.len(), 9);
+        assert_eq!(ask_of(&v, "POST", "/room", &own, &body[..40]).status, 400);
+        assert_eq!(ask_of(&v, "POST", "/room", &[("host", "127.0.0.1:8192"), ("origin", "null")], &body).status, 403);
     }
 
     #[test]

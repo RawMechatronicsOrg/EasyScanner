@@ -124,13 +124,24 @@ picture, `GET /cloud` the joint's.
 ### What it sees: `--view`
 
 `--view <port>` of `easyscanner-host live` and `replay` gives programs of this
-PC what the engine sees, on 127.0.0.1, to be read only. A request whose `Host`
-is another name gets `403`, so a web page cannot read the camera.
+PC what the engine sees, on 127.0.0.1. A request whose `Host`
+is another name gets `403`, so a web page cannot read the camera; and so does a
+`POST` with an `Origin`, which every browser puts to one of a web page.
 
 | Request | Answer |
 |---|---|
 | `GET /frame?after=<ts_ns>` | The newest frame later than that, at half its size; with `&full=1` as it is. A line of JSON (`ts_ns`, `w`, `h`, `full_range`: 0 to 255 or 16 to 235, `header`, `floats`), then so many `floats` (little-endian `f32`: the result's header and its layers, `core/engine/src/frame_out.rs`, in the full frame's pixels), then the picture in YUV 4:2:0, plane after plane |
 | `GET /cloud?have=<n>` | `live` only: the cloud's preview, when it is not number `n`: a line of JSON (`cloud`, `dots`), then x, y, z in mm and the level of each dot, `f32` |
+
+The other way, `live` only, a program gives what the phone shows on its own screen; the [Scan Tool](../scantool/README.md) does. All three answer
+`{"draws": …, "room", "pieces", "dots", "waiting"}`: whether the phone lays the room over its picture just now, and what the host has of it. A body that is
+none gets `400` and changes nothing.
+
+| Request | |
+|---|---|
+| `POST /cloud` | A map: x, y, z (mm, z up) and level (0 to 3) of at most 4000 dots, `f32`. It goes to the phone as a [`CLOUD`](STREAM.md#cloud-68), once, and from then on in place of the engine's own preview |
+| `POST /room` | Pieces of the room: the payload of a [`ROOM`](STREAM.md#room-76). The host keeps the newest of each and sends them while the phone draws them |
+| `POST /mend` | Where the tracker's way lies in that room just now: `{"room": n, "mended": n, "part": k, "by": […], "lens": {…}}`. `by`: three rows of four, what takes a point of the room (m, z up) to where the tracker has it (m), `null` where nobody knows yet where this part of the walk lies. `part`: as `/frame` has it, `null` with a board. `mended`: rises when the way was mended. `lens`: `width`, `height`, `fx`, `fy`, `cx`, `cy`, `dist` (five). With it each frame's pose goes to the phone as a [`POSE`](STREAM.md#pose-75) |
 
 `204` when there is nothing newer. Nothing is kept until somebody has asked
 once. The guides on the PC and the [Scan Tool](../scantool/README.md) live on it.

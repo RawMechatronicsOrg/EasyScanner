@@ -420,7 +420,7 @@ class HostedStreamTest {
         val hello = host.hello(id)
         val h = hello.obj()
         // what the phone reads: results drawn, calibrations kept, as the open asked
-        assertEquals((64..74).toSet(), hello.accepts)
+        assertEquals((64..76).toSet(), hello.accepts)
         assertEquals("0.7.0", h.getString("app_version"))
         val device = h.getJSONObject("device")
         assertEquals("android", device.getString("platform"))
@@ -689,6 +689,7 @@ class HostedStreamTest {
         val hello = Host(o.getInt("port")).hello(o.getString("stream_id"))
         assertFalse(StreamProtocol.RESULT in hello.accepts)
         assertFalse(StreamProtocol.CLOUD in hello.accepts)
+        assertFalse(StreamProtocol.POSE in hello.accepts || StreamProtocol.ROOM in hello.accepts)
         assertFalse(StreamProtocol.CALIBRATION in hello.accepts)
         assertTrue(StreamProtocol.STILL_REQUEST in hello.accepts)
         call("POST", "/stream/close", "{}")

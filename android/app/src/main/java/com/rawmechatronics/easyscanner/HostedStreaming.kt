@@ -38,7 +38,7 @@ data class StreamFilm(
     /** Null: the locked profile's. */
     val exposureNs: Long? = null,
     val iso: Int? = null,
-    /** The phone draws the host's results: its `HELLO` accepts `RESULT` and `CLOUD`. */
+    /** The phone draws what the host makes: its `HELLO` accepts `RESULT`, `CLOUD`, `POSE` and `ROOM`. */
     val results: Boolean = true,
     /** The phone keeps the calibrations the host's engine saves: its `HELLO` accepts `CALIBRATION`. */
     val calibration: Boolean = false,
@@ -377,7 +377,7 @@ class HostedStreamer(
             try {
                 imu?.listen(film.imuHz)
                 val accepts = StreamProtocol.PHONE_ACCEPTS.filter {
-                    (film.results || (it != StreamProtocol.RESULT && it != StreamProtocol.CLOUD)) && (film.calibration || it != StreamProtocol.CALIBRATION)
+                    (film.results || it !in DRAWN) && (film.calibration || it != StreamProtocol.CALIBRATION)
                 }
                 // made for each connection: from the second one the encoder has given its format, and `camera.video_color` is in it
                 val hello = {
@@ -605,6 +605,8 @@ class HostedStreamer(
         const val VERSION = 1
         val ROUTES = listOf("POST /stream/open", "POST /stream/close")
         const val CLOSED = "closed"
+        /** What a phone that shows nothing of the host's does not ask for. */
+        private val DRAWN = setOf(StreamProtocol.RESULT, StreamProtocol.CLOUD, StreamProtocol.POSE, StreamProtocol.ROOM)
         /** `video_timebase`, as [SensorClock] names it. */
         const val MONOTONIC = SensorClock.MONOTONIC
         const val SENSOR = SensorClock.SENSOR

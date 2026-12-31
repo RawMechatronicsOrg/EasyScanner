@@ -1,7 +1,8 @@
 //! What waits to go from the host to the phone (docs/STREAM.md, "Keeping
 //! the delay down"): a `CLOCK_PONG` goes ahead of everything waiting; at most
-//! one `RESULT` and one `CLOUD` wait, a newer one replacing the one waiting;
-//! everything else is never dropped and goes in order. What waits is
+//! one `RESULT`, one `CLOUD` and one `POSE` wait, a newer one replacing the one
+//! waiting; a `ROOM` goes when nothing else waits; everything else is never
+//! dropped and goes in order. What waits is
 //! bounded: [`MAX_PONGS`] pongs, the oldest giving way to a newer one; and
 //! [`MAX_WAITING`] messages or [`MAX_WAITING_BYTES`] of the rest, past which
 //! the phone is not reading what it is sent and its connection is to end.
@@ -23,8 +24,11 @@ pub const MAX_WAITING_BYTES: usize = 64 << 20;
 pub struct HostQueue {
     pongs: VecDeque<Message>,
     items: VecDeque<Message>,
-    /// The weight of `items`.
+    /// The room's pieces, behind everything; how much of it may be on its way [`crate::link::Sender::room_left`] says.
+    room: VecDeque<Message>,
+    /// The weight of `items` and `room`, and of `room` alone.
     bytes: usize,
+    room_bytes: usize,
     results_replaced: u64,
     clouds_replaced: u64,
     pongs_dropped: u64,
@@ -55,28 +59,45 @@ impl HostQueue {
             // the one of its kind waiting, if any, gives way
             Message::Result(_) if self.remove(|x| matches!(x, Message::Result(_))) => self.results_replaced += 1,
             Message::Cloud(_) if self.remove(|x| matches!(x, Message::Cloud(_))) => self.clouds_replaced += 1,
+            Message::Pose(_) => {
+                self.remove(|x| matches!(x, Message::Pose(_)));
+            }
             _ => {}
         }
         let w = m.weight();
-        if self.items.len() >= MAX_WAITING || self.bytes + w > MAX_WAITING_BYTES {
+        if self.items.len() + self.room.len() >= MAX_WAITING || self.bytes + w > MAX_WAITING_BYTES {
             return false;
         }
         self.bytes += w;
-        self.items.push_back(m);
+        if matches!(m, Message::Room(_)) {
+            self.room_bytes += w;
+            self.room.push_back(m);
+        } else {
+            self.items.push_back(m);
+        }
         true
     }
 
-    /// The next message to write: the pongs first, in the order of their pings.
+    /// How much of the room waits, by its weight.
+    pub fn room_bytes(&self) -> usize {
+        self.room_bytes
+    }
+
+    /// The next message to write: the pongs first, in the order of their pings, the room's pieces last.
     pub fn pop(&mut self) -> Option<Message> {
         self.pongs.pop_front().or_else(|| {
-            let m = self.items.pop_front()?;
+            let m = self.items.pop_front().or_else(|| {
+                let m = self.room.pop_front()?;
+                self.room_bytes -= m.weight();
+                Some(m)
+            })?;
             self.bytes -= m.weight();
             Some(m)
         })
     }
 
     pub fn len(&self) -> usize {
-        self.pongs.len() + self.items.len()
+        self.pongs.len() + self.items.len() + self.room.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -97,7 +118,8 @@ impl HostQueue {
     pub fn clear(&mut self) {
         self.pongs.clear();
         self.items.clear();
-        self.bytes = 0;
+        self.room.clear();
+        (self.bytes, self.room_bytes) = (0, 0);
     }
 
     fn remove(&mut self, which: impl Fn(&Message) -> bool) -> bool {
@@ -114,7 +136,7 @@ impl HostQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::{ClockPong, Cloud, FrameOut, Json};
+    use crate::message::{ClockPong, Cloud, FrameOut, Json, Piece, Pose, Room};
 
     fn result(ts: i64) -> Message {
         Message::Result(FrameOut { ts_ns: ts, header_len: 0, floats: vec![] })
@@ -160,6 +182,23 @@ mod tests {
         assert_eq!(q.replaced(), (2, 1));
         let order: Vec<Message> = std::iter::from_fn(|| q.pop()).collect();
         assert_eq!(order, vec![messages("{\"after\":1}"), result(3), cloud(3), Message::KeyFrame]);
+    }
+
+    #[test]
+    fn the_newest_pose_waits_and_the_room_goes_last() {
+        let pose = |ts| Message::Pose(Pose { ts_ns: ts, ..Pose::default() });
+        let room = |n| Message::Room(Room { room: 1, side: 0.2, apart: 0.02, pieces: vec![Piece { number: n, low: [0.0; 3], dots: vec![[0; 8]; 10] }] });
+        let mut q = HostQueue::new();
+        for m in [room(1), pose(1), room(2), result(2), pose(2), pose(3), pong(1)] {
+            assert!(q.push(m));
+        }
+        assert_eq!((q.len(), q.room_bytes()), (5, 2 * room(1).weight()));
+        let order: Vec<Message> = std::iter::from_fn(|| q.pop()).collect();
+        assert_eq!(order, vec![pong(1), result(2), pose(3), room(1), room(2)]);
+        assert!(q.is_empty() && q.room_bytes() == 0);
+        assert!(q.push(room(3)));
+        q.clear();
+        assert!(q.is_empty() && q.room_bytes() == 0 && q.pop().is_none());
     }
 
     #[test]

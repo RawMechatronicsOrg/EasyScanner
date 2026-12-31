@@ -15,8 +15,10 @@
 //!   `clock_NNNN.jsonl` line and the lower-envelope fit, the host's one fit.
 //! - [`records`]: a frame's record (a sidecar's line, a `FRAME`'s record)
 //!   and a still's line of `stills.jsonl`, as a capture files them.
-//! - [`queue`]: the host's send queue: pongs first, one `RESULT` and one
-//!   `CLOUD` waiting at most.
+//! - [`queue`]: the host's send queue: pongs first, one `RESULT`, one `CLOUD`
+//!   and one `POSE` waiting at most, the room's pieces last.
+//! - [`room`]: the pieces of a room for the phone's screen, and which of them
+//!   go next; how fast the camera goes, from its last poses.
 //! - [`life`]: the times (silence, takeover, giving up, the pings) and the
 //!   rules made with them.
 //! - [`link`]: the host's reading and writing threads of one connection.
@@ -33,6 +35,7 @@ pub mod link;
 pub mod message;
 pub mod queue;
 pub mod records;
+pub mod room;
 
 pub use framing::{Error, Reader, Writer};
 pub use hello::{Accepts, Hello, SCHEMA};

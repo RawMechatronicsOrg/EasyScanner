@@ -32,14 +32,16 @@ class StreamFixturesTest {
         "11_end.bin" to 11, "64_hello.bin" to 64, "65_clock_pong.bin" to 65, "66_key_frame.bin" to 66, "67_result.bin" to 67,
         "68_cloud.bin" to 68, "69_still_request.bin" to 69, "70_command_answer.bin" to 70, "71_messages.bin" to 71,
         "72_calibration.bin" to 72, "73_host_status.bin" to 73, "74_end.bin" to 74,
+        "75_pose.bin" to 75, "76_room.bin" to 76,
     )
-    private val sequences = listOf("seq_skip_unknown.bin", "seq_grown_clock_pong.bin")
+    private val sequences = listOf("seq_skip_unknown.bin", "seq_grown_clock_pong.bin", "seq_grown_pose.bin")
     private val bad = listOf(
         "bad_length_zero.bin", "bad_length_over.bin", "bad_still_over.bin", "bad_imu_partial.bin", "bad_clock_ping_short.bin",
         "bad_clock_done_short.bin", "bad_clock_pong_short.bin", "bad_frame_short.bin", "bad_frame_record_overrun.bin",
         "bad_frame_no_ts.bin", "bad_json_array.bin", "bad_json_bom.bin", "bad_json_utf8.bin", "bad_json_broken.bin",
         "bad_still_short.bin", "bad_still_json_overrun.bin", "bad_result_short.bin", "bad_result_header.bin",
         "bad_result_ragged.bin", "bad_cloud_count.bin", "bad_cloud_short.bin", "bad_truncated.bin",
+        "bad_pose_short.bin", "bad_room_short.bin", "bad_room_dots.bin", "bad_room_after.bin",
     )
 
     private fun bytes(name: String): ByteArray = javaClass.getResourceAsStream("/stream/$name")!!.use { it.readBytes() }
@@ -79,7 +81,7 @@ class StreamFixturesTest {
     fun thePhonesMessagesHoldTheContractsValues() {
         val hello = golden<StreamMessage.Json>("01_hello.bin", 1)
         val h = StreamProtocol.checkHello(hello.text, StreamSide.PHONE, id)
-        assertEquals((64..74).toSet(), h.accepts)
+        assertEquals((64..76).toSet(), h.accepts)
         assertEquals("0.7.0", h.obj().getString("app_version"))
 
         val f = golden<StreamMessage.Frame>("02_frame.bin", 2)
@@ -154,6 +156,28 @@ class StreamFixturesTest {
         assertTrue(calibration.isNull("content"))
         assertTrue(golden<StreamMessage.Json>("73_host_status.bin", 73).obj().getBoolean("writing"))
         assertEquals("done", golden<StreamMessage.Json>("74_end.bin", 74).obj().getString("reason"))
+
+        val p = golden<StreamMessage.Pose>("75_pose.bin", 75)
+        assertEquals(tFrame, p.tsNs)
+        assertTrue(p.known && p.hasGyro && !p.apart)
+        assertEquals(3_000_000_000L to 2L, p.room to p.mended)
+        assertArrayEquals(floatArrayOf(.5f, .5f, -.5f, .5f), p.turn, 0f)
+        assertArrayEquals(floatArrayOf(1.25f, -2.5f, 1.5f), p.place, 0f)
+        assertArrayEquals(floatArrayOf(.25f, 0f, -.125f), p.going, 0f)
+        assertArrayEquals(floatArrayOf(0f, .5f, 0f), p.turning, 0f)
+        assertEquals(4.5f, p.unsureMm)
+        assertEquals(1440 to 1080, p.width to p.height)
+        assertArrayEquals(floatArrayOf(1100f, 1100.5f, 719.5f, 539.5f), p.lens, 0f)
+        assertArrayEquals(floatArrayOf(.0625f, -.125f, 0f, 0f, .03125f), p.bend, 0f)
+        assertArrayEquals(floatArrayOf(0f, .75f, -.75f, 0f), p.gyro, 0f)
+        assertEquals(21.5f, p.gyroMs)
+
+        val room = golden<StreamMessage.Room>("76_room.bin", 76)
+        assertEquals(listOf(3_000_000_000L, .25f, .0625f, 2), listOf(room.room, room.side, room.apart, room.pieces.size))
+        val (a, b) = room.pieces
+        assertEquals(listOf(1234, 2, -1, 0), listOf(a.number, a.count, b.number, b.count))
+        assertArrayEquals(floatArrayOf(.5f, -1.5f, 2.25f), a.low, 0f)
+        assertArrayEquals(byteArrayOf(0, -128, -1, -1, 127, 127, 0x1F, 0xF8.toByte(), 10, 20, 30, 0, 1, 2, 3, 4), a.dots)
     }
 
     @Test
@@ -171,6 +195,9 @@ class StreamFixturesTest {
         // written as this version writes it: the fields it knows
         assertArrayEquals(bytes("65_clock_pong.bin"), StreamProtocol.encode(pong))
         assertEquals(bytes("65_clock_pong.bin").size + 4, grown.size)
+
+        val pose = StreamReader(ByteArrayInputStream(bytes("seq_grown_pose.bin")), StreamSide.HOST).next() as StreamMessage.Pose
+        assertEquals(listOf(7L, 1L, false), listOf(pose.tsNs, pose.room, pose.known))
     }
 
     @Test

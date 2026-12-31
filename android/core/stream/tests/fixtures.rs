@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use easyscanner_stream::framing::{Error, Reader, encode};
 use easyscanner_stream::hello::{Expect, Hello};
-use easyscanner_stream::message::{ClockDone, ClockPing, ClockPong, Message, Side, ty};
+use easyscanner_stream::message::{ClockDone, ClockPing, ClockPong, Message, Piece, Pose, Room, Side, ty};
 
 const T_FRAME_NS: i64 = 218_388_412_345_678;
 const T1_NS: i64 = 218_388_400_000_000;
@@ -20,7 +20,7 @@ const T4_NS: i64 = 218_388_408_120_000;
 const BOOT: u32 = 3_735_928_559;
 const ID: &str = "5f1c2a9e0b7d";
 
-const VALID: [(&str, u8); 22] = [
+const VALID: [(&str, u8); 24] = [
     ("01_hello.bin", 1),
     ("02_frame.bin", 2),
     ("03_codec_config.bin", 3),
@@ -43,12 +43,14 @@ const VALID: [(&str, u8); 22] = [
     ("72_calibration.bin", 72),
     ("73_host_status.bin", 73),
     ("74_end.bin", 74),
+    ("75_pose.bin", 75),
+    ("76_room.bin", 76),
 ];
 
-const SEQUENCES: [&str; 2] = ["seq_skip_unknown.bin", "seq_grown_clock_pong.bin"];
+const SEQUENCES: [&str; 3] = ["seq_skip_unknown.bin", "seq_grown_clock_pong.bin", "seq_grown_pose.bin"];
 
 /// Refused as a broken protocol, except the one that ends inside a message.
-const BAD: [&str; 22] = [
+const BAD: [&str; 26] = [
     "bad_length_zero.bin",
     "bad_length_over.bin",
     "bad_still_over.bin",
@@ -71,6 +73,10 @@ const BAD: [&str; 22] = [
     "bad_cloud_count.bin",
     "bad_cloud_short.bin",
     "bad_truncated.bin",
+    "bad_pose_short.bin",
+    "bad_room_short.bin",
+    "bad_room_dots.bin",
+    "bad_room_after.bin",
 ];
 
 fn dir() -> PathBuf {
@@ -119,7 +125,7 @@ fn every_type_has_a_golden_message_that_goes_back_byte_for_byte() {
 fn the_phones_messages_hold_the_contracts_values() {
     let Message::Hello(h) = golden("01_hello.bin") else { panic!() };
     let h = Hello::check(&h, &Expect { from: Side::Phone, stream_id: Some(ID) }).unwrap();
-    assert_eq!(h.accepts.types(), (64..=74).collect::<Vec<u8>>());
+    assert_eq!(h.accepts.types(), (64..=76).collect::<Vec<u8>>());
     assert_eq!(h.json.str("app_version"), Some("0.7.0"));
 
     let Message::Frame(f) = golden("02_frame.bin") else { panic!() };
@@ -202,6 +208,29 @@ fn the_hosts_messages_hold_the_contracts_values() {
     assert_eq!(s.get("writing"), Some(&serde_json::Value::Bool(true)));
     let Message::HostEnd(e) = golden("74_end.bin") else { panic!() };
     assert_eq!(e.str("reason"), Some("done"));
+
+    let pose = Pose {
+        ts_ns: T_FRAME_NS,
+        flags: Pose::KNOWN | Pose::GYRO,
+        room: 3_000_000_000,
+        mended: 2,
+        turn: [0.5, 0.5, -0.5, 0.5],
+        place: [1.25, -2.5, 1.5],
+        going: [0.25, 0.0, -0.125],
+        turning: [0.0, 0.5, 0.0],
+        unsure_mm: 4.5,
+        size: [1440, 1080],
+        lens: [1100.0, 1100.5, 719.5, 539.5],
+        bend: [0.0625, -0.125, 0.0, 0.0, 0.03125],
+        gyro: [0.0, 0.75, -0.75, 0.0],
+        gyro_ms: 21.5,
+    };
+    assert_eq!(golden("75_pose.bin"), Message::Pose(pose));
+    let pieces = vec![
+        Piece { number: 1234, low: [0.5, -1.5, 2.25], dots: vec![[0, 128, 255, 255, 127, 127, 0x1F, 0xF8], [10, 20, 30, 0, 1, 2, 3, 4]] },
+        Piece { number: -1, low: [0.0; 3], dots: vec![] },
+    ];
+    assert_eq!(golden("76_room.bin"), Message::Room(Room { room: 3_000_000_000, side: 0.25, apart: 0.0625, pieces }));
 }
 
 #[test]
@@ -219,6 +248,9 @@ fn unknown_types_are_skipped_and_grown_clock_messages_read() {
     // written as this version writes it: the fields it knows
     assert_eq!(encode(&m).unwrap(), bytes("65_clock_pong.bin"));
     assert_eq!(b.len(), bytes("65_clock_pong.bin").len() + 4);
+
+    let mut r = Reader::new(Cursor::new(bytes("seq_grown_pose.bin")), Side::Host);
+    assert_eq!(r.read().unwrap(), Some(Message::Pose(Pose { ts_ns: 7, room: 1, ..Pose::default() })));
 }
 
 #[test]
