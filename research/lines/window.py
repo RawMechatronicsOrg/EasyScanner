@@ -1,7 +1,8 @@
 """The window beside the page (../../viewer): the cloud as it grows, drawn by a program of its own. The guide starts it and ends it, looks at it for no answer, and
-goes on as ever where it is not built, does not come up, or falls over."""
+goes on as ever where it is not built, does not come up, or falls over. And the same program without a window, which draws the room for the phone's own screen."""
 
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -20,6 +21,74 @@ def built(told=None):
         if f.is_file():
             return f
     return None
+
+
+def encoder(told=None):
+    """The ffmpeg that puts the phone's picture into a film: what `--ffmpeg` names, or the one on the PATH, or where Windows' installers leave it; None: there is none."""
+    usual = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "ffmpeg" / "bin" / "ffmpeg.exe"
+    found = told or shutil.which("ffmpeg") or (str(usual) if usual.is_file() else None)
+    return found if found and (shutil.which(found) or Path(found).is_file()) else None
+
+
+class ForPhone:
+    """The room as the phone would see it, for its own screen (../../docs/HOSTED.md, "The room over the picture"): there as long as a room is walked. It does not touch the
+    graphics card before the phone asks for it. Without it the phone shows what is missing."""
+
+    def __init__(self, program, ffmpeg, port, view, log, note=print):
+        self.program, self.log, self.note, self.missing = program, Path(log), note, bool(program) and not ffmpeg
+        self.options = ["--phone", f"http://127.0.0.1:{view}", "--room", f"http://127.0.0.1:{port}/room", "--ffmpeg", str(ffmpeg), "--led"]
+        self.p, self.falls, self.at = None, 0, 0.0
+        if not ffmpeg:
+            self.program = None
+
+    def look(self, guide):
+        """What becomes of it by what the guide is at."""
+        goes = guide.run is not None and guide.ui.get("view") == "room"
+        if goes and self.missing:
+            self.missing = False
+            self.note("! no ffmpeg: the phone shows what is missing of the room, and not its model; --ffmpeg says where it is")
+        if not self.program:
+            return
+        if self.p is not None and self.p.poll() is not None:
+            how, self.p = self.p.returncode, None
+            if how and goes:
+                self.falls, self.at = self.falls + 1, time.monotonic()
+                self.note(f"! the phone's picture of the room fell over ({how}), the scan goes on without it: {self.log}")
+        if not goes:
+            self.end()
+            self.falls = 0
+        elif self.p is None and self.falls < 3 and time.monotonic() - self.at > 5 * self.falls:
+            self.start()
+
+    def start(self):
+        try:
+            with open(self.log, "ab") as log:
+                self.p = subprocess.Popen([str(self.program), *self.options], stdin=subprocess.PIPE, stdout=log, stderr=log, creationflags=QUIET)
+        except OSError as e:
+            self.program = None
+            self.note(f"! the phone gets no picture of the room: {e}")
+
+    def end(self):
+        p, self.p = self.p, None
+        if p and p.poll() is None:
+            p.stdin.close()  # it ends the encoder too
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait(5)
+
+    def watch(self, stage):
+        def go():
+            while True:
+                try:
+                    self.look(stage.guide)
+                except Exception as e:  # nothing of it is worth a scan
+                    self.note(f"! the phone's picture: {e!r}")
+                    time.sleep(5)
+                time.sleep(0.25)
+        if self.program or self.missing:
+            threading.Thread(target=go, daemon=True).start()
 
 
 class Window:

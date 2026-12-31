@@ -78,20 +78,35 @@ class StreamProtocolTest {
         assertEquals(1, c.count)
         assertEquals(3.toByte(), c.levels[0])
         roundTrip(StreamMessage.Cloud(t, FloatArray(0), ByteArray(0)))
+        val p = roundTrip(
+            StreamMessage.Pose(
+                t, 5, 4_294_967_295L, 3, floatArrayOf(1f, 0f, -0f, Float.NaN), floatArrayOf(1f, 2f, 3f), FloatArray(3), FloatArray(3), 9f,
+                1440, 1080, FloatArray(4), FloatArray(5), FloatArray(4), 21.5f,
+            ),
+        ) as StreamMessage.Pose
+        assertTrue(p.room == 4_294_967_295L && p.known && p.hasGyro && p.gyroMs == 21.5f)
+        val room = roundTrip(
+            StreamMessage.Room(7, .27f, .02f, listOf(StreamMessage.Piece(-1, floatArrayOf(1f, -2f, .5f), ByteArray(16) { it.toByte() }), StreamMessage.Piece(9, FloatArray(3), ByteArray(0)))),
+        ) as StreamMessage.Room
+        assertEquals(listOf(-1 to 2, 9 to 0), room.pieces.map { it.number to it.count })
+        roundTrip(StreamMessage.Room(7, .27f, .02f, emptyList()))
+        val film = roundTrip(StreamMessage.Picture(1, 4_294_967_295L, t, 7, floatArrayOf(1f, 0f, 0f, 0f), floatArrayOf(1f, 2f, 3f), 1152, 864, FloatArray(4), .25f, byteArrayOf(0, 0, 1, 0x65))) as StreamMessage.Picture
+        assertTrue(film.key && film.number == 4_294_967_295L && film.data.size == 4)
+        roundTrip(StreamMessage.Picture(0, 1, t, 7, FloatArray(4), FloatArray(3), 1, 1, FloatArray(4), 1f, ByteArray(0)))
     }
 
     @Test
     fun theRequiredTypesAreTheSpecs() {
         assertEquals(listOf(1, 2, 3, 4, 5, 6, 7, 11, 64, 65, 66, 74), (0..255).filter { StreamProtocol.isRequired(it) })
-        assertEquals((1..11).toList() + (64..74).toList(), (0..255).filter { StreamProtocol.known(it) })
+        assertEquals((1..11).toList() + (64..77).toList(), (0..255).filter { StreamProtocol.known(it) })
         assertTrue(StreamSide.PHONE.sends(1) && StreamSide.PHONE.sends(63) && !StreamSide.PHONE.sends(64))
         assertTrue(StreamSide.HOST.sends(64) && StreamSide.HOST.sends(127) && !StreamSide.HOST.sends(128) && !StreamSide.HOST.sends(11))
-        for (type in listOf(0, 12, 13, 63, 75, 127, 128, 255)) assertNull(StreamProtocol.decode(type, ByteArray(3)))
+        for (type in listOf(0, 12, 13, 63, 78, 127, 128, 255)) assertNull(StreamProtocol.decode(type, ByteArray(3)))
     }
 
     @Test
     fun aPayloadShorterThanItsFieldsIsRefused() {
-        for ((type, n) in listOf(2 to 16, 5 to 12, 6 to 40, 8 to 4, 65 to 32, 67 to 12, 68 to 12)) refused(type, ByteArray(n - 1))
+        for ((type, n) in listOf(2 to 16, 5 to 12, 6 to 40, 8 to 4, 65 to 32, 67 to 12, 68 to 12, 75 to 140, 76 to 16, 77 to 80)) refused(type, ByteArray(n - 1))
     }
 
     @Test
@@ -271,7 +286,7 @@ class StreamProtocolTest {
         val bare = StreamProtocol.checkHello(host.toString(), StreamSide.HOST, null)
         assertTrue(bare.mayReceive(5) && !bare.mayReceive(8))
         val phone = StreamProtocol.checkHello(StreamProtocol.phoneHello(id, "0.7.0"), StreamSide.PHONE, null)
-        assertEquals((64..74).toSet(), phone.accepts)
+        assertEquals((64..77).toSet(), phone.accepts)
         assertEquals("easyscanner", phone.obj().getString("app"))
     }
 

@@ -29,6 +29,7 @@ use serde_json::{Map, Value, json};
 use crate::http;
 use crate::record::{self, Recorder};
 use crate::stats;
+use crate::trial::{Script, Told, Trial};
 
 /// The types the probe reads: all of the phone's.
 const ACCEPTS: [u8; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
@@ -51,6 +52,10 @@ pub struct Options {
     pub save_video: bool,
     /// No line each second.
     pub quiet: bool,
+    /// A room and a way through it, for a phone that draws them over its picture ([`crate::trial`]).
+    pub trial: Option<PathBuf>,
+    /// The port of 127.0.0.1 on which a program that draws the room for the phone hears where it is ([`crate::eye`]).
+    pub view: Option<u16>,
 }
 
 /// Hosted: the phone and what to ask of it.
@@ -144,16 +149,24 @@ fn answer(s: TcpStream, clock: &RefClock, known: Option<&str>) -> Result<Conn, S
 }
 
 /// Starts the connection's threads, every message going into `rec`.
-fn start(c: Conn, rec: &Arc<Mutex<Recorder>>, clock: &RefClock, echo_results: bool) -> Result<HostLink, String> {
+fn start(c: Conn, rec: &Arc<Mutex<Recorder>>, clock: &RefClock, echo_results: bool, trial: Option<Arc<Trial>>) -> Result<HostLink, String> {
+    if let Some(t) = &trial {
+        t.connected(&c.hello.json);
+    }
     let n = lock(rec).connected(&c.hello.stream_id, &c.hello.json);
     let (rec, first) = (rec.clone(), c.first);
-    HostLink::start(c.reader, &c.stream, c.hello.accepts, clock.clone(), move |ev, tx| match ev {
+    let film = trial.as_ref().map(|t| t.film.clone());
+    let link = HostLink::start(c.reader, &c.stream, c.hello.accepts, clock.clone(), move |ev, tx| match ev {
         Event::Message(m, t_us) => {
             let t_first = match first.swap(NONE, Ordering::SeqCst) {
                 NONE => t_us,
                 t => t.min(t_us),
             };
+            let told = trial.as_ref().and_then(|_| Told::of(&m));
             let reply = lock(&rec).message(m, n, t_first, t_us, echo_results);
+            if let (Some(t), Some(told)) = (&trial, told) {
+                t.message(&told, tx);
+            }
             if let Some(reply) = reply {
                 let result = matches!(reply, Message::Result(_));
                 if tx.send(reply) && result {
@@ -163,7 +176,12 @@ fn start(c: Conn, rec: &Arc<Mutex<Recorder>>, clock: &RefClock, echo_results: bo
         }
         Event::Closed(why) => lock(&rec).closed(n, why),
     })
-    .map_err(|e| format!("the connection's threads: {e}"))
+    .map_err(|e| format!("the connection's threads: {e}"))?;
+    if let Some(f) = film {
+        let to = link.sender();
+        f.begin(move |p| to.picture(p));
+    }
+    Ok(link)
 }
 
 /// Streams until `o.seconds` past the first connection, or the phone's
@@ -178,6 +196,10 @@ fn drive(
     mut next: impl FnMut(bool) -> Option<Conn>,
     finish: impl FnOnce(Option<HostLink>),
 ) -> Result<Value, String> {
+    let trial = o.trial.as_deref().map(Script::read).transpose()?.map(Trial::start);
+    if let (Some(t), Some(port)) = (&trial, o.view) {
+        crate::eye::serve(port, t.film.clone())?;
+    }
     let t0 = Instant::now();
     let mut started: Option<Instant> = None;
     let mut link: Option<HostLink> = None;
@@ -197,7 +219,7 @@ fn drive(
             if let Some(old) = link.take() {
                 old.abort();
             }
-            match start(c, rec, clock, o.echo_results) {
+            match start(c, rec, clock, o.echo_results, trial.clone()) {
                 Ok(l) => {
                     link = Some(l);
                     if started.is_none() {
@@ -221,6 +243,10 @@ fn drive(
         std::thread::sleep(Duration::from_millis(20));
     };
     finish(link);
+    if let Some(t) = trial {
+        let (poses, pieces) = t.end();
+        eprintln!("trial: {poses} poses and {pieces} pieces sent");
+    }
     if let Some(e) = failed {
         return Err(e);
     }

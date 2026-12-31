@@ -15,8 +15,9 @@ use std::time::{Duration, Instant};
 use easyscanner_stream::clock::{self, RefClock, done};
 use easyscanner_stream::echo::{self, Options, Summary};
 use easyscanner_stream::framing::{Reader, Writer};
-use easyscanner_stream::hello::{self, Expect, Hello};
-use easyscanner_stream::message::{ClockPing, Frame, ImuSample, Json, Message, Side, Still};
+use easyscanner_stream::hello::{self, Accepts, Expect, Hello};
+use easyscanner_stream::link::{HostLink, ROOM_ON_ITS_WAY};
+use easyscanner_stream::message::{ClockPing, Frame, ImuSample, Json, Message, Piece, Pose, Room, Side, Still};
 use serde_json::{Map, json};
 
 const ID: &str = "0123456789ab";
@@ -37,6 +38,8 @@ impl CameraClock {
 struct Got {
     results: Vec<(i64, Vec<f32>)>,
     clouds: u64,
+    poses: u64,
+    pieces: Vec<i32>,
     still_requests: Vec<String>,
     host_end: Option<String>,
     pongs: u64,
@@ -64,6 +67,8 @@ fn phone_runs(stream: TcpStream, mut r: Reader<BufReader<TcpStream>>, w: Writer<
                     }
                     Message::Result(r) => g.results.push((r.ts_ns, r.floats)),
                     Message::Cloud(_) => g.clouds += 1,
+                    Message::Pose(_) => g.poses += 1,
+                    Message::Room(r) => g.pieces.extend(r.pieces.iter().map(|p| p.number)),
                     Message::StillRequest(s) => {
                         let id = s.str("id").unwrap().to_owned();
                         g.still_requests.push(id.clone());
@@ -119,7 +124,7 @@ fn phone_runs(stream: TcpStream, mut r: Reader<BufReader<TcpStream>>, w: Writer<
 fn phone_hello() -> Json {
     let mut extra = Map::new();
     extra.insert("clocks".into(), json!({"timestamp_source": "realtime", "video_timebase": "sensor", "boot_minus_mono_ns": 0}));
-    hello::phone_hello(ID, "test", &(64..=74).collect::<Vec<u8>>(), extra)
+    hello::phone_hello(ID, "test", &(64..=76).collect::<Vec<u8>>(), extra)
 }
 
 fn check_clock(s: &Summary) {
@@ -176,6 +181,8 @@ fn phone_led_the_phone_connects_and_speaks_first() {
         assert_eq!(floats[1], 6.0, "the access unit's bytes");
     }
     assert_eq!(got.clouds + s.replaced.1, FRAMES / 3);
+    assert!(got.poses > 0 && got.poses <= FRAMES && s.poses == FRAMES);
+    assert_eq!(got.pieces, (1..=FRAMES as i32).collect::<Vec<_>>(), "every piece of the room, none twice");
     assert_eq!(got.still_requests, vec!["p0001".to_owned()]);
     assert_eq!(s.stills, 1, "the still the host asked for came");
 }
@@ -267,4 +274,49 @@ fn a_phone_that_reads_nothing_is_lost() {
     drop(link);
     drop(phone);
     pinging.join().unwrap();
+}
+
+/// How much of a room is on its way is bounded by what the phone says it has read, not by what the kernel takes.
+#[test]
+fn no_more_of_a_room_is_on_its_way_than_a_pose_may_wait_behind() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let phone = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (host, _) = listener.accept().unwrap();
+    let r = Reader::new(BufReader::new(host.try_clone().unwrap()), Side::Phone);
+    let link = HostLink::start(r, &host, Accepts::of(&[75, 76]), RefClock::new(), |_, _| {}).unwrap();
+    let tx = link.sender();
+    let mut from_host = Reader::new(BufReader::new(phone.try_clone().unwrap()), Side::Host);
+    let mut to_host = Writer::new(phone.try_clone().unwrap());
+    phone.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let room = |number| Message::Room(Room { room: 1, side: 0.2, apart: 0.02, pieces: vec![Piece { number, low: [0.0; 3], dots: vec![[7; 8]; 1000] }] });
+    let mut n = 0;
+    while tx.room_left() > 8036 {
+        assert!(tx.send(room(n)));
+        n += 1;
+    }
+    assert_eq!(n, 4, "of 8 kB each");
+    // the phone has them all, and has not said so
+    for k in 0..n {
+        assert!(matches!(from_host.read().unwrap().unwrap(), Message::Room(r) if r.pieces[0].number == k));
+    }
+    let left = tx.room_left();
+    assert!(left < 8036);
+    // a pose goes all the same
+    assert!(tx.send(Message::Pose(Pose { ts_ns: 5, ..Pose::default() })));
+    assert!(matches!(from_host.read().unwrap().unwrap(), Message::Pose(p) if p.ts_ns == 5));
+    // what was written before a pong is there once the phone answers that pong
+    to_host.send(&Message::ClockPing(ClockPing { seq: 1, t1_ns: 0 })).unwrap();
+    to_host.flush().unwrap();
+    let Message::ClockPong(p) = from_host.read().unwrap().unwrap() else { panic!() };
+    assert_eq!(tx.room_left(), left);
+    to_host.send(&Message::ClockDone(done(&p, 1))).unwrap();
+    to_host.flush().unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while tx.room_left() != ROOM_ON_ITS_WAY && Instant::now() < until {
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(tx.room_left(), ROOM_ON_ITS_WAY);
+    drop((phone, from_host, to_host));
+    link.abort();
+    assert_eq!(tx.room_left(), 0, "nothing goes to a phone that is gone");
 }

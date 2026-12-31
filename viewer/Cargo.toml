@@ -13,6 +13,8 @@ description = "The room that is being scanned, as it grows, in a window beside t
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 bytemuck = { version = "1.25", features = ["derive"] }
+# what goes to the phone's screen, and how it is written (../docs/STREAM.md)
+easyscanner-stream = { path = "../android/core/stream" }
 # what draws the cloud
 faf-cloud = { git = "https://github.com/RawMechatronicsOrg/FAF-thegamengine", rev = "0ab728a3476841fa8ebb20379f8c3c329e931f9d" }
 

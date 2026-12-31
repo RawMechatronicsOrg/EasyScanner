@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Points a phone can draw</title>
+<style>html, body { margin: 0; height: 100%; background: #111; color: #cfd6d4; font: 14px/1.4 system-ui, sans-serif; overflow: hidden } canvas { display: block; width: 100vw; height: 133.3vw } p { margin: 12px }</style>
+<canvas id="c"></canvas><p id="t"></p>
+<script>
+// How many points a phone draws by itself, and how long it takes: a made-up room of that many, seen from its middle, turning. gpy serve.py ... --page points.html
+const c = document.getElementById("c"), say = t => document.getElementById("t").textContent = t, out = [], ws = new WebSocket(`ws://${location.host}/ws`);
+c.width = 720; c.height = 960;
+const gl = c.getContext("webgl2", { alpha: false, antialias: false }), info = gl.getExtension("WEBGL_debug_renderer_info");
+const g = gl.createProgram();
+for (const [t, s] of [[gl.VERTEX_SHADER, `#version 300 es
+in vec3 p; in vec3 q; uniform mat3 turn; uniform float size; out vec3 col;
+void main(){ vec3 d = turn * (p * 4. - 2.); float z = max(d.z, .001); col = q; gl_Position = d.z < .1 ? vec4(2, 2, 2, 1) : vec4(d.x / z * 1.49, d.y / z * 1.12, 1. - .2 / z, 1); gl_PointSize = clamp(size * 536. / z, 1., 12.); }`],
+  [gl.FRAGMENT_SHADER, `#version 300 es
+precision mediump float; in vec3 col; out vec4 o; void main(){ o = vec4(col, 1); }`]]) { const h = gl.createShader(t); gl.shaderSource(h, s); gl.compileShader(h); if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(h); gl.attachShader(g, h); }
+gl.bindAttribLocation(g, 0, "p"); gl.bindAttribLocation(g, 1, "q"); gl.linkProgram(g); if (!gl.getProgramParameter(g, gl.LINK_STATUS)) throw gl.getProgramInfoLog(g); gl.useProgram(g);
+gl.enable(gl.DEPTH_TEST); gl.viewport(0, 0, 720, 960);
+const turn = gl.getUniformLocation(g, "turn"), size = gl.getUniformLocation(g, "size"), wait = () => new Promise(requestAnimationFrame), MOST = 2000000;
+// the six walls of a room of 4 m, evenly strewn, 12 bytes a point as the feed has them
+const b = new ArrayBuffer(12 * MOST), u16 = new Uint16Array(b), u8 = new Uint8Array(b); let s = 1; const rnd = () => (s = s * 48271 % 2147483647) / 2147483647;
+for (let i = 0; i < MOST; i++) { const wall = i % 6, v = [rnd(), rnd(), rnd()]; v[wall >> 1] = wall & 1; for (let k = 0; k < 3; k++) { u16[i * 6 + k] = v[k] * 65535; u8[i * 12 + 8 + k] = 60 + 150 * v[(k + 1) % 3]; } }
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, b, gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.UNSIGNED_SHORT, true, 12, 0); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.UNSIGNED_BYTE, true, 12, 8);
+const look = a => { const x = Math.cos(a), y = Math.sin(a); gl.uniformMatrix3fv(turn, false, new Float32Array([x, 0, y, 0, 1, 0, -y, 0, x])); };
+const px = new Uint8Array(4);
+async function run() {
+  const [hold, fps] = (new URLSearchParams(location.search).get("hold") || "").split(",").map(Number);
+  if (hold) {                                          // so many, so many times a second, for as long as the page is open: what that costs the phone is read elsewhere
+    say(`${hold} points, ${fps} a second`); gl.uniform1f(size, 1.3 * Math.sqrt(96 / hold)); let n = 0; const beat = Math.round(60 / fps);
+    for (;;) { await wait(); if (n++ % beat) continue; look(n * .01); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.drawArrays(gl.POINTS, 0, hold); }
+  }
+  for (const n of [25000, 50000, 100000, 200000, 400000, 800000, 1600000]) {
+    say(`${n} points`); gl.uniform1f(size, 1.3 * Math.sqrt(96 / n)); const every = [], whole = []; let last = 0;
+    for (let i = 0; i < 100; i++) {                    // as a screen would: one picture each time the screen takes one
+      const t = await wait(); if (i > 10) every.push(t - last); last = t; look(i * .02); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.drawArrays(gl.POINTS, 0, n);
+    }
+    for (let i = 0; i < 25; i++) {                     // the card's own time: until a pixel of it can be read
+      await wait(); const t = performance.now(); look(2 + i * .02); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.drawArrays(gl.POINTS, 0, n); gl.readPixels(360, 480, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); if (i > 4) whole.push(performance.now() - t);
+    }
+    const f = (v, q) => v.sort((x, y) => x - y)[Math.min(v.length - 1, Math.floor(v.length * q))];
+    out.push({ points: n, between_ms: [f(every, .5), f(every, .95)], drawing_ms: [f(whole, .5), f(whole, .95)] });
+  }
+  ws.send(JSON.stringify({ rows: [], last: true, points: out, card: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : "", agent: navigator.userAgent })); say("Done");
+}
+ws.onmessage = ({ data }) => { if (typeof data === "string" && "w" in JSON.parse(data)) run(); };
+</script>
+</html>

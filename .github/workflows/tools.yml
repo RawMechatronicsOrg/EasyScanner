@@ -34,7 +34,7 @@ jobs:
       - run: pip install numpy scipy opencv-python-headless pytest
       - run: python -m pytest -q test_strobed.py test_room.py test_window.py
         working-directory: research/lines
-      - run: python -m pytest -q test_guide.py
+      - run: python -m pytest -q test_guide.py test_onphone.py
         working-directory: scantool
       # the feed other programs build on, by its reader and a tape; the window itself needs the engine and a card
       - run: python -m pytest -q test_tape.py

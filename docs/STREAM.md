@@ -90,6 +90,8 @@ Paths: `app/` is `android/app/src/main/java/com/rawmechatronics/easyscanner/`,
 | `CONFIG`, `COMMAND` / `COMMAND_ANSWER` | Sends from its screen / reads | Applies them to its engine / answers | Configured, runs commands, logs both |
 | `RESULT` | Reads, draws | Sends | Makes the floats |
 | `CLOUD` | Reads, draws | Sends | Makes the dots |
+| `POSE`, `ROOM` | Reads, lays the room over its picture | Sends, while the phone draws it | The pose; the room is given to the host by who builds it ([REMOTE.md](REMOTE.md#what-it-sees---view)) |
+| `PICTURE` | Reads, shows the engine's picture of the room | Sends, while the phone shows it | Passes on what a program of the PC draws ([REMOTE.md](REMOTE.md#what-it-sees---view)) |
 | `MESSAGES` | Reads, shows | Sends | Makes the text |
 | `CALIBRATION` | Reads, keeps the file | Sends | Saves the file |
 | `KEY_FRAME` | Reads, asks the encoder | Sends | |
@@ -153,7 +155,7 @@ Body, every key optional:
 | `max_long_side` | 160–4096, default 1920: the film is the largest size of the sensor's aspect the encoder takes at `fps`, no longer than this |
 | `key_frame_s` | Whole seconds, 1–60, default 1 |
 | `low_latency` | Default `true`: ask for `KEY_LOW_LATENCY` where the encoder has `FEATURE_LowLatency`, and on a Qualcomm encoder (`c2.qti.*`) for its own low-latency mode (`vendor.qti-ext-enc-low-latency.enable`) |
-| `results` | Default `true`: the phone draws the host's results; with `false` its `HELLO` does not accept `RESULT` and `CLOUD` |
+| `results` | Default `true`: the phone draws what the host makes; with `false` its `HELLO` does not accept `RESULT`, `CLOUD`, `POSE`, `ROOM` and `PICTURE` |
 | `calibration` | Default `false`: the phone keeps the calibrations the host's engine saves (its `HELLO` accepts [`CALIBRATION`](#calibration-72)) only when asked. A host that configures its engine with settings of its own may solve what the phone's own engine would not |
 | `clock` | The URL of another clock on the local network, answering as [HOSTED.md](HOSTED.md#the-reference)'s reference does: a [strobe](../strobe/README.md)'s. The phone exchanges times with it for as long as the stream is open, at the pace of [a recording's](HOSTED.md#the-exchanges), and sends the exchanges in its [`STATUS`](#status-7). The host's own clock exchange goes on beside it. Default `null`: none |
 | `codec` | `hevc` or `avc`: that codec only. Default `null`: HEVC where an encoder takes the film, else AVC |
@@ -281,6 +283,9 @@ Host to phone:
 | 72 | `CALIBRATION` | JSON |
 | 73 | `HOST_STATUS` | JSON |
 | 74 | `END` | JSON |
+| 75 | `POSE` | 140 bytes |
+| 76 | `ROOM` | `u32 room`, `f32 side`, `f32 apart`, `u32 k`, `k` pieces |
+| 77 | `PICTURE` | A head of 80 bytes, then one picture of an H.264 film |
 
 Types 1–63 go from phone to host, 64–127 from host to phone. Reserved, not
 specified: 12 (`DEPTH`, a depth frame) and 13 (`RAW_FRAME`, an unencoded
@@ -297,7 +302,7 @@ The phone's:
 ```json
 {"schema": "easyscanner.stream.v1", "role": "phone", "stream_id": "5f1c2a9e0b7d",
  "app": "easyscanner", "app_version": "0.7.0+installed.20261221T1200Z",
- "accepts": [64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74],
+ "accepts": [64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76],
  "device": {"platform": "android", "manufacturer": "samsung", "model": "SM-A236B", "sdk": 34},
  "video": {"encoder": "c2.exynos.hevc.encoder", "prepend_header_requested": true, "low_latency": false},
  "clocks": {"timestamp_source": "realtime", "video_timebase": "sensor", "boot_minus_mono_ns": 1234567890123},
@@ -459,6 +464,7 @@ Counters run from the stream's open, across connections.
 | `encoder_failure` | Why the video broke off; `null` |
 | `video_color` | A hosted phone only, once its encoder has given its output format: the camera block's [`video_color`](CAPTURE.md#camerajson), which the phone's first `HELLO` could not have (the encoder is fed only after a host connects). Absent before; a later `HELLO` of the same stream (a reconnection) has it in `camera` |
 | `device` | As `/status` has it: `battery_pct`, `charging`, `battery_temp_c`, `thermal` |
+| `layer` | What the phone lays over its picture of the room that `ROOM` brings; `null` while it lays nothing. The host sends `POSE` and `ROOM` only while it is an object, and `PICTURE` only while its `film` is one. [Its keys](#layer) |
 | `clock` | Only of a stream opened with a `clock`: `exchanges`, those made since the last `STATUS` (at most 100), each as a line of [`clock_NNNN.jsonl`](HOSTED.md#clock_nnnnjsonl); `failed`, how many failed since the open; `last_error`, why the last one did, `null` once one works again |
 
 ### `STILL_REQUEST` (69) and `STILL` (8)
@@ -570,6 +576,102 @@ preview anew, about every 10 frames. `RESULT` already has these dots
 projected into the frame (layer kinds 13–16); `CLOUD` is for a view of its
 own, turned freely. The phone draws none of more than 4000 dots.
 
+In a room the dots are the map of it, thinned by who builds it (`POST /cloud`,
+[REMOTE.md](REMOTE.md#what-it-sees---view)), about once a second and only
+when something changed: level 3 what was seen well, 0 what was seen little, 1
+an arrow where the phone is and looks.
+
+### `POSE` (75)
+
+Where a frame was taken from, in the room that `ROOM` brings: what the phone
+needs to lay the room over its own picture. Sent right after the frame's
+`RESULT`, while `STATUS` has a `layer`.
+
+| Offset | Field | |
+|---|---|---|
+| 0 | `i64 ts_ns` | The frame's `ts_ns`, camera clock |
+| 8 | `u32 flags` | Bit 0: the pose is known, `turn` to `unsure_mm` hold. Bit 1: the way goes on, but nobody knows yet where in the room this part of it lies. Bit 2: `gyro` and `gyro_ms` hold. A reader ignores bits it does not know |
+| 12 | `u32 room` | The room's number: only pieces with the same go with this pose |
+| 16 | `u32 mended` | Rises by one each time the way was mended and the pose moved with it by more than 3 mm or 0.1°: the picture is to glide there |
+| 20 | `f32 turn[4]` | Camera to room, a unit quaternion `w, x, y, z`; the camera's axes are OpenCV's, in the picture as it is filmed |
+| 36 | `f32 place[3]` | The camera's place, m, z up |
+| 48 | `f32 going[3]` | How fast it goes, m/s, in the room |
+| 60 | `f32 turning[3]` | How fast it turns, rad/s, about its own axes |
+| 72 | `f32 unsure_mm` | How far off the place may be, 1 sigma |
+| 76 | `u32 w`, `u32 h` | The size of the picture that the lens is of, px |
+| 84 | `f32 fx`, `fy`, `cx`, `cy` | The lens, px, the middle of the first pixel at 0, 0 |
+| 100 | `f32 dist[5]` | Its bend, OpenCV's `k1, k2, p1, p2, k3` |
+| 120 | `f32 gyro[4]` | What takes a reading of the phone's gyroscope to the camera's axes, a unit quaternion `w, x, y, z` (`q_ci_wxyz` of `imu_calib.json`) |
+| 136 | `f32 gyro_ms` | The sensors' clock has a frame's moment so much later than its `ts_ns` (`offset_ms` there) |
+
+Everything that hangs on the PC's calibrations is in every `POSE`, so the
+phone draws right whatever it has itself, and after a lost connection with
+the first one. The pose is the tracker's own of that frame, moved by what
+the builder of the room knows by then of the mended way: it is the
+`pose` of [`/now`](LIVE_FEED.md#the-newest-frame), without the way round
+through the builder. Speeds are those since the frame before.
+
+A pose is 100 to 200 ms old when it comes. The phone moves it on to the
+moment of the picture it lays the room over: it turns it by its gyroscope,
+or by `turning` where it has none, and moves it by `going`.
+
+### `ROOM` (76)
+
+Pieces of the room, thinned to a dot every `apart` m or so. A piece comes
+whole and takes the place of the one with its number.
+
+| Offset | Field | |
+|---|---|---|
+| 0 | `u32 room` | The room's number. When it changes, everything before is forgotten |
+| 4 | `f32 side` | What the bytes of a dot's place go over, m |
+| 8 | `f32 apart` | How far apart the dots are, m |
+| 12 | `u32 k` | Pieces |
+| 16 | k pieces | Each: `i32 number`; `f32 low[3]`, its low corner, m, z up; `u32 n`; n dots of 8 bytes. n = 0 empties it |
+
+A dot: `u8 x, y, z`, its place, `low + byte / 255 · side`; `u8 seen`, 255
+where the surface was seen well, 0 where it was seen little; `u8` × 2, the
+direction the surface looks, folded onto an octahedron as in
+[LIVE_FEED.md](LIVE_FEED.md#the-cloud), in the room's axes; `u16` its colour,
+red in the high 5 bits, green in 6, blue in 5.
+
+The host keeps the newest of every piece and sends them a message at a time,
+at most 8 KiB each but for a piece that alone has more. In turn go the piece
+nearest to what the camera looks at and the one that has waited longest. A
+new connection gets the whole room again. A usual room is 150 000 to 240 000
+dots, 1.2 to 2 MB; on a recorded walk of 5½ minutes 0.75 Mbit/s went at the
+mean. The phone keeps no more than it can draw. A piece that became empty while
+the phone was away is told as empty when it is back: it may still have it.
+
+### `PICTURE` (77)
+
+The room as an engine draws it on the PC, seen from where the phone is: one
+picture of an H.264 film, sent while `STATUS`'s `layer.film` is an object.
+
+| Offset | Field | |
+|---|---|---|
+| 0 | `u32 head` | How many bytes this head has, 80: the film's begin behind it. It may grow |
+| 4 | `u32 flags` | Bit 0: a key picture, which brings its parameter sets and needs none before it |
+| 8 | `u32 number` | Counts up by one with each picture that is drawn, whether it goes or not. The film's pictures come in their order, and none is left out between two key pictures. A key picture whose number is not above the last one's begins another film |
+| 12 | `i64 ts_ns` | The frame whose pose it goes back to, camera clock |
+| 20 | `u32 room` | The room's number, as in `POSE` |
+| 24 | `f32 turn[4]`, `f32 place[3]` | From where it is drawn, as in `POSE`: where the phone was expected to be when it is seen |
+| 52 | `u32 w`, `u32 h` | The picture's size, px |
+| 60 | `f32 fx`, `fy`, `cx`, `cy` | Its lens, which does not bend. It sees more than the phone's on every side |
+| 76 | `f32 nearest` | m, see below |
+| 80 | rest | One access unit, Annex B |
+
+The film's frame is `w` wide and `h + h / 3` high. Below the picture lie, each
+`w / 3` by `h / 3`, two grey ones: left, how much of the picture is covered by
+what is scanned, white all of it; beside it, how far it is, `nearest / distance`,
+white at `nearest`. BT.709, 16 to 235.
+
+So the phone can show the picture from somewhere else than where it was drawn
+from: it turns it by its own gyroscope to where it looks now, and by how far
+things are it makes up for the hand's way. A picture that cannot go, because
+more than 256 KiB of them are on their way already, does not wait: it is left
+out, and so are those after it until who draws gives a key picture. A phone that
+cannot go on by itself says so (`layer.film.key`).
+
 ### `MESSAGES` (71)
 
 The engine's status lines, the JSON object `Engine::messages` returns
@@ -613,6 +715,7 @@ JSON, about once a second, for the phone's screen and its log.
 | `latency_ms` | `{"arrival": {"median", "p95"}, "result": {"median", "p95"}}`: from exposure to the `FRAME`'s arrival, and to its `RESULT` being sent, over the last second, through the running clock fit; `null` before the fit holds |
 | `engine_ms` | Median engine time per frame over the last second. Times in ms here are numbers and may have a fraction |
 | `capture_id`, `writing` | The capture, and whether its files are being written |
+| `room` | A room is being built of what the phone sees: there is something to lay over its picture, and only then the phone's screen has a button for it |
 | `clock` | The fit so far: `rms_us`, `min_rtt_us` |
 
 `latency_ms` is only as good as the clock fit. In WSL 2 on the dev box the
@@ -622,11 +725,29 @@ against a phone: there `latency_ms`, `clock.rms_us` and the same figures in
 `stream.jsonl` and `run.json` are not to be trusted. The phone's
 `result_latency_ms` (`STATUS`), on its own camera clock, is.
 
+### `layer`
+
+What `STATUS` says of the [room laid over the picture](HOSTED.md#the-room-over-the-picture),
+over the last second:
+
+| Key | Meaning |
+|---|---|
+| `look` | `model`, `missing` or `tint` |
+| `fps` | Pictures drawn |
+| `draw_ms` | `{"median", "p95"}`: from the beginning of a picture's drawing until the graphics chip is done with it |
+| `pose_ms` | `{"median", "p95"}`: from a `POSE`'s coming to its being drawn for the first time |
+| `behind_ms` | `{"median", "p95"}`: from the moment of the pose to that of the picture it was moved on to |
+| `picture_ms` | `{"median", "p95"}`: how old the camera's picture was when it was drawn, from its `ts_ns` |
+| `dots`, `drawn`, `pieces` | Dots kept, dots drawn in the last picture, pieces kept |
+| `shown` | What it shows: `room`, or why not: `waiting`, `lost`, `apart`, `old` |
+| `left_out` | Pieces that did not find room on the phone (it keeps 800 000 dots): what they show is drawn as missing |
+| `film` | Of the engine's pictures; `null` while the phone has no use for them: another look, or a decoder that does not take them. `key`: the next has to be a key picture; `fps`: how many different ones were drawn; `ahead_ms`: so much later than the frame its pose is of was the camera's picture it was shown with, the median; `view`: what the screen shows, `[left, top, right, bottom]` as parts of the camera's picture, below 0 and above 1 where the screen goes on beyond it; `way_ms`, `pose_ms`, `age_ms`, each `{"median", "p95"}`: until it was drawn, from its own coming, from that of its frame's `POSE`, and from the frame itself |
+
 ## Clocks
 
 | Field | Clock |
 |---|---|
-| `FRAME` record `ts_ns`, `result_ns`, `encoded_ns`, `queued_ns`, `sent_ns`; `STILL` `ts_ns`, `RESULT` and `CLOUD` `ts_ns` | Camera clock |
+| `FRAME` record `ts_ns`, `result_ns`, `encoded_ns`, `queued_ns`, `sent_ns`; `STILL` `ts_ns`, `RESULT`, `CLOUD`, `POSE` and `PICTURE` `ts_ns` | Camera clock |
 | `FRAME` `pts_us` | `video_timebase`: the camera clock on `sensor`, `CLOCK_MONOTONIC` on `monotonic` |
 | `IMU` `t_ns` | `CLOCK_BOOTTIME` |
 | `CLOCK_*` `t1_ns`, `t4_ns` | Camera clock |
@@ -674,8 +795,16 @@ The host:
 
 - It answers pings on its reading thread, before anything waiting to go to
   the phone.
-- At most one `RESULT` and one `CLOUD` wait to be sent: a newer one replaces
-  the one waiting. Everything else is never dropped.
+- At most one `RESULT`, one `CLOUD` and one `POSE` wait to be sent: a newer
+  one replaces the one waiting. Everything else is never dropped.
+- `ROOM` goes when nothing else waits, and no more than 32 KiB of it are on
+  their way at once: the host notes how much of it went before each
+  `CLOCK_PONG`, and the phone's `CLOCK_DONE` for that pong says that it has
+  read all of that. So a pose never waits behind what the kernel's buffers
+  would take, and the film's way up is left alone: 2 to 3 Mbit/s at most.
+- `PICTURE`s go in their order and are never replaced, for each needs the one
+  before it; past 256 KiB on their way, counted in the same manner, the next is not
+  taken.
 
 From the start of an exposure to its result on the phone at 30 fps, an
 estimate to be measured: exposure, readout and the image processor 30–50 ms,
@@ -824,11 +953,12 @@ complete.
 - `HELLO`'s `schema` names the version. A side that does not know it refuses
   the connection, saying so.
 - Within version 1, either side may add message types and JSON keys (in a
-  JSON payload, in `FRAME`'s record, in `STILL`'s object), and `FRAME` flag
-  bits. The fixed-size messages (`CLOCK_PING`, `CLOCK_PONG`, `CLOCK_DONE`) may
-  grow at their end; a reader reads the fields it knows and ignores the rest.
+  JSON payload, in `FRAME`'s record, in `STILL`'s object), and flag bits of
+  `FRAME` and `POSE`. The fixed-size messages (`CLOCK_PING`, `CLOCK_PONG`,
+  `CLOCK_DONE`, `POSE`) may grow at their end; a reader reads the fields it knows and ignores the rest.
   The messages that end in "the rest" (`FRAME`, `CODEC_CONFIG`, `IMU`,
-  `STILL`, `RESULT`, `CLOUD`) keep their binary layout for all of version 1.
+  `STILL`, `RESULT`, `CLOUD`), and `ROOM`, keep their binary layout for all of version 1.
+  `PICTURE` says how long its head is, and may grow there.
   A reader skips a type it does not know and ignores a key it does not know.
   A payload shorter than its fields ends the connection. Nothing is removed
   and nothing changes meaning: a change that would is version 2.
@@ -914,7 +1044,8 @@ complete.
 
 - The crate `easyscanner-stream` (`core/stream`), done: framing and the
   messages, the `HELLO`s, the clock exchange and its fit, the send queue
-  (pongs first; one `RESULT` and one `CLOUD` at most waiting), and per
+  (pongs first; one `RESULT`, one `CLOUD` and one `POSE` at most waiting;
+  `ROOM` last), what of a room goes next (`room.rs`), and per
   connection a reading thread that answers pings at once and a writing
   thread (`link.rs`).
 - `core/host/src/live.rs`, done: the hosted client (`/status`,

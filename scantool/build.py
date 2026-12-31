@@ -33,6 +33,7 @@ from farm import Farm, Job, cards
 from fuse import Room
 from lines import Lines, put_right
 from live import Live
+from onphone import OnPhone
 from places import Places, upright
 from settle import APART_S, Frame, Mend, Past, Ruler, again, trust
 from skin import AWAY, BLOCK, FINE, Pictures, Skin
@@ -681,7 +682,7 @@ class Build:
             s["seldom"] = seldom
         if self.drawn is not None and not self.over:
             s["drawn_ms"] = round(1000 * (time.monotonic() - self.drawn))
-        s["grid"] = {"low": list(self.a.low), "pieces": self.room.blocks, "side": BLOCK * self.a.voxel, "cube": self.a.voxel, "span": self.skin.span, "step": self.a.voxel / FINE}
+        s["grid"] = self.where_pieces_lie()
         if self.path:
             way = [*self.path[:: max(1, len(self.path) // 400)], self.path[-1]]
             n = [n for n, _ in way]
@@ -693,6 +694,10 @@ class Build:
             s["stretches"] = {"joined": len(self.inside), "apart": len(set(self.legs) - self.inside)}
         return s
 
+    def where_pieces_lie(self):
+        """Where the pieces of the cloud lie, m, z down."""
+        return {"low": list(self.a.low), "pieces": self.room.blocks, "side": BLOCK * self.a.voxel, "cube": self.a.voxel, "span": self.skin.span, "step": self.a.voxel / FINE}
+
     def card(self):
         """The memory of the card that has the room, MB: all of it; what this program uses: the room, the pictures for the colours, the solving; and what it could still take."""
         dev = self.room.device
@@ -702,12 +707,16 @@ class Build:
             return None
         return {"name": torch.cuda.get_device_name(dev), "mb": round(all_ / 1e6), "own_mb": round(own / 1e6), "free_mb": round((free + held - own) / 1e6)}
 
+    def has_a_way(self, shot):
+        """Whether the tracker is sure of `shot`, and it is in a part of the walk that has begun here."""
+        return bool(shot.sure and (not self.alone or self.legs and shot.part == self.leg))
+
     def now(self, after=0, most=120):
         """The newest frame, if it is later than number `after`: where the phone is in the room and what the laser's line lies on, m, z up; None: there is none."""
         if not self.seen or self.seen[1].n <= after:
             return None
         came, shot = self.seen
-        s = {"n": shot.n, "t": round(shot.t, 3), "age_ms": round(1000 * (time.monotonic() - came)), "sure": bool(shot.sure and (not self.alone or self.legs and shot.part == self.leg))}
+        s = {"n": shot.n, "t": round(shot.t, 3), "age_ms": round(1000 * (time.monotonic() - came)), "sure": self.has_a_way(shot)}
         if not s["sure"]:  # lost, or in a part of the walk that has only just begun
             return s
         P, X = self.mend.pose(shot.n, shot.pose), before(shot.line[::max(1, len(shot.line) // most)], self.walk.lens.K)
@@ -715,6 +724,16 @@ class Build:
         if self.alone:
             s["apart"] = shot.part not in self.inside
         return s
+
+    def where_way_lies(self):
+        """Of the newest frame that the tracker is sure of: its pose as that told it, the part of the walk it is in (None: there is but one), and what takes a point of the room,
+        m, z up, to where the tracker has it, None where nobody knows that yet. Before there is one, None."""
+        shot = self.seen and self.seen[1]
+        if not shot or not self.has_a_way(shot):
+            return None
+        if self.alone and shot.part not in self.inside:
+            return shot.pose, shot.part, None
+        return shot.pose, shot.part if self.alone else None, np.linalg.inv(shot.pose) @ self.mend.pose(shot.n, shot.pose) @ np.diag([*UP, 1.0])
 
     def cloud(self, have, most=6_000_000):
         """The version somebody has who takes this, <i8, and what they lack who have `have`: Skin.since."""
@@ -878,6 +897,8 @@ def main():
     o = Build(a) if not a.steady else AtTheEnd(a) if a.steady == "end" else Steady(a)
     try:
         serve(o, a.port)
+        if a.live:
+            OnPhone(o, a.live).start()
         if a.live and a.led:
             threading.Thread(target=lambda: (sys.stdin.buffer.read(), o.walk.over.set()), daemon=True).start()
         o.run()

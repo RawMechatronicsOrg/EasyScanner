@@ -12,12 +12,12 @@ import numpy as np
 import torch
 
 from fuse import BLOCK, NOBODY
+from wire import KIND
 
 FINE = 3  # points along a cube
 COARSE = 16  # px of the full picture averaged for its brightness: about a cube, 1 m away
 OF_EACH = 8  # pictures asked for a piece
 AWAY = np.array([[1.0, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, -1e6], [0, 0, 0, 1]])  # the pose of a picture that is not to be asked: it has all of the room behind it
-KIND = np.dtype([("p", "<u2", 3), ("n", "u1", 2), ("c", "u1", 3), ("who", "u1")])  # 12 bytes, as the page reads it
 
 
 def packed(n):

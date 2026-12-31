@@ -8,6 +8,7 @@
 //! nothing could be written to it for [`life::SILENCE`], or when more waits
 //! for it than the queue holds ([`crate::queue::MAX_WAITING`]).
 
+use std::collections::VecDeque;
 use std::io::{self, BufWriter, Read};
 use std::net::{Shutdown, TcpStream};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -20,8 +21,15 @@ use crate::clock::{RefClock, pong};
 use crate::framing::{Reader, Writer};
 use crate::hello::Accepts;
 use crate::life;
-use crate::message::{Json, Message, Side};
+use crate::message::{Json, Message, Picture, Side};
 use crate::queue::HostQueue;
+
+/// So much of the room (`ROOM`) is on its way to the phone at once, and no more: what a `POSE` may have to wait behind.
+pub const ROOM_ON_ITS_WAY: usize = 32 << 10;
+/// So much of the film of `PICTURE`s, some half a second of it: past that the Wi-Fi does not carry it, and what comes later would be too late.
+pub const PICTURES_ON_THEIR_WAY: usize = 256 << 10;
+/// Pongs that are remembered until the phone says that it has them.
+const PONGS_OUT: usize = 128;
 
 /// What the reading thread hands on.
 #[derive(Debug)]
@@ -46,6 +54,16 @@ struct State {
     /// Why this side ended the connection as lost, when it did.
     lost: Option<String>,
     pings: u64,
+    /// The room's bytes that were given to the connection so far, and those the phone has read for certain: when a pong is written it
+    /// is noted how many went before it, and the phone's `CLOCK_DONE` for that pong says that it has read all of them.
+    room_out: u64,
+    room_there: u64,
+    /// The same of the pictures; `out` counts them as they are queued.
+    pictures_out: u64,
+    pictures_there: u64,
+    pictures_written: u64,
+    /// The ping's number, and the room's and the pictures' bytes that had gone by then.
+    pongs_out: VecDeque<(u32, u64, u64)>,
 }
 
 struct Shared {
@@ -98,6 +116,32 @@ impl Sender {
         true
     }
 
+    /// How many more bytes of the room (`ROOM`) may be sent now ([`ROOM_ON_ITS_WAY`]): what waits in the queue and what the phone is not
+    /// known to have read yet counts. The kernel's own buffers would take far more, and a pose would wait behind all of it.
+    pub fn room_left(&self) -> usize {
+        let s = self.0.lock();
+        let away = s.queue.room_bytes() + (s.room_out - s.room_there) as usize;
+        if s.sealed || s.over { 0 } else { ROOM_ON_ITS_WAY.saturating_sub(away) }
+    }
+
+    /// Queues a picture of the film; false when it does not go: as [`Sender::send`], or because too much of it is on its way
+    /// ([`PICTURES_ON_THEIR_WAY`]). Those after it need it, so the next that goes has to be a key picture.
+    pub fn picture(&self, p: Picture) -> bool {
+        let m = Message::Picture(p);
+        let bytes = m.weight();
+        if !self.0.peer.may_send(m.ty()) {
+            return false;
+        }
+        {
+            let mut s = self.0.lock();
+            if s.sealed || s.over || (s.pictures_out - s.pictures_there) as usize + bytes > PICTURES_ON_THEIR_WAY {
+                return false;
+            }
+            s.pictures_out += bytes as u64;
+        }
+        self.send(m)
+    }
+
     /// The phone's `HELLO` accepts type `t`, or it is required.
     pub fn accepts(&self, t: u8) -> bool {
         self.0.peer.may_send(t)
@@ -135,7 +179,20 @@ impl HostLink {
         stream.set_read_timeout(Some(life::SILENCE))?;
         stream.set_write_timeout(Some(life::SILENCE))?;
         let shared = Arc::new(Shared {
-            state: Mutex::new(State { queue: HostQueue::new(), sealed: false, over: false, ended: false, lost: None, pings: 0 }),
+            state: Mutex::new(State {
+                queue: HostQueue::new(),
+                sealed: false,
+                over: false,
+                ended: false,
+                lost: None,
+                pings: 0,
+                room_out: 0,
+                room_there: 0,
+                pictures_out: 0,
+                pictures_there: 0,
+                pictures_written: 0,
+                pongs_out: VecDeque::new(),
+            }),
             cv: Condvar::new(),
             clock,
             peer,
@@ -166,8 +223,16 @@ impl HostLink {
                     }
                     Ok(Some(m)) => {
                         let t = sh.clock.now_us();
-                        if matches!(m, Message::End(_)) {
-                            sh.lock().ended = true;
+                        match &m {
+                            Message::End(_) => sh.lock().ended = true,
+                            Message::ClockDone(d) => {
+                                let mut s = sh.lock();
+                                if let Some(i) = s.pongs_out.iter().position(|p| p.0 == d.seq) {
+                                    (_, s.room_there, s.pictures_there) = s.pongs_out[i];
+                                    s.pongs_out.drain(..=i);
+                                }
+                            }
+                            _ => {}
                         }
                         on(Event::Message(m, t), &tx);
                     }
@@ -214,7 +279,21 @@ impl HostLink {
                         break;
                     }
                     match s.queue.pop() {
-                        Some(m) => (m, s.queue.is_empty()),
+                        Some(m) => {
+                            match &m {
+                                Message::Room(_) => s.room_out += m.weight() as u64,
+                                Message::Picture(_) => s.pictures_written += m.weight() as u64,
+                                Message::ClockPong(p) => {
+                                    let out = (p.seq, s.room_out, s.pictures_written);
+                                    s.pongs_out.push_back(out);
+                                    if s.pongs_out.len() > PONGS_OUT {
+                                        s.pongs_out.pop_front();
+                                    }
+                                }
+                                _ => {}
+                            }
+                            (m, s.queue.is_empty())
+                        }
                         None => {
                             // sealed and drained: the host's side of the connection is done
                             drop(s);

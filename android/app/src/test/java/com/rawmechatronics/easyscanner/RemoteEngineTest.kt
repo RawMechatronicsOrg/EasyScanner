@@ -244,7 +244,7 @@ class RemoteEngineTest {
         val pc = Pc()
         connect(e, pc.port)
         val hello = pc.hellos.poll(5, TimeUnit.SECONDS)!!
-        // a phone whose engine is the PC's reads all but CLOUD: its results carry the cloud's dots
+        // a phone whose engine is the PC's reads all but CLOUD, and what lies over a room: its results carry the cloud's dots
         val accepts = hello.getJSONArray("accepts")
         assertEquals((64..74).filter { it != StreamProtocol.CLOUD }, (0 until accepts.length()).map { accepts.getInt(it) })
         assertEquals("""{"board":{"squares_x":8}}""", pc.next<StreamMessage.Json>(StreamProtocol.CONFIG).text)

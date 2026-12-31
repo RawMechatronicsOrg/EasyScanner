@@ -190,6 +190,8 @@ class StreamScreen {
     /** The header length of the host's last result. */
     @Volatile var hostHeader: Int? = null
         private set
+    /** The room the PC builds, to be laid over the picture. */
+    val layer = RoomLayer()
     /** Called on the stream's thread once a result is in [results]: the overlay redraws. */
     @Volatile var onResult: (() -> Unit)? = null
 
@@ -205,6 +207,7 @@ class StreamScreen {
         hostHeader = null
         connected = false
         latency.clear()
+        layer.begin()
         open = true
     }
 
@@ -230,6 +233,12 @@ class StreamScreen {
         cloud = m
         cloudCount++
     }
+
+    fun pose(m: StreamMessage.Pose) = layer.pose(m, System.nanoTime())
+
+    fun room(m: StreamMessage.Room) = layer.room(m, System.nanoTime())
+
+    fun picture(m: StreamMessage.Picture) = layer.picture(m, System.nanoTime())
 
     /** The engine's status lines, parsed here on the stream's thread; too long, or not an object, they are not shown. */
     fun messages(text: String) {

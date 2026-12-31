@@ -168,7 +168,7 @@ impl Scan {
     }
 }
 
-struct ToCard(CloudFeed);
+pub(crate) struct ToCard(pub(crate) CloudFeed);
 
 impl Draws for ToCard {
     fn put(&self, number: u64, low: Vec3, span: f32, dots: &[Dot], seldom: bool) {
@@ -261,11 +261,13 @@ fn leave_with_who_led(app: &mut App, stays: bool) {
         let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
         told.store(true, std::sync::atomic::Ordering::Relaxed);
     });
-    app.add_systems(Update, move |scan: Res<Scan>, mut exit: MessageWriter<AppExit>| {
+    let leave = move |scan: Res<Scan>, mut exit: MessageWriter<AppExit>| {
         if over.load(std::sync::atomic::Ordering::Relaxed) && !(stays && scan.told.state.done) {
             exit.write(AppExit::Success);
         }
-    });
+    };
+    // after the scan was looked at: whoever has left before the first picture is known not to have left an empty window
+    app.add_systems(Update, leave.after(take));
 }
 
 fn take(mut scan: ResMut<Scan>, clouds: Query<&Cloud>, times: Res<DiagnosticsStore>, mut restarts: Local<u32>) {
