@@ -1,0 +1,3 @@
+/target
+# where the engine lies on this PC while a commit of it is not public yet
+/.cargo

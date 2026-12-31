@@ -19,6 +19,7 @@ from frames import Finder  # noqa: E402
 from shared.film import objects, pictures, records  # noqa: E402
 
 SIZE = 504, 378  # what the net is given
+UNTOLD = 9.0  # mm: how unsure a pose counts of which the tracker does not say it
 
 
 @dataclass
@@ -176,7 +177,7 @@ class Walk:
         self.length = float(self.ts[-1] - self.ts[0]) / 1e9
         R, T = (w["believed_R"], w["believed_T"]) if "believed_R" in w else (w["R"], w["T"])
         self.R, self.T, self.sure = R, T / 1000, np.isfinite(w["T"][:, 0])
-        self.unsure = np.nan_to_num(w["sure_mm"] if "sure_mm" in w else np.ones(len(self.ts)), nan=9.0)
+        self.unsure = np.nan_to_num(w["sure_mm"] if "sure_mm" in w else np.ones(len(self.ts)), nan=UNTOLD)
         self.by_board = w["how"].astype(str) == "board" if "how" in w else ~self.sure
         if "how" in w and not alone:  # in a part that lies nobody knows how to the board
             self.sure &= w["how"].astype(str) != "apart"

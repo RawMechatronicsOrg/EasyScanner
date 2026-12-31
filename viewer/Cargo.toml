@@ -1,0 +1,42 @@
+# The scan in a window of FAF, the author's engine. A workspace of its own, so that nothing else in this repository asks for the engine: the
+# app, the host and the checks on GitHub do without it (README.md).
+[package]
+name = "easyscanner-viewer"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "The room that is being scanned, as it grows, in a window beside the guide's page: the cloud, the phone, the laser's line and what is known of them in numbers"
+
+[workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+bytemuck = { version = "1.25", features = ["derive"] }
+# what draws the cloud
+faf-cloud = { git = "https://github.com/RawMechatronicsOrg/FAF-thegamengine", rev = "0ab728a3476841fa8ebb20379f8c3c329e931f9d" }
+
+# No more of it than a window with a cloud, lines and words asks for.
+[dependencies.bevy]
+version = "0.19"
+default-features = false
+features = [
+    "std", "async_executor", "multi_threaded", "bevy_log", "bevy_asset", "bevy_window", "bevy_winit", "bevy_camera", "bevy_color", "bevy_image", "bevy_render",
+    "bevy_core_pipeline", "bevy_gizmos", "bevy_gizmos_render", "bevy_pbr", "bevy_text", "bevy_ui", "bevy_ui_render", "keyboard", "mouse", "png",
+]
+
+[lints.clippy]
+# a system of Bevy takes what it takes
+type_complexity = "allow"
+too_many_arguments = "allow"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+codegen-units = 16

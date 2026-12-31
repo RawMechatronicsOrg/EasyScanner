@@ -24,6 +24,10 @@ class Room:
     """`low`, `high`: the corners of the room, m; `size`: a cube's side; `kind`: of the numbers kept of each cube. It takes 15 bytes as they are
     and 11 as torch.float16, which has the surface to a hundredth of a mm all the same."""
 
+    # a piece whose surface has less weight than this was seen little, as by six pictures from a metre away, and is worth another visit: with the laser's lines of whole visits held
+    # back, on both workshop walks, 35 to 87 % of the points in such pieces lay over 30 mm from the surface, and 6 to 9 % in those of 40 and more. It is a tenth to a seventh of the surface
+    little = 6.0
+
     def __init__(self, low, high, size=0.02, device="cuda:0", kind=torch.float32):
         self.corner = [float(a) for a in low]
         self.low, self.size, self.device = torch.tensor(low, dtype=torch.float32, device=device), size, device

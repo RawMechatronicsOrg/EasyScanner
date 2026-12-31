@@ -113,6 +113,9 @@ python scantool/scantool.py try CAPTURE --calibrations DIR --farm farm.json --gp
 
 `DIR` holds the `live_intrinsics.json`, `laser_plane.json` and `boardless.json` of that walk.
 
+**The room in a window of its own.** Where [`viewer/`](../viewer/README.md) is built the page has a button, "Window": the room as it grows, drawn as a surface by the author's game engine, with the phone in it, the laser's line,
+size, surface and delay in numbers, and a colour for what was seen little and is worth another visit. `--window` opens it by itself. Other programs may read what it reads, at the same time: [docs/LIVE_FEED.md](../docs/LIVE_FEED.md).
+
 Dark and shiny things, glass and mirrors come out badly or not at all. Turn monitors off: they outshine the flash.
 
 ## Calibrate for a room
@@ -495,7 +498,7 @@ Without `--steady` it is much the same. Walls, floor and table tops are no rough
 | `skin.py` | Points 5 mm apart on that surface, each coloured from the full picture that shows it best | this PC's card |
 | `places.py` | Knows a place again, however long ago it was seen, and solves the cameras and the points they share together: the way is mended all along | this PC, its card |
 | `settle.py` | Puts the room together anew along the mended way, each depth put right by all the laser's lines of the walk | this PC's card |
-| `build.py` | Runs all of it, and tells the guide's page of the room as it grows | this PC |
+| `build.py` | Runs all of it, and tells the guide's page, the [window](../viewer/README.md) and [whoever else asks](../docs/LIVE_FEED.md) of the room as it grows | this PC |
 | `steady.py`, `swap.py` | With `--steady`: which pictures and lines lie wrong, and how far; a few of them put right at a time, beside the live path | this PC, its card |
 | `sums.py`, `worth.py` | With `--steady`: the grid as sums in whole numbers, so that what was put in can be taken out to the last bit, and only where there is a surface; how much a pixel, a point of the laser and a line count | this PC's card |
 | `ties.py` | With `--firm`: which of a new way is to be believed; with `--steady` also how it is laid where the room stands | this PC |
