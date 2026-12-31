@@ -680,11 +680,13 @@ The host:
 From the start of an exposure to its result on the phone at 30 fps, an
 estimate to be measured: exposure, readout and the image processor 30–50 ms,
 the hardware encoder 15–30 ms, Wi-Fi 5–20 ms for a frame of 50–150 KB,
-decoding 3–8 ms, the engine 10–30 ms, the result back 5–15 ms: about
-70–150 ms. First measured on a Galaxy A23 5G (HEVC 1440x1080, the host in
-WSL), as the phone's own age of a result on its camera clock: 228 ms
-hosted over Wi-Fi (the ping to the phone 66–241 ms then), 222 ms phone-led
-over USB.
+decoding 3–8 ms (measured since: 13–16 for 1440x1080,
+[LATENCY.md](LATENCY.md#the-hosts-decoder-2026-12-31)), the engine
+10–30 ms, the result back 5–15 ms: about 70–150 ms. First measured on a
+Galaxy A23 5G (HEVC 1440x1080, the host in WSL), as the phone's own age of a
+result on its camera clock: 228 ms hosted over Wi-Fi (the ping to the phone
+66–241 ms then), 222 ms phone-led over USB; the decoder held each frame an
+interval longer then.
 
 Where the phone's part goes, from the `FRAME` records' phone times
 (`easyscanner-probe`, `phone_split_ms`; the A23 hosted over Wi-Fi, HEVC

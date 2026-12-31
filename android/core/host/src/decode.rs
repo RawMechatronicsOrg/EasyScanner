@@ -296,7 +296,7 @@ impl LiveDecoder {
         cmd.args(["-protocol_whitelist", "pipe", "-f", "matroska", "-i", "pipe:0", "-map", "0:v:0", "-fps_mode", "passthrough"]);
         let scale = scale.map(|(w, h)| format!("scale={w}:{h}:flags=area,")).unwrap_or_default();
         // as the replay: decoded as it is, only a full-range stream says so in its format; the log without the checksums
-        // of every frame, which nobody reads (3 ms for 1440 x 1080)
+        // of every frame, which nobody reads (a millisecond or two for 1440 x 1080)
         cmd.args(["-vf", &format!("{scale}format=pix_fmts=yuv420p|yuvj420p,showinfo=checksum=0")]);
         // the frames out on the units' own time base: on the frame rate FFmpeg guesses, units 1 ms apart
         // would share times, and its muxer would log each as invalid, which is no error of the decoder's
