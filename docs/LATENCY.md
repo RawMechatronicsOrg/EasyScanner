@@ -68,7 +68,8 @@ the encoder 17. What changed (commits on this branch):
   `STATUS`'s device block and `dumpsys thermalservice` before and after each
   run. The encoder's times did not follow the status: controls at moderate
   and at severe gave the same 71–74 ms at 1440x1080.
-- **What is not measured here:** the host's decode, its engine and the
+- **What is not measured here:** the host's decode (measured since,
+  [below](#the-hosts-decoder-2026-12-31)), its engine and the
   result's way back (STREAM.md, "the result back"), and any scene but the
   dark fabric, where the noise of ISO 2700 makes every P frame nearly as big
   as a key frame.
@@ -343,6 +344,63 @@ tail is Wi-Fi stalls of up to ~100 ms, rare, not the half-second ones of
 the short runs above, and the phone holds steady. On this dark, noisy
 scene (ISO 2702) the frames at 960x720 were larger than at 1440x1080
 (92 kB against 74 kB at the median): vbr spends the whole 20 Mbit/s.
+
+## The host's decoder (2026-12-31)
+
+What comes after the arrival. The host's live decoder is an `ffmpeg` child,
+FFmpeg 6.1 in WSL (`core/host/src/decode.rs`). A frame came out of it a frame
+interval after it was decoded. Where it waited, timed from outside with the
+host's own call, medians in ms, the A23's HEVC at 1440x1080:
+
+| | 30 a second | 15 a second |
+|---|---|---|
+| Unit written → frame decoded and filtered (`showinfo`'s line) | 15 | 17 |
+| → its first byte out | **33.4** | **66.8** |
+| → its last byte out | 0.7 | 0.8 |
+
+It was the encoder: raw frames go through one too, `rawvideo`, and FFmpeg
+runs that on threads of its own unless told otherwise (the `-threads 1` in
+front of the input is the decoder's). Its frame threads take a frame, look
+whether one is finished, find this one is not, and hand it out when the next
+goes in. One goes out for each that comes in, so an encoder that is two or
+three frames behind once stays there. With `-threads 1` for the output the
+33.4 and 66.8 ms are 0.2.
+
+Two recorded films (a walk through a room, 30 Mbit/s, and a scan on a table,
+20 Mbit/s), their units fed at the camera's pace for 20 s, from a unit's going
+in to its frame's coming out, ms, median / 95 % / longest. "Loaded": a busy
+loop on every one of WSL's 7 threads.
+
+| | one stream, 30 a second | two, 30 | one, 15 | two, 15 |
+|---|---|---|---|---|
+| Walk, before | 51 / 58 / 73 | 50 / 60 / 94 | 86 / 98 / 105 | 84 / 89 / 126 |
+| **Walk, now** | **15 / 22 / 47** | **16 / 39 / 72** | **16 / 27 / 47** | **16 / 20 / 45** |
+| Table, before | 47 / 51 / 60 | 49 / 54 / 64 | 81 / 85 / 110 | 82 / 87 / 95 |
+| **Table, now** | **13 / 17 / 36** | **14 / 20 / 41** | **15 / 21 / 41** | **14 / 19 / 39** |
+| Walk loaded, before | 54 / 259 / 297 | 98 / 480 / 600 | 98 / 115 / 154 | 97 / 115 / 135 |
+| **Walk loaded, now** | **18 / 28 / 73** | **30 / 597 / 723** | **20 / 27 / 85** | **38 / 65 / 121** |
+| Table loaded, before | 120 / 154 / 220 | 101 / 543 / 785 | 95 / 116 / 167 | 101 / 283 / 380 |
+| **Table loaded, now** | **19 / 33 / 73** | **24 / 212 / 301** | **20 / 30 / 69** | **32 / 113 / 283** |
+
+- Processor time is what it was: 16 to 23 ms a frame before, 15 to 21 now.
+- The table's 120 ms are the encoder three frames behind for most of the
+  stream and to its end. Now no frame waits as the next unit comes, unless the
+  decoding itself is behind, and then it catches up.
+- What is left is the decoding, on one thread: more of them would each hold a
+  frame back. Where the PC is so busy that a frame takes that thread more
+  than its 33 ms, units pile up, at most 30, and then are left out to the next
+  key frame, as before. Twelve runs of two streams at 30 with every core busy
+  and other work beside: units left out in 3 of 6 before and in 2 of 6 now.
+- The frames are the same to the last bit: 2160 of the two films, full size
+  and scaled, as the replay's, and 2900 of streams with units missing,
+  garbled, cut short, swapped, doubled and of another colour range, H.264 and
+  HEVC, as before.
+- The IMU does not come too late for the frames that now come sooner. As a
+  frame arrives, the gyroscope's samples reach 21 ms and more (median 39.5) past
+  the end of its readout (385 places in 23 captures).
+
+Again: `cargo run --release -p easyscanner-host --example decode-latency --
+<capture> --fps 30 --streams 2`.
 
 ## Next things worth trying
 
