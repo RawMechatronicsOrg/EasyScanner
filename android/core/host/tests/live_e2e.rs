@@ -46,7 +46,7 @@ use easyscanner_host::sha256;
 use easyscanner_stream::clock::done;
 use easyscanner_stream::framing::{Reader, Writer};
 use easyscanner_stream::hello::{self, Expect, Hello};
-use easyscanner_stream::message::{ClockPing, Frame, ImuSample, Json, Message, Piece, Pose as RoomPose, Room, Side, Still};
+use easyscanner_stream::message::{ClockPing, Frame, ImuSample, Json, Message, Picture, Piece, Pose as RoomPose, Room, Side, Still};
 use scan_algo::config::{self, IntrinsicsFile};
 use scan_algo::geom::{M3, Pose, V3, add, dot, mat_mul, mat_t_vec, mat_vec, norm, quat_from_mat, scale, sub, transpose};
 use scan_algo::imu::q_log;
@@ -227,6 +227,8 @@ struct Got {
     poses: Vec<RoomPose>,
     /// The numbers of the room's pieces, and their dots, as they came.
     pieces: Vec<(i32, usize)>,
+    /// Each `PICTURE`: its number, its frame, whether it can stand by itself, its bytes.
+    pictures: Vec<(u32, i64, bool, usize)>,
     still_requests: Vec<String>,
     key_frames: u64,
     messages: u64,
@@ -285,6 +287,7 @@ impl Conn {
                             g.clouds.push((c.ts_ns, c.dots.len(), top));
                         }
                         Message::Pose(p) => g.poses.push(p),
+                        Message::Picture(p) => g.pictures.push((p.number, p.ts_ns, p.is_key(), p.data.len())),
                         Message::Room(r) => g.pieces.extend(r.pieces.iter().map(|p| (p.number, p.dots.len()))),
                         Message::StillRequest(s) => {
                             let id = s.str("id").unwrap().to_string();
@@ -390,7 +393,7 @@ fn imu_header() -> Value {
 
 fn phone_hello(camera_id: &str, calibration: bool) -> Json {
     // the phone takes the host's calibrations when it leads, or when a hosted open asks for them
-    let accepts: &[u8] = if calibration { &[64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74] } else { &[64, 65, 66, 67, 68, 69, 70, 71, 73, 74, 75, 76] };
+    let accepts: &[u8] = if calibration { &[64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74] } else { &[64, 65, 66, 67, 68, 69, 70, 71, 73, 74, 75, 76, 77] };
     let mut extra = Map::new();
     extra.insert("device".into(), json!({"platform": "android", "manufacturer": "synth", "model": "streamer", "sdk": 34}));
     extra.insert("video".into(), json!({"encoder": "libx264", "prepend_header_requested": true, "low_latency": false}));
@@ -500,7 +503,7 @@ fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<Buf
                             "boot_minus_mono_ns": BOOT_MINUS_MONO, "stills_sent": got.lock().unwrap().stills_sent.len(),
                             "results": 0, "result_latency_ms": null, "encoder_failure": null, "device": {"battery_pct": 80}});
             if plan.draws {
-                st["layer"] = json!({"look": "missing"});
+                st["layer"] = json!({"look": "model", "film": {"key": false, "ahead_ms": 80.0}});
             }
             if let Some((_, exchanges)) = &mut strobe {
                 st["clock"] = json!({"exchanges": std::mem::take(exchanges), "failed": 0, "last_error": null});
@@ -1037,12 +1040,42 @@ fn hosted_a_scan_goes_on_without_the_board() {
         post("/room", &body);
         post("/cloud", &[1.0f32, 2.0, 3.0, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
     });
+    // and who draws it as the phone would see it: a picture for each pose, as large as one of the engine's is
+    let painter = thread::spawn(move || {
+        let mut c = Client::new(format!("127.0.0.1:{view}").parse().unwrap(), format!("127.0.0.1:{view}"));
+        let (mut n, mut after, mut told) = (0u32, 0i64, Vec::new());
+        let until = Instant::now() + Duration::from_secs(120);
+        while Instant::now() < until {
+            let Ok(r) = c.request("GET", &format!("/eye?after={after}"), None, Duration::from_secs(2)) else {
+                if n > 0 {
+                    break; // the host has ended
+                }
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            };
+            let e = r.json().unwrap();
+            let Some(ts) = e["pose"]["ts_ns"].as_i64().filter(|t| *t != after) else { continue };
+            after = ts;
+            if e["pose"]["known"] != json!(true) {
+                continue;
+            }
+            assert!(e["film"] == json!(true) && e["pose"]["room"] == 9 && e["ahead_ms"] == 80.0, "{e}");
+            n += 1;
+            let mut b = Vec::new();
+            Message::Picture(Picture { flags: u32::from(e["key"] == json!(true)), number: n, ts_ns: ts, room: 9, data: vec![7; 20_000], ..Picture::default() }).write_payload(&mut b);
+            if let Ok(r) = c.request("POST", "/picture", Some(&b), Duration::from_secs(2)) {
+                told.push(r.json().unwrap()["sent"] == json!(true));
+            }
+        }
+        told
+    });
     let fake = FakeHosted::start(Plan { end: true, walk: true, draws: true, ..Plan::default() });
     let text = finish(host(&[
         "live", &fake.url, "--out", out.to_str().unwrap(), "--lock", "--script", "scan", "--seconds", "60", "--no-stdin", "--config", cfg.to_str().unwrap(),
         "--calibrations", cal.to_str().unwrap(), "--boardless", phone.to_str().unwrap(), "--board-s", "4", "--view", &view.to_string(),
     ]));
     builder.join().unwrap();
+    let painted = painter.join().unwrap();
     assert!(text.contains("outcome done"), "{text}");
     let said = text.lines().find(|l| l.contains("boardless: ") && l.contains("without it")).unwrap_or_else(|| panic!("{text}"));
     eprintln!("{said}");
@@ -1076,6 +1109,11 @@ fn hosted_a_scan_goes_on_without_the_board() {
     slow.sort_by(f64::total_cmp);
     eprintln!("{} poses in the room, {:.2} mm off at the worst; the speed {:.1} mm/s off at the median", known.len(), 1000.0 * off[off.len() - 1], 1000.0 * slow[slow.len() / 2]);
     assert!(off[off.len() - 1] < 0.0025 && slow[slow.len() / 2] < 0.012);
+    // the engine's pictures: the first can stand by itself, none is missing after it, each is of a frame whose pose went before
+    let went = painted.iter().filter(|s| **s).count();
+    eprintln!("{went} of {} pictures of the room went to the phone", painted.len());
+    assert!(went > 60 && got.pictures.len() == went && got.pictures[0].2 && got.pictures.windows(2).all(|w| w[1].0 == w[0].0 + 1), "{went} went, {} came", got.pictures.len());
+    assert!(got.pictures.iter().all(|p| p.3 == 20_000 && got.poses.iter().any(|q| q.ts_ns == p.1)));
     // every piece of the room once, and the map in place of the engine's own preview
     let mut pieces = got.pieces.clone();
     pieces.sort();

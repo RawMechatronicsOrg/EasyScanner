@@ -211,6 +211,25 @@ class FilmNote {
 }
 
 /**
+ * What a phone may still do beside the scan, which comes first, by Android's thermal status: at `severe` (3) the engine's film goes, and comes back once the phone has been cooler for
+ * [COOLER_NS]; at `critical` (4) nothing is drawn over the picture any more. Not sooner: a phone may stream at `moderate` and `severe` for as long as one walks (docs/LATENCY.md).
+ */
+class RoomHeat {
+    private var hotNs: Long? = null
+
+    fun draws(status: Int) = status < 4
+
+    fun films(status: Int, nowNs: Long): Boolean {
+        if (status >= 3) hotNs = nowNs
+        return hotNs.let { it == null || nowNs - it > COOLER_NS }
+    }
+
+    companion object {
+        const val COOLER_NS = 60_000_000_000L
+    }
+}
+
+/**
  * One picture of the camera's small stream, YUV 4:2:0 as Camera2 hands it out: the planes copied whole, rows and pixels as far apart as they came. The copy is
  * one move of memory for each plane; the graphics chip does the rest. No Android classes.
  */

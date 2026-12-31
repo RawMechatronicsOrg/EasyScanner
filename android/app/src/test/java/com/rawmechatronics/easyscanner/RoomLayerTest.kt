@@ -116,6 +116,19 @@ class RoomLayerTest {
     }
 
     @Test
+    fun aHotPhoneLetsTheFilmGoFirstAndThenAllOfIt() {
+        val h = RoomHeat()
+        val s = 1_000_000_000L
+        assertEquals(listOf(true, true, true), (0..2).map { h.films(it, it * s) })
+        assertFalse(h.films(3, 10 * s))
+        assertTrue("what is missing is still drawn", h.draws(3))
+        assertFalse(h.draws(4))
+        // it does not come and go with a state that trembles about its edge
+        assertEquals(listOf(false, false, false, true), listOf(11, 30, 70, 71).map { h.films(2, it * s) })
+        assertTrue(!h.films(3, 80 * s) && !h.films(3, 170 * s) && !h.films(0, 200 * s) && h.films(0, 231 * s))
+    }
+
+    @Test
     fun aPictureIsCopiedAsItCame() {
         // 4 x 4, each row two bytes longer, the colours between one another; the last row of a colour ends with its last pixel
         val y = ByteBuffer.allocateDirect(6 * 4).also { b -> for (i in 0 until 24) b.put(i, i.toByte()) }

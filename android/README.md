@@ -605,15 +605,17 @@ results were when drawn (`result_latency_ms`). `StreamResults.kt` maps a
 holds the hosted screen's state (`StreamScreen`).
 
 **The room over the picture.** While the PC builds a room, a button lays what
-is scanned of it over the camera's picture, as large as the screen: a dim veil
-over what is missing, or a wash over what is there
+is scanned of it over the camera's picture, as large as the screen: its model as
+an engine on the PC draws it, or a wash over what is missing or over what is there
 ([HOSTED.md](../docs/HOSTED.md#the-room-over-the-picture)). The PC's `ROOM`
-and `POSE` go into a `RoomLayer`, shown or not. `RoomPieces` keeps the newest
+and `POSE` go into a `RoomLayer`, shown or not, and its `PICTURE`s, a film,
+through `RoomFilm`, which is Android's decoder, onto a texture. `RoomPieces` keeps the newest
 of every piece and packs what lies together for the graphics chip, on a thread
 of its own; `RoomAhead` moves the newest pose on to the picture's moment by
-the gyroscope (`GyroTrack`) and takes the jumps out of it; `RoomView` draws
+the gyroscope (`GyroTrack`) and takes the jumps out of it; `Cover` keeps all
+of it from flickering; `RoomView` draws
 with OpenGL ES 3, once for each of the camera's small pictures
-(`RoomPictures`, copied on the preview's thread). All but `RoomView` run in
+(`RoomPictures`, copied on the preview's thread). All but `RoomView` and `RoomFilm` run in
 JVM tests (`RoomPoseTest`, `RoomPiecesTest`, `RoomLayerTest`). To try it
 without a scan: `easyscanner-probe hosted … --trial FILE`
 ([research/ar](../research/ar/README.md)).

@@ -274,9 +274,7 @@ class HostedActivity : AppCompatActivity() {
     private fun look(): RoomLook = RoomLook.of(PreferenceManager.getDefaultSharedPreferences(this).getString(PREF_LOOK, null)) ?: RoomLook.MODEL
 
     private fun warmth() = getSystemService(PowerManager::class.java)?.currentThermalStatus ?: 0
-
-    /** The thermal state at which the drawing stops, for the scan comes first. */
-    private fun hot() = warmth() >= PowerManager.THERMAL_STATUS_SEVERE
+    private val heat = RoomHeat()
 
     /**
      * The room over the picture with the look [word] ([RoomLook.word]), or `off`, as the screen's buttons do it. Null, or why not.
@@ -291,7 +289,7 @@ class HostedActivity : AppCompatActivity() {
         val camera = service?.camera
         val screen = service?.streamScreen?.takeIf { it.open }
         if (camera == null || screen == null) return getString(R.string.layer_no_stream)
-        if (hot()) return getString(R.string.layer_hot)
+        if (!heat.draws(warmth())) return getString(R.string.layer_hot)
         PreferenceManager.getDefaultSharedPreferences(this).edit { putString(PREF_LOOK, look.word) }
         if (over == null) openLayer(camera, screen.layer, look) else screen.layer.change(look)
         b.layerLook.setText(
@@ -368,15 +366,14 @@ class HostedActivity : AppCompatActivity() {
             closeLayer()
             return
         }
-        if (hot()) {
+        val warmth = warmth()
+        if (!heat.draws(warmth)) {
             closeLayer(getString(R.string.layer_hot))
             return
         }
         val now = System.nanoTime()
-        // the engine's film goes before the drawing does, and comes back only once the phone is cool again
         val note = screen.layer.note
-        val warmth = warmth()
-        if (warmth >= PowerManager.THERMAL_STATUS_MODERATE) note.hot = true else if (warmth == PowerManager.THERMAL_STATUS_NONE) note.hot = false
+        note.hot = !heat.films(warmth, now)
         val room = screen.layer.state == RoomAhead.State.ROOM
         if (!room || screen.layer.look != RoomLook.MODEL || now - note.seenNs < WORDS_COME_NS) plainSinceNs = now
         val words = if (!screen.connected) R.string.layer_no_stream else if (now - screen.layer.drawnNs > STANDS_NS) R.string.layer_stands else when (screen.layer.state) {
