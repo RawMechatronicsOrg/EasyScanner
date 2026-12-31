@@ -18,7 +18,7 @@ Behind both stand the same three:
 
 | Ask | Answer |
 |---|---|
-| `/state` | JSON, [below](#the-state). From the guide `{"out": …}` alone while the builder is still waking |
+| `/state` | JSON, [below](#the-state). From the guide `{"out": …}` alone while the builder does not answer: it is waking, or was busy for a moment, or has ended |
 | `/cloud?have=N` | [what is new](#the-cloud) since version `N`; 0: all |
 | `/now?after=N` | JSON, [the newest frame](#the-newest-frame), if it is later than number `N`; else nothing, a `200` with an empty body |
 
@@ -38,7 +38,7 @@ table may change at any time.
 |---|---|
 | `feed` | The version of this page. Missing: a builder from before it (no `/now`, `lens`, `card`, `drawn_ms`, `seldom`) |
 | `out` | The folder the room will be in: its name. **When it changes, forget all you have**, it is another room |
-| `version` | Of the cloud. When it is lower than yours the same room was begun anew: forget all |
+| `version` | Of the cloud. When it is lower than yours the same room was begun anew: forget all. **When it is missing**, and `out` is the room you have, nobody answers for the builder just now: keep all and ask again |
 | `grid` | Where the pieces of the cloud lie: `low` [x, y, z], `pieces` [nx, ny, nz], `side`, `cube`, `span`, all m; `step`, how far apart the points are, m |
 | `points` | How many there are |
 | `camera`, `ahead`, `path` | The place of the phone in the newest frame, where it looks, and the way it went, at most some 400 places. The way is mended while it is walked: take all of it anew each time |
@@ -55,7 +55,7 @@ table may change at any time.
 | `finishing` | 0 to 1, after the walk: the room is put together once more. Many pieces change then |
 | `over` | The walk is over |
 | `size_mm`, `judged` | There when the room is finished, and not before: nothing changes any more |
-| `broken` | What broke the building off, if something did. What came till then is kept |
+| `broken` | What broke the building off, if something did. What came till then is kept. With `out` alone beside it: the builder has ended without a finished room |
 
 ## The cloud
 
@@ -128,6 +128,8 @@ class Feed:
     def update(self):
         """Takes what is new. -> the state"""
         s = json.loads(self.ask("/state"))
+        if s.get("out") == self.out and "version" not in s:  # who builds it does not answer: what we have stays
+            return s
         if s.get("out") != self.out or s.get("version", 0) < self.version:  # another room, or this one begun anew
             self.version, self.out, self.pieces = 0, s.get("out"), {}
         while s.get("grid") and self.version < s["version"]:

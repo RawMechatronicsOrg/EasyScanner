@@ -71,7 +71,8 @@ pub struct Card {
 pub struct State {
     /// Which room it is: another one, and all that was there is of no use.
     pub out: Option<String>,
-    pub version: i64,
+    /// Not told where who builds the room does not answer just now, and the guide knows no more than its name.
+    pub version: Option<i64>,
     pub grid: Option<Grid>,
     pub points: Option<u64>,
     pub used: Option<u64>,
@@ -151,7 +152,7 @@ impl State {
         let word = |v: &Value| v.as_str().unwrap_or_default().to_string();
         Some(State {
             out: v["out"].as_str().map(str::to_string),
-            version: v["version"].as_i64().unwrap_or(0),
+            version: v["version"].as_i64(),
             grid: grid(&v["grid"]),
             points: u("points"),
             used: u("used"),
@@ -292,7 +293,7 @@ mod tests {
     #[test]
     fn a_state_is_read_though_half_of_it_is_missing_or_odd() {
         let s = State::read(br#"{"out": "D:\\a", "version": 3, "points": "many", "behind_ms": NaN, "walked_m": 2.5, "workers": [{"name": "a"}, 5], "path": [[0, 1, 2], "x"], "grid": {}, "later": [1]}"#).unwrap();
-        assert!(s.version == 3 && s.points.is_none() && s.behind_ms.is_none() && s.walked_m == Some(2.5) && s.grid.is_none() && !s.done);
+        assert!(s.version == Some(3) && s.points.is_none() && s.behind_ms.is_none() && s.walked_m == Some(2.5) && s.grid.is_none() && !s.done);
         assert!(s.workers.len() == 2 && s.workers[0].name == "a" && s.path == [Vec3::new(0.0, 1.0, 2.0)] && s.card.is_none());
         assert!(State::read(b"[]").is_none() && State::read(b"").is_none() && State::read(b"{").is_none());
         let g = made::grid(0.01);

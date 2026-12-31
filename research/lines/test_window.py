@@ -113,6 +113,24 @@ def test_where_it_is_not_built_there_is_no_button_and_no_harm(tmp_path, monkeypa
     assert not w.open and "did not open" in said[-1] and w.told() is False
 
 
+def test_when_the_guide_ends_however_that_is_the_program_is_told(tmp_path):
+    """Its standard input closes then: what the program does with that is for viewer/tests/ends.rs."""
+    guide = f"""
+import os, subprocess, sys
+sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
+import window
+real = subprocess.Popen
+window.subprocess.Popen = lambda args, **k: real([sys.executable, "-c", {STAYS + '; open(sys.argv[-1], "w").close()'!r}, {str(tmp_path / "ended")!r}], **k)
+w = window.Window(None, "x", 1, 2, {str(tmp_path / "log")!r})
+w.start()
+print(w.open, flush=True)
+os._exit(1)
+"""
+    r = subprocess.run([sys.executable, "-c", guide], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+    assert r.stdout.split() == ["window", "opened", "True"], r.stderr
+    until(lambda: (tmp_path / "ended").exists())
+
+
 def test_the_page_has_a_button_for_it(made, tmp_path):
     import json
     import socket

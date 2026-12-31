@@ -74,8 +74,8 @@ struct Both {
     /// Another room, or the same begun anew: what was asked with numbers of the one before is asked from the beginning.
     turn: AtomicU64,
     over: AtomicBool,
-    /// The room is what is looked at; a thing is shown where there is none.
-    has_room: AtomicBool,
+    /// Whether somebody has a room: that is what is looked at then, and a thing only where there is none. Held by whoever takes the one or the other.
+    has_room: Mutex<bool>,
 }
 
 /// Ends its threads when it goes.
@@ -195,36 +195,65 @@ impl Both {
     }
 
     fn follow_room(&self, get: &mut Get, draws: &dyn Draws) {
-        let (mut version, mut heard, mut of) = (0, Instant::now(), None::<Option<String>>);
+        // the version we have, the one that was told last, and of which room; when somebody last had one
+        let (mut version, mut last, mut of, mut heard) = (0, None, None::<Option<String>>, Instant::now());
         while self.goes_on() {
             let asked = Instant::now();
             let answer = get.get("/state");
-            let state = match &answer {
+            let mut state = match &answer {
                 Ok((200, b)) => State::read(b),
                 _ => None,
             };
+            if let Some(s) = &state
+                && s.version.is_none()
+                && last.is_some()
+                && of.as_ref() == Some(&s.out)
+            {
+                // the guide knows of the room, and who builds it does not answer: for a moment, or for good. That is no news of the room
+                if s.broken {
+                    heard = asked;
+                    let mut t = held(&self.told);
+                    (t.link, t.state.broken) = (Link::There, true);
+                    drop(t);
+                    self.wait(1.0);
+                    continue;
+                }
+                state = None;
+            }
             let Some(state) = state else {
+                let (none, long) = (matches!(answer, Ok((404, _))), heard.elapsed() > SILENT);
+                if long {
+                    *held(&self.has_room) = false;
+                }
                 let mut t = held(&self.told);
-                t.link = match (&answer, t.link) {
+                t.link = match t.link {
                     // whether a thing is there is for its own thread to say
-                    (_, l) if t.thing => l,
-                    // whoever answers has none; what is on the screen stays there all the same
-                    (Ok(_), Link::Waiting | Link::NoRoom) => Link::NoRoom,
-                    (_, l) if heard.elapsed() < SILENT => l,
-                    (_, Link::There | Link::Gone) => Link::Gone,
-                    _ => Link::Waiting,
+                    l if t.thing => l,
+                    // what is on the screen stays there all the same
+                    Link::Waiting | Link::NoRoom => if none { Link::NoRoom } else { Link::Waiting },
+                    l if !long => l,
+                    _ => if none { Link::NoRoom } else { Link::Gone },
                 };
                 drop(t);
                 self.wait(0.5);
                 continue;
             };
-            heard = Instant::now();
-            if of.as_ref() != Some(&state.out) || state.version < version {
-                if of.is_some() {
+            heard = asked;
+            let mut has_room = held(&self.has_room);
+            let thing = held(&self.told).thing;
+            if of.as_ref() != Some(&state.out) || thing || state.version.is_some_and(|v| v < version) {
+                if of.is_some() || thing {
                     self.begin_anew(draws);
                 }
-                (of, version) = (Some(state.out.clone()), 0);
+                version = 0;
             }
+            (of, last) = (Some(state.out.clone()), state.version);
+            if !std::mem::replace(&mut *has_room, true) {
+                // the last frame of the host is none of this room's, and there comes no other to take its place
+                let mut t = held(&self.told);
+                (t.now, t.lost_since) = (None, None);
+            }
+            drop(has_room);
             let done = state.done;
             let mut t = held(&self.told);
             // while no picture goes in there is no way from the camera to here that could be timed: it is the last one's age that grows
@@ -237,12 +266,12 @@ impl Both {
             drop(t);
             let (mut new, mut whole) = (false, true);
             if let Some(grid) = &state.grid {
-                self.has_room.store(true, Ordering::Relaxed);
                 if !held(&self.room).on(grid) {
                     draws.clear();
+                    self.measure();
                     version = 0;
                 }
-                while version < state.version && self.goes_on() {
+                while version < state.version.unwrap_or(0) && self.goes_on() {
                     let got = match get.get(&format!("/cloud?have={version}")) {
                         Ok((200, b)) => feed::pieces(&b),
                         _ => None,
@@ -302,14 +331,28 @@ impl Both {
     fn follow_thing(&self, get: &mut Get, draws: &dyn Draws) {
         let (mut have, mut ts, mut heard) = (0, 0, None::<Instant>);
         while self.goes_on() {
-            if self.has_room.load(Ordering::Relaxed) {
-                self.wait(1.0);
+            if *held(&self.has_room) {
+                (have, ts, heard) = (0, 0, None);
+                self.wait(0.5);
                 continue;
             }
             let cloud = get.get(&format!("/cloud?have={have}"));
+            let frame = get.get(&format!("/frame?after={ts}"));
+            let there = cloud.is_ok() && frame.is_ok();
+            let has_room = held(&self.has_room);
+            if *has_room {
+                continue;
+            }
+            let thing = held(&self.told).thing;
             if let Ok((200, b)) = &cloud
                 && let Some((number, dots)) = feed::preview(b)
+                && (thing || !dots.is_empty())
             {
+                if !thing {
+                    // a scan of a thing has begun: a room that is there still is not what is looked at any more
+                    self.begin_anew(draws);
+                    held(&self.told).thing = true;
+                }
                 have = number;
                 let (grid, dots) = as_piece(&dots);
                 if !held(&self.room).on(&grid) {
@@ -318,24 +361,25 @@ impl Both {
                 self.take(&grid, vec![(0, dots)], draws);
                 self.measure();
             }
-            let frame = get.get(&format!("/frame?after={ts}"));
-            let there = cloud.is_ok() && frame.is_ok();
             let mut t = held(&self.told);
-            if let Ok((200, b)) = &frame
-                && let Some((at, now)) = of_frame(b)
-            {
-                ts = at;
-                t.see(now, Instant::now());
-            }
-            if there {
-                (heard, t.thing) = (Some(Instant::now()), true);
-                t.link = Link::There;
-            } else if heard.is_some_and(|h| h.elapsed() > SILENT) {
-                // the stream of a scan ends with it: the next has numbers of its own
-                t.link = Link::Gone;
-                (have, ts) = (0, 0);
+            // while a room is on the screen the frames alone are no thing: they are those of its walk, or of a calibration
+            if t.thing || t.dots == 0 {
+                if let Ok((200, b)) = &frame
+                    && let Some((at, now)) = of_frame(b)
+                {
+                    ts = at;
+                    t.see(now, Instant::now());
+                }
+                if there {
+                    (heard, t.thing, t.link) = (Some(Instant::now()), true, Link::There);
+                } else if heard.is_some_and(|h| h.elapsed() > SILENT) {
+                    // the stream of a scan ends with it: the next has numbers of its own
+                    t.link = Link::Gone;
+                    (have, ts) = (0, 0);
+                }
             }
             drop(t);
+            drop(has_room);
             self.wait(if there { 0.12 } else { 0.8 });
         }
     }

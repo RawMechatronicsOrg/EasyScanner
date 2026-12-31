@@ -148,6 +148,8 @@ pub fn small(t: &Told, own: &Own) -> Vec<(String, String, bool)> {
 pub fn say_of(t: &Told) -> Say {
     let s = &t.state;
     match t.link {
+        // a room is still there though nobody has one any more: the guide has gone on to something else
+        Link::Waiting | Link::NoRoom if t.dots > 0 => return if s.done { Say::default() } else { say(Tone::Calm, "The walk is over", "What it had at its end stays here.") },
         Link::Waiting => return say(Tone::Calm, "Waiting for the scan", "The room will grow here."),
         Link::NoRoom => return say(Tone::Calm, "No room yet", "It will grow here once a walk begins."),
         // the stream of a scan ends with it

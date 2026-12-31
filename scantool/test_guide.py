@@ -236,6 +236,46 @@ def test_the_page_gets_the_room_through_the_guide(guide, tmp_path):
         s.server_close()
 
 
+def test_what_the_guide_says_of_a_room_whose_builder_does_not_answer(guide, tmp_path, monkeypatch):
+    """docs/LIVE_FEED.md: its name alone, and nothing for the others; and that it has ended, once it has."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Builder(BaseHTTPRequestHandler):
+        def do_GET(self):
+            b = {"/state": json.dumps({"out": str(folder.resolve()), "version": 5}), "/cloud?have=2": "the cloud", "/now?after=7": '{"n": 8}', "/now?after=8": ""}[self.path].encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def log_message(self, *_):
+            pass
+
+    folder, ended = tmp_path / "out" / "room-2", []
+    folder.mkdir()
+    g = scantool.ScanTool(scantool.settings(guide.a), of=guide)
+    asked = lambda what, **k: g.answer(f"/room/{what}", k)[0]  # noqa: E731
+    assert g.answer("/room/state", {}) is None  # no room yet: a 404
+    g.built = scantool.Built(folder, Namespace(poll=lambda: ended[0] if ended else None))
+    s = HTTPServer(("127.0.0.1", 0), Builder)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    monkeypatch.setattr(scantool, "PORT", s.server_port)
+    try:
+        assert json.loads(asked("state")) == {"out": str(folder.resolve()), "version": 5}
+        assert asked("cloud", have=2) == b"the cloud" and json.loads(asked("now", after=7)) == {"n": 8} and asked("now", after=8) == b""
+    finally:
+        s.shutdown()
+        s.server_close()
+    assert json.loads(asked("state")) == {"out": str(folder)} and asked("cloud", have=2) == asked("now", after=7) == b""
+    ended.append(1)
+    said = json.loads(asked("state"))
+    assert said.keys() == {"out", "broken"} and said["broken"] and asked("now", after=7) == b""
+    # a finished room has no newest frame, and is not broken for having nobody at it
+    left(tmp_path, "room-3")
+    g.built = scantool.Built(tmp_path / "out" / "room-3")
+    assert "broken" not in json.loads(asked("state")) and asked("now") == b""
+
+
 # ── the walk, with a build.py and a host that are none ──
 
 BUILDER = """

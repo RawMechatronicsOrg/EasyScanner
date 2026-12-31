@@ -5,7 +5,7 @@ use crate::feed::{Card, Now, State, Worker};
 use crate::room::Size;
 
 fn told() -> Told {
-    let state = State { version: 5, used: Some(900), walked_m: Some(12.34), t: Some(130.0), since: Some(10.0), behind_ms: Some(420.0), camera: Some(bevy::math::Vec3::ONE), card: Some(Card { all: 16000.0, free: 9000.0, own: 3300.0 }), workers: vec![Worker { name: "This PC".into(), state: "ready".into(), a_second: 14.25, ..Worker::default() }], ..State::default() };
+    let state = State { version: Some(5), used: Some(900), walked_m: Some(12.34), t: Some(130.0), since: Some(10.0), behind_ms: Some(420.0), camera: Some(bevy::math::Vec3::ONE), card: Some(Card { all: 16000.0, free: 9000.0, own: 3300.0 }), workers: vec![Worker { name: "This PC".into(), state: "ready".into(), a_second: 14.25, ..Worker::default() }], ..State::default() };
     let now = Now { n: 5, sure: true, pose: None, unsure_mm: Some(1.26), line: Vec::new(), apart: false };
     Told { link: Link::There, state, now: Some((now, Instant::now())), dots: 2_345_678, area: 58.4, size: Some(Size { length: 4.12, width: 3.04, height: 2.47, ..Size::default() }), here_ms: Some(1130.0), ..Told::default() }
 }
@@ -65,8 +65,14 @@ fn a_problem_is_said_and_only_the_one_that_matters() {
     assert_eq!((title(&t).as_str(), say_of(&t).tone), ("No picture from the phone", Tone::Wrong));
     t.link = Link::Gone;
     assert_eq!(title(&t), "The scan does not answer");
+    t.link = Link::NoRoom;
+    assert_eq!((title(&t).as_str(), say_of(&t).tone), ("The walk is over", Tone::Calm), "whoever answers has gone on to something else");
     t.state.done = true;
-    assert_eq!(title(&t), "", "a finished room needs nobody");
+    for link in [Link::Gone, Link::NoRoom, Link::Waiting] {
+        t.link = link;
+        assert_eq!(title(&t), "", "a finished room needs nobody");
+    }
+    t.link = Link::Gone;
 
     t.state.done = false;
     t.thing = true;

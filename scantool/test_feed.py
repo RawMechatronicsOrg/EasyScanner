@@ -130,3 +130,35 @@ def test_what_was_seen_little_is_told():
     assert little and all(x(i) > 0 for i in little) and {i for i in all_ if x(i) > 0.35} <= set(little) < set(all_)
     room.little = None
     assert skin.seldom() is None
+
+
+def test_how_old_the_newest_picture_is_that_is_drawn_counts_till_all_is_drawn():
+    """After the room was put together anew more pieces have changed than are drawn at once: until the last of them is drawn, what is seen is older."""
+    import build
+    b, left, told = object.__new__(build.Build), [512, 256, 0, 0], []
+    b.stopped, b.newest_in, b.drawn = False, 1.0, 0.0
+
+    def update():
+        b.newest_in += 1  # meanwhile another picture went in
+        told.append(b.drawn)
+        b.stopped = len(left) == 1
+        return left.pop(0)
+    b.skin = Namespace(update=update)
+    with mock.patch.object(build.time, "sleep"):
+        b.show()
+    assert told == [0.0, 0.0, 0.0, 3.0] and b.drawn == 4.0
+
+
+def test_the_reader_keeps_the_room_while_nobody_answers_for_it():
+    feed, says = Feed("nowhere"), [{"out": "a", "version": 3}, {"out": "a"}, {"out": "a", "broken": "it has ended"}, {"out": "a", "version": 3}, {"out": "a", "version": 1}, {"out": "b"}]
+    feed.ask = lambda what: json.dumps(says.pop(0)).encode()
+    feed.update()
+    feed.version, feed.pieces = 3, {1: "points"}
+    for _ in range(3):
+        feed.update()
+        assert feed.version == 3 and feed.pieces == {1: "points"}
+    feed.update()  # begun anew
+    assert feed.version == 0 and not feed.pieces
+    feed.pieces = {1: "points"}
+    feed.update()  # another room, of which there is no more than its name yet
+    assert feed.out == "b" and not feed.pieces

@@ -20,6 +20,8 @@ class Feed:
     def update(self):
         """Takes what is new. -> the state"""
         s = json.loads(self.ask("/state"))
+        if s.get("out") == self.out and "version" not in s:  # who builds it does not answer: what we have stays
+            return s
         if s.get("out") != self.out or s.get("version", 0) < self.version:  # another room, or this one begun anew
             self.version, self.out, self.pieces = 0, s.get("out"), {}
         while s.get("grid") and self.version < s["version"]:

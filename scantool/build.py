@@ -667,8 +667,8 @@ class Build:
         while not self.stopped:
             t, newest = time.monotonic(), self.newest_in
             try:
-                self.skin.update()
-                self.drawn = newest
+                if not self.skin.update():  # else some of what has changed is not drawn yet
+                    self.drawn = newest
             except torch.OutOfMemoryError:  # the card is full for a moment; what was not drawn is at the end
                 torch.cuda.empty_cache()
             time.sleep(max(0.05, 0.7 - (time.monotonic() - t)))
