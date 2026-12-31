@@ -38,6 +38,7 @@ header { display: flex; align-items: center; gap: 40px; padding: 0 var(--gap); }
 .mark { padding: 0; border: 0; background: none; font: 600 26px/1 Rajdhani, Geist, sans-serif; }
 #path { display: flex; gap: 28px; color: var(--quiet); } #path li { padding: 6px 0; } #path .done { color: var(--soft); } #path .now { color: var(--text); font-weight: 600; box-shadow: inset 0 -3px var(--amber); }
 .end { margin-left: auto; display: flex; align-items: center; gap: 18px; color: var(--quiet); }
+#window { min-height: 44px; padding: 0 16px; border: 1px solid var(--line-strong); border-radius: 6px; background: none; color: var(--quiet); } #window:hover { background: var(--raised); color: var(--text); } #window[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); }
 #voice { width: 48px; height: 44px; padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: 6px; background: none; color: var(--quiet); } #voice:hover { background: var(--raised); color: var(--text); }
 #voice svg { display: block; width: 28px; height: 28px; margin: auto; } #voice .waves { display: none; } #voice[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); } #voice[aria-pressed="true"] .waves { display: inline; } #voice[aria-pressed="true"] .slash { display: none; }
 #kill { min-height: 44px; padding: 0 20px; border: 2px solid var(--missing); border-radius: 6px; background: none; color: var(--missing); font-weight: 600; } #kill:hover { background: var(--missing); color: #000; }
@@ -137,6 +138,7 @@ details summary { cursor: pointer; color: var(--soft); } details pre { margin: 1
 <header>
   <button class="mark" data-do="home">EasyScanner</button><ol id="path"></ol><span class="quiet" id="mode"></span>
   <div class="end"><span id="lit"></span><span id="told" class="soft" role="status"></span>
+    <button id="window" data-do="window" aria-pressed="false" title="The room or the thing as it grows, in a window of its own" hidden>Window</button>
     <button id="voice" data-do="mute" aria-pressed="false" aria-label="Voice guidance"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v8h5l7 6V6L9 12z" fill="currentColor"/><g class="waves"><path d="M20.5 12a5.500 5.500 0 0 1 0 8"/><path d="M24.500 8a11 11 0 0 1 0 16"/></g><path class="slash" d="M21.500 12.500l7 7M28.500 12.500l-7 7"/></svg></button>
     <button id="kill" data-do="home" hidden>Turn off laser and flash</button></div>
 </header>
@@ -474,7 +476,7 @@ function words(j) {
   document.documentElement.dataset.room = j.dim ? "dark" : "lit"; for (const m of all("main")) m.hidden = m !== root;
   const slot = root.querySelector("[data-picture]"); if (slot && $("picture").parentElement !== slot) slot.append($("picture"), $("alert")); $("alert").textContent = ui.silent && page === "pair" ? "No picture from the phone" : ui.alert || ""; $("blind").hidden = !!j.seen;
   put($("path"), page === "home" || page === "setup" ? "" : ui.path.map((s, i) => `<li class="${i < ui.step ? "done" : i === ui.step ? "now" : ""}"${i === ui.step ? ' aria-current="step"' : ""}>${safe(s)}</li>`).join(""));
-  $("mode").textContent = ui.screen === "home" || !j.mode ? "" : ({ board: "Board-driven", world: "World-anchored", tool: "Scan tool" }[j.mode] || "") + (ui.no_board ? ", without a board" : ""); $("kill").hidden = !j.lit; $("lit").textContent = j.lit ? "" : "Laser and flash are off";
+  $("mode").textContent = ui.screen === "home" || !j.mode ? "" : ({ board: "Board-driven", world: "World-anchored", tool: "Scan tool" }[j.mode] || "") + (ui.no_board ? ", without a board" : ""); $("kill").hidden = !j.lit; $("lit").textContent = j.lit ? "" : "Laser and flash are off"; $("window").hidden = j.window == null; $("window").setAttribute("aria-pressed", String(!!j.window));
   const on = String(!j.muted), b = $("voice"); if (b.getAttribute("aria-pressed") !== on) { if (b.title) { $("told").textContent = `Voice guidance is ${j.muted ? "off" : "on"}`; setTimeout(() => $("told").textContent = "", 2500); } b.setAttribute("aria-pressed", on); } b.title = `Voice guidance is ${j.muted ? "off" : "on"}`;
   if (page === "home") home(); else if (page === "setup") setup(); else step(root);
   pair(j, root);

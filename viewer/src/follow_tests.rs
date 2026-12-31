@@ -1,0 +1,258 @@
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+
+use super::*;
+use crate::made;
+use serde_json::json;
+
+/// What was handed over to be drawn.
+#[derive(Default)]
+struct Drawn {
+    pieces: Mutex<BTreeMap<u64, usize>>,
+    seldom: Mutex<std::collections::BTreeSet<u64>>,
+    puts: AtomicU64,
+    clears: AtomicU64,
+}
+
+impl Draws for Drawn {
+    fn put(&self, number: u64, _: Vec3, _: f32, dots: &[Dot], seldom: bool) {
+        if seldom {
+            held(&self.seldom).insert(number);
+        } else {
+            held(&self.seldom).remove(&number);
+        }
+        self.puts.fetch_add(1, Ordering::Relaxed);
+        held(&self.pieces).insert(number, dots.len());
+    }
+    fn clear(&self) {
+        self.clears.fetch_add(1, Ordering::Relaxed);
+        held(&self.pieces).clear();
+    }
+}
+
+type Says = Arc<Mutex<Box<dyn FnMut(&str) -> (u16, Vec<u8>) + Send>>>;
+
+/// A feed that is none: `says` answers what is asked for. It goes with what is given back.
+struct Fed {
+    port: u16,
+    over: Arc<AtomicBool>,
+}
+
+impl Fed {
+    fn new(port: u16, says: Says) -> Fed {
+        let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let (port, over) = (l.local_addr().unwrap().port(), Arc::<AtomicBool>::default());
+        let o = over.clone();
+        thread::spawn(move || {
+            for c in l.incoming() {
+                if o.load(Ordering::Relaxed) {
+                    return;
+                }
+                let (mut c, says, o) = (c.unwrap(), says.clone(), o.clone());
+                c.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+                thread::spawn(move || {
+                    let mut r = BufReader::new(c.try_clone().unwrap());
+                    let mut line = String::new();
+                    while !o.load(Ordering::Relaxed) {
+                        match r.read_line(&mut line) {
+                            Ok(0) => return,
+                            Ok(_) => {}
+                            Err(_) => continue,
+                        }
+                        let path = line.split(' ').nth(1).unwrap_or_default().to_string();
+                        while !line.trim().is_empty() {
+                            line.clear();
+                            let _ = r.read_line(&mut line);
+                        }
+                        line.clear();
+                        let (status, body) = (held(&says))(&path);
+                        let head = format!("HTTP/1.1 {status} so\r\nContent-Length: {}\r\n\r\n", body.len());
+                        if o.load(Ordering::Relaxed) || c.write_all(&[head.as_bytes(), &body].concat()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Fed { port, over }
+    }
+}
+
+impl Drop for Fed {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+    }
+}
+
+fn until(what: &str, mut holds: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !holds() {
+        assert!(t.elapsed() < Duration::from_secs(12), "never: {what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The room that is made up, in two halves: version 1 has the first, 2 all of it. `have` gets what it lacks.
+fn halves(path: &str, version: i64, more: serde_json::Value) -> (u16, Vec<u8>) {
+    let grid = made::grid(0.02);
+    let (path, asked) = path.split_once('?').unwrap_or((path, ""));
+    let have: i64 = asked.split_once('=').and_then(|(_, n)| n.parse().ok()).unwrap_or(0);
+    match path {
+        "/room/state" => (200, made::state(&grid, version, more)),
+        "/room/cloud" => {
+            let all = made::room(&grid, 0.0);
+            let half = all.len() / 2;
+            let of = |i: usize| if i < half { 1 } else { 2 };
+            let next = version.min(have + 1); // an answer at a time, as of a large room
+            let part = all.into_iter().enumerate().filter(|(i, _)| of(*i) > have && of(*i) <= next).map(|(_, p)| p).collect();
+            (200, made::cloud(next, &part))
+        }
+        "/room/now" if have < 40 => (200, format!(r#"{{"n": {}, "sure": true, "pose": [[1,0,0,1],[0,1,0,2],[0,0,1,3]], "unsure_mm": 2.0}}"#, have + 1).into_bytes()),
+        "/room/now" => (200, Vec::new()),
+        _ => (404, Vec::new()),
+    }
+}
+
+#[test]
+fn a_room_grows_as_it_is_told_and_what_is_known_goes_with_it() {
+    let version = Arc::new(Mutex::new(1));
+    let v = version.clone();
+    let feed = Fed::new(0, Arc::new(Mutex::new(Box::new(move |p: &str| halves(p, *held(&v), json!({}))))));
+    let drawn = Arc::<Drawn>::default();
+    let f = Follow::live(&format!("http://127.0.0.1:{}/room", feed.port), None, drawn.clone()).unwrap();
+    until("the first half", || f.told().dots > 0);
+    let first = f.told().dots;
+    *held(&version) = 2;
+    let all: usize = made::room(&made::grid(0.02), 0.0).values().map(Vec::len).sum();
+    until("all of it", || f.told().dots == all);
+    assert!(first < all && held(&drawn.pieces).values().sum::<usize>() == all && drawn.clears.load(Ordering::Relaxed) == 1);
+    let t = f.told();
+    assert!((t.size.unwrap().length - 4.0).abs() < 0.03 && (t.area - 59.0).abs() < 1.0 && t.link == Link::There);
+    assert!(t.here_ms.is_some_and(|m| (900.0..3000.0).contains(&m)), "{:?}", t.here_ms);
+    until("the newest frame", || f.told().now.is_some_and(|(n, _)| n.n == 40));
+    // nothing is taken twice
+    let puts = drawn.puts.load(Ordering::Relaxed);
+    thread::sleep(Duration::from_millis(900));
+    assert_eq!(drawn.puts.load(Ordering::Relaxed), puts);
+}
+
+#[test]
+fn what_was_seen_little_is_told_to_who_draws_and_forgotten_again() {
+    let all: Vec<i32> = made::room(&made::grid(0.02), 0.0).keys().copied().collect();
+    let seldom = Arc::new(Mutex::new(all[..4].to_vec()));
+    let s = seldom.clone();
+    let feed = Fed::new(0, Arc::new(Mutex::new(Box::new(move |p: &str| halves(p, 2, json!({"seldom": *held(&s)}))))));
+    let drawn = Arc::<Drawn>::default();
+    let f = Follow::live(&format!("http://127.0.0.1:{}/room", feed.port), None, drawn.clone()).unwrap();
+    let are = |n: &[i32]| held(&drawn.seldom).iter().copied().eq(n.iter().map(|n| *n as u64));
+    until("four are marked", || are(&all[..4]) && f.told().seldom > 0.0);
+    *held(&seldom) = all[2..3].to_vec();
+    until("one is left", || are(&all[2..3]));
+    seldom.lock().unwrap().clear();
+    until("none is", || are(&[]) && f.told().seldom == 0.0);
+}
+
+#[test]
+fn when_the_feed_goes_away_the_room_stays_and_when_it_is_back_it_goes_on() {
+    let drawn = Arc::<Drawn>::default();
+    let says = |version: i64| -> Says { Arc::new(Mutex::new(Box::new(move |p: &str| halves(p, version, json!({}))))) };
+    let feed = Fed::new(0, says(1));
+    let port = feed.port;
+    let f = Follow::live(&format!("http://127.0.0.1:{port}/room"), None, drawn.clone()).unwrap();
+    until("the first half", || f.told().dots > 0);
+    let first = f.told().dots;
+    drop(feed);
+    until("it is said to be gone", || f.told().link == Link::Gone);
+    assert_eq!(f.told().dots, first, "what was there stays");
+    let _feed = Fed::new(port, says(2));
+    until("it goes on", || f.told().dots > first && f.told().link == Link::There);
+    assert_eq!(drawn.clears.load(Ordering::Relaxed), 1, "and did not begin anew");
+}
+
+#[test]
+fn another_room_takes_the_place_of_the_one_before() {
+    let which = Arc::new(Mutex::new("one"));
+    let w = which.clone();
+    let feed = Fed::new(0, Arc::new(Mutex::new(Box::new(move |p: &str| {
+        let out = *held(&w);
+        halves(p, if out == "one" { 2 } else { 1 }, json!({"out": out}))
+    }))));
+    let drawn = Arc::<Drawn>::default();
+    let f = Follow::live(&format!("http://127.0.0.1:{}/room", feed.port), None, drawn.clone()).unwrap();
+    let all: usize = made::room(&made::grid(0.02), 0.0).values().map(Vec::len).sum();
+    until("the first room", || f.told().dots == all);
+    until("its frames", || f.told().now.is_some_and(|(n, _)| n.n == 40));
+    *held(&which) = "two";
+    until("the second", || f.told().state.out.as_deref() == Some("two") && f.told().dots > 0);
+    assert!(f.told().dots < all && held(&drawn.pieces).values().sum::<usize>() == f.told().dots);
+    until("its frames, from the first on", || f.told().now.is_some());
+}
+
+#[test]
+fn an_older_builder_without_the_newest_frame_and_one_that_has_no_room() {
+    let feed = Fed::new(0, Arc::new(Mutex::new(Box::new(|p: &str| if p.starts_with("/room/now") { (404, Vec::new()) } else { halves(p, 2, json!({})) }))));
+    let f = Follow::live(&format!("http://127.0.0.1:{}/room", feed.port), None, Arc::<Drawn>::default()).unwrap();
+    until("the room", || f.told().dots > 0);
+    assert!(f.told().now.is_none() && f.told().state.camera.is_some() && f.told().link == Link::There);
+    let feed = Fed::new(0, Arc::new(Mutex::new(Box::new(|_: &str| (404, Vec::new())))));
+    let f = Follow::live(&format!("http://127.0.0.1:{}/room", feed.port), None, Arc::<Drawn>::default()).unwrap();
+    until("nobody has one", || f.told().link == Link::NoRoom);
+}
+
+#[test]
+fn a_scan_of_a_thing_is_shown_where_there_is_no_room() {
+    let feed = Fed::new(0, Arc::new(Mutex::new(Box::new(|p: &str| {
+        let dots: Vec<f32> = (0..4000).flat_map(|i| [100.0 + (i % 80) as f32, 50.0 + (i / 80) as f32, -((i % 7) as f32) * 5.0, (i % 4) as f32]).collect();
+        match p {
+            "/cloud?have=0" => (200, [format!("{{\"cloud\": 3, \"dots\": {}}}\n", dots.len() / 4).as_bytes(), bytemuck::cast_slice(&dots)].concat()),
+            _ if p.starts_with("/frame") => {
+                let mut h = [0.0f32; 78];
+                (h[2], h[4], h[5], h[6], h[72]) = (1.0, 120.0, 60.0, -300.0, 0.4);
+                (200, [&b"{\"ts_ns\": 9, \"w\": 2, \"h\": 2, \"header\": 78, \"floats\": 78}\n"[..], bytemuck::cast_slice(&h), &[0; 6]].concat())
+            }
+            _ => (if p.starts_with("/state") { 404 } else { 204 }, Vec::new()),
+        }
+    }))));
+    let at = format!("http://127.0.0.1:{}", feed.port);
+    let drawn = Arc::<Drawn>::default();
+    let f = Follow::live(&at, Some(&at), drawn.clone()).unwrap();
+    until("the thing", || f.told().dots == 4000);
+    let t = f.told();
+    let s = t.size.unwrap();
+    assert!(t.thing && (s.length - 0.079).abs() < 0.002 && (s.width - 0.049).abs() < 0.002 && (s.height - 0.030).abs() < 0.002, "{s:?}");
+    assert!(held(&drawn.pieces)[&0] == 4000);
+    until("the phone over it", || f.told().now.is_some());
+    let (at, axes) = f.told().now.unwrap().0.pose.unwrap();
+    // that there is no room is no news of the thing
+    thread::sleep(SILENT + Duration::from_millis(700));
+    assert_eq!(f.told().link, Link::There);
+    assert!(at.distance(Vec3::new(0.12, -0.06, 0.3)) < 1e-5 && axes.z_axis.distance(Vec3::NEG_Z) < 1e-6, "{at} {axes}");
+}
+
+#[test]
+fn a_finished_room_is_opened_from_its_folder() {
+    let d = std::env::temp_dir().join(format!("easyscanner-viewer-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let grid = made::grid(0.02);
+    assert!(Follow::folder(&d, &Drawn::default()).err().unwrap().contains("room.json"));
+    // what builders before this feed left lacks much of it
+    std::fs::write(d.join("room.json"), made::state(&grid, 7, json!({"size_mm": [4000, 3000, 2500], "lens": null, "card": null, "judged": {"median_mm": 8.0}}))).unwrap();
+    std::fs::write(d.join("room.bin"), made::cloud(7, &made::room(&grid, 0.4))).unwrap();
+    let drawn = Drawn::default();
+    let f = Follow::folder(&d, &drawn).unwrap();
+    let t = f.told();
+    assert!(t.link == Link::Folder && t.state.done && t.dots == held(&drawn.pieces).values().sum::<usize>() && (t.size.unwrap().width - 3.0).abs() < 0.03);
+    assert!(f.hit(Vec3::ZERO, Vec3::NEG_Z, 0.02, 9.0).is_some_and(|p| (p.z + 1.25).abs() < 0.01));
+    std::fs::write(d.join("room.bin"), &made::cloud(7, &made::room(&grid, 0.4))[..999]).unwrap();
+    assert!(Follow::folder(&d, &drawn).err().unwrap().contains("breaks off"));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_feed_elsewhere_than_on_this_pc_is_not_asked() {
+    for no in ["http://192.0.2.1:8770/room", "https://127.0.0.1", "127.0.0.1:8770"] {
+        assert!(Follow::live(no, None, Arc::<Drawn>::default()).is_err(), "{no}");
+    }
+}

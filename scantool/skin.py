@@ -152,6 +152,7 @@ class Skin:
         self.room, self.pictures, self.lock, self.drawing = room, pictures, threading.Lock(), threading.Lock()
         self.dim = room.blocks
         self.pieces, self.version, self.points = {}, 0, 0  # number of a piece: (version, bytes)
+        self.weight = {}  # and how well its surface was seen: the weight of its cubes, at the mean
         dev = room.device
         # a fine point's place among the cubes about it, one more than a piece on each side
         at = (torch.arange(BLOCK * FINE + 1, device=dev) + 0.5) / FINE - 0.5 + 1
@@ -177,7 +178,8 @@ class Skin:
         ax = [x.clamp(0, n - 1) for x, n in zip(ax, r.dim)]
         g = ax[0][:, :, None, None], ax[1][:, None, :, None], ax[2][:, None, None, :]
         far = r.far[g].float()
-        some = ((r.weight[g] > least) & there[0][:, :, None, None] & there[1][:, None, :, None] & there[2][:, None, None, :]).float()
+        weight = r.weight[g]
+        some = ((weight > least) & there[0][:, :, None, None] & there[1][:, None, :, None] & there[2][:, None, None, :]).float()
         who = r.who[g]
         has = (who != NOBODY).float()
         F, S = self._between(far), self._between(some) > 0.999
@@ -198,7 +200,7 @@ class Skin:
             X.append((p + 0.5) / FINE), N.append(G[k]), at.append(i)
         X, N, at = torch.cat(X), torch.nn.functional.normalize(torch.cat(N), dim=1), torch.cat(at)
         if not len(X):
-            return at[:, 0], X, N, X, at[:, 0]
+            return at[:, 0], X, N, X, at[:, 0], at[:, 0]
         piece, k = at[:, 0], tuple(at.T)
         world = r.low + (b[piece] * BLOCK + X) * r.size
         count = torch.bincount(piece, minlength=len(ids)).clamp_min(1)[:, None]
@@ -206,7 +208,7 @@ class Skin:
         more, _ = self.pictures.detail(world, N, piece, mean(world), torch.nn.functional.normalize(mean(N), dim=1))
         c = (C[k] / H[k][:, None].clamp_min(1e-3)) * more
         cube = (at[:, 1:] // FINE + 1).T
-        return piece, X, N, c, who[(piece, *cube)]
+        return piece, X, N, c, who[(piece, *cube)], weight[(piece, *cube)]
 
     def update(self, most=256, least=2.0, all_of_it=False):
         """Draws again what has changed most; -> how many pieces are left that have changed."""
@@ -239,19 +241,28 @@ class Skin:
             ids = ids[changed[ids].topk(most).indices]
         changed[ids] = 0
         for part in ids.split(48):
-            piece, X, N, c, who = self._draw(part, least)
-            # as KIND has them, and the piece of each behind: so the card is asked once
+            piece, X, N, c, who, weight = self._draw(part, least)
+            # as KIND has them, and behind it how well each was seen and its piece: so the card is asked once
             p = ((X + 1) / (BLOCK + 2) * 65535).round().clamp(0, 65535).int().to(torch.uint16)
-            r = torch.cat([p.view(torch.uint8), packed(N), c.clamp(0, 255).byte(), who.byte()[:, None], piece.int()[:, None].view(torch.uint8)], 1).cpu().numpy()
-            piece, r = r[:, KIND.itemsize:].copy().view("<i4")[:, 0], r[:, :KIND.itemsize].copy().view(KIND)[:, 0]
+            r = torch.cat([p.view(torch.uint8), packed(N), c.clamp(0, 255).byte(), who.byte()[:, None], weight.clamp(0, 255).byte()[:, None], piece.int()[:, None].view(torch.uint8)], 1).cpu().numpy()
+            piece, weight, r = r[:, KIND.itemsize + 1:].copy().view("<i4")[:, 0], r[:, KIND.itemsize], r[:, :KIND.itemsize].copy().view(KIND)[:, 0]
             r, n = r[np.argsort(piece, kind="stable")], np.bincount(piece, minlength=len(part))
+            weight = np.bincount(piece, weight, len(part)) / np.maximum(n, 1)
             ends = np.cumsum(n)
             with self.lock:
+                self.weight |= zip(part.tolist(), weight.tolist())
                 for i, a, b in zip(part.tolist(), ends - n, ends):
                     self.version += 1
                     self.points += int(b - a) - len(self.pieces.get(i, (0, b""))[1]) // KIND.itemsize
                     self.pieces[i] = self.version, r[a:b].tobytes()
         return left
+
+    def seldom(self):
+        """The pieces that were seen little, or None where the room does not say what that is."""
+        if (little := getattr(self.room, "little", None)) is None:
+            return None
+        with self.lock:
+            return [i for i, (_, b) in self.pieces.items() if b and self.weight[i] < little]
 
     def since(self, version, most=6_000_000):
         """What a page that has all up to `version` lacks: the version it has then, and (number, points, points' bytes) one after

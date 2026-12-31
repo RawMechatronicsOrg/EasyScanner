@@ -3,7 +3,7 @@
     python build.py --live http://127.0.0.1:8192 --calibrations FOLDER --farm FARM.json --out FOLDER
     python build.py CAPTURE --way WAY --walk WALK.json --farm FARM.json --out FOLDER
 
-The guide draws it from http://127.0.0.1:8772/state and /cloud meanwhile. The first takes what `easyscanner-host live --boardless ... --room --view 8192` sees and is what
+The guide draws it from http://127.0.0.1:8772/state and /cloud meanwhile; what else asks there, and for /now, may build on docs/LIVE_FEED.md. The first takes what `easyscanner-host live --boardless ... --room --view 8192` sees and is what
 `scantool.py` runs. The second is given a recorded walk, at the pace it was filmed at, with a way found before: WAY is what
 research/boardless/walk.py leaves or the host's boardless.jsonl, WALK the walk.json with the lens of that way. FARM names the cards:
 {"workers": [{"name": "...", "command": ["python", "worker.py", "HOME"]}, ...]}, see README.md.
@@ -56,6 +56,8 @@ HELD = 10  # of so many pictures one is not used, but asked: its laser's points 
 # the room's corners, m: in the board's frame, or, with no board, where the camera began, for a room reaches behind it too: 125 million cubes of 11 bytes, 1.3 GB
 LIMITS = {False: ((-4, -4, -2.4), (4, 4, 1.2)), True: ((-4, -5, -2.4), (6, 5, 1.8))}
 WIDE = (-20, -20, -5), (20, 20, 4)  # with --steady, where only what has a surface takes memory: a house, a floor above and one below
+FEED = 1  # which version of docs/LIVE_FEED.md the page below keeps to
+UP = np.array([1, -1, -1])  # the world the walk is in has z down; who asks gets it with z up
 
 
 def where(P):
@@ -134,6 +136,7 @@ class Build:
         self.stood = None  # where the way was measured up to
         self.behind, self.path, self.over = deque(maxlen=60), [], False
         self.started, self.stopped = None, False
+        self.seen, self.newest_in, self.drawn = None, None, None  # the newest frame and when it came; when the newest in the room was filmed, and the newest of those that are drawn
         # the walk mended by places that are known again: what the tracker told stays as it was, `mend` says where that lies in the room
         self.places, self.past, self.next, self.leg = Places(self.full.K, self.room.device, self.alone, a.firm), Past(), None, 0
         # what makes the finished room better are more of the laser's lines, not more pictures. So with --steady the frames between those that the net is asked for give theirs too:
@@ -204,7 +207,7 @@ class Build:
     def jobs(self, ready, batch):
         anew = False
         while (got := ready.get()) is not None:
-            came, shot = got
+            came, shot = self.seen = got
             self.started = self.started or came
             if shot.beside:
                 anew |= not shot.sure and shot.board and bool(self.path) and not self.alone
@@ -354,6 +357,7 @@ class Build:
 
     def there(self, f, came):
         """A picture that was filmed at `came` is in the room."""
+        self.newest_in = came
         self.behind.append(1000 * (time.monotonic() - came))
 
     def into(self, f, got, pose, stain):
@@ -661,9 +665,10 @@ class Build:
     def show(self):
         """What has changed drawn anew for the page."""
         while not self.stopped:
-            t = time.monotonic()
+            t, newest = time.monotonic(), self.newest_in
             try:
                 self.skin.update()
+                self.drawn = newest
             except torch.OutOfMemoryError:  # the card is full for a moment; what was not drawn is at the end
                 torch.cuda.empty_cache()
             time.sleep(max(0.05, 0.7 - (time.monotonic() - t)))
@@ -671,16 +676,41 @@ class Build:
     def state(self):
         s = dict(self.stats, out=str(Path(self.a.out).resolve()), workers=[w.told() for w in self.farm.workers], points=self.skin.points, pictures=self.skin.pictures.count, version=self.skin.version, over=self.over and not self.farm.left(), waiting=len(self.farm.waiting), dropped=self.farm.dropped,
                  behind_ms=round(float(np.median(list(self.behind)))) if self.behind else None)
+        s |= {"feed": FEED, "lens": {k: self.walk.told["lens"][k] for k in ("width", "height", "fx", "fy", "cx", "cy", "dist")}, "card": self.card()}
+        if (seldom := self.skin.seldom()) is not None:
+            s["seldom"] = seldom
+        if self.drawn is not None and not self.over:
+            s["drawn_ms"] = round(1000 * (time.monotonic() - self.drawn))
         s["grid"] = {"low": list(self.a.low), "pieces": self.room.blocks, "side": BLOCK * self.a.voxel, "cube": self.a.voxel, "span": self.skin.span, "step": self.a.voxel / FINE}
         if self.path:
             way = [*self.path[:: max(1, len(self.path) // 400)], self.path[-1]]
             n = [n for n, _ in way]
             P = self.mend.poses(n, np.array([p for _, p in way]))
-            c = (where(P) * [1, -1, -1]).round(3)
-            s["camera"], s["ahead"], s["path"] = c[-1].tolist(), (P[-1, 2, :3] * [1, -1, -1]).tolist(), c[:-1][self.within(n[:-1], self.inside)].tolist()
+            c = (where(P) * UP).round(3)
+            s["camera"], s["ahead"], s["path"] = c[-1].tolist(), (P[-1, 2, :3] * UP).tolist(), c[:-1][self.within(n[:-1], self.inside)].tolist()
         if self.alone:
             s["apart"] = bool(self.legs) and self.leg not in self.inside
             s["stretches"] = {"joined": len(self.inside), "apart": len(set(self.legs) - self.inside)}
+        return s
+
+    def card(self):
+        """The memory of the card that has the room, MB: all of it; what this program uses: the room, the pictures for the colours, the solving; and what it could still take."""
+        dev = self.room.device
+        (free, all_), own, held = torch.cuda.mem_get_info(dev), torch.cuda.memory_allocated(dev), torch.cuda.memory_reserved(dev)
+        return {"name": torch.cuda.get_device_name(dev), "mb": round(all_ / 1e6), "own_mb": round(own / 1e6), "free_mb": round((free + held - own) / 1e6)}
+
+    def now(self, after=0, most=120):
+        """The newest frame, if it is later than number `after`: where the phone is in the room and what the laser's line lies on, m, z up; None: there is none."""
+        if not self.seen or self.seen[1].n <= after:
+            return None
+        came, shot = self.seen
+        s = {"n": shot.n, "t": round(shot.t, 3), "age_ms": round(1000 * (time.monotonic() - came)), "sure": bool(shot.sure and (not self.alone or shot.part == self.leg))}
+        if not s["sure"]:  # lost, or in a part of the walk that has only just begun
+            return s
+        P, X = self.mend.pose(shot.n, shot.pose), before(shot.line[::max(1, len(shot.line) // most)], self.walk.lens.K)
+        s |= {"pose": (UP[:, None] * np.c_[P[:3, :3].T, where(P[None])[0]]).round(5).tolist(), "unsure_mm": round(float(shot.unsure), 2) if np.isfinite(shot.unsure) else None, "line": ((X - P[:3, 3]) @ P[:3, :3] * UP).round(3).tolist()}
+        if self.alone:
+            s["apart"] = shot.part not in self.inside
         return s
 
     def cloud(self, have, most=6_000_000):
@@ -739,7 +769,7 @@ class Build:
         if self.album:  # who looks for things tells them in the order of room.ply, and the page has the points in that of room.bin
             self.skin.pieces = dict(sorted(self.skin.pieces.items(), key=lambda p: p[1][0]))
         P, C = self.skin.cloud()
-        ply.write(out / "room.ply", P * [1, -1, -1], C)
+        ply.write(out / "room.ply", P * UP, C)
         (out / "room.bin").write_bytes(self.cloud(-1, 1 << 62))
         picture, pose = self.skin.pictures.one()
         picture = np.rot90(picture, -quarters(pose))  # upright, and as wide as the list has them
@@ -781,6 +811,9 @@ def serve(build, port):
                 body, kind = json.dumps(build.state()).encode(), "application/json"
             elif path == "/cloud":
                 body, kind = build.cloud(int(query.partition("=")[2] or 0)), "application/octet-stream"
+            elif path == "/now":
+                now = build.now(int(query.partition("=")[2] or 0))
+                body, kind = json.dumps(now).encode() if now else b"", "application/json"
             else:
                 return self.send_error(404)
             self.send_response(200)

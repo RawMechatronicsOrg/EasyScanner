@@ -268,8 +268,9 @@ EasyScanner/
 ├── charuco/         ← ChArUco board generator and ready PDFs (A4–A0)
 ├── markers/         ← ring markers: the sheet, the code table and what makes them
 ├── scantool/        ← Scan Tool: a room built up while you walk through it, on your own graphics cards
+├── viewer/          ← the scan as it grows in a window beside the guided scan's page; what it reads is open to other programs
 ├── strobe/          ← an ESP32 that flashes LEDs and the laser in step with a phone's frames: circuit, firmware
-└── docs/            ← ring-marker pose, the core shared with iOS, the hosted mode's protocol, the scan session, raw capture and live stream formats; images/: renders used here
+└── docs/            ← ring-marker pose, the core shared with iOS, the hosted mode's protocol, the scan session, raw capture and live stream formats, the feed of a running scan; images/: renders used here
 ```
 
 ## License
