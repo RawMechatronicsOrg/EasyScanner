@@ -682,7 +682,7 @@ class Build:
             s["seldom"] = seldom
         if self.drawn is not None and not self.over:
             s["drawn_ms"] = round(1000 * (time.monotonic() - self.drawn))
-        s["grid"] = self.grid()
+        s["grid"] = self.where_pieces_lie()
         if self.path:
             way = [*self.path[:: max(1, len(self.path) // 400)], self.path[-1]]
             n = [n for n, _ in way]
@@ -694,7 +694,7 @@ class Build:
             s["stretches"] = {"joined": len(self.inside), "apart": len(set(self.legs) - self.inside)}
         return s
 
-    def grid(self):
+    def where_pieces_lie(self):
         """Where the pieces of the cloud lie, m, z down."""
         return {"low": list(self.a.low), "pieces": self.room.blocks, "side": BLOCK * self.a.voxel, "cube": self.a.voxel, "span": self.skin.span, "step": self.a.voxel / FINE}
 
@@ -718,7 +718,7 @@ class Build:
             s["apart"] = shot.part not in self.inside
         return s
 
-    def lying(self):
+    def where_way_lies(self):
         """Of the newest frame that the tracker is sure of: its pose as that told it, the part of the walk it is in (None: there is but one), and what takes a point of the room,
         m, z up, to where the tracker has it, None where nobody knows that yet. Before there is one, None."""
         shot = self.seen and self.seen[1]

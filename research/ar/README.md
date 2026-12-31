@@ -184,9 +184,9 @@ the layer goes over to the map of step 1 by itself: the scan comes first.
 On 2026-12-31, in the app and the host (`feat/ar-on-phone`): the map (step 1), and way c with the veil and the tint (step 3). [`docs/HOSTED.md`](../../docs/HOSTED.md#the-room-over-the-picture) says what one sees, [`docs/STREAM.md`](../../docs/STREAM.md#pose-75) what goes
 over the wire, [`docs/LATENCY.md`](../../docs/LATENCY.md#experiment-9-the-room-over-the-picture-2026-12-31) what it costs. **Nobody has walked with it**: the two phones it was tried on lay on a desk.
 
-- **Does it lie right?** On the Galaxy M31 and the A12, lying still: discs put 2 m before the lens, 6 cm about the strongest corners of a frame of the phone's film (`trial.py marks`), then a picture of its screen. The discs' middles were 0.8 px from the corners at the median of
-  four on the M31, 1.7 of seven on the A12, 4 at the most, px of the film. So the camera's small picture and the film show the same, and the lens, the turning and the scaling are right, with the phone's own guess of its lens. What a disc covers is some 10 px wider all round than
-  it was put, half of it the dots' own size: the layer says a little too much, 2 cm at 2 m.
+- **Does it lie right?** On the Galaxy M31 and the A12, lying still: discs put 2 m before the lens, 6 cm about the strongest corners of a frame of the phone's film (`trial.py marks`), then a picture of its screen. The discs' middles were 0.8 to 1.9 px from the corners at the median of
+  four or five on the M31, in three goes, 1.7 of seven on the A12, 4 at the most, px of the film. So the camera's small picture and the film show the same, and the lens, the turning and the scaling are right, with the phone's own guess of its lens. What a disc covers is 7 px wider all round than
+  it was put, 5 of them the dots' own size.
 - **How far off while one moves?** The phone's own code (`RoomAhead`) given the recorded walk of 5 minutes, its live poses 133 ms late, against the live pose of the picture itself: 3.3 px at the median, 16 at 95 %; 100 ms late 2.5 and 12, 167 ms late 4.0 and 21. That is with the
   way known all along; with every hole and loss of that walk in it 4.1 and 32. Of that, taking the jumps out costs 0.1 and 1.5. Without a gyroscope, as on the A12: 11 and 45. The gyroscope's axes and delay were fitted to that walk; with the usual ones in their place, as before a
   calibration, 3.5 and 16. On the two phones a pose was moved on by 100 ms / 133 (M31) and 99 / 165 (A12).

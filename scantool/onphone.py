@@ -130,7 +130,7 @@ class OnPhone(threading.Thread):
 
     def mend(self):
         """Tells where the way of the newest frame lies in the room, when that is another place than it was, and once a second so as to hear whether the phone draws."""
-        got = self.build.lying()
+        got = self.build.where_way_lies()
         if got is None:
             return
         pose, part, by = got
@@ -148,7 +148,7 @@ class OnPhone(threading.Thread):
 
     def give(self):
         """The pieces that the host does not have yet, while the phone draws them."""
-        span = self.build.grid()["span"]
+        span = self.build.where_pieces_lie()["span"]
         while self.draws and self.owed:
             some, size = [], 0
             for i in self.owed:
@@ -162,7 +162,7 @@ class OnPhone(threading.Thread):
 
     def follow(self):
         """Takes what has changed in the room, thinned. -> the numbers of these pieces"""
-        g, new = self.build.grid(), []
+        g, new = self.build.where_pieces_lie(), []
         _, ny, nz = g["pieces"]
         if self.version == self.build.skin.version:
             return new
@@ -187,7 +187,7 @@ class OnPhone(threading.Thread):
 
     def map(self):
         """The whole room in a few dots, green, what was seen little grey, and an amber arrow where the phone is. One looks into it from above: its ceiling is left out."""
-        span, pieces = self.build.grid()["span"], list(self.pieces.items())
+        span, pieces = self.build.where_pieces_lie()["span"], list(self.pieces.items())
         if not pieces:
             return
         X = np.concatenate([low + d["at"] * np.float32(span / 255) for _, (low, d) in pieces])

@@ -280,13 +280,14 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
             GLES30.glDisableVertexAttribArray(1)
             GLES30.glInvalidateFramebuffer(GLES30.GL_FRAMEBUFFER, 1, intArrayOf(GLES30.GL_DEPTH_ATTACHMENT), 0)
 
-            // soft, across and along
+            // soft, across and along, and once more: one wider step would leave crosses where a dot is missing
             GLES30.glUseProgram(soften.id)
             GLES30.glUniform1i(soften.at("uFrom"), 0)
-            for (i in 0..1) {
+            for (step in 0 until 2 * SOFTENED) {
+                val i = step % 2
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, frames[1 - i])
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, small[i])
-                GLES30.glUniform2f(soften.at("uStep"), if (i == 0) SOFT / smallW else 0f, if (i == 1) SOFT / smallH else 0f)
+                GLES30.glUniform2f(soften.at("uStep"), if (i == 0) 1f / smallW else 0f, if (i == 1) 1f / smallH else 0f)
                 quad()
             }
             return (draws.sumOf { it.count } * (1 + HIDING)).toInt()
@@ -401,8 +402,8 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
         const val MARGIN = 1.15f
         /** Blocks that go onto the chip for one picture. */
         const val STORED_AT_ONCE = 3
-        /** How soft the layer's edge is, px of the small picture. */
-        const val SOFT = 1.9f
+        /** How often the small picture is softened, by some 1.7 px each time. */
+        const val SOFTENED = 2
 
         const val DOTS_VERTEX = """#version 300 es
             layout(location = 0) in vec3 aAt;
@@ -486,7 +487,7 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
                 float u = texture(uU, vAt).r - 0.50196;
                 float v = texture(uV, vAt).r - 0.50196;
                 vec3 c = clamp(vec3(y + 1.402 * v, y - 0.344136 * u - 0.714136 * v, y + 1.772 * u), 0.0, 1.0);
-                float there = uHow.x + uHow.y > 0.0 ? smoothstep(0.15, 0.65, room(vAt)) : 0.0;
+                float there = uHow.x + uHow.y > 0.0 ? smoothstep(0.35, 0.8, room(vAt)) : 0.0;
                 c = mix(c, vec3(0.094, 0.102, 0.157), 0.62 * (1.0 - there) * uHow.x);
                 c = mix(c, vec3(0.314, 0.824, 0.745), (0.24 * there + 0.64 * there * (1.0 - there)) * uHow.y);
                 oColour = vec4(c, 1.0);

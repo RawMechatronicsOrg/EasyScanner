@@ -310,6 +310,62 @@ Two of the encoder's vendor keys, at 960x720, 10 ms and 10 Mbit/s:
 `vbvdelay` 33 gave 83 / 95 and `slice.spacing` 10000 84 / 96, the two
 controls 85 / 99 and 85 / 102: within the runs' spread, dropped.
 
+## Experiment 9: the room over the picture (2026-12-31)
+
+The hosted screen lays what is scanned over the camera's picture
+([HOSTED.md](HOSTED.md#the-room-over-the-picture)). For that the camera's
+small picture is copied 30 times a second and not ten: on the preview's
+thread, where experiment 1 put it, each plane in one move. Two phones other
+than the A23: a Galaxy M31 (Exynos 9611, 1080x2340) and a Galaxy A12
+(Helio P35, 720x1600, no gyroscope), both with Android 12, on the battery, on Wi-Fi, a lamp and a
+ceiling before the lens. `easyscanner-probe hosted … --lock --max-long-side
+1440 --trial FILE`: 1440x1080 HEVC at 30 fps and 20 Mbit/s going up, a room and its
+poses coming down.
+
+**What it costs the film.** One stream of ten minutes on the M31, the layer on and off in turns of
+30 s, a made-up room of 213 600 dots; 1.5 s about each change left out. ms,
+median / p95 / p99:
+
+| | layer on | layer off (the page with its preview) |
+|---|---|---|
+| Frames, missing | 8081, 0 | 8108, 0 |
+| Between two frames' `ts_ns`, p1 / median / p99 | 33.28 / 33.33 / 33.37 | 33.28 / 33.33 / 33.37 |
+| Readout end → capture result | 32 / 42 / 48 | 33 / 45 / 60 |
+| Readout end → encoder output | 33 / 40 / 44 | 33 / 43 / 52 |
+| Exposure start → arrival | 95 / 110 / 123 | 95 / 113 / 128 |
+
+Nothing of it reaches the film. The tail is even a little shorter with the
+layer: then the page below makes no JPEG of the preview.
+
+**Five minutes at once**, camera, encoder, Wi-Fi and drawing, the room of a recorded walk as it grew to 192 000
+dots; medians over the seconds of each second's median / p95, ms:
+
+| | M31 | A12 |
+|---|---|---|
+| Pictures a second, the least in any second | 30.0, 29 | 29.7, 27 (20 in its first) |
+| A picture's drawing, until the chip is done | 18 / 28 | 30 / 34 |
+| From a pose's coming to its being drawn | 33 / 48 | 30 / 46 |
+| How far a pose was moved on | 100 / 133 | 99 / 165 |
+| The camera's picture, how old when drawn | 99 / 112 | 110 / 119 |
+| Film frames, missing | 8994, 0 | 9069, 0 |
+| Battery, °C; Android's thermal state | 37.2 → 37.5; `none` | 32.7 → 33.4; `none`, `light` after 1 min, `moderate` after 2½ |
+
+- The A12 is at its limit. Begun cool it drew all five minutes; begun warm, at
+  `moderate`, it reached `severe` after a minute and a half, the layer went
+  away by itself, and the film went on without a hole.
+- The M31's column was measured before the layer's edge was softened a second
+  time; with that a picture takes 19 / 30 there, over one minute. The A12's
+  has it.
+- Of a picture's time most is not the dots. With 1000 of them in place of
+  40 000 it is still 14 ms on the M31: the phones keep their clocks down
+  while there is little to do. On the A12 10 ms go for putting the camera's
+  picture onto the chip.
+- At first the pieces were packed on the thread that draws: 19 pictures a
+  second on the A12. On a thread of their own, and with only as many dots as
+  the small picture they are drawn into can show, it is 30.
+- **Not measured: the A23**, which streams at `moderate` to `severe` with no
+  layer at all.
+
 ## Also seen
 
 - The hosted node already holds `WIFI_MODE_FULL_LOW_LATENCY`

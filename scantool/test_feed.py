@@ -20,6 +20,8 @@ import torch
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "viewer")]
 from read_feed import DOT, Feed  # noqa: E402
+from onphone import OnPhone  # noqa: E402
+from test_onphone import Host, rooms  # noqa: E402
 from test_places import Cards, Film  # noqa: E402
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs torch with CUDA")
@@ -63,6 +65,11 @@ def test_two_programs_that_ask_at_once_both_get_all_of_it():
         assert b.now() is None and json.dumps(b.state())  # nothing has come yet, and it can be asked all the same
         build.serve(b, port)
         feeds = [Feed(at), Feed(at)]
+        # and beside them the phone's own screen, by way of the host
+        host = Host()
+        host.draws[0] = True
+        phone = OnPhone(b, host.at)
+        phone.start()
         asks = [threading.Thread(target=follow, args=(feeds[0], 0.02)), threading.Thread(target=follow, args=(feeds[1], 0.15)), threading.Thread(target=frames)]
         for t in asks:
             t.start()
@@ -79,6 +86,17 @@ def test_two_programs_that_ask_at_once_both_get_all_of_it():
             assert mine == {k: len(v) // DOT.itemsize for k, (_, v) in b.skin.pieces.items() if v}
             P = np.concatenate([p for p, _ in f.pieces.values()])
             assert len(P) == b.skin.points and np.quantile(off(P), 0.95) < 0.02
+        phone.join(10)
+        assert not phone.is_alive()
+        phone.follow()
+        phone.give()
+        got = {k: v for k, v in rooms(host.got)[0].items() if len(v[1])}
+        assert set(got) == {k for k, (_, v) in b.skin.pieces.items() if v}
+        span = b.where_pieces_lie()["span"]
+        X = np.concatenate([np.array(low) + d["at"] * span / 255 for low, d in got.values()])
+        assert np.quantile(off(X * [1, -1, -1]), 0.95) < 0.02 and len(X) < 0.3 * b.skin.points, "the same walls, in fewer dots"
+        said = {path for path, _ in host.got}
+        assert said == {"/room", "/mend", "/cloud"}
         ended = json.loads((Path(out) / "room.json").read_text())
         with pytest.raises(urllib.error.HTTPError):
             feeds[0].ask("/nowhere")
@@ -138,22 +156,22 @@ def test_the_builder_says_where_the_way_lies_as_it_tells_the_newest_frame():
     pose, solved = turn(0.7, [0.3, -0.2, 1.5]), turn(0.72, [0.33, -0.21, 1.48])
     b = object.__new__(build.Build)
     b.alone, b.seen, b.walk = False, None, Namespace(lens=Namespace(K=np.eye(3)))
-    assert b.lying() is None
+    assert b.where_way_lies() is None
     shot = Namespace(n=9, t=1.0, sure=True, part=0, pose=pose, line=np.zeros((0, 3)), unsure=2.0)
     b.seen, b.mend = (0.0, shot), Mend([7], [pose], [solved], [])
-    P, part, by = b.lying()
+    P, part, by = b.where_way_lies()
     now = np.array(b.now()["pose"])
     assert part is None and np.allclose(np.linalg.inv(P @ by)[:3], now, atol=2e-5) and np.allclose(now[:, 3], np.linalg.inv(solved)[:3, 3] * [1, -1, -1], atol=1e-4)
     # with no board: a part that has just begun is nobody's yet; one that lies apart lies nowhere; one that is in the room lies as a whole where that has it
     b.alone, b.leg, b.inside, shot.part = True, 0, frozenset([0]), 1
-    assert b.lying() is None
+    assert b.where_way_lies() is None
     b.leg = 1
-    assert b.lying()[1:] == (1, None)
+    assert b.where_way_lies()[1:] == (1, None)
     b.inside, b.mend = frozenset([0, 1]), Mend((), (), (), [5], [0, 1], {1: turn(0.1, [1, 2, 3])})
-    P, part, by = b.lying()
+    P, part, by = b.where_way_lies()
     assert part == 1 and np.allclose(by, turn(0.1, [1, 2, 3]) @ np.diag([1, -1, -1, 1])) and np.allclose(np.linalg.inv(P @ by)[:3], b.now()["pose"], atol=2e-5)
     shot.sure = False
-    assert b.lying() is None
+    assert b.where_way_lies() is None
 
 
 def test_the_phones_dots_have_the_directions_of_the_rooms():

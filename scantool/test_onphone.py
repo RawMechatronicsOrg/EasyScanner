@@ -83,7 +83,7 @@ LENS = {"width": 1440, "height": 1080, "fx": 1100.0, "fy": 1100.0, "cx": 719.5, 
 
 
 def built(skin, now=None, lying=None):
-    return SimpleNamespace(skin=skin, grid=lambda: GRID, now=lambda: now, lying=lambda: lying, stopped=False, walk=SimpleNamespace(told={"lens": LENS}))
+    return SimpleNamespace(skin=skin, where_pieces_lie=lambda: GRID, now=lambda: now, where_way_lies=lambda: lying, stopped=False, walk=SimpleNamespace(told={"lens": LENS}))
 
 
 def test_a_piece_is_thinned_and_lies_where_it_did():
@@ -232,7 +232,7 @@ def test_where_the_way_lies_is_told_when_it_changes_and_whether_it_jumped():
     assert not said(), "no frame has a pose yet"
 
     def lies(part, by):
-        b.lying = lambda: (far, part, by)
+        b.where_way_lies = lambda: (far, part, by)
         p.mend()
         return len(said()), said()[-1]
     n, s = lies(None, by)
