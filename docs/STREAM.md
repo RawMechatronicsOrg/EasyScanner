@@ -178,8 +178,8 @@ in the phone's [`HELLO`](#hello-1-and-64).
 | `400` | A bad body or value; `clock` not an [acceptable URL](HOSTED.md#the-reference) |
 | `404` | The phone cannot stream (`stream` is `null`) |
 | `502` | The `clock` did not answer |
-| `409` | A stream is open already (its id in the text); a recording is open; a scan of the app's own is open; no locked profile; the white balance is only frozen; the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 without a gyroscope or an accelerometer |
-| `503` | The camera is not ready, or busy with another operation; no encoder takes the sensor's aspect at `fps` within `max_long_side`; the camera refuses video next to full-size stills; the stream port cannot be opened |
+| `409` | A stream is open already (its id in the text); a recording is open; a scan of the app's own is open; no locked profile; the exposure is only frozen ([`exposure_mode`](HOSTED.md#profile)) and `exposure_ns` or `iso` was sent; the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 without a gyroscope or an accelerometer |
+| `503` | The camera is not ready, or busy with another operation; no encoder takes the sensor's aspect at `fps` within `max_long_side`; the camera refuses video next to full-size stills; an exposure that is only frozen could not be metered anew, or does not fit a frame at `fps`; the stream port cannot be opened |
 
 While a stream is open, `POST /lock`, `/profile`, `/unlock`, `/shots` and
 `/record/open` are `409` (`a stream is open`); stills go through
@@ -680,11 +680,13 @@ The host:
 From the start of an exposure to its result on the phone at 30 fps, an
 estimate to be measured: exposure, readout and the image processor 30–50 ms,
 the hardware encoder 15–30 ms, Wi-Fi 5–20 ms for a frame of 50–150 KB,
-decoding 3–8 ms, the engine 10–30 ms, the result back 5–15 ms: about
-70–150 ms. First measured on a Galaxy A23 5G (HEVC 1440x1080, the host in
-WSL), as the phone's own age of a result on its camera clock: 228 ms
-hosted over Wi-Fi (the ping to the phone 66–241 ms then), 222 ms phone-led
-over USB.
+decoding 3–8 ms (measured since: 13–16 for 1440x1080,
+[LATENCY.md](LATENCY.md#the-hosts-decoder-2026-12-31)), the engine
+10–30 ms, the result back 5–15 ms: about 70–150 ms. First measured on a
+Galaxy A23 5G (HEVC 1440x1080, the host in WSL), as the phone's own age of a
+result on its camera clock: 228 ms hosted over Wi-Fi (the ping to the phone
+66–241 ms then), 222 ms phone-led over USB; the decoder held each frame an
+interval longer then.
 
 Where the phone's part goes, from the `FRAME` records' phone times
 (`easyscanner-probe`, `phone_split_ms`; the A23 hosted over Wi-Fi, HEVC
@@ -995,12 +997,11 @@ complete.
     parameter sets or SEI alone; or slices of a picture begun in the unit
     before) is neither written into the film nor decoded, and noted;
     parameter sets alone are taken as a `CODEC_CONFIG`, and the rest of a
-    picture asks for a `KEY_FRAME`. FFmpeg 6.1 decodes each unit as it
-    comes but writes a frame out only when a later one has gone through
-    its filters: decoding takes about one frame interval more than the
-    decoder needs (38 ms median at 30 frames a second, 1280 x 960, on the
-    dev box), and on a loaded machine it can fall a frame or more further
-    behind for the rest of the stream (`host/tests/live_decode.rs`). A
+    picture asks for a `KEY_FRAME`. A frame comes out as soon as it is
+    decoded and waits for no later unit (`host/tests/live_decode.rs`): some
+    15 ms after its unit went in for the A23's 1440 x 1080
+    ([LATENCY.md](LATENCY.md#the-hosts-decoder-2026-12-31)). Pictures of
+    another size in the middle of a stream come out at their own size. A
     unit fed before the decoder's first key frame is not fed: the host asks
     for a `KEY_FRAME` instead.
   - `KEY_FRAME` is asked (at most once a second) when no key frame came

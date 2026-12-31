@@ -367,6 +367,8 @@ class HostedApiTest {
         val b = a.copy(wbGains = listOf(1.7f, 1.0f, 1.0f, 2.1f))
         assertFalse(a.fingerprint == b.fingerprint)
         assertEquals(a.fingerprint, a.copy().fingerprint)
+        // hosts keep it with their captures: it stays what it always was
+        assertEquals("0b1b7cee2937", a.fingerprint)
         assertEquals(4, a.toJson().getJSONArray("wb_gains").length())
         assertTrue(HostedProfile(10_000_000, 100, 3.0f, "auto_locked", false).toJson().isNull("wb_gains"))
     }

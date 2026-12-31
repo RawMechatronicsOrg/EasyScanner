@@ -136,10 +136,11 @@ class HostedRecordTest {
     /** A camera locked on a profile whose white balance is set by hand, stills automatic. */
     private class FakeCamera(val video: FakeVideo?, val imu: HostedImu? = null) : HostedCamera {
         @Volatile var wbMode = "manual"
+        @Volatile var exposureMode = "manual"
         @Volatile var profile = HostedProfile(10_000_000, 100, 3.0f, "manual", false, listOf(2.0f, 1.0f, 1.0f, 1.8f))
         @Volatile var taken = 0
 
-        override fun state() = HostedCameraState("ready", "locked", settled = true, cameraId = "0", stillSize = 4080 to 3060, profile = profile.copy(wbMode = wbMode))
+        override fun state() = HostedCameraState("ready", "locked", settled = true, cameraId = "0", stillSize = 4080 to 3060, profile = profile.copy(wbMode = wbMode, exposureMode = exposureMode))
         override fun capabilities(): JSONObject = JSONObject().put("camera_id", "0").put("sensor_orientation", 90)
         override fun lock(hint: JSONObject) = profile
         override fun profile(patch: JSONObject) = profile.copy(torch = patch.optBoolean("torch", profile.torch)).also { profile = it }
@@ -445,6 +446,12 @@ class HostedRecordTest {
         camera.wbMode = "auto_locked"
         assertEquals(409, open().code)
         camera.wbMode = "manual"
+        // nor does an exposure
+        camera.exposureMode = "auto_locked"
+        val frozen = open()
+        assertEquals(409, frozen.code)
+        assertTrue(frozen.error, frozen.error.contains("exposure is frozen"))
+        camera.exposureMode = "manual"
         // the camera cannot film next to full-size stills
         video.openFails = "the camera cannot film next to full-size 4080x3060 stills"
         val camFails = open()

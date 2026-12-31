@@ -109,7 +109,7 @@ class HostedActivity : AppCompatActivity() {
             getString(R.string.node_lens_id, name, l.id),
             l.stillSize?.let { "${it.first}×${it.second}" },
             getString(if (l.focusFixed) R.string.node_focus_fixed else R.string.node_focus_auto),
-            if (l.manualSensor) null else getString(R.string.node_lens_no_manual),
+            if (l.manualSensor) null else getString(if (l.byTrial) R.string.node_lens_by_trial else R.string.node_lens_no_manual),
         ).joinToString(" · ")
     }
 

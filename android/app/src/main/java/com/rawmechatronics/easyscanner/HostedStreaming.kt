@@ -198,9 +198,11 @@ class HostedStreamer(
         if (c.state != "ready") throw StreamException(503, "camera is ${c.state}" + (c.lastError?.let { ": $it" } ?: ""))
         val profile = c.profile
         if (c.mode != "locked" || profile == null) throw StreamException(409, "no locked profile: POST /lock first")
-        // the encoder joins the camera's session: a white balance only frozen where the metering left it would not be kept
-        if (profile.wbMode != "manual") throw StreamException(409, "the locked white balance is frozen, not set by hand: this camera cannot keep it across the stream")
-        if (film.exposureNs == null && profile.exposureNs > 1_000_000_000L / film.fps) {
+        // what is only frozen the camera meters and freezes anew, for the encoder joins its session ([HostedStreamVideo.open]); by hand it takes none
+        if (profile.exposureFrozen && (film.exposureNs != null || film.iso != null)) {
+            throw StreamException(409, "this camera takes no exposure_ns and no iso: open the stream without them, it films with what it meters then")
+        }
+        if (!profile.exposureFrozen && film.exposureNs == null && profile.exposureNs > 1_000_000_000L / film.fps) {
             throw StreamException(409, "the locked exposure of ${profile.exposureNs / 1e6} ms does not fit a frame at ${film.fps} fps: send exposure_ns (and iso) for the stream")
         }
         val clock = film.clockUrl?.let(clockClient)
