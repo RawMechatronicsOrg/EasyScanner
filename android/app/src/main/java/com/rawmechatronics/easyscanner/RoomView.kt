@@ -652,7 +652,7 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
                 if (uWhole > 0.0 && uModel > 0.0) {
                     vec4 m = model();
                     // the camera's picture goes over into the dark about it without a line
-                    float own = 0.30 * dot(c, vec3(0.299, 0.587, 0.114)) * smoothstep(0.0, 0.04, 0.5 - max(out2.x, out2.y));
+                    float own = 0.55 * pow(dot(c, vec3(0.299, 0.587, 0.114)), 0.8) * smoothstep(0.0, 0.04, 0.5 - max(out2.x, out2.y));
                     a = mix(a, mix(vec3(own + 0.02), m.rgb, m.a), uModel);
                 }
                 #endif

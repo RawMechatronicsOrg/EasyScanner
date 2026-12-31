@@ -272,9 +272,9 @@ pub fn run(asked: Eye) -> Result<(), String> {
     app.add_plugins(DefaultPlugins.build().set(WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..default() }).disable::<bevy::winit::WinitPlugin>().disable::<PipelinedRenderingPlugin>())
         .add_plugins(CloudPlugin)
         .insert_resource(ClearColor(Color::NONE))
-        // the feed has z down, the room here has it up
+        // the feed has z down, the room here has it up; what is new comes in by its cover, and needs no hue of its own beside the real room
         .world_mut()
-        .spawn((cloud, CloudLook { hide_backs: true, ..default() }, Transform::from_rotation(Quat::from_rotation_x(std::f32::consts::PI))));
+        .spawn((cloud, CloudLook { hide_backs: true, glow_s: 0.0, ..default() }, Transform::from_rotation(Quat::from_rotation_x(std::f32::consts::PI))));
     let mut eye = Camera::put(app.world_mut(), first);
     app.set_runner(move |mut app| {
         while app.plugins_state() == PluginsState::Adding {
