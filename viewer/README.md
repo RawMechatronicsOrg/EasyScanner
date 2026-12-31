@@ -63,6 +63,22 @@ laser's line, and no surface: the preview tells neither.
 
 A number that nobody tells is a dash.
 
+## What it costs the scan
+
+Nothing that could be measured. The live walk of 2026-12-29 was played twice through the host, the builder and the guide on the PC it was made for (Ryzen 7 9700X, RTX 5060 Ti; the net on three RTX 2060 SUPER in two others), at the
+camera's pace, the page asking as ever: once with the window open for the first two minutes and shut for the rest, once the other way round. So each stretch of the same film was seen with it and without, 24 pieces of 10 s:
+
+| | Open | Shut | Difference, 95 % |
+|---|---|---|---|
+| Pictures a second into the room, median of the pieces, first and second part | 12.9, 12.3 | 12.9, 12.3 | -0.01 [-0.71, +0.57] |
+| From a frame's coming to its being in the room, median, ms | 453, 484 | 469, 453 | -14 [-54, +16] |
+| The same, 95 % of the pictures within, ms | 625, 610 | 1484, 625 | -190 [-510, +14] |
+
+One more run with it shut differed from these by more than that: -1.06 pictures a second. The twelve seconds in which it opened in the middle of the walk, and took all of the room at once, were as the others. The finished rooms were alike: 9.2 and 9.3 mm from
+the laser's points that had no say, at the median.
+
+The window took a fifth of one processor, some 3 % of the card at 30 pictures a second, and 0.2 to 0.3 GB of the card's memory. It runs below the scan in the queue for the processor. With one card of 8 GB for everything it was not tried.
+
 ## How it works
 
 | | |

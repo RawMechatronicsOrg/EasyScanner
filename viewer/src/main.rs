@@ -1,6 +1,6 @@
 //! The scan in a window beside the guide's page: README.md.
 
-// a program with a window has no console of its own, unless it is asked for words
+// a program with a window opens no console of its own; it speaks in the one it was started from
 #![windows_subsystem = "windows"]
 
 use std::process::ExitCode;
@@ -55,7 +55,26 @@ fn asked() -> Result<Asked, String> {
     Ok(a)
 }
 
+/// The console of whoever started it, if there is one: without this what it says there would be lost. Where its words go into a file or to a program they go there.
+#[cfg(windows)]
+fn speak_there() {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+    }
+    const OF_WHO_STARTED_IT: u32 = u32::MAX;
+    if std::io::stderr().as_raw_handle().is_null() {
+        // SAFETY: it takes a number and gives one back; that there is no console is no error.
+        unsafe { AttachConsole(OF_WHO_STARTED_IT) };
+    }
+}
+
+#[cfg(not(windows))]
+fn speak_there() {}
+
 fn main() -> ExitCode {
+    speak_there();
     match asked().and_then(run) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
