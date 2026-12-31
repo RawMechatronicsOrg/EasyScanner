@@ -322,17 +322,17 @@ ceiling before the lens. `easyscanner-probe hosted … --lock --max-long-side
 1440 --trial FILE`: 1440x1080 HEVC at 30 fps and 20 Mbit/s going up, a room and its
 poses coming down.
 
-**What it costs the film.** One stream of ten minutes on the M31, the layer on and off in turns of
-30 s, a made-up room of 213 600 dots; 1.5 s about each change left out. ms,
+**What it costs the film.** One stream on each phone with the layer on and off in turns, ten minutes by
+30 s on the M31, five by 20 s on the A12, a made-up room of 213 600 dots; 1.5 s about each change left out. ms,
 median / p95 / p99:
 
-| | layer on | layer off (the page with its preview) |
-|---|---|---|
-| Frames, missing | 8081, 0 | 8108, 0 |
-| Between two frames' `ts_ns`, p1 / median / p99 | 33.28 / 33.33 / 33.37 | 33.28 / 33.33 / 33.37 |
-| Readout end → capture result | 32 / 42 / 48 | 33 / 45 / 60 |
-| Readout end → encoder output | 33 / 40 / 44 | 33 / 43 / 52 |
-| Exposure start → arrival | 95 / 110 / 123 | 95 / 113 / 128 |
+| | M31, on | off (the page with its preview) | A12, on | off |
+|---|---|---|---|---|
+| Frames, missing | 8081, 0 | 8108, 0 | 4102, 0 | 3596, 0 |
+| Between two frames' `ts_ns`, p1 / median / p99 | 33.28 / 33.33 / 33.37 | 33.28 / 33.33 / 33.37 | 33.06 / 33.07 / 33.07 | 33.06 / 33.07 / 33.07 |
+| Readout end → capture result | 32 / 42 / 48 | 33 / 45 / 60 | 25 / 30 / 34 | 24 / 31 / 37 |
+| Readout end → encoder output | 33 / 40 / 44 | 33 / 43 / 52 | 48 / 53 / 57 | 47 / 54 / 59 |
+| Exposure start → arrival | 95 / 110 / 123 | 95 / 113 / 128 | 110 / 150 / 180 | 110 / 150 / 183 |
 
 Nothing of it reaches the film. The tail is even a little shorter with the
 layer: then the page below makes no JPEG of the preview.
