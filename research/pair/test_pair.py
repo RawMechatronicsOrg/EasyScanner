@@ -437,11 +437,13 @@ def test_a_phone_is_told_whether_it_will_do(monkeypatch, capsys):
 
 
 def test_a_phone_that_only_says_it_obeys_is_found_out_by_its_pictures():
-    assert phone_check.obeys(0.2, 0.1, 0.05)[0] is True
-    assert phone_check.obeys(0.2, 0.13, 0.08)[0] is True  # a picture's curve is not a plain power
-    assert phone_check.obeys(0.2, 0.2, 0.2)[0] is False
-    assert phone_check.obeys(0.2, 0.1, 0.1)[0] is False
-    assert phone_check.obeys(0.001, 0.001, 0.001)[0] is None
+    assert phone_check.obeys(0.2, 0.1, 0.05, 0.05)[0] is True
+    assert phone_check.obeys(0.2, 0.13, 0.08, 0.08)[0] is True  # a picture's curve is not a plain power
+    assert phone_check.obeys(0.2, 0.2, 0.2, 0.2)[0] is False
+    assert phone_check.obeys(0.2, 0.1, 0.1, 0.05)[0] is False
+    assert phone_check.obeys(0.2, 0.1, 0.05, 0.2)[0] is False  # the ISO it repeats and leaves where it was
+    assert phone_check.obeys(0.001, 0.001, 0.001, 0.001)[0] is None
+    assert phone_check.obeys(0.2, 0.1, 0.05, 0.05, burnt=0.3)[0] is None
 
 
 if __name__ == "__main__":

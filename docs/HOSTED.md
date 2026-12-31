@@ -278,17 +278,19 @@ many frames in the dark as in good light: the metered exposure is at most a
 with the `exposure_ns` hint). It freezes exposure time, ISO, focus distance
 and white balance, and waits until a frame is on the new profile, up to 3 s.
 
-A camera with `exposure_by_trial` is tried at its first lock, which takes some two seconds longer: the phone sets another exposure and
-ISO, then a quarter of that ISO, then a quarter of that exposure, then more red and blue, and looks at its own
-preview each time. What it reports is not enough: the Galaxy M31 repeats the ISO it is asked for and leaves it where it was. If the
-pictures bear it out the camera is locked by hand like any other (Galaxy A12). If not, or while it is too dark to tell, the phone
-meters again and freezes what auto exposure came to (`exposure_mode` `auto_locked`), and the white balance likewise; a hint is
-then refused. What was found is kept on the phone until its system is updated; in the dark nothing is, and the next lock tries again.
+A camera with `exposure_by_trial` is tried at its first lock, which takes two to three seconds longer: the phone sets by hand
+what it metered, then a quarter of that ISO, then the first again, then a quarter of that exposure, then more red and blue,
+and looks at its own preview each time. What it reports is not enough: the Galaxy M31 repeats the ISO it is asked for and leaves
+it where it was. If the pictures bear it out the camera is locked by hand like any other (Galaxy A12). If not, or where they
+cannot tell (too dark, burnt out, or the light changed meanwhile), the phone meters again and freezes what auto exposure came to
+(`exposure_mode` `auto_locked`), and the white balance likewise; a hint is then refused. What was found is kept on the phone
+until its system is updated; where the pictures could not tell nothing is, and the next lock tries again.
 `research/pair/phone_check.py --exposure` looks at the same from the PC.
 
 What is only frozen does not outlive the camera's session. A [stream](#stream-post-streamopen-post-streamclose) begins a new one: the
 phone meters and freezes anew before it answers, so the light has to be the film's by then, and after the stream it is back in
-`metering`: lock again.
+`metering`: lock again. A camera that is taken away in the middle of such a stream does not go on when it comes back: close the
+stream, lock, open another.
 
 `200`:
 
@@ -316,7 +318,8 @@ profile the patch must carry `exposure_ns`, `iso` and, unless `focus_fixed`,
 Answer as `/lock`. Refused: `400` an unknown key, a value of the wrong kind
 (`exposure_ns` or `iso` not a positive number, `focus_diopters` not a
 number, `torch` not a boolean), or no saved profile and an incomplete patch;
-`409` filming, or a stream is open; `503` not ready, busy, not settled within 3 s.
+`409` filming, or a stream is open; `503` not ready, busy, not settled within 3 s,
+or `exposure_ns` or `iso` for a camera that takes none by hand.
 
 ### `POST /unlock`
 
@@ -540,7 +543,7 @@ A refused open keeps nothing.
 |---|---|
 | `400` | A bad body or value; `exposure_ns` longer than a frame (`1e9 / fps`); `clock` not an [acceptable URL](#the-reference) |
 | `404` | This app cannot record at all |
-| `409` | Another recording is open; a stream is open; `rec_id` exists; no locked profile; `wb_mode` not `manual` (the camera session is rebuilt, and a white balance only frozen would not survive it); the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 on a phone without a gyroscope or accelerometer |
+| `409` | Another recording is open; a stream is open; `rec_id` exists; no locked profile; `wb_mode` or `exposure_mode` not `manual` (the camera session is rebuilt, and what is only frozen would not survive it); the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 on a phone without a gyroscope or accelerometer |
 | `502` | The clock reference did not answer the open's exchange |
 | `503` | The camera is not ready; no encoder takes the sensor's aspect at `fps`; the camera refuses video next to full-size stills; the phone cannot film on the sensor clock (`record_refusal`) |
 | `507` | The recording cannot be written |
@@ -692,8 +695,8 @@ The camera feeds the encoder only while a host is connected. Answer `200`:
 |---|---|
 | `400` | A bad body or value; `exposure_ns` longer than a frame |
 | `404` | The phone cannot stream (`stream` is `null`; the text says why) |
-| `409` | A stream is open already (its id in the text); a recording is open; a scan of the app's own is open; no locked profile; `wb_mode` not `manual`; the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 without a gyroscope or an accelerometer |
-| `503` | The camera is not ready, or busy with another operation; no encoder takes the sensor's aspect at `fps` within `max_long_side`; the camera refuses video next to full-size stills; the stream port cannot be opened |
+| `409` | A stream is open already (its id in the text); a recording is open; a scan of the app's own is open; no locked profile; `exposure_mode` not `manual` and `exposure_ns` or `iso` sent; the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 without a gyroscope or an accelerometer |
+| `503` | The camera is not ready, or busy with another operation; no encoder takes the sensor's aspect at `fps` within `max_long_side`; the camera refuses video next to full-size stills; an exposure that is only frozen could not be metered anew, or does not fit a frame at `fps`; the stream port cannot be opened |
 
 A stream with no host connected for 60 s is closed as `/stream/close`
 closes it, without `END`.

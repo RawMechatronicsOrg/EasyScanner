@@ -33,6 +33,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
+import android.util.Log
 import android.util.Size
 import android.view.Surface
 import org.json.JSONArray
@@ -150,17 +151,18 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         cameraId, info.manualSensor, info.maxDiopters,
         info.isoRange?.let { it.lower..it.upper }, info.exposureRangeNs?.let { it.lower..it.upper }, lens.focusFixed, info.exposureByTrial,
     )
+    private val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(context)
     /**
      * What a camera on trial ([HostedControls.byTrial]) has shown to take by hand; null until it has. Kept beyond this mode, for a
      * camera does not change that, and in the dark it could not be found out; an update of the system asks anew.
      */
-    private class ByHand(val exposure: Boolean, val gains: Boolean)
-    @Volatile private var byHand: ByHand? = androidx.preference.PreferenceManager.getDefaultSharedPreferences(context)
-        .getString("$BY_HAND$cameraId", null)?.split('|')?.takeIf { it.size == 3 && it[0] == Build.FINGERPRINT }?.let { ByHand(it[1] == "true", it[2] == "true") }
+    @Volatile private var byHand: HostedControls.ByHand? = HostedControls.ByHand.of(prefs.getString("$BY_HAND$cameraId", null), Build.FINGERPRINT)
+    /** While a camera is on trial ([onTrial]): what it stands on is nobody's profile. */
+    @Volatile private var trying = false
     /** While a profile that is only frozen is metered anew ([refreeze]): nothing is held then but the lens. */
     @Volatile private var remetering = false
-    /** Gets the mean of each preview image (Y, U, V), while somebody looks ([look]). */
-    @Volatile private var looking: ((DoubleArray) -> Unit)? = null
+    /** Gets each preview image's brightness and colour, while somebody looks ([look]). */
+    @Volatile private var looking: ((HostedControls.Look) -> Unit)? = null
     /** What every request carries, as the scan screen's camera has it. */
     private val policy = RequestPolicy.of(info)
 
@@ -636,13 +638,14 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     private fun <T> onCamera(block: () -> T): T {
         var out: Result<T>? = null
         val done = Object()
-        handler.post {
+        val posted = handler.post {
             val r = runCatching(block)
             synchronized(done) {
                 out = r
                 done.notifyAll()
             }
         }
+        if (!posted) throw HostedCameraException("the camera is closed")
         synchronized(done) {
             val deadline = System.nanoTime() + 5_000_000_000L
             while (out == null && System.nanoTime() < deadline) done.wait(100)
@@ -667,10 +670,12 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     // ── HostedCamera ──────────────────────────────────────────────────────────
 
     override fun state(): HostedCameraState {
-        val p = profile.takeIf { mode == "locked" }
+        // on trial, or metered anew: not on any profile yet, whatever the requests say
+        val said = if (trying || remetering) "metering" else mode
+        val p = profile.takeIf { said == "locked" }
         val issues = if (p != null) settleIssues(p, latest) else emptyList()
         return HostedCameraState(
-            state = state, mode = mode, settled = p != null && issues.isEmpty() && state == "ready",
+            state = state, mode = said, settled = p != null && issues.isEmpty() && state == "ready",
             settleIssues = issues, lastError = lastError, cameraId = cameraId,
             stillSize = stillSize?.let { it.width to it.height }, profile = p, controlOp = controlOp,
         )
@@ -737,8 +742,12 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     override fun lock(hint: JSONObject): HostedProfile = control("lock") {
         notStreaming()
         requireManual()
+        // refused before it meters: a frozen exposure let go would not come back
+        if (controls.byTrial && byHand?.exposure == false && wantsExposure(hint)) throw HostedCameraException(HostedControls.FROZEN.format(cameraId))
         lockOnce(hint)
     }
+
+    private fun wantsExposure(o: JSONObject) = o.has("exposure_ns") || o.has("iso")
 
     private fun lockOnce(hint: JSONObject): HostedProfile {
         val before = profile to mode
@@ -808,13 +817,14 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         wb = balance
         if (!controls.byTrial) return apply(p) { restore(it) }
         val hand = byHand ?: onTrial(p)
+        if (state != "ready" || losses != lossesBefore) restore("the camera was lost while it was tried")
         if (hand?.gains != true) wb = null
         // by hand only what the pictures have borne out; the rest is metered once more, for the trial has moved it, and frozen
         val held = p.copy(
             exposureMode = if (hand?.exposure == true) "manual" else "auto_locked",
             wbMode = if (wb != null) "manual" else "auto_locked", wbGains = if (wb != null) p.wbGains else emptyList(),
         )
-        if (held.exposureFrozen && hint.length() > 0) restore(HostedControls.FROZEN.format(cameraId))
+        if (held.exposureFrozen && wantsExposure(hint)) restore(HostedControls.FROZEN.format(cameraId))
         return if (held.frozen) refreeze(held) { restore(it) } else apply(held) { restore(it) }
     }
 
@@ -822,48 +832,63 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
      * Exposure and white balance are given a moment to converge, on frames of the metering itself ([tag]; the
      * ones before it were exposed otherwise) and not on its very first: a camera says "converged" of
      * where it stood until it has seen the new light — the torch just lit, the exposure just let go.
-     * A scene that never converges is locked as it is.
+     * A scene that never converges is locked as it is. What is set by hand ([exposure], [colour] false) does not converge.
      */
-    private fun converge(tag: Any, since: Long) = await(AE_WAIT_MS) {
+    private fun converge(tag: Any, since: Long, exposure: Boolean = true, colour: Boolean = true) = await(AE_WAIT_MS) {
         val ae = it.get(CaptureResult.CONTROL_AE_STATE)
         val awb = it.get(CaptureResult.CONTROL_AWB_STATE)
         it.request.tag === tag && System.nanoTime() - since >= AE_MIN_MS * 1_000_000L &&
-            (ae == CameraMetadata.CONTROL_AE_STATE_CONVERGED || ae == CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED) &&
-            awb == CameraMetadata.CONTROL_AWB_STATE_CONVERGED
+            (!exposure || ae == CameraMetadata.CONTROL_AE_STATE_CONVERGED || ae == CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED) &&
+            (!colour || awb == CameraMetadata.CONTROL_AWB_STATE_CONVERGED)
     }
 
     /**
-     * What a camera on trial ([HostedControls.byTrial]) takes by hand, seen in its own preview: [HostedControls.Trial], and a picture with
-     * more red and blue. Null in the dark, where nothing can be told: it is asked again at the next lock.
+     * What a camera on trial ([HostedControls.byTrial]) takes by hand, seen in its own preview: [HostedControls.Trial], the first of
+     * it once more, and a picture with more red and blue. Null where the pictures cannot tell, or did not come: it is tried again at the next lock.
      */
-    private fun onTrial(p: HostedProfile): ByHand? {
+    private fun onTrial(p: HostedProfile): HostedControls.ByHand? {
         val t = controls.trial(p)
         val balance = wb
-        fun seen(q: HostedProfile): DoubleArray? {
-            apply(q) { return null }
+        // it says itself that it did not do it: that is believed, but not kept
+        var admits = false
+        fun seen(q: HostedProfile): HostedControls.Look? {
+            if (admits || state != "ready") return null
+            apply(q) {
+                val open = settleIssues(q, latest)
+                admits = state == "ready" && open.isNotEmpty() && open.all { it == "exposure" || it == "iso" }
+                return null
+            }
             return look()
         }
-        val bright = seen(t.bright)
-        val lessIso = seen(t.lessIso)
-        val lessTime = seen(t.lessTime)
-        // one that does not even report what it was asked for does not take it, however dark it is
-        val exposure = if (bright == null || lessIso == null || lessTime == null) false else HostedControls.obeys(bright[0], lessIso[0], lessTime[0]) ?: return null
-        val gains = balance != null && bright != null && run {
-            wb = balance.first.let { RggbChannelVector(it.red * TRIAL_GAIN, it.greenEven, it.greenOdd, it.blue * TRIAL_GAIN) } to balance.second
-            val redder = seen(t.bright)
+        trying = true
+        val found = try {
+            val bright = seen(t.bright)
+            val lessIso = seen(t.lessIso)
+            val again = seen(t.bright)
+            // the colours last and together with another exposure: the Galaxy M31 lets them alone while nothing else changes
+            val lessTime = seen(t.lessTime)
+            val redder = balance?.let {
+                wb = it.first.let { g -> RggbChannelVector(g.red * TRIAL_GAIN, g.greenEven, g.greenOdd, g.blue * TRIAL_GAIN) } to it.second
+                seen(t.bright)
+            }
+            HostedControls.byHand(bright, lessIso, lessTime, redder, again).also {
+                Log.i(TAG, "camera $cameraId on trial: $bright; ISO/4 $lessIso; again $again; time/4 $lessTime; redder $redder: $it")
+            }
+        } finally {
             wb = balance
-            redder != null && redder[1] + redder[2] - bright[1] - bright[2] > TRIAL_COLOUR
+            trying = false
         }
-        return ByHand(exposure, gains).also {
-            byHand = it
-            androidx.preference.PreferenceManager.getDefaultSharedPreferences(context).edit()
-                .putString("$BY_HAND$cameraId", "${Build.FINGERPRINT}|${it.exposure}|${it.gains}").apply()
+        if (admits) return HostedControls.ByHand(exposure = false, gains = false)
+        if (found != null) {
+            byHand = found
+            prefs.edit().putString("$BY_HAND$cameraId", found.kept(Build.FINGERPRINT)).apply()
         }
+        return found
     }
 
-    /** The mean Y, U and V of the preview as it is now; null when no image comes. */
-    private fun look(): DoubleArray? {
-        val got = ArrayList<DoubleArray>()
+    /** The preview as it is now, over some images; null when none come. */
+    private fun look(): HostedControls.Look? {
+        val got = ArrayList<HostedControls.Look>()
         val enough = CountDownLatch(LOOK_SKIPS + LOOK_FRAMES)
         looking = { synchronized(got) { got += it }; enough.countDown() }
         try {
@@ -872,7 +897,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             looking = null
         }
         // the first ones were on their way already
-        return synchronized(got) { DoubleArray(3) { i -> got.drop(LOOK_SKIPS).map { it[i] }.average() } }
+        val some = synchronized(got) { got.drop(LOOK_SKIPS) }
+        return HostedControls.Look(some.map { it.y }.average(), some.map { it.u }.average(), some.map { it.v }.average(), some.map { it.burnt }.average())
     }
 
     /**
@@ -880,24 +906,33 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
      * frozen. The profile says what the metering came to.
      */
     private inline fun refreeze(p: HostedProfile, restore: (String) -> Nothing): HostedProfile {
-        val tag = Any()
-        val since = System.nanoTime()
+        val metering = Any()
+        val frozen = Any()
+        var result: TotalCaptureResult? = null
         profile = p
         mode = "locked"
         remetering = true
-        val metered = try {
-            if (onCamera { repeat(tag = tag) }) {
-                converge(tag, since)
-                latest?.takeIf { it.request.tag === tag }
-            } else null
+        try {
+            val since = System.nanoTime()
+            if (onCamera { repeat(tag = metering) }) {
+                converge(metering, since, exposure = p.exposureFrozen, colour = wb == null)
+                remetering = false
+                // frozen first, then read: the light may have moved on between the last metering and the lock
+                if (onCamera { repeat(tag = frozen) }) await(SETTLE_WAIT_MS) {
+                    val there = it.request.tag === frozen && (!p.exposureFrozen || it.get(CaptureResult.CONTROL_AE_STATE) == CameraMetadata.CONTROL_AE_STATE_LOCKED)
+                    if (there) result = it
+                    there
+                }
+            }
         } catch (e: HostedCameraException) {
-            null
+            // said below
         } finally {
             remetering = false
         }
-        if (metered == null) restore("the camera could not meter")
+        val r = result
+        if (r == null) restore("the camera could not meter")
         val now = if (!p.exposureFrozen) p else p.copy(
-            exposureNs = metered.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: p.exposureNs, iso = metered.get(CaptureResult.SENSOR_SENSITIVITY) ?: p.iso,
+            exposureNs = r.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: p.exposureNs, iso = r.get(CaptureResult.SENSOR_SENSITIVITY) ?: p.iso,
         )
         return apply(now) { restore(it) }
     }
@@ -917,17 +952,18 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         if (controls.byTrial && byHand?.exposure != true && !next.exposureFrozen) {
             restore(if (byHand == null) "camera $cameraId promises no manual exposure: POST /lock first, in the light, to find out" else HostedControls.FROZEN.format(cameraId))
         }
-        if (next.frozen) refreeze(next) { restore(it) } else apply(next) { restore(it) }
+        // a white balance that is frozen stays so under another exposure
+        if (next.exposureFrozen) refreeze(next) { restore(it) } else apply(next) { restore(it) }
     }
 
     /**
      * The mode to go back to when a lock or a profile change failed. A lock
      * whose white balance was only frozen does not survive the loss of the
      * camera ([lost]); a change that failed because of that loss must not
-     * bring it back.
+     * bring it back. A frozen exposure is let go by the metering of the lock that failed.
      */
     private fun modeAsBefore(mode: String, lossesBefore: Int) =
-        if (mode == "locked" && profile?.frozen != false && losses != lossesBefore) "metering" else mode
+        if (mode == "locked" && (profile?.exposureFrozen == true || profile?.frozen != false && losses != lossesBefore)) "metering" else mode
 
     /** Back to metering, from a profile that was only frozen and whose session is gone. */
     private fun unfreeze() {
@@ -1101,18 +1137,25 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         }
     }
 
-    /** The mean of each plane, 0 to 255, of every eighth pixel both ways. */
-    private fun means(image: Image) = DoubleArray(3) { i ->
-        val p = image.planes[i]
-        val w = if (i == 0) image.width else image.width / 2
-        val h = if (i == 0) image.height else image.height / 2
-        var sum = 0L
-        var n = 0
-        for (row in 0 until h step 8) for (col in 0 until w step 8) {
-            sum += p.buffer.get(row * p.rowStride + col * p.pixelStride).toInt() and 0xff
-            n++
+    /** The image's brightness and colour, by every eighth pixel both ways. */
+    private fun means(image: Image): HostedControls.Look {
+        var burnt = 0
+        val m = DoubleArray(3) { i ->
+            val p = image.planes[i]
+            val w = if (i == 0) image.width else image.width / 2
+            val h = if (i == 0) image.height else image.height / 2
+            var sum = 0L
+            var n = 0
+            for (row in 0 until h step 8) for (col in 0 until w step 8) {
+                val v = p.buffer.get(row * p.rowStride + col * p.pixelStride).toInt() and 0xff
+                sum += v
+                if (i == 0 && v >= BURNT) burnt++
+                n++
+            }
+            sum.toDouble() / n
         }
-        sum.toDouble() / n
+        val n = ((image.width + 7) / 8) * ((image.height + 7) / 8)
+        return HostedControls.Look(m[0], m[1], m[2], burnt.toDouble() / n)
     }
 
     /** YUV_420_888 as NV21 (Y, then V and U interleaved), whatever the planes' strides. */
@@ -1218,6 +1261,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
             try {
                 enc.begin(dir, film.chunkS, closed)
             } catch (e: FilmException) {
+                this@HostedCamera2.film = null
                 detach()
                 enc.release()
                 throw HostedCameraException(e.message ?: "the encoder cannot film")
@@ -1335,6 +1379,12 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
                 unfreeze()
                 throw HostedCameraException("the exposure could not be held for the stream: $why")
             }
+            if (held.exposureFrozen && held.exposureNs > 1_000_000_000L / film.fps) {
+                detach()
+                enc.release()
+                unfreeze()
+                throw HostedCameraException("the camera meters ${held.exposureNs / 1_000_000} ms, which does not fit a frame at ${film.fps} fps: more light, or fewer frames")
+            }
             val asFilm = HostedFilm(film.fps, setup.bitrate, film.bitrateMode, 0.0, film.exposureNs, film.iso)
             this@HostedCamera2.film = asFilm
             streamSink = sink
@@ -1342,6 +1392,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
                 enc.stream(sink)
             } catch (e: FilmException) {
                 streamSink = null
+                this@HostedCamera2.film = null
                 detach()
                 enc.release()
                 throw HostedCameraException(e.message ?: "the encoder cannot stream")
@@ -1355,6 +1406,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         override fun feed(on: Boolean) {
             streamFed = on
             if (on && encoderSurface == null) throw HostedCameraException(failure ?: "the video is not part of the camera's session")
+            // the camera went, and what was only frozen with it: fed now it would film with whatever it meters
+            if (on && mode != "locked") throw HostedCameraException("the camera was lost, and its lock with it: close the stream, lock again and open another")
             val fed = onCamera {
                 filming = on
                 repeat()
@@ -1609,8 +1662,9 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         const val SETTLE_WAIT_MS = 3000L
         /** By how much the red and the blue of a white balance on trial are off the metered one: more than a metering wavers. */
         const val TRIAL_GAIN = 1.25f
-        /** How much U and V together rise by it at the least, of 255: some 10 where it is taken, none where not. */
-        const val TRIAL_COLOUR = 3.0
+        /** A pixel of the preview that is as bright as it gets. */
+        const val BURNT = 250
+        const val TAG = "EasyScanner"
         /** How many previews a look at the picture passes over, and how many it takes, and how long it waits for them. */
         const val LOOK_SKIPS = 4
         const val LOOK_FRAMES = 4

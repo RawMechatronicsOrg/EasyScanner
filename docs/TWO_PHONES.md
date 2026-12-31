@@ -100,8 +100,10 @@ the pair gets. Before anything is installed, over USB:
     adb shell dumpsys sensorservice | grep -aiE "gyroscope|accelerometer"
 
 The two phones need not be of one model: each has its lens, its readout and its
-exposure of its own. The two the old scanner was tried with do not do: neither
-the Galaxy M31 nor the A12 has manual exposure, and the A12 has no gyroscope.
+exposure of its own. Of the two the old scanner was tried with the Galaxy A12 has
+no gyroscope and does not do. The Galaxy M31 may: it takes no ISO by hand and
+holds only what it has metered ([HOSTED.md](HOSTED.md#post-lock)), so it has to be
+locked in the dark for its shutter to stay open. That is not tried with a flash.
 
 **What to look for.** The slower readout of the two decides. An A23 beside a quick
 phone still films at 17 to 21 frames a second; two quick ones, 15 ms or less each,

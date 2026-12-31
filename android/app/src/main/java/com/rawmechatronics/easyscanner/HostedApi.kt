@@ -119,17 +119,32 @@ class HostedControls(
         else -> null
     }
 
+    /** A preview picture: the means of its Y, U and V, 0 to 255, and the share of it that is burnt out. */
+    data class Look(val y: Double, val u: Double, val v: Double, val burnt: Double)
+
+    /** What a camera on trial has shown to take by hand: the exposure with the sensitivity, and the white balance. */
+    data class ByHand(val exposure: Boolean, val gains: Boolean) {
+        /** As it is kept, for as long as the system on the phone is [build]. */
+        fun kept(build: String) = "$build|$exposure|$gains"
+
+        companion object {
+            fun of(kept: String?, build: String): ByHand? =
+                kept?.split('|')?.takeIf { it.size == 3 && it[0] == build }?.let { ByHand(it[1] == "true", it[2] == "true") }
+        }
+    }
+
     /** What a camera on trial is asked for ([trial]): two pictures that must come out darker than the first. */
     class Trial(val bright: HostedProfile, val lessIso: HostedProfile, val lessTime: HostedProfile)
 
     /**
-     * About [p]'s brightness at another sensitivity; then a quarter of that sensitivity; then a quarter of that exposure. What the camera
+     * What it metered, [p], by hand; then a quarter of that sensitivity; then a quarter of that exposure. Where the sensitivity is too low
+     * for a quarter of it, it is raised and the exposure shortened for it. What the camera
      * reports is not enough: one was met (Galaxy M31) that repeats the sensitivity it is asked for and leaves it where it was.
      */
     fun trial(p: HostedProfile): Trial {
         val iso = isoRange!!
         val time = exposureRangeNs!!
-        val high = clampIso(maxOf(p.iso * 2, iso.first * 4))
+        val high = clampIso(maxOf(p.iso, iso.first * 4))
         val e = clampExposure(maxOf(p.exposureNs * p.iso / high, time.first * 4))
         return Trial(p.copy(exposureNs = e, iso = high), p.copy(exposureNs = e, iso = high / 4), p.copy(exposureNs = e / 4, iso = high))
     }
@@ -203,11 +218,19 @@ class HostedControls(
         const val FROZEN = "camera %s takes no exposure_ns and no iso: it holds what it metered; POST /lock without them, in the light it is to film in"
 
         /**
-         * Whether a camera on trial does what it was asked for, by the brightness (0 to 255) of the three pictures of a [Trial]. Null: too
-         * dark to tell. A quarter of the light is about half as bright in a picture; a camera that does nothing stays within a few hundredths.
+         * What the pictures of a [Trial] say a camera takes by hand: [bright], [lessIso], [lessTime], one with more red and blue, and
+         * the first [again]. Null where they cannot tell: one is missing, it is too dark, much is burnt out, or the light changed meanwhile.
+         * A quarter of the light is about half as bright in a picture; a camera that does nothing stays within a few hundredths. More
+         * red and blue lift U and V by some 0.08 of the brightness.
          */
-        fun obeys(bright: Double, lessIso: Double, lessTime: Double): Boolean? =
-            if (bright < TOO_DARK) null else lessIso < 0.8 * bright && lessTime < 0.8 * bright
+        fun byHand(bright: Look?, lessIso: Look?, lessTime: Look?, redder: Look?, again: Look?): ByHand? {
+            if (bright == null || lessIso == null || lessTime == null || again == null) return null
+            if (bright.y < TOO_DARK || bright.burnt > 0.1 || Math.abs(again.y / bright.y - 1) > 0.1) return null
+            return ByHand(
+                exposure = lessIso.y < 0.8 * bright.y && lessTime.y < 0.8 * bright.y,
+                gains = redder != null && redder.u + redder.v - bright.u - bright.v > 0.025 * bright.y,
+            )
+        }
 
         const val TOO_DARK = 24.0
 
@@ -279,11 +302,14 @@ data class HostedLens(
         /**
          * The camera the mode uses when none was chosen: the main rear camera.
          * One that cannot be locked is of no use to a host, so a main
-         * camera without manual exposure gives way to one that has it.
+         * camera without manual exposure gives way to one that has it, and
+         * one that cannot be tried to one that can.
          */
         fun default(lenses: List<HostedLens>): HostedLens? =
             lenses.firstOrNull { it.kind == "main" && it.manualSensor }
                 ?: lenses.firstOrNull { it.manualSensor }
+                ?: lenses.firstOrNull { it.kind == "main" && it.byTrial }
+                ?: lenses.firstOrNull { it.byTrial }
                 ?: lenses.firstOrNull { it.kind == "main" }
                 ?: lenses.firstOrNull()
 

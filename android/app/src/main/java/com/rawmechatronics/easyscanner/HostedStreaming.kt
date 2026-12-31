@@ -202,7 +202,7 @@ class HostedStreamer(
         if (profile.exposureFrozen && (film.exposureNs != null || film.iso != null)) {
             throw StreamException(409, "this camera takes no exposure_ns and no iso: open the stream without them, it films with what it meters then")
         }
-        if (film.exposureNs == null && profile.exposureNs > 1_000_000_000L / film.fps) {
+        if (!profile.exposureFrozen && film.exposureNs == null && profile.exposureNs > 1_000_000_000L / film.fps) {
             throw StreamException(409, "the locked exposure of ${profile.exposureNs / 1e6} ms does not fit a frame at ${film.fps} fps: send exposure_ns (and iso) for the stream")
         }
         val clock = film.clockUrl?.let(clockClient)
