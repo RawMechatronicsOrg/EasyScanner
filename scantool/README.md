@@ -406,7 +406,7 @@ after that run was only played on a card of the lab, with the depths of a record
 - **A thing that is carried away during the walk stays.** The other grid forgets it by and by; this one forgets nothing. A made-up box of 25 cm was put into six places and taken away: of its
   1660 points 216 to 1244 were left, without the switch 0, 0, 0, 18, 48 and 312. Do not use it where things are moved while you walk.
 - **It keeps a third of the pictures**, not all of them: what was seen for a moment only may be missing.
-- **What waits to be put a little better grows with the walk**, and so does the time of a solve. A walk of 8.6 minutes was 1.4 s behind at 90 %; longer ones were not tried.
+- **What waits to be put a little better grows with the walk**; the time of a solve grew with it too, and does so [much less now](#a-larger-room). A walk of 8.6 minutes was 1.4 s behind at 90 %; longer ones were not tried.
 - **It needs memory**: of the card 0.1 to 0.3 GB for a room like the workshop beside the net and the pictures for the colours, and of the computer 4 to 5 GB after four minutes, nearly all of it the pictures and depths that are kept to be put right.
 - **A way can still come out wrong.** In a play of the second walk one jumped by 0.3 m, just after the camera had passed a blank wall, and was put right by the next solve some 40 s
   later; 219 solves of that walk, most of them ending at that place, did not show it again. A piece of 40 s of the first walk that never comes back to a place gives such a way each
@@ -433,8 +433,13 @@ walked for four minutes takes 0.15 to 0.3 GB of the card, where the box took 1.0
   off, or none, 27.7 and 27.7 % of the points (+0.05 [-0.05, +0.19]) and 23.2 and 23.3 % (+0.07 [+0.02, +0.14]); a surface before the point +0.02 and +0.01 %; no surface at all -0.11 and -0.06 %; 90 % from the surface
   +0.3 and -0.1 mm. The difference is the light's: 3 cm are coarser than a cube. No surface was lost because its piece had no cubes.
 - **The guide ends a walk after four minutes** all the same. A longer one was only played, once: those two films as one, a net at work on the same RTX 2060 SUPER. The room fits the laser's held-back points as
-  the two alone do (7.5 and 15.5 mm, median and 90 %), and there was memory enough. What gives out first is the pace: a solve of the way took 3.5 s after a minute and 54 at the end, a new picture was in the room after 0.9 s
+  the two alone do (7.5 and 15.5 mm, median and 90 %), and there was memory enough. What gave out first was the pace: on that card, with the net and the room beside it, a solve of the way took 3.5 s after a minute and 54 at the end, a new picture was in the room after 0.9 s
   at the median, 4.9 at 90 % and 9.6 at most, 1310 of 4229 pictures were left up to 4 mm astray, and the room was there 94 s after the walk's end. More than nine minutes were not tried.
+- **A solve of the way takes a fifth of the time since then.** Half of those 54 s is rest, for the live path goes first; of the solve itself most went into millions of products of tiny matrices, for which PyTorch's
+  `@` takes eight times as long on a card as the same products written out, and into a factor in double precision, at which these cards are slow. The solves of that walk done again one by one, on an RTX 5060 Ti with nothing beside
+  them and no rest, before and now: 1.2 and 0.3 s after a minute (42 pictures with features), 3.0 and 0.75 after three (183), 10.6 and 2.1 at the end (474). The first walk made four times as long on paper, some sixteen minutes,
+  by going its way again and again (1064 pictures): 52 and 7 s. From the same beginning the way is the same to 0.3 mm in nine pictures of ten; over that walk's solves, each begun from the one before, to 4 mm, and no further from the
+  cameras that were solved apart. A slip of 7 cm and 3 degrees that was put in comes out as before. The walk of nine minutes was not played with it yet.
 
 ## Which model
 

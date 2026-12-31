@@ -7,9 +7,11 @@ import sqlite3
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 import cv2
 import numpy as np
+import torch
 
 import bundle
 import from_walk
@@ -297,6 +299,24 @@ def test_screen_mask():
         assert not screens.mask(work, [q], np.diag([1.0, -1, -1]), np.zeros(3)).any()      # behind the camera
 
 
+def test_equals():
+    """Two chains of cameras, each tied to the next and the second as a whole to little: a card, which factors in single precision, finds what double does."""
+    rng, n = np.random.default_rng(5), 6 * 120
+    J = np.zeros((n, n))
+    for i in range(0, n, 6):
+        J[i:i + 6, i:i + 6] = rng.normal(0, 10, (6, 6)) + 100 * np.eye(6)
+        if i not in (0, n // 2):
+            J[i:i + 6, i - 6:i] = -J[i:i + 6, i:i + 6]
+    J[n // 2:n // 2 + 6] *= 0.03
+    S, x = J.T @ J, rng.normal(0, 0.01, n)
+    half = torch.tensor(np.where(np.tri(n) > 0, S, 7.0))  # what stands in the other half is not read
+    for dev in ("cpu", "cuda")[:1 + torch.cuda.is_available()]:
+        for bad in (0, 1)[:1 + (dev == "cuda")]:
+            with mock.patch.object(torch.linalg, "cholesky_ex", (lambda F: (F, 1)) if bad else torch.linalg.cholesky_ex):  # where single precision fails it is done in double
+                y = bundle.equals(half.to(dev, copy=True), torch.tensor(S @ x, device=dev)).cpu().numpy()
+            assert np.abs(y - x).max() < 1e-7, (dev, bad, np.abs(y - x).max())
+
+
 def test_gaps():
     there = np.ones(100, bool)
     there[40:60] = False
@@ -304,6 +324,6 @@ def test_gaps():
 
 
 if __name__ == "__main__":
-    for t in (test_gaps, test_screen_mask, test_line, test_gyroscope, test_from_walk, test_room):
+    for t in (test_gaps, test_equals, test_screen_mask, test_line, test_gyroscope, test_from_walk, test_room):
         t()
     print("all passed")

@@ -17,6 +17,7 @@ import pytest
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import places  # noqa: E402
 from places import FEWEST, Key, Places, beside, upright  # noqa: E402
 from settle import Frame, Mend, Past, Ruler, again, between  # noqa: E402
 
@@ -85,7 +86,7 @@ def apart(a, b):
 
 @cuda
 def test_a_place_seen_again_mends_the_way():
-    """Whether the tracker was unsure where it slipped, or not."""
+    """Whether the tracker was unsure where it slipped, or not; and the coarse rounds, which end early, leave nothing of it in that they would take out if they went on."""
     box, true, u, v = Box(), round_trip(), np.arange(0, W, 4), np.full(W // 4, H // 2)
     with ThreadPoolExecutor(4) as many:
         seen = list(many.map(box.seen, true))
@@ -107,6 +108,11 @@ def mended(true, seen, more):
     # what comes after is moved as the last
     late = looking([0.4, 0.3, 0.0], [1.5, 0.2, 0.1])
     assert np.abs(mend.pose(n[-1] + 50, late @ np.linalg.inv(true[-1]) @ told[-1]) - late @ np.linalg.inv(true[-1]) @ now[-1]).max() < 1e-9
+    for p.firm in (False, True):
+        with mock.patch.object(places, "ROUNDS", [(*r[:3], 2e-6) for r in places.ROUNDS]):
+            to_the_end = p.solve(Mend())[2]
+        early = p.solve(Mend())[2]
+        assert apart(early, true) < 0.012 and apart(early, to_the_end) < 0.002, (p.firm, apart(early, true), apart(early, to_the_end))
 
 
 @cuda
