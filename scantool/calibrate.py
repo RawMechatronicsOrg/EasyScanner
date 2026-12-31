@@ -661,7 +661,7 @@ HALVES, LENS = 0.01, 3.0  # that every other 10 s of the film may have them off 
 
 
 def so_many(n):
-    return f"{n} picture{'s' * (n != 1)}"
+    return f"{n} picture{'' if n == 1 else 's'}"
 
 
 def judged(s, line, old_lens, old_a, log=print):
