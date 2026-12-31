@@ -124,12 +124,14 @@ class OnPhone(threading.Thread):
         return new
 
     def map(self):
-        """The whole room in a few dots, green, what was seen little grey, and an amber arrow where the phone is."""
+        """The whole room in a few dots, green, what was seen little grey, and an amber arrow where the phone is. One looks into it from above: its ceiling is left out."""
         span, pieces = self.build.grid()["span"], list(self.pieces.items())
         if not pieces:
             return
         X = np.concatenate([low + d["at"] * np.float32(span / 255) for _, (low, d) in pieces])
-        k, self.step = few(X, self.step, MOST - 42)
+        open_ = np.nonzero(np.concatenate([unpacked(d["n"])[:, 2] for _, (_, d) in pieces]) > -0.6)[0]
+        k, self.step = few(X[open_], self.step, MOST - 42)
+        k = open_[k]
         seldom = set(self.build.skin.seldom() or ())
         level = np.repeat([SELDOM if i in seldom else GOOD for i, _ in pieces], [len(d) for _, (_, d) in pieces])[k]
         dots = np.c_[1000 * X[k], level]

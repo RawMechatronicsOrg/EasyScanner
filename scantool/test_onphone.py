@@ -123,6 +123,12 @@ def test_the_map_has_few_enough_dots_and_says_where_the_phone_is():
     assert np.abs(room[:, :3].min(0) - X.min(0)).max() < 1000 * p.step and np.abs(room[:, :3].max(0) - X.max(0)).max() < 1000 * p.step
     assert (room[:, 3] == onphone.SELDOM).any() and (room[:, 3] == onphone.GOOD).mean() > 0.9
     assert np.allclose(phone[0, :3], [1000, 2000, 1500]) and np.allclose(phone[:, 0].max(), 1500)
+    # a ceiling is not in it: it would hide the room
+    X = wall(1000)[0]
+    skin.put(1005, piece(wall(1005)[0], np.tile([0.0, 0, 1], (len(X), 1)), 1005))
+    p.follow()
+    p.map()
+    assert not host.got and 1005 in p.pieces
     # nothing new, nothing sent; a larger room is told more coarsely, never in more dots
     p.map()
     assert not host.got

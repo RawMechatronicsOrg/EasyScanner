@@ -226,8 +226,8 @@ class HostedActivity : AppCompatActivity() {
             val colours = intArrayOf(R.color.cloud_level_0, R.color.cloud_level_1, R.color.cloud_level_2, R.color.cloud_level_3)
                 .map { ContextCompat.getColor(this, it) }.toIntArray()
             val ply = StreamResults.cloud(cloud, colours)
-            // the first cloud of a stream is framed; the next ones keep the view as it was turned
-            b.nodeCloud.show(ply, ply.rgb, reframe = shownClouds == 0L)
+            // a cloud that grows stays framed until somebody turns it; then the next ones keep the view as it is
+            b.nodeCloud.show(ply, ply.rgb, reframe = shownClouds == 0L || !b.nodeCloud.turned)
             shownClouds = n
         }
     }
