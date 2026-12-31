@@ -470,6 +470,8 @@ class HostedStreamer(
             when {
                 m is StreamMessage.Result -> screen.result(m)
                 m is StreamMessage.Cloud -> screen.cloud(m)
+                m is StreamMessage.Pose -> screen.pose(m)
+                m is StreamMessage.Room -> screen.room(m)
                 m is StreamMessage.Json && m.type == StreamProtocol.STILL_REQUEST -> still(m)
                 m is StreamMessage.Json && m.type == StreamProtocol.CALIBRATION -> calibration(m)
                 m is StreamMessage.Json && m.type == StreamProtocol.MESSAGES -> screen.messages(m.text)
@@ -481,6 +483,7 @@ class HostedStreamer(
             val device = camera.device()
             device.remove("storage_free_bytes")
             return uplink.status(counters, screen.latencyMs(), feedFailure ?: video.failure, device)
+                .put("layer", screen.layer.status(System.nanoTime()) ?: JSONObject.NULL)
                 .also { s -> video.color()?.let { s.put("video_color", it) } }
                 .also { s -> clockLogger?.let { s.put("clock", clockJson(it)) } }
         }

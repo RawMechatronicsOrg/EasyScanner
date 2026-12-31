@@ -455,6 +455,69 @@ timestamp; measure on stills and film.
 Code: `HostedApi.preview()`, `HostedCamera2.onPreviewImage`, `HostedPreview`
 (the JPEGs are compressed off the camera's thread, one at a time).
 
+## The room over the picture
+
+While a PC streams from the phone and builds a room of it (the
+[Scan Tool](../scantool/README.md)), the hosted screen has a button, "Show
+what is scanned over the picture". It is off until somebody presses it. The
+camera's picture then is as large as the screen, and what is scanned already
+lies over it:
+
+- **Veil**, the look at first: what is scanned stays as it is, what is
+  missing lies under a dim veil. So one sees where to go.
+- **Tint**: an even wash over what is scanned. It can be told in the dark,
+  where a veil looks like a dark corner.
+
+"Look" changes between the two, and the phone keeps the choice; "Close" or
+Android's back goes to the page. The PC does both too:
+`phone.py layer veil|tint|off` ([REMOTE.md](REMOTE.md)).
+
+**What it is made of.** The PC sends the room thinned to a dot every 2 cm and
+where each frame was taken from ([`ROOM`, `POSE`](STREAM.md#pose-75)). Those
+poses are 100 to 200 ms old when they come. The phone turns the newest on by
+its own gyroscope to the moment of the picture its camera has just given,
+moves it on as fast as the PC says it goes, and draws the dots as the lens
+sees them from there. Near dots hide far ones. A surface that is seen from behind hides
+what lies behind it and counts as missing: that side was not scanned. What
+nobody has scanned and stands before something that was is shown as scanned; the phone
+cannot know that it is there.
+
+**Nothing in it flashes or jumps.** New parts come in over 0.8 s. A guess that
+was a little off is put right within 0.1 s; when the PC has mended the way,
+the layer glides to its new place within half a second. Where a light flashes
+for another time in every other frame ([strobe](../strobe/README.md)), only
+the brighter pictures are shown: all of them would blink fifteen times a
+second.
+
+**When it cannot say**, the layer fades within 0.3 s, the picture stays, and
+large words say why:
+
+| Words | |
+|---|---|
+| Waiting for the room | No pose has come yet, or nothing of a room |
+| Lost: point at what is scanned | The tracker does not know where the phone is |
+| Not joined to the room yet | It knows its way, but not where in the room that lies (a walk with no board) |
+| The PC is behind | The newest pose is older than half a second |
+| The camera has stopped | It gave no picture for a second and a half |
+| The PC is not connected | |
+
+**The scan comes first.** The layer takes the camera's small picture, which
+goes to the preview anyway, on the preview's own thread; the film, its
+encoder and its times are not touched. It draws when the camera gives a
+picture, 30 times a second at most, and only what is in view; where a phone is slow it takes
+fewer dots. At Android's thermal state `severe` it goes away by itself, and
+the page says so: there the map of the room goes on, a small view one can
+turn ([`CLOUD`](STREAM.md#cloud-68)). What it costs is in
+[LATENCY.md](LATENCY.md#experiment-9-the-room-over-the-picture-2026-12-31).
+
+It asks for no permission and decodes no film. It needs OpenGL ES 3. A phone
+without a gyroscope shows it too, less well: it turns the pose on by what the
+PC says of its last turn.
+
+Code: `app/RoomPose.kt` (the pose moved on), `app/RoomPieces.kt` (the pieces),
+`app/RoomLayer.kt`, `app/RoomView.kt` (the drawing), `HostedActivity`,
+`HostedCamera2.pictures`.
+
 ## Tilt: `GET /tilt`
 
 How the phone lies, from its latest sensor readings.
@@ -1111,4 +1174,5 @@ update the host first.
 | IMU files | `app/ImuFiles.kt`, `app/ImuSource.kt`, `core/algo/src/imu_record.rs` |
 | Clock exchanges | `app/ClockClient.kt` (`ClockClient`, `ClockExchange`, `LocalAddress`), `app/ClockLog.kt` (`ClockLog`, `ClockLogger`) |
 | The mode's service and screen | `app/HostedService.kt`, `app/HostedActivity.kt` |
+| The room over the picture | `app/RoomPose.kt`, `app/RoomPieces.kt`, `app/RoomLayer.kt`, `app/RoomView.kt` |
 | The app's calibration | `core/algo/src/config.rs`, `core/algo/src/geom.rs` |

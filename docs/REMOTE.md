@@ -22,6 +22,7 @@ lists every command.
 | `number N` | The phone's number, large on its screen |
 | `lock [--exposure-ms N \| --iso N]`, `unlock`, `profile key=value …` | The hosted camera's exposure, ISO, focus, torch ([HOSTED.md](HOSTED.md#profile)) |
 | `preview FILE.jpg`, `screen FILE.png` | What the hosted camera sees; what the phone shows |
+| `layer veil`, `layer tint`, `layer off` | [What is scanned of a room, over the hosted screen's picture](HOSTED.md#the-room-over-the-picture), while a PC streams |
 | `settings [key …]`, `set key=value …`, `board A2` | Every setting with what it takes; changes; the printed board |
 | `open scan`, `scan state`, `scan press ACTION`, `scan wait STEP` | The phone's own guided scan, below |
 | `scans list`, `scans pull NAME`, `scans delete NAME --yes` | The scans kept on the phone |
@@ -190,7 +191,7 @@ adb shell content call --uri content://com.rawmechatronics.easyscanner.remote --
 
 answers `Result: Bundle[{b64=<base64 of {"ok": …} or {"error": …}>}]`. The
 methods: `state`, `settings`, `set`, `board` (`paper`), `engine_config`,
-`hosted` (`on`, `camera`), `open` (`screen`), `act` (`action`), `scans`,
+`hosted` (`on`, `camera`), `layer` (`look`), `open` (`screen`), `act` (`action`), `scans`,
 `delete_scan` (`name`). A setting is checked against the settings screens' own
 XML: its type, its range, its choices; `set` stores all of what it is given or
 nothing.

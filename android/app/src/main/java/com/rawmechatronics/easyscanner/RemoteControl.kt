@@ -92,6 +92,7 @@ class RemoteControl : ContentProvider() {
         // the engine's configuration of the app's settings, for an engine on the PC; its camera is the stream's
         "engine_config" -> JSONObject(AppSettings.load(ctx).nativeConfig(null)).apply { remove("camera") }
         "hosted" -> onMain { hosted(ctx, a) }
+        "layer" -> onMain { layer(a.optString("look")) }
         "open" -> onMain { open(a.optString("screen")) }
         "act" -> onMain { act(a.optString("action")) }
         "scans" -> scans(ctx)
@@ -171,6 +172,13 @@ class RemoteControl : ContentProvider() {
             HostedService.start(front)
         }
         return JSONObject().put("on", true)
+    }
+
+    /** What is scanned laid over the picture, as the hosted screen's button does it: `veil`, `tint` or `off`. */
+    private fun layer(look: String): JSONObject {
+        val screen = Screens.front as? HostedActivity ?: throw Refused("the hosted screen is not in front: open it first")
+        screen.remoteLayer(look)?.let { throw Refused(it) }
+        return JSONObject().put("look", look)
     }
 
     private fun front(): Activity = Screens.front ?: throw Refused("the app is not on the phone's screen: bring it to the front first")

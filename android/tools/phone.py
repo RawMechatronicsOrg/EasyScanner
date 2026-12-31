@@ -292,6 +292,11 @@ def cmd_down(p, a):
     return "hosted mode off"
 
 
+def cmd_layer(p, a):
+    p.call("layer", look=a.look)
+    return f"the scan over its picture: {a.look}"
+
+
 def cmd_open(p, a):
     p.to_front()
     return p.call("open", screen=a.screen)
@@ -547,6 +552,8 @@ def parser():
     add("down", cmd_down, "the hosted mode off")
     s = add("open", cmd_open, "a screen of the app")
     s.add_argument("screen", choices=["scan", "hosted", "settings", "library"])
+    s = add("layer", cmd_layer, "what is scanned of a room laid over the hosted screen's picture, while a PC streams")
+    s.add_argument("look", choices=["veil", "tint", "off"])
     s = add("app", cmd_app, "install <apk> over the app, start, stop, restart")
     s.add_argument("what", choices=["install", "start", "stop", "restart"])
     s.add_argument("apk", nargs="?")

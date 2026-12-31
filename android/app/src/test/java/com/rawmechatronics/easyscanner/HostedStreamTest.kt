@@ -500,6 +500,26 @@ class HostedStreamTest {
         host.send(StreamMessage.Result(made[5], 2, floatArrayOf(1f, 2f)))
         host.send(StreamMessage.Cloud(made[5], floatArrayOf(1f, 2f, 3f), byteArrayOf(1)))
         val screen = node.streamScreen
+        // the room to lie over the picture is kept whether it is shown or not; STATUS says when it is
+        assertTrue(host.next<StreamMessage.Json>(StreamProtocol.STATUS).obj().isNull("layer"))
+        host.send(StreamMessage.Room(9, .27f, .02f, listOf(StreamMessage.Piece(4, FloatArray(3), ByteArray(80)))))
+        host.send(
+            StreamMessage.Pose(
+                made[5], StreamMessage.Pose.KNOWN, 9, 0, floatArrayOf(1f, 0f, 0f, 0f), FloatArray(3), FloatArray(3), FloatArray(3), 3f,
+                1440, 1080, floatArrayOf(1100f, 1100f, 719.5f, 539.5f), FloatArray(5), FloatArray(4), 0f,
+            ),
+        )
+        until("the room and the pose are there") { screen.layer.pieces.number == 9L && screen.layer.ahead.latest?.pose?.tsNs == made[5] }
+        screen.layer.show(RoomLook.VEIL, 90) { 0L }
+        assertEquals("what came before it was shown is not lost", made[5], screen.layer.ahead.latest!!.pose.tsNs)
+        val shown = screen.layer.ahead.at(made[5] + 100_000_000, screen.layer.pieces.number)
+        screen.layer.drawn(System.nanoTime(), 12.0, shown, 10, 90.0, 30.0)
+        var layer: JSONObject?
+        do {
+            layer = host.next<StreamMessage.Json>(StreamProtocol.STATUS).obj().optJSONObject("layer")
+        } while (layer == null)
+        assertEquals(listOf("veil", "room", 10, 1), listOf(layer.getString("look"), layer.getString("shown"), layer.getInt("dots"), layer.getInt("pieces")))
+        screen.layer.hide()
         until("the result and the cloud are on the screen") { screen.resultCount == 1L && screen.cloudCount == 1L }
         assertEquals(made[5], screen.results.latest()!!.timestampNs)
         assertTrue(screen.connected)

@@ -161,6 +161,8 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     @Volatile private var trying = false
     /** While a profile that is only frozen is metered anew ([refreeze]): nothing is held then but the lens. */
     @Volatile private var remetering = false
+    /** Gets each preview image as it is, on the preview's own thread, while the hosted screen lays the room over it; it is not to be kept. */
+    @Volatile var pictures: RoomPictures? = null
     /** Gets each preview image's brightness and colour, while somebody looks ([look]). */
     @Volatile private var looking: ((HostedControls.Look) -> Unit)? = null
     /** What every request carries, as the scan screen's camera has it. */
@@ -235,6 +237,9 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
     private val slot = FilmSlot(SensorHead.clock, realtime) { FilmEncoder() }
     /** The clock of the camera's timestamps: every frame's, every still's. */
     private val clock: () -> Long = slot.cameraClock
+    /** The camera's clock, for who shows its pictures, and what the sensors' clock is ahead of it, ns. */
+    val pictureClock: () -> Long get() = clock
+    val sensorsAheadNs: Long get() = if (realtime) 0L else SensorHead.clock.bootMinusMono()
     private val logical = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
         ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true
 
@@ -1127,6 +1132,7 @@ class HostedCamera2(private val context: Context, private val cameraId: String) 
         } ?: return
         try {
             looking?.invoke(means(image))
+            pictures?.offer(image)
             val now = System.nanoTime()
             // nobody looks (no /preview, the hosted screen not shown): the image goes back uncopied
             if (now - previewAskedNs > PREVIEW_IDLE_NS) return
