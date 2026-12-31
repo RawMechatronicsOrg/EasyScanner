@@ -89,6 +89,11 @@ impl Room {
         *self = Room::default();
     }
 
+    /// All pieces go, and others are to come that lie as they did.
+    pub fn empty(&mut self) {
+        *self = Room { grid: self.grid.take(), ..Room::default() };
+    }
+
     /// Whether the pieces that are there lie as `grid` has them; if not, all of them go.
     pub fn on(&mut self, grid: &Grid) -> bool {
         let same = self.grid.as_ref() == Some(grid);

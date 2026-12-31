@@ -147,7 +147,11 @@ pub fn small(t: &Told, own: &Own) -> Vec<(String, String, bool)> {
 /// What is to be said across the picture; an empty title: nothing.
 pub fn say_of(t: &Told) -> Say {
     let s = &t.state;
+    if t.stumbled {
+        return say(Tone::Wrong, "This window has lost the thread", "It cannot read what the scan tells, and tries again. The scan goes on without it.");
+    }
     match t.link {
+        Link::TooNew => return say(Tone::Wrong, "This window is older than the scan", "Build it anew: viewer/README.md. The scan goes on without it."),
         // a room is still there though nobody has one any more: the guide has gone on to something else
         Link::Waiting | Link::NoRoom if t.dots > 0 => return if s.done { Say::default() } else { say(Tone::Calm, "The walk is over", "What it had at its end stays here.") },
         Link::Waiting => return say(Tone::Calm, "Waiting for the scan", "The room will grow here."),

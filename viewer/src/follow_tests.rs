@@ -127,7 +127,7 @@ fn a_room_grows_as_it_is_told_and_what_is_known_goes_with_it() {
     *held(&version) = 2;
     let all: usize = made::room(&made::grid(0.02), 0.0).values().map(Vec::len).sum();
     until("all of it", || f.told().dots == all);
-    assert!(first < all && held(&drawn.pieces).values().sum::<usize>() == all && drawn.clears.load(Ordering::Relaxed) == 1);
+    assert!(first < all && held(&drawn.pieces).values().sum::<usize>() == all && drawn.clears.load(Ordering::Relaxed) == 0);
     let t = f.told();
     assert!((t.size.unwrap().length - 4.0).abs() < 0.03 && (t.area - 59.0).abs() < 1.0 && t.link == Link::There);
     assert!(t.here_ms.is_some_and(|m| (900.0..3000.0).contains(&m)), "{:?}", t.here_ms);
@@ -142,8 +142,9 @@ fn a_room_grows_as_it_is_told_and_what_is_known_goes_with_it() {
 fn what_was_seen_little_is_told_to_who_draws_and_forgotten_again() {
     let all: Vec<i32> = made::room(&made::grid(0.02), 0.0).keys().copied().collect();
     let seldom = Arc::new(Mutex::new(all[..4].to_vec()));
-    let s = seldom.clone();
-    let feed = Fed::new(0, Arc::new(Mutex::new(Box::new(move |p: &str| halves(p, 2, json!({"seldom": *held(&s)}))))));
+    let (s, tells) = (seldom.clone(), Arc::new(AtomicBool::new(true)));
+    let t = tells.clone();
+    let feed = Fed::new(0, Arc::new(Mutex::new(Box::new(move |p: &str| halves(p, 2, if t.load(Ordering::Relaxed) { json!({"seldom": *held(&s)}) } else { json!({}) })))));
     let drawn = Arc::<Drawn>::default();
     let f = Follow::live(&format!("http://127.0.0.1:{}/room", feed.port), None, drawn.clone()).unwrap();
     let are = |n: &[i32]| held(&drawn.seldom).iter().copied().eq(n.iter().map(|n| *n as u64));
@@ -152,6 +153,11 @@ fn what_was_seen_little_is_told_to_who_draws_and_forgotten_again() {
     until("one is left", || are(&all[2..3]));
     seldom.lock().unwrap().clear();
     until("none is", || are(&[]) && f.told().seldom == 0.0);
+    // and where it is not said any more, as of a room finished with --steady end
+    *held(&seldom) = all[..4].to_vec();
+    until("four are again", || are(&all[..4]));
+    tells.store(false, Ordering::Relaxed);
+    until("nobody says it", || are(&[]) && f.told().seldom == 0.0 && f.told().state.seldom.is_none());
 }
 
 #[test]
@@ -168,7 +174,7 @@ fn when_the_feed_goes_away_the_room_stays_and_when_it_is_back_it_goes_on() {
     assert_eq!(f.told().dots, first, "what was there stays");
     let _feed = Fed::new(port, says(2));
     until("it goes on", || f.told().dots > first && f.told().link == Link::There);
-    assert_eq!(drawn.clears.load(Ordering::Relaxed), 1, "and did not begin anew");
+    assert_eq!(drawn.clears.load(Ordering::Relaxed), 0, "and did not begin anew");
 }
 
 #[test]
@@ -286,13 +292,13 @@ fn a_builder_that_does_not_answer_takes_nothing_from_the_room() {
     assert!(f.told().link == Link::There && f.told().dots == all && f.told().state.points.is_some());
     how.store(0, Ordering::Relaxed);
     thread::sleep(Duration::from_millis(1200));
-    assert_eq!((drawn.clears.load(Ordering::Relaxed), drawn.puts.load(Ordering::Relaxed)), (1, puts));
+    assert_eq!((drawn.clears.load(Ordering::Relaxed), drawn.puts.load(Ordering::Relaxed)), (0, puts));
     // for longer: it is said
     how.store(1, Ordering::Relaxed);
     until("that nobody answers is said", || title() == "The scan does not answer");
     how.store(2, Ordering::Relaxed);
     until("that it has ended is said", || title() == "The room broke off");
-    assert_eq!((f.told().dots, drawn.clears.load(Ordering::Relaxed)), (all, 1), "and the room stays");
+    assert_eq!((f.told().dots, drawn.clears.load(Ordering::Relaxed)), (all, 0), "and the room stays");
     how.store(0, Ordering::Relaxed);
     until("it goes on", || !title().contains("broke") && f.told().link == Link::There);
 }
@@ -366,4 +372,96 @@ fn a_room_whose_feed_is_gone_stays_though_the_host_streams_on() {
     until("it is said", || crate::words::say_of(&f.told()).title == "The scan does not answer");
     thread::sleep(Duration::from_secs(2));
     assert!(f.told().dots == dots && !f.told().thing && f.told().link == Link::Gone);
+}
+
+/// Draws, but falls over at each of its first so many pieces.
+struct Falls(Drawn, AtomicU64);
+
+impl Draws for Falls {
+    fn put(&self, number: u64, low: Vec3, span: f32, dots: &[Dot], seldom: bool) {
+        if self.1.load(Ordering::Relaxed) > 0 {
+            self.1.fetch_sub(1, Ordering::Relaxed);
+            panic!("this is a test: a thread falls over");
+        }
+        self.0.put(number, low, span, dots, seldom);
+    }
+    fn clear(&self) {
+        self.0.clear();
+    }
+}
+
+#[test]
+fn a_thread_that_falls_over_says_so_and_begins_anew() {
+    let feed = Fed::new(0, Arc::new(Mutex::new(Box::new(|p: &str| halves(p, 2, json!({}))))));
+    let draws = Arc::new(Falls(Drawn::default(), AtomicU64::new(2)));
+    let f = Follow::live(&format!("http://127.0.0.1:{}/room", feed.port), None, draws.clone()).unwrap();
+    let title = || crate::words::say_of(&f.told()).title;
+    until("it is said", || title() == "This window has lost the thread");
+    let all: usize = made::room(&made::grid(0.02), 0.0).values().map(Vec::len).sum();
+    until("all of it is drawn", || held(&draws.0.pieces).values().sum::<usize>() == all && f.told().dots == all);
+    until("and nothing more is said", || title().is_empty());
+    assert_eq!(draws.0.clears.load(Ordering::Relaxed), 0, "what was on the screen stayed there meanwhile");
+}
+
+#[test]
+fn a_feed_that_is_newer_than_this_program_is_not_guessed_at() {
+    let newer = Arc::new(AtomicBool::new(false));
+    let n = newer.clone();
+    let feed = Fed::new(0, Arc::new(Mutex::new(Box::new(move |p: &str| halves(p, 2, json!({"feed": if n.load(Ordering::Relaxed) { feed::KNOWN + 1 } else { feed::KNOWN }}))))));
+    let drawn = Arc::<Drawn>::default();
+    let f = Follow::live(&format!("http://127.0.0.1:{}/room", feed.port), None, drawn.clone()).unwrap();
+    until("the room", || f.told().dots > 0 && f.told().link == Link::There);
+    newer.store(true, Ordering::Relaxed);
+    until("it is said", || crate::words::say_of(&f.told()).title == "This window is older than the scan");
+    assert!(f.told().dots > 0, "what was there stays");
+    let d = std::env::temp_dir().join(format!("easyscanner-newer-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("room.json"), made::state(&made::grid(0.02), 7, json!({"feed": feed::KNOWN + 1}))).unwrap();
+    assert!(Follow::folder(&d, &Drawn::default()).err().unwrap().contains("newer"));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_thing_that_grows_is_never_taken_from_the_screen() {
+    let (asked, begun) = (AtomicU64::new(0), Instant::now());
+    let feed = Fed::new(0, Arc::new(Mutex::new(Box::new(move |p: &str| {
+        if !p.starts_with("/cloud") {
+            return if p.starts_with("/state") { (404, Vec::new()) } else { host(p, begun, 0) };
+        }
+        // each time it reaches 15 cm further, and so lies in other bounds; at last there is nothing of it
+        let n = asked.fetch_add(1, Ordering::Relaxed) + 1;
+        let far = if n < 20 { 150.0 * n as f32 } else { 0.0 };
+        let dots: Vec<f32> = (0..if n < 20 { 900 } else { 0 }).flat_map(|i| [far * i as f32 / 900.0, -far * (i % 7) as f32 / 7.0, 0.0, 1.0]).collect();
+        (200, [format!("{{\"cloud\": {n}, \"dots\": {}}}\n", dots.len() / 4).as_bytes(), bytemuck::cast_slice(&dots)].concat())
+    }))));
+    let at = format!("http://127.0.0.1:{}", feed.port);
+    let drawn = Arc::<Drawn>::default();
+    let f = Follow::live(&at, Some(&at), drawn.clone()).unwrap();
+    until("it is large", || f.told().size.is_some_and(|s| s.length > 2.0));
+    assert!(drawn.puts.load(Ordering::Relaxed) > 8 && drawn.clears.load(Ordering::Relaxed) == 0 && held(&drawn.pieces)[&0] == 900);
+    until("nothing is left of it", || held(&drawn.pieces)[&0] == 0 && f.told().dots == 0);
+    assert_eq!(drawn.clears.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn no_feed_can_make_the_screen_flash() {
+    // each answer is of another room, or has another grid, and all of it is there at once
+    for grid in [false, true] {
+        let n = AtomicU64::new(0);
+        let feed = Fed::new(0, Arc::new(Mutex::new(Box::new(move |p: &str| {
+            if !p.starts_with("/room/state") {
+                return halves(p, 1, json!({}));
+            }
+            let i = n.fetch_add(1, Ordering::Relaxed);
+            let g = made::grid(if grid && i % 2 == 1 { 0.03 } else { 0.02 });
+            (200, made::state(&g, 1, if grid { json!({}) } else { json!({"out": format!("room {i}")}) }))
+        }))));
+        let drawn = Arc::<Drawn>::default();
+        let f = Follow::live(&format!("http://127.0.0.1:{}/room", feed.port), None, drawn.clone()).unwrap();
+        until("something is drawn", || drawn.puts.load(Ordering::Relaxed) > 0);
+        thread::sleep(Duration::from_secs(5));
+        let clears = drawn.clears.load(Ordering::Relaxed);
+        assert!((1..=3).contains(&clears), "{clears} times in 5 s");
+        drop(f);
+    }
 }

@@ -446,10 +446,24 @@ impl Place {
     }
 }
 
-/// The first time it goes to the right of the screen, beside the page; later where the hand put it.
-fn keep_place(mut window: Single<&mut Window, With<PrimaryWindow>>, screen: Option<Single<&Monitor, With<PrimaryMonitor>>>, mut place: ResMut<Place>, mut first: Local<bool>, time: Res<Time<Real>>, mut since: Local<f32>) {
-    if !std::mem::replace(&mut *first, true) && *place == Place::default() {
-        if let Some(m) = screen {
+/// Whether a hand could take hold of a window at `p`: enough of its upper rim is on one of `screens`, (corner, size).
+fn within_reach(p: &Place, screens: &[(IVec2, UVec2)]) -> bool {
+    let (left, right) = (p.at[0], p.at[0] + p.size[0] as i32);
+    screens.iter().any(|(at, size)| {
+        let end = *at + size.as_ivec2();
+        right.min(end.x) - left.max(at.x) >= 120 && (at.y - 8..end.y - 40).contains(&p.at[1])
+    })
+}
+
+/// The first time it goes to the right of the screen, beside the page, and so it does where the screen it stood on is gone; else where the hand put it.
+fn keep_place(mut window: Single<&mut Window, With<PrimaryWindow>>, screens: Query<(&Monitor, Has<PrimaryMonitor>)>, mut place: ResMut<Place>, mut first: Local<bool>, time: Res<Time<Real>>, mut since: Local<f32>) {
+    if !std::mem::replace(&mut *first, true) {
+        let all: Vec<_> = screens.iter().map(|(m, _)| (m.physical_position, UVec2::new(m.physical_width, m.physical_height))).collect();
+        // where nobody tells of a screen there is nothing to go by
+        let main = screens.iter().find(|(_, main)| *main).or(screens.iter().next());
+        if !within_reach(&place, &all)
+            && let Some((m, _)) = main
+        {
             let (w, h) = (m.physical_width, m.physical_height);
             let size = UVec2::new(w * 45 / 100, h * 86 / 100);
             window.resolution.set_physical_resolution(size.x, size.y);
@@ -527,6 +541,18 @@ mod tests {
         let size = app.world().resource::<Scan>().told.size;
         let mut desk = app.world_mut().resource_mut::<Desk>();
         (0..200).map(|_| desk.rig.step(0.05, &Scene { phone: None, lens: None, size, aspect: 1000.0 / 700.0, cut: 0.0, scale: 1.0 })).last().unwrap()
+    }
+
+    #[test]
+    fn a_window_whose_screen_is_gone_is_not_opened_there() {
+        let (left, main) = ((IVec2::new(-1920, 200), UVec2::new(1920, 1080)), (IVec2::ZERO, UVec2::new(2560, 1440)));
+        let on_left = Place { at: [-1500, 260], size: [1152, 900] };
+        assert!(within_reach(&on_left, &[main, left]) && !within_reach(&on_left, &[main]));
+        // over the edge, but there is something to take hold of; and not
+        for (at, reach) in [([2400, 60], true), ([2500, 60], false), ([-900, 60], true), ([-1100, 60], false), ([1400, 1390], true), ([1400, 1430], false), ([1400, -300], false), ([7000, 60], false)] {
+            assert_eq!(within_reach(&Place { at, size: [1152, 900] }, &[main]), reach, "{at:?}");
+        }
+        assert!(!within_reach(&Place::default(), &[main]), "it never stood anywhere");
     }
 
     #[test]

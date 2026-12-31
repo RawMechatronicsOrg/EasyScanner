@@ -1,6 +1,7 @@
 //! Follows a scan on threads of its own, so that a feed that is slow, or gone, never holds the picture up: asks for the state, takes what is new of the cloud, and
 //! hands it to whoever draws. What was taken stays, whatever becomes of the feed; when it answers again it goes on from there.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -31,6 +32,8 @@ pub enum Link {
     There,
     /// It answered, and does no more.
     Gone,
+    /// It keeps to a version of the feed that this program does not know.
+    TooNew,
     /// Read from a folder: there is nobody to answer.
     Folder,
 }
@@ -56,6 +59,8 @@ pub struct Told {
     pub here_ms: Option<f32>,
     /// `used` as it was told, to tell the pace by: (when, how many).
     pub paces: Vec<(Instant, u64)>,
+    /// This program broke off at what it was told, and tries again.
+    pub stumbled: bool,
     /// It is the preview of a scan of a thing: no colours, and no surface to be measured.
     pub thing: bool,
 }
@@ -71,6 +76,8 @@ impl Told {
 struct Both {
     told: Mutex<Told>,
     room: Mutex<Room>,
+    /// Whether anything was handed over to be drawn since all of it went, and when that was.
+    screen: Mutex<(bool, Option<Instant>)>,
     /// Another room, or the same begun anew: what was asked with numbers of the one before is asked from the beginning.
     turn: AtomicU64,
     over: AtomicBool,
@@ -87,6 +94,9 @@ fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// For how long nobody may answer before it is said, s: as many times as it is asked meanwhile.
 const SILENT: Duration = Duration::from_secs(3);
+/// At least so long what is on the screen stays before all of it may go: a picture that comes and goes again and again is a flash, and a danger for people with
+/// photosensitive epilepsy, whatever feed asks for it.
+const STAYS: Duration = Duration::from_secs(2);
 /// The pace is told over so long.
 pub const PACE_S: f32 = 8.0;
 
@@ -97,12 +107,11 @@ impl Follow {
         let (mut room, mut now) = (Get::new(address)?, Get::new(address)?);
         let mut thing = host.map(Get::new).transpose()?;
         let follow = Follow(both.clone());
-        let (b, d) = (both.clone(), draws.clone());
-        thread::Builder::new().name("room".into()).spawn(move || b.follow_room(&mut room, &*d))?;
-        let b = both.clone();
-        thread::Builder::new().name("newest frame".into()).spawn(move || b.follow_frames(&mut now))?;
+        let d = draws.clone();
+        both.clone().keep_at("room", move |b| b.follow_room(&mut room, &*d))?;
+        both.clone().keep_at("newest frame", move |b| b.follow_frames(&mut now))?;
         if let Some(mut g) = thing.take() {
-            thread::Builder::new().name("thing".into()).spawn(move || both.follow_thing(&mut g, &*draws))?;
+            both.keep_at("thing", move |b| b.follow_thing(&mut g, &*draws))?;
         }
         Ok(follow)
     }
@@ -112,6 +121,9 @@ impl Follow {
         let read = |name: &str| std::fs::read(folder.join(name)).map_err(|e| format!("{}: {e}", folder.join(name).display()));
         let state = State::read(&read("room.json")?).ok_or_else(|| format!("{}: no room.json that can be read", folder.display()))?;
         let grid = state.grid.clone().ok_or_else(|| format!("{}: its room.json has no grid", folder.display()))?;
+        if state.too_new() {
+            return Err(format!("{}: it was made by a newer Scan Tool; build this window anew", folder.display()));
+        }
         let (_, pieces) = feed::pieces(&read("room.bin")?).ok_or_else(|| format!("{}: its room.bin breaks off", folder.display()))?;
         let both = Both::default();
         held(&both.room).on(&grid);
@@ -141,6 +153,17 @@ impl Drop for Follow {
 }
 
 impl Both {
+    /// A thread that does `what`, and begins it anew where it breaks off, whatever that was: a window that no longer follows, and does not say so, were worse.
+    fn keep_at(self: Arc<Both>, name: &str, mut what: impl FnMut(&Both) + Send + 'static) -> std::io::Result<()> {
+        thread::Builder::new().name(name.into()).spawn(move || {
+            while catch_unwind(AssertUnwindSafe(|| what(&self))).is_err() {
+                held(&self.told).stumbled = true;
+                self.wait(1.0);
+            }
+        })?;
+        Ok(())
+    }
+
     fn wait(&self, s: f32) {
         thread::sleep(Duration::from_secs_f32(s));
     }
@@ -159,7 +182,7 @@ impl Both {
             if room.put(number, dots) {
                 let seldom = room.seldom(number);
                 drop(room);
-                draws.put(u64::from(number.unsigned_abs()), corner, grid.span, &for_draws, seldom);
+                self.hand_over(draws, number, corner, grid.span, &for_draws, seldom);
                 new = true;
             }
         }
@@ -168,10 +191,11 @@ impl Both {
 
     /// Which pieces were seen little: they get another tag.
     fn mark(&self, state: &State, grid: &Grid, draws: &dyn Draws) {
-        let Some(seldom) = &state.seldom else { return };
+        // where nobody says it any more, as of a room that was finished with --steady, what was said before is not true of it
+        let seldom = state.seldom.as_deref().unwrap_or(&[]);
         let other = held(&self.room).mark(seldom);
         for (number, corner, dots) in &other {
-            draws.put(u64::from(number.unsigned_abs()), *corner, grid.span, dots, seldom.contains(number));
+            self.hand_over(draws, *number, *corner, grid.span, dots, seldom.contains(number));
         }
         if !other.is_empty() {
             let share = held(&self.room).share_seldom();
@@ -187,9 +211,26 @@ impl Both {
         (t.dots, t.area, t.size, t.bytes, t.seldom) = (dots, area, size, bytes, seldom);
     }
 
+    fn hand_over(&self, draws: &dyn Draws, number: i32, low: Vec3, span: f32, dots: &[Dot], seldom: bool) {
+        held(&self.screen).0 = true;
+        draws.put(u64::from(number.unsigned_abs()), low, span, dots, seldom);
+    }
+
+    /// All that is drawn goes, for something else is to come; not before it was there for a while.
+    fn wipe(&self, draws: &dyn Draws) {
+        let mut screen = held(&self.screen);
+        if screen.0 {
+            if let Some(left) = screen.1.and_then(|at| STAYS.checked_sub(at.elapsed())) {
+                thread::sleep(left);
+            }
+            draws.clear();
+            *screen = (false, Some(Instant::now()));
+        }
+    }
+
     fn begin_anew(&self, draws: &dyn Draws) {
+        self.wipe(draws);
         held(&self.room).clear();
-        draws.clear();
         self.turn.fetch_add(1, Ordering::Relaxed);
         *held(&self.told) = Told::default();
     }
@@ -197,6 +238,10 @@ impl Both {
     fn follow_room(&self, get: &mut Get, draws: &dyn Draws) {
         // the version we have, the one that was told last, and of which room; when somebody last had one
         let (mut version, mut last, mut of, mut heard) = (0, None, None::<Option<String>>, Instant::now());
+        if held(&self.told).stumbled {
+            // nobody knows what of it was drawn: all is taken once more, and what is on the screen stays till then
+            held(&self.room).empty();
+        }
         while self.goes_on() {
             let asked = Instant::now();
             let answer = get.get("/state");
@@ -239,6 +284,14 @@ impl Both {
                 continue;
             };
             heard = asked;
+            if state.too_new() {
+                *held(&self.has_room) = true;
+                let mut t = held(&self.told);
+                (t.link, t.thing) = (Link::TooNew, false);
+                drop(t);
+                self.wait(1.0);
+                continue;
+            }
             let mut has_room = held(&self.has_room);
             let thing = held(&self.told).thing;
             if of.as_ref() != Some(&state.out) || thing || state.version.is_some_and(|v| v < version) {
@@ -267,7 +320,7 @@ impl Both {
             let (mut new, mut whole) = (false, true);
             if let Some(grid) = &state.grid {
                 if !held(&self.room).on(grid) {
-                    draws.clear();
+                    self.wipe(draws);
                     self.measure();
                     version = 0;
                 }
@@ -296,6 +349,7 @@ impl Both {
             if new && let Some(ms) = drawn_ms {
                 held(&self.told).here_ms = Some(ms + asked.elapsed().as_secs_f32() * 1000.0);
             }
+            held(&self.told).stumbled = false;
             self.wait(if done { 1.0 } else if whole { 0.35 } else { 0.1 });
         }
     }
@@ -355,8 +409,9 @@ impl Both {
                 }
                 have = number;
                 let (grid, dots) = as_piece(&dots);
-                if !held(&self.room).on(&grid) {
-                    draws.clear();
+                // it grows beyond its bounds many times a second, and is one piece that brings its own: the new takes the place of the old, and nothing is wiped
+                if !held(&self.room).on(&grid) && dots.is_empty() {
+                    self.hand_over(draws, 0, grid.low, grid.span, &[], false);
                 }
                 self.take(&grid, vec![(0, dots)], draws);
                 self.measure();
@@ -378,6 +433,7 @@ impl Both {
                     (have, ts) = (0, 0);
                 }
             }
+            t.stumbled = false;
             drop(t);
             drop(has_room);
             self.wait(if there { 0.12 } else { 0.8 });
