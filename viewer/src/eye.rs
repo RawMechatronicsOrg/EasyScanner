@@ -22,7 +22,7 @@ use faf_cloud::{Cloud, CloudLook, CloudPictures, CloudPlugin, Lens, PictureDesk}
 use serde_json::Value;
 
 use crate::feed::json;
-use crate::film::{Encoder, NEAREST, Pack, THIRD, WIDE};
+use crate::film::{Encoder, From, NEAREST, Pack, THIRD, WIDE};
 use crate::follow::Follow;
 use crate::http::Get;
 use crate::window::ToCard;
@@ -326,7 +326,7 @@ impl Camera {
 fn film(both: &Both, asked: &Receiver<(Asked, PictureDesk)>, ffmpeg: &std::path::Path, post: Get) {
     let mut post = Some(post);
     let mut pack: Option<(Pack, Encoder, Sender<(Asked, [f32; 2])>)> = None;
-    let mut waiting = VecDeque::new();
+    let (mut waiting, mut before) = (VecDeque::new(), None::<Instant>);
     while both.goes_on() {
         match asked.recv_timeout(if waiting.is_empty() { Duration::from_millis(200) } else { Duration::from_micros(300) }) {
             Ok(a) => waiting.push_back(a),
@@ -359,7 +359,8 @@ fn film(both: &Both, asked: &Receiver<(Asked, PictureDesk)>, ffmpeg: &std::path:
             }
         }
         let Some((p, encoder, tell)) = &mut pack else { continue };
-        p.lay(&picture.rgba, &picture.depth);
+        let dt = before.replace(picture.asked).map_or(1.0, |b| picture.asked.duration_since(b).as_secs_f32());
+        p.lay(&picture.rgba, &picture.depth, From { turn: a.turn, place: a.place, lens: a.lens }, dt);
         let laid = ms(Instant::now());
         let _ = tell.send((a, [drawn, laid]));
         if let Err(e) = encoder.put(&p.nv12) {
