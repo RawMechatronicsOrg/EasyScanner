@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
-use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
+use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::window::{Monitor, PrimaryMonitor, PrimaryWindow, WindowPosition, WindowResolution};
 use bevy::winit::{UpdateMode, WinitSettings};
@@ -122,6 +122,8 @@ pub struct Free(pub Vec2);
 pub struct Hand {
     /// Where the button went down, px, and whether it is dragged since.
     down: Option<(Vec2, bool)>,
+    /// Where it was a picture ago.
+    was: Option<Vec2>,
     /// When and where it was last clicked.
     clicked: Option<(f32, Vec2)>,
     /// What lies under it while something is measured.
@@ -143,7 +145,12 @@ pub struct Scan {
 
 impl Scan {
     pub fn scene(&self, aspect: f32, cut: f32) -> Scene {
-        Scene { phone: self.phone(), lens: self.told.state.lens, size: self.told.size, aspect, cut }
+        Scene { phone: self.phone(), lens: self.told.state.lens, size: self.told.size, aspect, cut, scale: self.scale() }
+    }
+
+    /// How large all of it is beside a room.
+    pub fn scale(&self) -> f32 {
+        if self.told.thing { 0.22 } else { 1.0 }
     }
 
     /// The camera of the phone, by the newest frame that has a pose, or by the state where nobody tells of frames.
@@ -269,26 +276,38 @@ fn take(mut scan: ResMut<Scan>, clouds: Query<&Cloud>, times: Res<DiagnosticsSto
     }
 }
 
+/// What lies under a place of the window, px.
+fn under(at: Vec2, free: Vec2, desk: &Desk, scan: &Scan) -> Option<Vec3> {
+    let shot = desk.rig.shot();
+    let to = shot.through(Vec2::new(at.x / free.x * 2.0 - 1.0, 1.0 - at.y / free.y * 2.0), free.x / free.y);
+    // six pixels wide, whatever the lens
+    let near = 6.0 / free.y * 2.0 * (shot.fov / 2.0).tan();
+    let below = scan.told.size.filter(|_| desk.cut() > 0.0).map_or(f32::MAX, |s| s.low + s.height * (1.0 - desk.cut()));
+    scan.follow.hit(shot.eye, to, near, below)
+}
+
 /// The mouse: turned with the left button, moved with the right or the middle one, nearer with the wheel; a double click says what is looked at.
 fn hand(
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     buttons: Res<ButtonInput<MouseButton>>,
-    (went, wheel): (Res<AccumulatedMouseMotion>, Res<AccumulatedMouseScroll>),
+    wheel: Res<AccumulatedMouseScroll>,
     over: Query<&Interaction>,
     (mut desk, mut hand, scan, free, time): (ResMut<Desk>, ResMut<Hand>, Res<Scan>, Res<Free>, Res<Time<Real>>),
 ) {
     hand.idle += time.delta_secs();
     let Some(window) = window else { return };
     let (size, Some(at)) = (Vec2::new(window.width(), window.height()), window.cursor_position()) else {
-        (hand.down, hand.over) = (None, None);
+        (hand.down, hand.over, hand.was) = (None, None, None);
         return;
     };
     let on_button = over.iter().any(|i| *i != Interaction::None);
     let any = buttons.get_pressed().next().is_some();
-    if any || went.delta != Vec2::ZERO || wheel.delta != Vec2::ZERO {
+    // by where it is, not by how far the hand moved it: so it is right on another computer's screen too
+    let went = at - hand.was.replace(at).unwrap_or(at);
+    if any || went != Vec2::ZERO || wheel.delta != Vec2::ZERO {
         hand.idle = 0.0;
     }
-    let by = went.delta / size.y.max(1.0);
+    let by = went / size.y.max(1.0);
     if buttons.just_pressed(MouseButton::Left) && !on_button {
         hand.down = Some((at, false));
     }
@@ -304,26 +323,18 @@ fn hand(
     if wheel.delta.y != 0.0 && !on_button {
         desk.rig.zoom(if wheel.unit == MouseScrollUnit::Line { wheel.delta.y } else { wheel.delta.y / 40.0 });
     }
-    let under = |desk: &Desk| {
-        let (shot, size) = (desk.rig.shot(), free.0);
-        let to = shot.through(Vec2::new(at.x / size.x * 2.0 - 1.0, 1.0 - at.y / size.y * 2.0), size.x / size.y);
-        // six pixels wide, whatever the lens
-        let near = 6.0 / size.y * 2.0 * (shot.fov / 2.0).tan();
-        let below = scan.told.size.filter(|_| desk.cut() > 0.0).map_or(f32::MAX, |s| s.low + s.height * (1.0 - desk.cut()));
-        scan.follow.hit(shot.eye, to, near, below)
-    };
     if buttons.just_released(MouseButton::Left)
         && let Some((_, false)) = hand.down.take()
     {
         let now = time.elapsed_secs();
         if hand.clicked.take().is_some_and(|(t, p)| now - t < DOUBLE_S && p.distance(at) < STILL_PX) {
-            if let Some(p) = under(&desk) {
+            if let Some(p) = under(at, free.0, &desk, &scan) {
                 desk.rig.look_at(p);
             }
         } else {
             hand.clicked = Some((now, at));
             if desk.measure.is_some()
-                && let Some(p) = under(&desk)
+                && let Some(p) = under(at, free.0, &desk, &scan)
             {
                 desk.point(p);
             }
@@ -333,7 +344,7 @@ fn hand(
         hand.down = None;
     }
     let measures = desk.measure.as_ref().is_some_and(|m| m.len() < 2) && !any && !on_button;
-    let seen = if measures { under(&desk) } else { None };
+    let seen = if measures { under(at, free.0, &desk, &scan) } else { None };
     hand.over = seen;
 }
 
@@ -359,7 +370,7 @@ fn look(time: Res<Time<Real>>, scan: Res<Scan>, mut desk: ResMut<Desk>, eye: Sin
     let (mut at, mut projection, camera) = eye.into_inner();
     let Some(size) = camera.logical_viewport_size().filter(|s| s.x > 1.0 && s.y > 1.0) else { return };
     // the words keep their share of a small window, and do not grow without end in a large one
-    let to = (size.y / 1000.0).min(size.x / 1250.0).clamp(0.62, 1.5);
+    let to = (size.y / 1000.0).min(size.x / 1360.0).clamp(0.62, 1.5);
     if (scale.0 - to).abs() > 0.01 {
         scale.0 = to;
     }
@@ -371,7 +382,7 @@ fn look(time: Res<Time<Real>>, scan: Res<Scan>, mut desk: ResMut<Desk>, eye: Sin
     *at = Transform { translation: shot.eye, rotation: shot.turn, scale: Vec3::ONE };
     // a lens that looks past the middle of the window, to the middle of what the strip leaves of it
     let f = 0.5 * left.y / (0.5 * shot.fov).tan();
-    *projection = Lens { width: size.x as u32, height: size.y as u32, fx: f, fy: f, cx: 0.5 * left.x - 0.5, cy: 0.5 * left.y - 0.5 }.projection(0.03);
+    *projection = Lens { width: size.x as u32, height: size.y as u32, fx: f, fy: f, cx: 0.5 * left.x - 0.5, cy: 0.5 * left.y - 0.5 }.projection(0.03 * scan.scale());
     let (low, high) = scan.told.size.map_or((0.0, 2.5), |s| (s.low, s.high));
     let colour = match desk.paint {
         Paint::Picture => ColourBy::Own,
@@ -455,5 +466,116 @@ fn keep_place(mut window: Single<&mut Window, With<PrimaryWindow>>, screen: Opti
     if time.elapsed_secs() - *since > 1.0 {
         *place = now;
         now.keep();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::made;
+
+    /// The room that is made up, looked at from its middle along x, in a window of 1000 x 800 of which the strip takes 100.
+    fn app() -> (App, Entity) {
+        struct Nobody;
+        impl Draws for Nobody {
+            fn put(&self, _: u64, _: Vec3, _: f32, _: &[Dot], _: bool) {}
+            fn clear(&self) {}
+        }
+        let d = std::env::temp_dir().join(format!("easyscanner-hand-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let grid = made::grid(0.01);
+        std::fs::write(d.join("room.json"), made::state(&grid, 7, serde_json::json!({"size_mm": [4000, 3000, 2500]}))).unwrap();
+        std::fs::write(d.join("room.bin"), made::cloud(7, &made::room(&grid, 0.0))).unwrap();
+        let follow = Follow::folder(&d, &Nobody).unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+        let mut app = App::new();
+        let told = follow.told();
+        let mut desk = Desk::new(View::Free);
+        for _ in 0..200 {
+            desk.rig.step(0.05, &Scene { phone: None, lens: None, size: told.size, aspect: 1000.0 / 700.0, cut: 0.0, scale: 1.0 });
+        }
+        app.insert_resource(desk).insert_resource(Scan { follow, told, own: Own::default(), dark: false, lit: None }).insert_resource(Free(Vec2::new(1000.0, 700.0)));
+        app.init_resource::<Hand>().init_resource::<ButtonInput<MouseButton>>().init_resource::<AccumulatedMouseScroll>().init_resource::<Time<Real>>().add_systems(Update, hand);
+        let w = app.world_mut().spawn((Window { resolution: WindowResolution::new(1000, 800), ..default() }, PrimaryWindow)).id();
+        (app, w)
+    }
+
+    fn at(app: &mut App, w: Entity, x: f32, y: f32) {
+        app.world_mut().get_mut::<Window>(w).unwrap().set_cursor_position(Some(Vec2::new(x, y)));
+        app.update();
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+    }
+
+    fn button(app: &mut App, w: Entity, down: bool, x: f32, y: f32) {
+        let mut b = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+        if down { b.press(MouseButton::Left) } else { b.release(MouseButton::Left) }
+        at(app, w, x, y);
+    }
+
+    fn click(app: &mut App, w: Entity, x: f32, y: f32) {
+        at(app, w, x, y);
+        button(app, w, true, x, y);
+        button(app, w, false, x, y);
+    }
+
+    fn lies(app: &App, x: f32, y: f32) -> Vec3 {
+        under(Vec2::new(x, y), Vec2::new(1000.0, 700.0), app.world().resource::<Desk>(), app.world().resource::<Scan>()).unwrap()
+    }
+
+    fn settled(app: &mut App) -> crate::rig::Shot {
+        let size = app.world().resource::<Scan>().told.size;
+        let mut desk = app.world_mut().resource_mut::<Desk>();
+        (0..200).map(|_| desk.rig.step(0.05, &Scene { phone: None, lens: None, size, aspect: 1000.0 / 700.0, cut: 0.0, scale: 1.0 })).last().unwrap()
+    }
+
+    #[test]
+    fn dragged_it_turns_and_a_click_that_trembles_is_still_one() {
+        let (mut app, w) = app();
+        let was = settled(&mut app);
+        at(&mut app, w, 500.0, 300.0);
+        button(&mut app, w, true, 500.0, 300.0);
+        at(&mut app, w, 503.0, 301.0);
+        assert!(settled(&mut app).turn.angle_between(was.turn) < 1e-3, "three pixels are no drag");
+        for i in 1..=10 {
+            at(&mut app, w, 500.0 + 20.0 * i as f32, 300.0);
+        }
+        button(&mut app, w, false, 700.0, 300.0);
+        let now = settled(&mut app);
+        assert!(now.turn.angle_between(was.turn) > 0.4 && now.eye.distance(was.eye) > 1.0);
+        // the hand goes on, and the room does not
+        at(&mut app, w, 200.0, 300.0);
+        assert!(settled(&mut app).turn.angle_between(now.turn) < 1e-3);
+    }
+
+    #[test]
+    fn a_double_click_brings_a_place_to_the_middle_and_two_apart_do_not() {
+        let (mut app, w) = app();
+        let was = settled(&mut app);
+        click(&mut app, w, 420.0, 420.0);
+        click(&mut app, w, 520.0, 300.0);
+        assert!(settled(&mut app).eye.distance(was.eye) < 1e-3);
+        app.world_mut().resource_mut::<Hand>().clicked = None;
+        let place = lies(&app, 420.0, 420.0);
+        click(&mut app, w, 420.0, 420.0);
+        click(&mut app, w, 420.0, 420.0);
+        let now = settled(&mut app);
+        assert!((place - now.eye).normalize().dot(now.ahead()) > 0.9999 && (place.distance(now.eye) - 1.6).abs() < 0.02, "{place} {now:?}");
+    }
+
+    #[test]
+    fn two_clicks_measure_and_the_third_begins_anew() {
+        let (mut app, w) = app();
+        app.world_mut().resource_mut::<Desk>().does(Does::Measure);
+        assert_eq!(app.world().resource::<Desk>().hint(), Some("Click the first place"));
+        let (a, b) = (lies(&app, 450.0, 380.0), lies(&app, 560.0, 330.0));
+        click(&mut app, w, 450.0, 380.0);
+        at(&mut app, w, 560.0, 330.0);
+        let far = |app: &App| app.world().resource::<Desk>().measured(app.world().resource::<Hand>()).map(|(a, b)| a.distance(b));
+        assert!((far(&app).unwrap() - a.distance(b)).abs() < 1e-3, "it goes along with the mouse");
+        click(&mut app, w, 560.0, 330.0);
+        at(&mut app, w, 100.0, 100.0);
+        assert!((far(&app).unwrap() - a.distance(b)).abs() < 1e-3 && a.distance(b) > 0.3);
+        click(&mut app, w, 500.0, 350.0);
+        assert!(app.world().resource::<Desk>().hint() == Some("Click the second place"));
     }
 }

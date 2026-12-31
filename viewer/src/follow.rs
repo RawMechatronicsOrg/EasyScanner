@@ -206,6 +206,8 @@ impl Both {
             let Some(state) = state else {
                 let mut t = held(&self.told);
                 t.link = match (&answer, t.link) {
+                    // whether a thing is there is for its own thread to say
+                    (_, l) if t.thing => l,
                     // whoever answers has none; what is on the screen stays there all the same
                     (Ok(_), Link::Waiting | Link::NoRoom) => Link::NoRoom,
                     (_, l) if heard.elapsed() < SILENT => l,

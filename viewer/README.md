@@ -85,4 +85,5 @@ target/release/easyscanner-viewer --room http://127.0.0.1:8872/room
 
 `cargo test --release`; `python -m pytest .` for the two in Python, which want numpy. The guide's switch is `research/lines/window.py`, its tests `test_window.py` there.
 
-The fonts are the app's, [Geist](https://github.com/vercel/geist-font) (OFL 1.1).
+**Licences.** This program: Apache-2.0, as the repository. What it names: FAF, [Bevy](https://bevy.org) 0.19, `serde`, `bytemuck`: MIT or Apache-2.0. What those bring is the same, or BSD, Zlib, ISC, CC0, and for
+the setting of words Unicode's own data (Unicode-3.0). The fonts are the app's, [Geist](https://github.com/vercel/geist-font) (OFL 1.1).

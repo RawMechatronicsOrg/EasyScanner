@@ -53,7 +53,7 @@ impl Shot {
 }
 
 /// What there is to look at.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Scene {
     /// The camera of the phone: where it is, and its axes, x right, y down, z ahead.
     pub phone: Option<(Vec3, Mat3)>,
@@ -63,6 +63,8 @@ pub struct Scene {
     pub aspect: f32,
     /// How much of the height is cut off at the top, 0 to 1.
     pub cut: f32,
+    /// How large what is scanned is beside a room, 1: a thing on a table is seen from nearer.
+    pub scale: f32,
 }
 
 /// Round a place, from so far.
@@ -109,12 +111,13 @@ pub struct Rig {
     /// From above: moved aside by, and nearer by.
     aside: Vec2,
     nearer: f32,
+    scale: f32,
 }
 
 impl Rig {
     pub fn new(view: View) -> Rig {
         let orbit = Orbit { at: Vec3::new(0.0, 0.0, 0.8), round: -0.9, up: 0.9, far: 7.0 };
-        Rig { view, now: orbit.shot(), from: None, orbit, goal: orbit, untouched: true, own: None, behind: None, quarters: 0, aside: Vec2::ZERO, nearer: 1.0 }
+        Rig { view, now: orbit.shot(), from: None, orbit, goal: orbit, untouched: true, own: None, behind: None, quarters: 0, aside: Vec2::ZERO, nearer: 1.0, scale: 1.0 }
     }
 
     pub fn view(&self) -> View {
@@ -136,7 +139,7 @@ impl Rig {
     /// From a view that follows something to one that stays where it is just now, so that a hand can turn it.
     fn free(&mut self) {
         if self.view != View::Free {
-            self.orbit = Orbit::from(&self.now, if self.view == View::Phone { 1.5 } else { 2.5 });
+            self.orbit = Orbit::from(&self.now, self.scale * if self.view == View::Phone { 1.5 } else { 2.5 });
             self.goal = self.orbit;
             (self.view, self.untouched) = (View::Free, false);
             self.from = Some((self.now, 0.0));
@@ -169,7 +172,7 @@ impl Rig {
             return;
         }
         self.free();
-        self.goal.far = (self.goal.far * (-0.12 * by).exp()).clamp(0.15, 40.0);
+        self.goal.far = (self.goal.far * (-0.12 * by).exp()).clamp(0.05, 40.0);
     }
 
     /// On foot: `to` right, ahead and up, each -1 to 1, for `dt`.
@@ -188,7 +191,7 @@ impl Rig {
         let far = self.now.eye.distance(at);
         self.free();
         self.orbit = Orbit { far, ..Orbit::from(&self.now, far) };
-        self.goal = Orbit { at, far: far.min(1.6), ..self.orbit };
+        self.goal = Orbit { at, far: far.min(1.6 * self.scale), ..self.orbit };
         self.from = None;
     }
 
@@ -207,9 +210,10 @@ impl Rig {
     /// `dt` later. -> where it is looked from then
     pub fn step(&mut self, dt: f32, scene: &Scene) -> Shot {
         self.follow(dt, scene);
+        self.scale = scene.scale;
         if self.untouched && let Some(s) = scene.size {
             let half = 0.5 * Vec3::new(s.length, s.width, s.height).length();
-            self.goal = Orbit { at: s.middle, far: (half / (FOV / 2.0).sin() / (1.05 * scene.aspect).min(1.0) * 0.8).max(1.0), round: s.turn - 1.0, up: 0.85 };
+            self.goal = Orbit { at: s.middle, far: (half / (FOV / 2.0).sin() / (1.05 * scene.aspect).min(1.0) * 0.8).max(scene.scale), round: s.turn - 1.0, up: 0.85 };
         }
         let k = share(dt, 0.12);
         let o = &mut self.orbit;
@@ -219,7 +223,7 @@ impl Rig {
         o.far *= (self.goal.far / o.far).powf(k);
         let to = match self.view {
             View::Phone => self.of_phone(scene),
-            View::Behind => self.of_behind(),
+            View::Behind => self.of_behind(scene.scale),
             View::Free => Some(self.orbit.shot()),
             View::Above => self.of_above(scene),
         };
@@ -277,9 +281,10 @@ impl Rig {
         if self.quarters % 2 == 0 { (x, y) } else { (y, x) }
     }
 
-    fn of_behind(&self) -> Option<Shot> {
+    fn of_behind(&self, scale: f32) -> Option<Shot> {
         let (place, ahead) = self.behind?;
-        Some(Shot::to(place - (BEHIND[0] * ahead).extend(-BEHIND[1]), place + (BEHIND[2] * ahead).extend(-0.1), Vec3::Z, FOV * 1.1))
+        let [back, above, before] = BEHIND.map(|m| m * scale);
+        Some(Shot::to(place - (back * ahead).extend(-above), place + (before * ahead).extend(-0.1 * scale), Vec3::Z, FOV * 1.1))
     }
 
     fn of_above(&self, scene: &Scene) -> Option<Shot> {
@@ -310,7 +315,7 @@ mod tests {
         // it looks along +x and stands: the right of its picture is down
         let axes = Mat3::from_cols(Vec3::NEG_Z, Vec3::Y, Vec3::X);
         let size = Size { length: 4.0, width: 3.0, height: 2.5, middle: Vec3::new(1.0, 2.0, 1.25), low: 0.0, high: 2.5, turn: 0.3 };
-        Scene { phone: Some((Vec3::new(0.5, 0.0, 1.4), axes)), lens: Some(LENS), size: Some(size), aspect: 1.6, cut: 0.28 }
+        Scene { phone: Some((Vec3::new(0.5, 0.0, 1.4), axes)), lens: Some(LENS), size: Some(size), aspect: 1.6, cut: 0.28, scale: 1.0 }
     }
 
     /// Where a place is in the picture, -1 to 1, right and up.

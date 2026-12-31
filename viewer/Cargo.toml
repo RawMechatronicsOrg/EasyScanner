@@ -4,6 +4,7 @@
 name = "easyscanner-viewer"
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
 description = "The room that is being scanned, as it grows, in a window beside the guide's page: the cloud, the phone, the laser's line and what is known of them in numbers"
 
 [workspace]
@@ -13,7 +14,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 bytemuck = { version = "1.25", features = ["derive"] }
 # what draws the cloud
-faf-cloud = { git = "https://github.com/RawMechatronicsOrg/FAF-thegamengine", rev = "bd143e3ca4e8b86582dc5624594d810e4e8479bc" }
+faf-cloud = { git = "https://github.com/RawMechatronicsOrg/FAF-thegamengine", rev = "c59112a362ded8e1ff723a52ea937d03dfbd3c1f" }
 
 # No more of it than a window with a cloud, lines and words asks for.
 [dependencies.bevy]

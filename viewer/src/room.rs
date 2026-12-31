@@ -45,6 +45,11 @@ pub struct Size {
     pub turn: f32,
 }
 
+/// Up to where a surface may reach that begins at `first`, where a look `near` wide falls on it: one that is seen at a slant lies as deep as it is wide there, and more.
+fn deep(first: f32, near: f32) -> f32 {
+    first + (8.0 * near * first).max(0.03)
+}
+
 /// Where most of these end on either side.
 fn ends(v: impl Iterator<Item = f32>) -> (f32, f32) {
     let mut v: Vec<f32> = v.collect();
@@ -180,34 +185,31 @@ impl Room {
         Some(Size { length: a.max(b), width: a.min(b), height: z1 - z0, middle, low: z0, high: z1, turn })
     }
 
-    /// The point a look from `eye` along `ahead` falls on: the nearest of those that lie within `near` of the way the look goes, that at 1 m; what turns its back is
-    /// not there, as it is not drawn. `below`: only what lies lower.
+    /// The point a look from `eye` along `ahead` falls on: of the first surface there, that nearest to the way the look goes, and none further from it than `near` times
+    /// its range. What turns its back is not there, as it is not drawn. `below`: only what lies lower.
     pub fn hit(&self, eye: Vec3, ahead: Vec3, near: f32, below: f32) -> Option<Vec3> {
         let grid = self.grid.as_ref()?;
         let (from, along, k) = (up(eye), up(ahead.normalize_or_zero()), grid.span / 65535.0);
         let round = grid.span * 0.87;
-        let mut best: Option<(f32, Vec3)> = None;
+        let (mut first, mut met) = (f32::MAX, Vec::new());
         for p in self.pieces.values() {
             let to = p.corner + Vec3::splat(grid.span / 2.0) - from;
             let far = to.dot(along);
-            if far < -round || best.is_some_and(|(b, _)| far - round > b) || (to - far * along).length() > round + near * far.max(0.0) {
+            if far < -round || far - round > deep(first, near) || (to - far * along).length() > round + near * far.max(0.0) {
                 continue;
             }
             for d in &p.dots {
                 let to = p.corner + Vec3::from(d.at.map(f32::from)) * k - from;
                 let z = to.dot(along);
-                // the first surface, and on it the point nearest to the look: 3 cm further off count as much as the whole width of the look
-                let aside = (to - z * along).length() / (near * z.max(0.05));
-                if z < 0.05 || aside > 1.0 || direction(d.normal).dot(along) > 0.0 && d.normal != [0, 0] || from.z + to.z < -below {
+                let aside = (to - z * along).length();
+                if z < 0.05 || aside > near * z || direction(d.normal).dot(along) > 0.0 && d.normal != [0, 0] || from.z + to.z < -below {
                     continue;
                 }
-                let worth = z + 0.03 * aside;
-                if best.is_none_or(|(b, _)| worth < b) {
-                    best = Some((worth, from + to));
-                }
+                first = first.min(z);
+                met.push((z, aside, from + to));
             }
         }
-        best.map(|(_, p)| up(p))
+        met.iter().filter(|m| m.0 <= deep(first, near)).min_by(|a, b| a.1.total_cmp(&b.1)).map(|m| up(m.2))
     }
 }
 
@@ -299,5 +301,8 @@ mod tests {
         let p = r.hit(Vec3::new(0.3, 0.2, 5.0), Vec3::NEG_Z, 0.006, 0.8).unwrap();
         assert!((p.z + 1.25).abs() < 0.001, "{p}");
         assert!(r.hit(Vec3::new(9.0, 9.0, 9.0), Vec3::ONE, 0.01, 99.0).is_none());
+        // at a slant it is still the point that is looked at, and not the nearest of those about it
+        let to = Vec3::new(1.6, 0.0, -1.25);
+        assert!((r.hit(Vec3::ZERO, to, 0.01, 9.0).unwrap() - to).length() < 0.012);
     }
 }

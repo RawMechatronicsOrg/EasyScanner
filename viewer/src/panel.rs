@@ -131,9 +131,12 @@ fn lay_out(mut commands: Commands, mut fonts: ResMut<Assets<Font>>, eye: Single<
             b.spawn((word(Ink::Text, true, 54.0), Slot::Title));
             b.spawn((word(Ink::Soft, false, 24.0), Slot::More));
         });
-        // the small numbers, at the right, over the strip
-        all.spawn(Node { flex_grow: 1.0, min_height: px(0), justify_content: JustifyContent::FlexEnd, align_items: AlignItems::FlexEnd, padding: UiRect::all(px(16)), ..default() }).with_children(|b| {
-            b.spawn((Node { display: Display::None, flex_direction: FlexDirection::Column, padding: UiRect::axes(px(18), px(12)), row_gap: px(3), width: px(440), max_height: percent(100), overflow: Overflow::clip(), border_radius: BorderRadius::all(px(6)), ..default() }, BackgroundColor(sheet(false)), Sheet, Side)).with_children(|b| {
+        // over the strip: what the hand is to do, at the left; the small numbers, at the right
+        all.spawn(Node { flex_grow: 1.0, min_height: px(0), align_items: AlignItems::FlexEnd, padding: UiRect::all(px(16)), ..default() }).with_children(|b| {
+            b.spawn((Node { display: Display::None, padding: UiRect::axes(px(12), px(6)), border_radius: BorderRadius::all(px(4)), ..default() }, BackgroundColor(sheet(false)), Sheet, HintBox)).with_children(|b| {
+                b.spawn((word(Ink::Amber, false, 22.0), Slot::Hint));
+            });
+            b.spawn((Node { display: Display::None, flex_direction: FlexDirection::Column, padding: UiRect::axes(px(18), px(12)), row_gap: px(3), margin: UiRect::left(Val::Auto), width: px(440), max_height: percent(100), overflow: Overflow::clip(), border_radius: BorderRadius::all(px(6)), ..default() }, BackgroundColor(sheet(false)), Sheet, Side)).with_children(|b| {
                 for i in 0..ROWS {
                     b.spawn((Node { display: Display::None, justify_content: JustifyContent::SpaceBetween, column_gap: px(16), ..default() }, Row(i))).with_children(|r| {
                         r.spawn((word(Ink::Soft, false, 16.0), TextLayout::no_wrap(), Slot::Name(i)));
@@ -167,12 +170,9 @@ fn lay_out(mut commands: Commands, mut fonts: ResMut<Assets<Font>>, eye: Single<
         });
         // round all of it, where something is amiss
         all.spawn((Node { display: Display::None, position_type: PositionType::Absolute, width: percent(100), height: percent(100), border: UiRect::all(px(6)), ..default() }, BorderColor::all(Ink::Wrong.of(false)), Rim));
-        // beside what is measured, and what to do for it
+        // beside what is measured
         all.spawn((Node { display: Display::None, position_type: PositionType::Absolute, padding: UiRect::axes(px(10), px(3)), border_radius: BorderRadius::all(px(4)), ..default() }, BackgroundColor(sheet(false)), Sheet, TagBox)).with_children(|b| {
             b.spawn((word(Ink::Amber, true, 26.0), TextLayout::no_wrap(), Slot::Tag));
-        });
-        all.spawn((Node { display: Display::None, position_type: PositionType::Absolute, left: px(26), bottom: px(112), padding: UiRect::axes(px(12), px(6)), border_radius: BorderRadius::all(px(4)), ..default() }, BackgroundColor(sheet(false)), Sheet, HintBox)).with_children(|b| {
-            b.spawn((word(Ink::Amber, false, 20.0), Slot::Hint));
         });
     });
 }
@@ -229,7 +229,8 @@ fn say(scan: Res<Scan>, desk: Res<Desk>, mut words: Query<(&Slot, &mut Text, &mu
     if *edge != colour {
         *edge = colour;
     }
-    let to_do = desk.hint();
+    let untold = desk.paint == Paint::Seldom && scan.told.state.seldom.is_none() && scan.told.dots > 0;
+    let to_do = desk.hint().or(untold.then_some("This scan does not tell what was seen little"));
     show(&mut hint, to_do.is_some());
     for (slot, mut text, mut own, mut font) in &mut words {
         match slot {

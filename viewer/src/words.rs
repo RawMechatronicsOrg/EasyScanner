@@ -150,6 +150,8 @@ pub fn say_of(t: &Told) -> Say {
     match t.link {
         Link::Waiting => return say(Tone::Calm, "Waiting for the scan", "The room will grow here."),
         Link::NoRoom => return say(Tone::Calm, "No room yet", "It will grow here once a walk begins."),
+        // the stream of a scan ends with it
+        Link::Gone if t.thing => return say(Tone::Calm, "The scan is over", "What it had at its end stays here."),
         // a finished room needs nobody
         Link::Gone if !s.done => return say(Tone::Wrong, "The scan does not answer", if t.dots > 0 { "What was built stays here. It goes on by itself." } else { "It goes on by itself." }),
         _ => {}

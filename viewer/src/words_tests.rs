@@ -68,6 +68,10 @@ fn a_problem_is_said_and_only_the_one_that_matters() {
     t.state.done = true;
     assert_eq!(title(&t), "", "a finished room needs nobody");
 
+    t.state.done = false;
+    t.thing = true;
+    assert_eq!((title(&t).as_str(), say_of(&t).tone), ("The scan is over", Tone::Calm), "the stream of a thing ends with its scan");
+
     let mut t = told();
     t.state.camera = None;
     t.lost_since = Some(long_ago(20.0));

@@ -59,12 +59,13 @@ fn draw(scan: Res<Scan>, desk: Res<Desk>, hand: Res<Hand>, mut over: Gizmos<Over
             over.linestrip([corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0), corner(-1.0, -1.0)], colour.with_alpha(0.55));
         } else {
             let of = |x: f32, y: f32, z: f32| at + axes * Vec3::new(x, y, z);
+            let cone = CONE * scan.scale();
             let (a, b) = t.state.lens.map_or((0.67, 0.5), |l| (0.5 * l.width / l.fx, 0.5 * l.height / l.fy));
             let round = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)];
             over.linestrip(round.map(|(x, y)| of(x * PHONE.x, y * PHONE.y, 0.0)), colour);
-            over.linestrip(round.map(|(x, y)| of(x * a * CONE, y * b * CONE, CONE)), colour.with_alpha(0.7));
+            over.linestrip(round.map(|(x, y)| of(x * a * cone, y * b * cone, cone)), colour.with_alpha(0.7));
             for (x, y) in &round[..4] {
-                over.line(at, of(x * a * CONE, y * b * CONE, CONE), colour.with_alpha(0.7));
+                over.line(at, of(x * a * cone, y * b * cone, cone), colour.with_alpha(0.7));
             }
         }
     }

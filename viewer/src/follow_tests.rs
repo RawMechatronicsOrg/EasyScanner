@@ -225,6 +225,9 @@ fn a_scan_of_a_thing_is_shown_where_there_is_no_room() {
     assert!(held(&drawn.pieces)[&0] == 4000);
     until("the phone over it", || f.told().now.is_some());
     let (at, axes) = f.told().now.unwrap().0.pose.unwrap();
+    // that there is no room is no news of the thing
+    thread::sleep(SILENT + Duration::from_millis(700));
+    assert_eq!(f.told().link, Link::There);
     assert!(at.distance(Vec3::new(0.12, -0.06, 0.3)) < 1e-5 && axes.z_axis.distance(Vec3::NEG_Z) < 1e-6, "{at} {axes}");
 }
 
