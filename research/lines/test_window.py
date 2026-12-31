@@ -178,3 +178,56 @@ def test_the_page_has_a_button_for_it(made, tmp_path):
     finally:
         s.shutdown()
         s.server_close()
+
+
+def test_the_phone_gets_its_picture_while_a_room_is_walked(tmp_path, monkeypatch):
+    real, said, clock = subprocess.Popen, [], [100.0]
+    does = [STAYS]
+    monkeypatch.setattr(window.subprocess, "Popen", lambda args, **k: real([sys.executable, "-c", does[0], *args[1:]], **k))
+    monkeypatch.setattr(window.time, "monotonic", lambda: clock[0])
+    log = tmp_path / "phone.log"
+    p = window.ForPhone(tmp_path / "viewer", "ffmpeg", 8770, 8192, log, said.append)
+    p.look(guide())
+    p.look(guide("scan", run=1))
+    assert p.p is None  # a thing on the table is no room
+    p.look(guide("room", run=1))
+    first = p.p
+    while b"--phone" not in log.read_bytes():
+        time.sleep(0.02)
+    assert all(x in log.read_text() for x in ("http://127.0.0.1:8192", "http://127.0.0.1:8770/room", "--led", "'--ffmpeg', 'ffmpeg'"))
+    p.look(guide("room", run=1))
+    assert p.p is first
+    p.look(guide("room"))  # the walk is over: the phone is put down
+    assert p.p is None and first.returncode == 0 and said == []
+    # one that falls over is begun again, later each time, and at last no more
+    does[0] = FALLS
+    for falls in range(1, 5):
+        clock[0] += 100
+        p.look(guide("room", run=1))
+        if p.p:
+            p.p.wait(10)
+        p.look(guide("room", run=1))
+        assert p.p is None and p.falls == min(falls, 3)
+    assert len(said) == 3 and "fell over (3)" in said[0]
+    p.look(guide("room"))
+    does[0] = STAYS
+    p.look(guide("room", run=1))
+    assert p.p is not None  # the next walk
+    p.end()
+
+
+def test_without_an_encoder_the_phone_is_told_of_once(tmp_path, monkeypatch):
+    said = []
+    p = window.ForPhone(tmp_path / "viewer", None, 8770, 8192, tmp_path / "log", said.append)
+    p.look(guide("scan", run=1))
+    assert said == []
+    p.look(guide("room", run=1)), p.look(guide("room", run=1))
+    assert len(said) == 1 and "ffmpeg" in said[0] and p.p is None
+    assert window.ForPhone(None, None, 8770, 8192, tmp_path / "log", said.append).missing is False  # not built: nobody expects it
+    monkeypatch.setattr(window.shutil, "which", lambda name: None)
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    assert window.encoder() is None and window.encoder(str(tmp_path / "nowhere")) is None
+    f = tmp_path / "ffmpeg" / "bin" / "ffmpeg.exe"
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b"")
+    assert window.encoder() == str(f) and window.encoder(str(f)) == str(f)

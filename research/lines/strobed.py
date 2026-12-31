@@ -1749,6 +1749,7 @@ def parser(about):
     p.add_argument("--open", action="store_true", help="opens the page in the browser once it is there")
     p.add_argument("--window", nargs="?", const="stay", choices=("stay", "scan"), help="a walk or a scan is shown in a window beside the page too, ../../viewer/README.md, which stays with what was made; `scan`: it closes when that is over (default: by the button in the page)")
     p.add_argument("--viewer", help="the program that draws the window (default: where cargo left it in ../../viewer)")
+    p.add_argument("--ffmpeg", help="the FFmpeg with NVIDIA's encoder (h264_nvenc) that sends the room's model to the phone's own screen (default: the one on the PATH)")
     p.add_argument("--iso", type=int, help="the first tried")
     p.add_argument("--show", help="a cloud to begin with, .ply")
     p.add_argument("--led-us", type=int, default=300, help="how long the LEDs light the table: with more the laser's line drowns on a white thing; a room has 2000")
@@ -1781,6 +1782,7 @@ def lead(kind, a):
     stage.window = window.Window(a.window, window.built(a.viewer), a.port, VIEW, Path(a.out) / "window.log", note)
     serve(stage, a.port)
     stage.window.watch(stage)
+    window.ForPhone(window.built(a.viewer), window.encoder(a.ffmpeg), a.port, VIEW, Path(a.out) / "phone.log", note).watch(stage)
     if a.open:
         webbrowser.open(f"http://127.0.0.1:{a.port}")
     try:
