@@ -707,12 +707,16 @@ class Build:
             return None
         return {"name": torch.cuda.get_device_name(dev), "mb": round(all_ / 1e6), "own_mb": round(own / 1e6), "free_mb": round((free + held - own) / 1e6)}
 
+    def has_a_way(self, shot):
+        """Whether the tracker is sure of `shot`, and it is in a part of the walk that has begun here."""
+        return bool(shot.sure and (not self.alone or self.legs and shot.part == self.leg))
+
     def now(self, after=0, most=120):
         """The newest frame, if it is later than number `after`: where the phone is in the room and what the laser's line lies on, m, z up; None: there is none."""
         if not self.seen or self.seen[1].n <= after:
             return None
         came, shot = self.seen
-        s = {"n": shot.n, "t": round(shot.t, 3), "age_ms": round(1000 * (time.monotonic() - came)), "sure": bool(shot.sure and (not self.alone or self.legs and shot.part == self.leg))}
+        s = {"n": shot.n, "t": round(shot.t, 3), "age_ms": round(1000 * (time.monotonic() - came)), "sure": self.has_a_way(shot)}
         if not s["sure"]:  # lost, or in a part of the walk that has only just begun
             return s
         P, X = self.mend.pose(shot.n, shot.pose), before(shot.line[::max(1, len(shot.line) // most)], self.walk.lens.K)
@@ -725,7 +729,7 @@ class Build:
         """Of the newest frame that the tracker is sure of: its pose as that told it, the part of the walk it is in (None: there is but one), and what takes a point of the room,
         m, z up, to where the tracker has it, None where nobody knows that yet. Before there is one, None."""
         shot = self.seen and self.seen[1]
-        if not shot or not shot.sure or self.alone and shot.part != self.leg:
+        if not shot or not self.has_a_way(shot):
             return None
         if self.alone and shot.part not in self.inside:
             return shot.pose, shot.part, None

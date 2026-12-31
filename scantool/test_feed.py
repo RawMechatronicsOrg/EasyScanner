@@ -184,9 +184,11 @@ def test_the_builder_says_where_the_way_lies_as_it_tells_the_newest_frame():
     now = np.array(b.now()["pose"])
     assert part is None and np.allclose(np.linalg.inv(P @ by)[:3], now, atol=2e-5) and np.allclose(now[:, 3], np.linalg.inv(solved)[:3, 3] * [1, -1, -1], atol=1e-4)
     # with no board: a part that has just begun is nobody's yet; one that lies apart lies nowhere; one that is in the room lies as a whole where that has it
-    b.alone, b.leg, b.inside, shot.part = True, 0, frozenset([0]), 1
-    assert b.where_way_lies() is None
-    b.leg = 1
+    b.alone, b.leg, b.legs, b.inside, shot.part = True, 0, [], frozenset(), 0
+    assert b.where_way_lies() is None and not b.now()["sure"]  # not even the first has begun
+    b.legs, b.inside, shot.part = [0], frozenset([0]), 1
+    assert b.where_way_lies() is None and not b.now()["sure"]
+    b.leg, b.legs = 1, [0, 1]
     assert b.where_way_lies()[1:] == (1, None)
     b.inside, b.mend = frozenset([0, 1]), Mend((), (), (), [5], [0, 1], {1: turn(0.1, [1, 2, 3])})
     P, part, by = b.where_way_lies()
