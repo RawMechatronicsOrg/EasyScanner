@@ -366,8 +366,8 @@ fn a_room_whose_feed_is_gone_stays_though_the_host_streams_on() {
     let phone = Fed::new(0, Arc::new(Mutex::new(Box::new(move |p: &str| host(p, begun, 0)))));
     let guide = Fed::new(0, Arc::new(Mutex::new(Box::new(|p: &str| halves(p, 2, json!({}))))));
     let f = Follow::live(&format!("http://127.0.0.1:{}/room", guide.port), Some(&format!("http://127.0.0.1:{}", phone.port)), Arc::<Drawn>::default()).unwrap();
-    until("the room", || f.told().dots > 0 && f.told().link == Link::There);
-    let dots = f.told().dots;
+    let dots: usize = made::room(&made::grid(0.02), 0.0).values().map(Vec::len).sum();
+    until("the room", || f.told().dots == dots && f.told().link == Link::There);
     drop(guide);
     until("it is said", || crate::words::say_of(&f.told()).title == "The scan does not answer");
     thread::sleep(Duration::from_secs(2));

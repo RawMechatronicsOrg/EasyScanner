@@ -627,11 +627,11 @@ class ScanTool(room.Room):
             return None
         try:
             if path == "/room/state":
-                return json.dumps({"out": str(self.built.folder)} | (self.built.state() or ({"broken": "the program that builds it has ended"} if self.built.dead else {}))).encode(), "application/json"
+                return json.dumps({"out": str(self.built.folder.resolve())} | (self.built.state() or ({"broken": "the program that builds it has ended"} if self.built.dead else {}))).encode(), "application/json"
             if path == "/room/cloud":
                 return self.built.cloud(asked.get("have", 0)), "application/octet-stream"
             if path == "/room/now":
-                return b"" if self.built.done else self.line.ask(f"/now?after={asked.get('after', 0)}"), "application/json"
+                return b"" if self.built.done or self.built.dead else self.line.ask(f"/now?after={asked.get('after', 0)}"), "application/json"
             if path in ("/room/things", "/room/things.bin"):
                 f = self.built.folder / ("things.json" if path == "/room/things" else "things.bin")
                 return f.read_bytes() if f.is_file() else b"", "application/json" if path == "/room/things" else "application/octet-stream"

@@ -281,8 +281,12 @@ def test_what_the_guide_says_of_a_room_whose_builder_does_not_answer(guide, tmp_
         g.line.c.close()
         s.shutdown()
         s.server_close()
-    assert json.loads(asked("state")) == {"out": str(folder)} and asked("cloud", have=2) == asked("now", after=7) == b""
+    # the name the builder told, though the folder was given shorter: another name would be another room, and what is seen of this one would go
+    monkeypatch.chdir(tmp_path)
+    g.built.folder = Path("out", "room-2")
+    assert json.loads(asked("state")) == {"out": str(folder.resolve())} and asked("cloud", have=2) == asked("now", after=7) == b""
     ended.append(1)
+    g.line = None  # nobody waits for one that has ended
     said = json.loads(asked("state"))
     assert said.keys() == {"out", "broken"} and said["broken"] and asked("now", after=7) == b""
     # a finished room has no newest frame, and is not broken for having nobody at it
