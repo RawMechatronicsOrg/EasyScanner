@@ -417,7 +417,7 @@ class ScanTool(room.Room):
         self.folder = Path(self.a.out) / time.strftime("room-%Y%m%d-%H%M%S")
         self.folder.mkdir(parents=True, exist_ok=True)
         self.build = build = subprocess.Popen([self.a.gpy, str(HERE / "build.py"), "--led", "--live", f"http://127.0.0.1:{strobed.VIEW}", "--calibrations", str(self.a.calibrations), "--farm", str(self.a.farm),
-                                  "--out", str(self.folder), "--port", str(PORT), "--rate", str(self.rate()), *(["--no-board"] if self.alone else []), *(["--seen"] if self.a.names else []), *(["--steady", self.a.steady] if self.a.steady else []), *(["--firm"] if self.a.firm else [])],
+                                  "--out", str(self.folder), "--port", str(PORT), "--rate", str(self.rate()), *(["--no-board"] if self.alone else []), *(["--seen"] if self.a.names or self.a.seen else []), *(["--steady", self.a.steady] if self.a.steady else []), *(["--firm"] if self.a.firm else [])],
                                  stdin=subprocess.PIPE, stdout=open(self.folder / "build.log", "w", encoding="utf8"), stderr=subprocess.STDOUT)
         self.built = Built(self.folder, build)
         hold = "keep the phone still" if self.alone else "keep the phone over the board"

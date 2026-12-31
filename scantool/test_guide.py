@@ -34,7 +34,7 @@ def guide(tmp_path, monkeypatch):
     (tmp_path / "cal").mkdir()
     (tmp_path / "out").mkdir()
     a = Namespace(phone="http://127.0.0.1:9", strobe="http://127.0.0.1:9", config=str(tmp_path / "engine.json"), out=str(tmp_path / "out"), calibrations=str(tmp_path / "cal"), iso=None, boardless=True, board_s=None, voice=False, start=None, show=None,
-                  led_us=1500, laser_us=2500, auto_flash=False, two_flashes=None, bitrate=None, gpy=sys.executable, farm=str(tmp_path / "farm.json"), mode=None, names=None, names_live=False, steady=False, firm=False)
+                  led_us=1500, laser_us=2500, auto_flash=False, two_flashes=None, bitrate=None, gpy=sys.executable, farm=str(tmp_path / "farm.json"), mode=None, names=None, names_live=False, seen=False, steady=False, firm=False)
     return st.Guide(a)
 
 
@@ -807,7 +807,8 @@ def test_a_room_says_what_is_missing_in_it(walk, room, says):
     assert [w for w in ("further out", "card was full") if w in walk.ui["text"]] == ([says] if says else [])
 
 
-@pytest.mark.parametrize("said, passed", [([], []), (["--steady"], ["--steady", "walk"]), (["--steady", "end", "--firm"], ["--steady", "end", "--firm"])])
+@pytest.mark.parametrize("said, passed", [([], []), (["--steady"], ["--steady", "walk"]), (["--steady", "end", "--firm"], ["--steady", "end", "--firm"]),
+                                          (["--seen"], ["--seen"]), (["--names", "HOME"], ["--seen"])])
 def test_the_guide_hands_the_builder_s_switches_on(walk, monkeypatch, said, passed):
     told = []
 
@@ -815,12 +816,12 @@ def test_the_guide_hands_the_builder_s_switches_on(walk, monkeypatch, said, pass
         told.extend(line)
         raise OSError("enough")
     a = st.parser("").parse_args(["--phone", "x", "--strobe", "x", "--config", "x", "--out", "x", "--calibrations", "x", *said])
-    walk.a.steady, walk.a.firm, walk.without, walk.build = a.steady, a.firm, True, None
+    walk.a.steady, walk.a.firm, walk.a.seen, walk.a.names, walk.without, walk.build = a.steady, a.firm, a.seen, a.names, True, None
     monkeypatch.setattr(walk, "rate", lambda: 10)
     monkeypatch.setattr(scantool.subprocess, "Popen", begun)
     with pytest.raises(OSError, match="enough"):
         walk.wake()
-    assert [x for x in told if x in ("--steady", "--firm", "walk", "end")] == passed
+    assert [x for x in told if x in ("--steady", "--firm", "--seen", "walk", "end")] == passed
     assert Path(told[1]).name == "build.py" and Path(told[1]).is_file()
 
 

@@ -14,8 +14,8 @@ Neither is part of a scan: nothing here runs unless it is called.
 python on_cloud.py ROOM                       on Windows: .\run_gsplat.bat on_cloud.py ROOM
 ```
 
-`ROOM` is the folder of a room that was built with `--seen`: then the walk's pictures and their mended places lie beside it in `seen.npz`. The guide builds so when it is started with `--names` (which
-wants models for the names of things as well). Without those, a recorded walk is built again from `scantool/` by
+`ROOM` is the folder of a room that was built with `--seen`: then the walk's pictures and their mended places lie beside it in `seen.npz`. The guide builds so when it is started with `--seen`, or with `--names`
+(which wants models for the names of things as well). A recorded walk without it is built again from `scantool/` by
 
 ```
 python build.py CAPTURE --way WAY --walk WALK.json --farm farm.json --out ROOM --seen

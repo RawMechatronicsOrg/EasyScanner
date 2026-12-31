@@ -270,7 +270,7 @@ the names to pick one from. By hand:
 python scantool/label.py ROOM --nets D:/models/names
 ```
 
-`ROOM` is the folder of a room that was built with `--names`, or by `build.py --seen`: `seen.npz` in it, some 0.3 GB for four minutes, has the pictures this
+`ROOM` is the folder of a room that was built with `--names` or `--seen`, by the guide or by `build.py --seen`: `seen.npz` in it, some 0.3 GB for four minutes, has the pictures this
 looks at. It can be done again, later or with other nets. Without `--nets` there are the planes only, within seconds. What comes of it are
 [`things.json` and `things.bin`](../research/room/THINGS.md).
 

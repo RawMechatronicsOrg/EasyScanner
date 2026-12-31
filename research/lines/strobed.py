@@ -1742,6 +1742,7 @@ def parser(about):
     p.add_argument("--firm", action="store_true", help="the scan tool: where nothing is known again the way keeps to the tracker's (part of --steady)")
     p.add_argument("--names", metavar="HOME", help="the scan tool: the models that name what stands in a room, ../../scantool/README.md")
     p.add_argument("--names-live", action="store_true", help="with --names: without the slowest of them")
+    p.add_argument("--seen", action="store_true", help="the scan tool: keeps beside each room what a splat of it (../splat/on_cloud.py) and label.py need, some 0.3 GB; --names does so too")
     p.add_argument("--from", dest="start", help="a step to begin with")
     p.add_argument("--mode", choices=MODES, help="the one picked on the start screen (default: the last)")
     p.add_argument("--no-board", action="store_true", help="the scan tool: no board anywhere, the laser gives the size (default: the way picked last)")
