@@ -46,8 +46,8 @@ impl Shelf {
             if p.dots.len() > MOST_IN_PIECE || self.dots - had + p.dots.len() > MOST_DOTS || (self.pieces.len() >= MOST_PIECES && !self.pieces.contains_key(&p.number)) {
                 return Err(format!("piece {} of {} dots: the room is too large for a phone", p.number, p.dots.len()));
             }
-            if had == 0 && p.dots.is_empty() {
-                continue; // nothing was there, and nothing is
+            if p.dots.is_empty() && had == 0 {
+                continue; // nothing was there, and nothing is; or it is known already that it is empty
             }
             self.version += 1;
             self.dots = self.dots - had + p.dots.len();
@@ -59,9 +59,8 @@ impl Shelf {
         Ok(())
     }
 
-    /// A phone that has nothing yet: all of it waits.
+    /// Another connection: all of it waits, that a piece is empty now too. The phone may still have what it had of this room before.
     pub fn begin(&mut self) {
-        self.pieces.retain(|_, (_, p)| !p.dots.is_empty());
         self.waiting = self.pieces.iter().map(|(n, (v, _))| (*v, *n)).collect();
     }
 
@@ -70,9 +69,9 @@ impl Shelf {
         self.room
     }
 
-    /// Pieces, their dots, and how many of the pieces wait.
+    /// Pieces that have dots, these dots, and how many of the pieces wait.
     pub fn counts(&self) -> (usize, usize, usize) {
-        (self.pieces.len(), self.dots, self.waiting.len())
+        (self.pieces.values().filter(|(_, p)| !p.dots.is_empty()).count(), self.dots, self.waiting.len())
     }
 
     /// What goes to the phone next, no more than `most` bytes; `None` when it has all, or `most` is too little for what is next. In turn those that lie nearest to
@@ -98,11 +97,7 @@ impl Shelf {
             self.waiting.remove(&version);
             self.turn = !self.turn;
             left = left.saturating_sub(bytes);
-            let p = &self.pieces[&number].1;
-            out.push(p.clone());
-            if p.dots.is_empty() {
-                self.pieces.remove(&number);
-            }
+            out.push(self.pieces[&number].1.clone());
         }
         (!out.is_empty()).then_some(Room { room: self.room, side: self.side, apart: self.apart, pieces: out })
     }
@@ -192,13 +187,24 @@ mod tests {
         assert_eq!(got, (0..200).collect::<Vec<_>>());
         assert_eq!(s.counts(), (200, 20_000, 0));
         s.put(room(5, vec![piece(7, 30), piece(7, 40), piece(3, 0), piece(500, 0)])).unwrap();
-        assert_eq!(s.counts(), (200, 19_840, 2));
+        assert_eq!(s.counts(), (199, 19_840, 2));
         let r = s.next(AT_ONCE, None).unwrap();
         assert_eq!(r.pieces, vec![piece(7, 40), piece(3, 0)], "the newest of each, the emptied one too, and of the one that never was nothing");
         assert_eq!((s.next(AT_ONCE, None), s.counts()), (None, (199, 19_840, 0)));
-        // another connection: all that is there, and no word of what is not
+        // another connection: all that is there, and that the piece is empty: the phone may have it still, from before
         s.begin();
-        assert_eq!(s.counts().2, 199);
+        assert_eq!(s.counts().2, 200);
+        let mut again = Vec::new();
+        while let Some(r) = s.next(AT_ONCE, None) {
+            again.extend(r.pieces);
+        }
+        assert!(again.contains(&piece(3, 0)) && again.len() == 200);
+        // emptied while the phone was away: it hears of it when it is back, and once
+        s.put(room(5, vec![piece(4, 0)])).unwrap();
+        s.begin();
+        s.put(room(5, vec![piece(4, 0)])).unwrap();
+        let told: Vec<_> = std::iter::from_fn(|| s.next(AT_ONCE, None)).flat_map(|r| r.pieces).filter(|p| p.number == 4).collect();
+        assert_eq!((told, s.counts()), (vec![piece(4, 0)], (198, 19_740, 0)));
     }
 
     #[test]

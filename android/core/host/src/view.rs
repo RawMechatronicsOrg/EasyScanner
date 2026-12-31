@@ -8,14 +8,18 @@
 //! screen: `POST /cloud`, dots in place of the engine's preview
 //! ([`View::give_cloud`]); `POST /room`, the pieces of a room to lie over its
 //! picture, and `POST /mend`, where the tracker's way lies in that room
-//! ([`View::give_room`], [`View::give_mend`]).
+//! ([`View::give_room`], [`View::give_mend`]). And for who draws that room as
+//! the phone would see it: `GET /eye?after=<ts_ns>`, where the phone is
+//! ([`Film::eye`]), and `POST /picture`, one picture of the film for its
+//! screen ([`Film::give`]).
 
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use easyscanner_engine::h;
-use easyscanner_stream::message::{Cloud, Dot, Message, Pose, Room, ty};
+use easyscanner_stream::film::Film;
+use easyscanner_stream::message::{Cloud, Dot, Message, Picture, Pose, Room, ty};
 use easyscanner_stream::room::{Shelf, Way};
 use serde_json::{Value, json};
 
@@ -29,6 +33,7 @@ pub struct View {
     asked: AtomicBool,
     now: Mutex<Now>,
     given: Mutex<Given>,
+    film: Film,
 }
 
 /// What a program of this PC gave for the phone's screen.
@@ -187,13 +192,20 @@ impl View {
         Ok(())
     }
 
-    /// The phone draws the room over its picture, or does so no longer. Nothing of it goes up the way to a phone that does not.
-    pub fn draws_room(&self, on: bool) {
-        self.given().drawn = on;
+    /// Whether a program builds a room of what the phone sees, and has said where its way lies in it.
+    pub fn has_room(&self) -> bool {
+        self.given().mend.is_some()
     }
 
-    /// Another connection: whoever is there has nothing of the room.
-    pub fn phone_is_new(&self) {
+    /// What the phone says of the room over its picture, its `STATUS`'s `layer`: an object while it draws it. Nothing of it goes up the way to a phone that does not.
+    pub fn draws_room(&self, layer: &Value) {
+        self.given().drawn = !layer.is_null();
+        self.film.told(layer);
+    }
+
+    /// Another connection, whose pictures go over `to`: whoever is there has nothing of the room.
+    pub fn phone_is_new(&self, to: impl Fn(Picture) -> bool + Send + Sync + 'static) {
+        self.film.begin(to);
         let mut g = self.given();
         g.drawn = false;
         g.room.begin();
@@ -202,6 +214,12 @@ impl View {
     /// Where the frame at `ts_ns` was taken from in the room, for a phone that draws it: `head`, the result's header; `part`, as [`crate::boardless::Boardless::part`] tells;
     /// `gyro`, the gyroscope's axes and delay. `None`: there is no room, or nobody draws it.
     pub fn pose(&self, ts_ns: i64, head: &[f32], part: Option<i64>, gyro: Option<([f32; 4], f32)>) -> Option<Pose> {
+        let p = self.pose_of(ts_ns, head, part, gyro)?;
+        self.film.pose(p);
+        Some(p)
+    }
+
+    fn pose_of(&self, ts_ns: i64, head: &[f32], part: Option<i64>, gyro: Option<([f32; 4], f32)>) -> Option<Pose> {
         let mut g = self.given();
         if !g.drawn {
             return None;
@@ -320,7 +338,7 @@ pub fn serve_two(port: u16, views: [Arc<View>; 2], joined: impl Fn(u64) -> Optio
     let both = move |r: &Request| {
         let a = answer(&views[usize::from(r.query("eye") == Some("b"))], r);
         // who may not have a phone's picture may not have the cloud
-        if !(r.path == "/cloud" && matches!(a.status, 200 | 204)) {
+        if !(r.method == "GET" && r.path == "/cloud" && matches!(a.status, 200 | 204)) {
             return a;
         }
         let have = r.query("have").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -349,7 +367,8 @@ fn answer(view: &View, r: &Request) -> Answer {
             "/cloud" => view.give_cloud(&r.body),
             "/room" => view.give_room(&r.body),
             "/mend" => view.give_mend(&r.body),
-            _ => return Answer::error(404, "POST /cloud, /room or /mend"),
+            "/picture" => return view.film.give(&r.body).map_or_else(|e| Answer::error(400, &e), |told| Answer::json(200, &told)),
+            _ => return Answer::error(404, "POST /cloud, /room, /mend or /picture"),
         };
         return taken.map_or_else(|e| Answer::error(400, &e), |()| Answer::json(200, &view.told()));
     }
@@ -357,7 +376,8 @@ fn answer(view: &View, r: &Request) -> Answer {
     let found = match (r.method.as_str(), r.path.as_str()) {
         ("GET", "/frame") => view.newest(number("after"), number("full") == 1),
         ("GET", "/cloud") => view.newest_cloud(number("have") as u64),
-        _ => return Answer::error(404, "GET /frame or /cloud"),
+        ("GET", "/eye") => return Answer::json(200, &view.film.eye(number("after"))),
+        _ => return Answer::error(404, "GET /frame, /cloud or /eye"),
     };
     found.map_or_else(|| Answer::bytes(204, "application/octet-stream", Vec::new()), |b| Answer::bytes(200, "application/octet-stream", b))
 }
@@ -400,23 +420,26 @@ mod tests {
         let j = joins.clone();
         let _s = serve_two(port, views.clone(), move |have| j.load(Ordering::SeqCst).then(|| (have != 4).then(|| (4, vec![[1.0, 2.0, 3.0, 0.0]; 2])))).unwrap();
         let mut c = crate::http::Client::new((Ipv4Addr::LOCALHOST, port).into(), format!("127.0.0.1:{port}"));
-        let mut get = |path: &str| {
+        let get = |c: &mut crate::http::Client, path: &str| {
             let r = c.request("GET", path, None, std::time::Duration::from_secs(5)).unwrap();
             let head = r.body.split(|b| *b == b'\n').next().map_or(json!(null), |h| serde_json::from_slice(h).unwrap_or(json!(null)));
             (r.status, head, r.body.len())
         };
-        assert_eq!((get("/frame").0, get("/frame?eye=b").0), (204, 204));
+        assert_eq!((get(&mut c, "/frame").0, get(&mut c, "/frame?eye=b").0), (204, 204));
         for (v, ts) in views.iter().zip([7, 9]) {
             v.frame(ts, (2, 2), vec![5; 6], Colour::CAMERA, &[], None);
             v.cloud(vec![0.0; 4]);
         }
-        assert_eq!((&get("/frame").1["ts_ns"], &get("/frame?eye=a").1["ts_ns"], &get("/frame?eye=b&full=1").1["ts_ns"]), (&json!(7), &json!(7), &json!(9)));
-        assert_eq!(get("/frame?eye=b&after=9").0, 204);
-        let (status, head, len) = get("/cloud?have=1");
+        assert_eq!((&get(&mut c, "/frame").1["ts_ns"], &get(&mut c, "/frame?eye=a").1["ts_ns"], &get(&mut c, "/frame?eye=b&full=1").1["ts_ns"]), (&json!(7), &json!(7), &json!(9)));
+        assert_eq!(get(&mut c, "/frame?eye=b&after=9").0, 204);
+        let (status, head, len) = get(&mut c, "/cloud?have=1");
         assert_eq!((status, &head["cloud"], &head["dots"], len), (200, &json!(4), &json!(2), head.to_string().len() + 1 + 32));
-        assert_eq!(get("/cloud?have=4").0, 204);
+        assert_eq!(get(&mut c, "/cloud?have=4").0, 204);
+        // a cloud that is given to a phone is answered as on a port of its own
+        let own = c.request("POST", "/cloud", Some(&[0; 16]), std::time::Duration::from_secs(5)).unwrap();
+        assert!(own.status == 200 && serde_json::from_slice::<Value>(&own.body).unwrap()["draws"] == json!(false) && views[0].gives_clouds());
         joins.store(false, Ordering::SeqCst);
-        assert_eq!(get("/cloud?have=0").1["cloud"], 1, "a's own where nothing joins them");
+        assert_eq!(get(&mut c, "/cloud?have=0").1["cloud"], 1, "a's own where nothing joins them");
     }
 
     fn ask_of(v: &View, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Answer {
@@ -460,10 +483,10 @@ mod tests {
         let mut head = vec![0.0f32; h::LEN];
         head[h::CAM_X..=h::YAW].copy_from_slice(&[350.0, -120.0, -900.0, 170.0, 12.0, -35.0]);
         (head[h::POSE_FROM_MARKERS], head[h::POSE_SIGMA_MM]) = (1.0, 4.5);
-        v.draws_room(true);
-        assert!(v.pose(1, &head, None, None).is_none(), "no room yet");
+        v.draws_room(&json!({}));
+        assert!(v.pose(1, &head, None, None).is_none() && !v.has_room(), "no room yet");
         let a = ask_of(&v, "POST", "/mend", &own, mend(Value::Null, by.clone()).to_string().as_bytes());
-        assert_eq!((a.status, serde_json::from_slice::<Value>(&a.body).unwrap()["draws"].clone()), (200, json!(true)));
+        assert_eq!((a.status, serde_json::from_slice::<Value>(&a.body).unwrap()["draws"].clone(), v.has_room()), (200, json!(true), true));
         let p = v.pose(1_000_000_000, &head, None, Some(([0.0, 0.7, -0.7, 0.0], 21.5))).unwrap();
         assert_eq!((p.flags, p.room, p.mended, p.size, p.unsure_mm, p.gyro_ms), (Pose::KNOWN | Pose::GYRO, 77, 3, [1440, 1080], 4.5, 21.5));
         assert_eq!((p.lens, p.bend), ([1100.0, 1101.0, 719.5, 539.5], [0.1, -0.2, 0.0, 0.0, 0.05]));
@@ -493,7 +516,7 @@ mod tests {
             assert_eq!(ask_of(&v, "POST", "/mend", &own, bad.to_string().as_bytes()).status, 400, "{bad}");
         }
         assert_eq!(v.pose(3, &head, Some(1), None).unwrap().flags, Pose::KNOWN, "what is refused changes nothing");
-        v.draws_room(false);
+        v.draws_room(&Value::Null);
         assert!(v.pose(3, &head, Some(1), None).is_none());
     }
 
@@ -508,19 +531,45 @@ mod tests {
         let a = ask_of(&v, "POST", "/room", &own, &body);
         assert_eq!(serde_json::from_slice::<Value>(&a.body).unwrap(), json!({"draws": false, "room": 77, "pieces": 12, "dots": 1200, "waiting": 12}));
         assert!(v.next_of_room(8192, None).is_none(), "nobody draws it");
-        v.draws_room(true);
+        v.draws_room(&json!({}));
         // looking along x from 6: what lies about 7.2 comes in turn with what has waited longest
         let seen = Pose { flags: Pose::KNOWN, turn: [0.5, -0.5, 0.5, -0.5], place: [6.0, 0.0, 0.0], ..Pose::default() };
         let r = v.next_of_room(8192, Some(&seen)).unwrap();
         assert_eq!(r.pieces.iter().map(|p| p.number).take(4).collect::<Vec<_>>(), [0, 7, 1, 8]);
         assert_eq!(v.next_of_room(8192, None).unwrap().pieces.len(), 12 - r.pieces.len());
         assert!(v.next_of_room(8192, None).is_none());
-        v.phone_is_new();
+        v.phone_is_new(|_| false);
         assert!(v.next_of_room(8192, None).is_none(), "whether it draws is not known yet");
-        v.draws_room(true);
+        v.draws_room(&json!({}));
         assert_eq!(v.next_of_room(8192, None).unwrap().pieces.len(), 9);
         assert_eq!(ask_of(&v, "POST", "/room", &own, &body[..40]).status, 400);
         assert_eq!(ask_of(&v, "POST", "/room", &[("host", "127.0.0.1:8192"), ("origin", "null")], &body).status, 403);
+    }
+
+    #[test]
+    fn who_draws_the_room_hears_where_the_phone_is_and_gives_its_pictures() {
+        let v = View::default();
+        let own = [("host", "127.0.0.1:8192")];
+        let went = Arc::new(Mutex::new(Vec::new()));
+        let w = went.clone();
+        v.phone_is_new(move |p| {
+            w.lock().unwrap().push(p.number);
+            true
+        });
+        v.draws_room(&json!({"look": "model", "film": {"key": false, "ahead_ms": 71.5}}));
+        assert_eq!(ask_of(&v, "POST", "/mend", &own, mend(Value::Null, json!([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]])).to_string().as_bytes()).status, 200);
+        let mut head = vec![0.0f32; h::LEN];
+        head[h::POSE_FROM_MARKERS] = 1.0;
+        v.pose(7, &head, None, None).unwrap();
+        let e: Value = serde_json::from_slice(&ask_of(&v, "GET", "/eye", &own, &[]).body).unwrap();
+        assert!(e["film"] == json!(true) && e["ahead_ms"] == 71.5 && e["pose"]["ts_ns"] == 7 && e["pose"]["known"] == json!(true) && e["pose"]["lens"]["fx"] == 1100.0, "{e}");
+        let mut b = Vec::new();
+        Message::Picture(Picture { flags: Picture::KEY, number: 4, data: vec![1], ..Picture::default() }).write_payload(&mut b);
+        let a = ask_of(&v, "POST", "/picture", &own, &b);
+        assert_eq!((a.status, serde_json::from_slice::<Value>(&a.body).unwrap()), (200, json!({"film": true, "sent": true, "key": false})));
+        assert_eq!(*went.lock().unwrap(), [4]);
+        assert_eq!(ask_of(&v, "POST", "/picture", &own, &[0; 79]).status, 400);
+        assert_eq!(ask_of(&v, "POST", "/picture", &[("host", "127.0.0.1:8192"), ("origin", "null")], &b).status, 403);
     }
 
     #[test]

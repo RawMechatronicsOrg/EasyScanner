@@ -136,11 +136,47 @@ class GyroTrack(private val keep: Int = 1024) {
 }
 
 /**
+ * How much of what is laid over the picture is to be seen, 0 to 1, whatever it goes by: it comes and goes softly, and it turns from the one to the other no more than
+ * [TURNS_NS] allow, twice a second. A large picture that comes and goes faster is a flash before somebody's eyes, and a danger to people with photosensitive
+ * epilepsy. Everything that is laid over the picture goes through one of these.
+ */
+class Cover {
+    var now = 0.0
+        private set
+    private var rises = false
+    private var turnedNs = Long.MIN_VALUE / 2
+    /** Since when it could be seen without a break. */
+    private var thereNs: Long? = null
+    private var lastNs = Long.MIN_VALUE
+
+    /** At the picture of [tsNs], one after the other: [there], whether it could be seen. It comes only after it could for [STEADY_NS]; before it may turn again it stays as it is. */
+    fun at(tsNs: Long, there: Boolean): Float {
+        val dt = if (lastNs == Long.MIN_VALUE) 0.0 else ((tsNs - lastNs) / 1e9).coerceIn(0.0, 0.1)
+        lastNs = tsNs
+        val since = if (there) thereNs ?: tsNs else null
+        thereNs = since
+        val up = since != null && (rises || tsNs - since >= STEADY_NS)
+        if (up != rises && tsNs - turnedNs >= TURNS_NS) {
+            rises = up
+            turnedNs = tsNs
+        }
+        if (up == rises) now = (now + if (up) dt / FADE_S else -dt / FADE_S).let { if (it < 1e-6) 0.0 else minOf(it, 1.0) }
+        return now.toFloat()
+    }
+
+    companion object {
+        const val FADE_S = 0.3
+        const val STEADY_NS = 500_000_000L
+        const val TURNS_NS = 500_000_000L
+    }
+}
+
+/**
  * The PC's newest pose moved on to the moment of a picture, and how much of
  * the layer is to be seen. A pose that comes says that the last guess was off by a
  * little: that goes away within some 0.1 s; and when the PC has mended the way by more, it goes away
  * within half a second: the layer glides, it does not jump. While the
- * phone's place is not known the layer fades. [put] by the stream's thread, the rest by the one that draws.
+ * phone's place is not known the layer fades ([Cover]); a loss of less than [HOLD_NS] is none. [put] by the stream's thread, the rest by the one that draws.
  */
 class RoomAhead(val gyro: GyroTrack = GyroTrack(), private val sensorsAhead: () -> Long = { 0L }, private val settleS: Double = SETTLE_S) {
     enum class State(val word: String) {
@@ -177,8 +213,9 @@ class RoomAhead(val gyro: GyroTrack = GyroTrack(), private val sensorsAhead: () 
     private var offPlace = DoubleArray(3)
     private var offAtNs = 0L
     private var mendedAtNs = Long.MIN_VALUE / 2
-    private var cover = 0.0
-    private var lastNs = Long.MIN_VALUE
+    private val cover = Cover()
+    /** The newest known pose where that is somewhere else altogether: it is gone to once nothing is seen any more. */
+    private var elsewhere: Came? = null
 
     fun put(m: StreamMessage.Pose, atNs: Long) {
         newest = Came(m, atNs)
@@ -207,28 +244,27 @@ class RoomAhead(val gyro: GyroTrack = GyroTrack(), private val sensorsAhead: () 
     /** How the picture of [tsNs] is drawn; the pictures in their order. [room]: the number of the room there are pieces of, null without any. */
     fun at(tsNs: Long, room: Long?): Shown {
         val now = newest
-        val dt = if (lastNs == Long.MIN_VALUE) 0.0 else ((tsNs - lastNs) / 1e9).coerceIn(0.0, 0.1)
-        lastNs = tsNs
         if (now != null && now !== seen) {
             seen = now
             if (now.pose.known) take(now, tsNs)
         }
+        elsewhere?.takeIf { cover.now < 0.02 }?.let { begin(it, tsNs) }
         val b = basis
+        val last = elsewhere ?: b
         val state = when {
             now == null || room == null || room != now.pose.room -> State.WAITING
+            last != null && last.pose.room == room && tsNs - last.pose.tsNs <= (if (now.pose.known) OLD_NS else HOLD_NS) -> State.ROOM
             now.pose.apart -> State.APART
             !now.pose.known -> State.LOST
-            tsNs - now.pose.tsNs > OLD_NS -> State.OLD
-            else -> State.ROOM
+            else -> State.OLD
         }
-        val to = if (state == State.ROOM) 1.0 else 0.0
-        cover += (to - cover).coerceIn(-dt / FADE_S, dt / FADE_S)
+        val seen = cover.at(tsNs, state == State.ROOM && elsewhere == null)
         if (b == null) return Shown(Quat.one(), DoubleArray(3), 0f, state, null, 0)
         val (q, c) = guess(b, tsNs)
         val k = left(tsNs)
         return Shown(
             Quat.norm(Quat.mul(Quat.exp(offTurn[0] * k, offTurn[1] * k, offTurn[2] * k), q)), DoubleArray(3) { c[it] + offPlace[it] * k },
-            cover.toFloat(), state, b.pose, tsNs - b.pose.tsNs, b.atNs,
+            seen, state, b.pose, tsNs - b.pose.tsNs, b.atNs,
         )
     }
 
@@ -238,14 +274,24 @@ class RoomAhead(val gyro: GyroTrack = GyroTrack(), private val sensorsAhead: () 
         return exp(-after / if (tsNs - mendedAtNs < GLIDES_NS) GLIDE_S else settleS)
     }
 
+    /** From here on by [now] alone. */
+    private fun begin(now: Came, tsNs: Long) {
+        basis = now
+        elsewhere = null
+        offTurn = DoubleArray(3)
+        offPlace = DoubleArray(3)
+        offAtNs = tsNs
+    }
+
     private fun take(now: Came, tsNs: Long) {
         val was = basis
-        basis = now
-        if (was == null || cover < 0.02 || was.pose.room != now.pose.room) {
+        if (was == null || cover.now < 0.02) {
             // nothing is seen: there is nothing to keep still
-            offTurn = DoubleArray(3)
-            offPlace = DoubleArray(3)
-            offAtNs = tsNs
+            begin(now, tsNs)
+            return
+        }
+        if (was.pose.room != now.pose.room) {
+            elsewhere = now
             return
         }
         if (now.pose.mended != was.pose.mended) mendedAtNs = tsNs
@@ -253,15 +299,18 @@ class RoomAhead(val gyro: GyroTrack = GyroTrack(), private val sensorsAhead: () 
         val (q1, c1) = guess(now, tsNs)
         val k = left(tsNs)
         val shown = Quat.mul(Quat.exp(offTurn[0] * k, offTurn[1] * k, offTurn[2] * k), q0)
-        offTurn = Quat.log(Quat.mul(shown, Quat.inv(q1)))
-        offPlace = DoubleArray(3) { c0[it] + offPlace[it] * k - c1[it] }
-        offAtNs = tsNs
-        // somewhere else altogether: to glide through the room would be worse than to come in anew
-        if (sqrt(offPlace.sumOf { it * it }) > ELSEWHERE_M || sqrt(offTurn.sumOf { it * it }) > ELSEWHERE_RAD) {
-            offTurn = DoubleArray(3)
-            offPlace = DoubleArray(3)
-            cover = 0.0
+        val turn = Quat.log(Quat.mul(shown, Quat.inv(q1)))
+        val place = DoubleArray(3) { c0[it] + offPlace[it] * k - c1[it] }
+        // somewhere else altogether: to glide through the room would be worse than to go here and to come in anew there
+        if (sqrt(place.sumOf { it * it }) > ELSEWHERE_M || sqrt(turn.sumOf { it * it }) > ELSEWHERE_RAD) {
+            elsewhere = now
+            return
         }
+        elsewhere = null
+        basis = now
+        offTurn = turn
+        offPlace = place
+        offAtNs = tsNs
     }
 
     companion object {
@@ -269,7 +318,8 @@ class RoomAhead(val gyro: GyroTrack = GyroTrack(), private val sensorsAhead: () 
         const val OLD_NS = 500_000_000L
         /** The hand does not go on as it went for longer than this. */
         const val FARTHEST_S = 0.3
-        const val FADE_S = 0.3
+        /** The tracker loses its way for a frame or two again and again: so long the last pose it was sure of still does. */
+        const val HOLD_NS = 250_000_000L
         /** The time in which all but a third of an error goes: of a guess, and of a way that was mended. */
         const val SETTLE_S = 0.04
         const val GLIDE_S = 0.16

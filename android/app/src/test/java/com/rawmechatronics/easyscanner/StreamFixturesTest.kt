@@ -32,9 +32,9 @@ class StreamFixturesTest {
         "11_end.bin" to 11, "64_hello.bin" to 64, "65_clock_pong.bin" to 65, "66_key_frame.bin" to 66, "67_result.bin" to 67,
         "68_cloud.bin" to 68, "69_still_request.bin" to 69, "70_command_answer.bin" to 70, "71_messages.bin" to 71,
         "72_calibration.bin" to 72, "73_host_status.bin" to 73, "74_end.bin" to 74,
-        "75_pose.bin" to 75, "76_room.bin" to 76,
+        "75_pose.bin" to 75, "76_room.bin" to 76, "77_picture.bin" to 77,
     )
-    private val sequences = listOf("seq_skip_unknown.bin", "seq_grown_clock_pong.bin", "seq_grown_pose.bin")
+    private val sequences = listOf("seq_skip_unknown.bin", "seq_grown_clock_pong.bin", "seq_grown_pose.bin", "seq_grown_picture.bin")
     private val bad = listOf(
         "bad_length_zero.bin", "bad_length_over.bin", "bad_still_over.bin", "bad_imu_partial.bin", "bad_clock_ping_short.bin",
         "bad_clock_done_short.bin", "bad_clock_pong_short.bin", "bad_frame_short.bin", "bad_frame_record_overrun.bin",
@@ -42,6 +42,7 @@ class StreamFixturesTest {
         "bad_still_short.bin", "bad_still_json_overrun.bin", "bad_result_short.bin", "bad_result_header.bin",
         "bad_result_ragged.bin", "bad_cloud_count.bin", "bad_cloud_short.bin", "bad_truncated.bin",
         "bad_pose_short.bin", "bad_room_short.bin", "bad_room_dots.bin", "bad_room_after.bin",
+        "bad_picture_short.bin", "bad_picture_head.bin", "bad_picture_head_long.bin",
     )
 
     private fun bytes(name: String): ByteArray = javaClass.getResourceAsStream("/stream/$name")!!.use { it.readBytes() }
@@ -81,7 +82,7 @@ class StreamFixturesTest {
     fun thePhonesMessagesHoldTheContractsValues() {
         val hello = golden<StreamMessage.Json>("01_hello.bin", 1)
         val h = StreamProtocol.checkHello(hello.text, StreamSide.PHONE, id)
-        assertEquals((64..76).toSet(), h.accepts)
+        assertEquals((64..77).toSet(), h.accepts)
         assertEquals("0.7.0", h.obj().getString("app_version"))
 
         val f = golden<StreamMessage.Frame>("02_frame.bin", 2)
@@ -178,6 +179,13 @@ class StreamFixturesTest {
         assertEquals(listOf(1234, 2, -1, 0), listOf(a.number, a.count, b.number, b.count))
         assertArrayEquals(floatArrayOf(.5f, -1.5f, 2.25f), a.low, 0f)
         assertArrayEquals(byteArrayOf(0, -128, -1, -1, 127, 127, 0x1F, 0xF8.toByte(), 10, 20, 30, 0, 1, 2, 3, 4), a.dots)
+
+        val f = golden<StreamMessage.Picture>("77_picture.bin", 77)
+        assertEquals(listOf(true, 41L, tFrame, 3_000_000_000L, 1152, 864, .25f), listOf(f.key, f.number, f.tsNs, f.room, f.width, f.height, f.nearest))
+        assertArrayEquals(floatArrayOf(.5f, .5f, -.5f, .5f), f.turn, 0f)
+        assertArrayEquals(floatArrayOf(1.25f, -2.5f, 1.5f), f.place, 0f)
+        assertArrayEquals(floatArrayOf(900f, 900.5f, 575.5f, 431.5f), f.lens, 0f)
+        assertArrayEquals(byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0xC0.toByte()), f.data)
     }
 
     @Test
@@ -198,6 +206,8 @@ class StreamFixturesTest {
 
         val pose = StreamReader(ByteArrayInputStream(bytes("seq_grown_pose.bin")), StreamSide.HOST).next() as StreamMessage.Pose
         assertEquals(listOf(7L, 1L, false), listOf(pose.tsNs, pose.room, pose.known))
+        val f = StreamReader(ByteArrayInputStream(bytes("seq_grown_picture.bin")), StreamSide.HOST).next() as StreamMessage.Picture
+        assertEquals(listOf(true, 8L, 7L, 1L, listOf<Byte>(0, 0, 1, 0x67)), listOf(f.key, f.number, f.tsNs, f.room, f.data.toList()))
     }
 
     @Test

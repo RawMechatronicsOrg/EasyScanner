@@ -38,7 +38,7 @@ data class StreamFilm(
     /** Null: the locked profile's. */
     val exposureNs: Long? = null,
     val iso: Int? = null,
-    /** The phone draws what the host makes: its `HELLO` accepts `RESULT`, `CLOUD`, `POSE` and `ROOM`. */
+    /** The phone draws what the host makes: its `HELLO` accepts `RESULT`, `CLOUD`, `POSE`, `ROOM` and `PICTURE`. */
     val results: Boolean = true,
     /** The phone keeps the calibrations the host's engine saves: its `HELLO` accepts `CALIBRATION`. */
     val calibration: Boolean = false,
@@ -472,6 +472,7 @@ class HostedStreamer(
                 m is StreamMessage.Cloud -> screen.cloud(m)
                 m is StreamMessage.Pose -> screen.pose(m)
                 m is StreamMessage.Room -> screen.room(m)
+                m is StreamMessage.Picture -> screen.picture(m)
                 m is StreamMessage.Json && m.type == StreamProtocol.STILL_REQUEST -> still(m)
                 m is StreamMessage.Json && m.type == StreamProtocol.CALIBRATION -> calibration(m)
                 m is StreamMessage.Json && m.type == StreamProtocol.MESSAGES -> screen.messages(m.text)
@@ -609,7 +610,7 @@ class HostedStreamer(
         val ROUTES = listOf("POST /stream/open", "POST /stream/close")
         const val CLOSED = "closed"
         /** What a phone that shows nothing of the host's does not ask for. */
-        private val DRAWN = setOf(StreamProtocol.RESULT, StreamProtocol.CLOUD, StreamProtocol.POSE, StreamProtocol.ROOM)
+        private val DRAWN = setOf(StreamProtocol.RESULT, StreamProtocol.CLOUD, StreamProtocol.POSE, StreamProtocol.ROOM, StreamProtocol.PICTURE)
         /** `video_timebase`, as [SensorClock] names it. */
         const val MONOTONIC = SensorClock.MONOTONIC
         const val SENSOR = SensorClock.SENSOR

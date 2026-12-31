@@ -21,11 +21,13 @@ use crate::clock::{RefClock, pong};
 use crate::framing::{Reader, Writer};
 use crate::hello::Accepts;
 use crate::life;
-use crate::message::{Json, Message, Side};
+use crate::message::{Json, Message, Picture, Side};
 use crate::queue::HostQueue;
 
 /// So much of the room (`ROOM`) is on its way to the phone at once, and no more: what a `POSE` may have to wait behind.
 pub const ROOM_ON_ITS_WAY: usize = 32 << 10;
+/// So much of the film of `PICTURE`s, some half a second of it: past that the Wi-Fi does not carry it, and what comes later would be too late.
+pub const PICTURES_ON_THEIR_WAY: usize = 256 << 10;
 /// Pongs that are remembered until the phone says that it has them.
 const PONGS_OUT: usize = 128;
 
@@ -56,7 +58,12 @@ struct State {
     /// is noted how many went before it, and the phone's `CLOCK_DONE` for that pong says that it has read all of them.
     room_out: u64,
     room_there: u64,
-    pongs_out: VecDeque<(u32, u64)>,
+    /// The same of the pictures; `out` counts them as they are queued.
+    pictures_out: u64,
+    pictures_there: u64,
+    pictures_written: u64,
+    /// The ping's number, and the room's and the pictures' bytes that had gone by then.
+    pongs_out: VecDeque<(u32, u64, u64)>,
 }
 
 struct Shared {
@@ -117,6 +124,24 @@ impl Sender {
         if s.sealed || s.over { 0 } else { ROOM_ON_ITS_WAY.saturating_sub(away) }
     }
 
+    /// Queues a picture of the film; false when it does not go: as [`Sender::send`], or because too much of it is on its way
+    /// ([`PICTURES_ON_THEIR_WAY`]). Those after it need it, so the next that goes has to be a key picture.
+    pub fn picture(&self, p: Picture) -> bool {
+        let m = Message::Picture(p);
+        let bytes = m.weight();
+        if !self.0.peer.may_send(m.ty()) {
+            return false;
+        }
+        {
+            let mut s = self.0.lock();
+            if s.sealed || s.over || (s.pictures_out - s.pictures_there) as usize + bytes > PICTURES_ON_THEIR_WAY {
+                return false;
+            }
+            s.pictures_out += bytes as u64;
+        }
+        self.send(m)
+    }
+
     /// The phone's `HELLO` accepts type `t`, or it is required.
     pub fn accepts(&self, t: u8) -> bool {
         self.0.peer.may_send(t)
@@ -163,6 +188,9 @@ impl HostLink {
                 pings: 0,
                 room_out: 0,
                 room_there: 0,
+                pictures_out: 0,
+                pictures_there: 0,
+                pictures_written: 0,
                 pongs_out: VecDeque::new(),
             }),
             cv: Condvar::new(),
@@ -200,7 +228,7 @@ impl HostLink {
                             Message::ClockDone(d) => {
                                 let mut s = sh.lock();
                                 if let Some(i) = s.pongs_out.iter().position(|p| p.0 == d.seq) {
-                                    s.room_there = s.pongs_out[i].1;
+                                    (_, s.room_there, s.pictures_there) = s.pongs_out[i];
                                     s.pongs_out.drain(..=i);
                                 }
                             }
@@ -254,9 +282,10 @@ impl HostLink {
                         Some(m) => {
                             match &m {
                                 Message::Room(_) => s.room_out += m.weight() as u64,
+                                Message::Picture(_) => s.pictures_written += m.weight() as u64,
                                 Message::ClockPong(p) => {
-                                    let out = s.room_out;
-                                    s.pongs_out.push_back((p.seq, out));
+                                    let out = (p.seq, s.room_out, s.pictures_written);
+                                    s.pongs_out.push_back(out);
                                     if s.pongs_out.len() > PONGS_OUT {
                                         s.pongs_out.pop_front();
                                     }

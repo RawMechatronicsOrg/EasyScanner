@@ -12,8 +12,10 @@ import kotlin.math.sqrt
 
 /** How the room is laid over the picture. */
 enum class RoomLook(val word: String) {
-    /** What is scanned stays as it is; what is missing lies under a dim veil. */
-    VEIL("veil"),
+    /** The room as the PC's engine draws it, in the place of the real one; where nothing is scanned the camera's picture, grey and dim. As [MISSING] while no such pictures come. */
+    MODEL("model"),
+    /** What is scanned stays as it is; what is missing lies under an orange wash with a bright rim. */
+    MISSING("missing"),
     /** An even wash over what is scanned. */
     TINT("tint");
 
@@ -31,6 +33,10 @@ enum class RoomLook(val word: String) {
  */
 class RoomLayer(worker: Executor = worker()) {
     val pieces = RoomPieces(worker)
+    /** What there is to be said of the film. */
+    val note = FilmNote()
+    /** Where the film's pictures go while they are shown. */
+    @Volatile var film: ((StreamMessage.Picture, Long) -> Unit)? = null
     /** The gyroscope's samples and the pose of a picture: the drawing thread's, but for [RoomAhead.put]. */
     @Volatile var ahead = RoomAhead()
         private set
@@ -42,6 +48,7 @@ class RoomLayer(worker: Executor = worker()) {
     /** Another stream: nothing of the one before. */
     fun begin() {
         pieces.clear()
+        note.begin()
         ahead.forget()
         synchronized(this) { mended = null }
         synchronized(rows) { rows.clear() }
@@ -52,6 +59,7 @@ class RoomLayer(worker: Executor = worker()) {
         val last = ahead.latest
         ahead = RoomAhead(GyroTrack().apply { axes = GyroTrack.mount(orientation) }, sensorsAhead).also { a -> last?.let { a.put(it.pose, it.atNs) } }
         synchronized(rows) { rows.clear() }
+        note.begin()
         state = RoomAhead.State.WAITING
         drawnNs = System.nanoTime()
         look = as_
@@ -65,13 +73,23 @@ class RoomLayer(worker: Executor = worker()) {
         look = null
     }
 
+    /** A pose that is known and holds no numbers is no pose: one of them would stay in all that comes after it. */
     fun pose(m: StreamMessage.Pose, atNs: Long) {
+        if (m.known && !sound(m.turn, m.place, m.going, m.turning, m.lens, m.bend) || m.hasGyro && !sound(m.gyro, floatArrayOf(m.gyroMs))) return
         synchronized(this) {
             if (mended != null && mended != m.mended) pieces.mending(atNs)
             mended = m.mended
         }
         ahead.put(m, atNs)
+        note.pose(m.tsNs, atNs)
     }
+
+    fun picture(m: StreamMessage.Picture, atNs: Long) {
+        if (look != RoomLook.MODEL || !sound(m.turn, m.place, m.lens, floatArrayOf(m.nearest)) || m.width !in 16..4096 || m.height !in 16..4096) return
+        film?.invoke(m, atNs)
+    }
+
+    private fun sound(vararg of: FloatArray) = of.all { a -> a.all { it.isFinite() } }
 
     fun room(m: StreamMessage.Room, atNs: Long) = pieces.put(m, atNs)
 
@@ -109,23 +127,72 @@ class RoomLayer(worker: Executor = worker()) {
         return JSONObject().put("look", l.word).put("shown", state.word).put("fps", last.size)
             .put("draw_ms", spread(last.map { it.drawMs })).put("pose_ms", spread(last.mapNotNull { it.poseMs }))
             .put("behind_ms", spread(last.mapNotNull { it.behindMs })).put("picture_ms", spread(last.map { it.pictureMs }))
-            .put("dots", pieces.dots).put("drawn", dotsDrawn).put("pieces", pieces.count)
+            .put("dots", pieces.dots).put("drawn", dotsDrawn).put("pieces", pieces.count).put("left_out", pieces.leftOut)
+            .put("film", if (l == RoomLook.MODEL && !note.broken) note.status(nowNs) else JSONObject.NULL)
     }
 
-    private fun spread(v: List<Double>): Any {
-        if (v.isEmpty()) return JSONObject.NULL
-        val s = v.sorted()
-        fun at(q: Double) = Math.round(10 * s[minOf(s.size - 1, (q * s.size).toInt())]) / 10.0
-        return JSONObject().put("median", at(.5)).put("p95", at(.95))
+    companion object {
+        internal fun spread(v: List<Double>): Any {
+            if (v.isEmpty()) return JSONObject.NULL
+            val s = v.sorted()
+            fun at(q: Double) = Math.round(10 * s[minOf(s.size - 1, (q * s.size).toInt())]) / 10.0
+            return JSONObject().put("median", at(.5)).put("p95", at(.95))
+        }
+
+        internal const val WINDOW_NS = 1_000_000_000L
+
+        /** One thread for the pieces, a little behind the others; it goes when there has been nothing to do for a while. */
+        private fun worker(): Executor = ThreadPoolExecutor(1, 1, 5, TimeUnit.SECONDS, LinkedBlockingQueue()) { r ->
+            Thread(r, "room-pieces").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
+        }.apply { allowCoreThreadTimeOut(true) }
+    }
+}
+
+/**
+ * What there is to be said of the film of the room, for the PC, which has to know when it is to begin anew and how much later a picture is seen than the frame its pose is of; and
+ * for whoever measures. No Android classes.
+ */
+class FilmNote {
+    /** One before is missing: what comes is of no use before one that stands by itself. */
+    @Volatile var needsKey = true
+    /** This phone's decoder does not take it. */
+    @Volatile var broken = false
+
+    private class Row(val atNs: Long, val aheadMs: Double, val wayMs: Double, val ageMs: Double, val poseMs: Double?)
+
+    private val rows = ArrayDeque<Row>()
+    private val poses = ArrayDeque<Pair<Long, Long>>()
+
+    fun begin() = synchronized(this) {
+        rows.clear()
+        poses.clear()
+        needsKey = true
+    }
+
+    /** The pose of the frame [tsNs] came at [atNs]. */
+    fun pose(tsNs: Long, atNs: Long) = synchronized(this) {
+        poses.addLast(tsNs to atNs)
+        if (poses.size > KEPT) poses.removeFirst()
+        Unit
+    }
+
+    /** The film's picture of the frame [ofNs], which came at [cameNs], was drawn for the first time, done at [doneNs], over the camera's of [tsNs], which was [pictureMs] old by then. */
+    fun drawn(ofNs: Long, cameNs: Long, tsNs: Long, doneNs: Long, pictureMs: Double) = synchronized(this) {
+        val ahead = (tsNs - ofNs) / 1e6
+        rows.addLast(Row(doneNs, ahead, (doneNs - cameNs) / 1e6, ahead + pictureMs, poses.firstOrNull { it.first == ofNs }?.let { (doneNs - it.second) / 1e6 }))
+        while (rows.isNotEmpty() && doneNs - rows.first().atNs > RoomLayer.WINDOW_NS) rows.removeFirst()
+    }
+
+    /** `STATUS`'s `layer.film`. */
+    fun status(nowNs: Long): JSONObject = synchronized(this) {
+        val last = rows.filter { nowNs - it.atNs <= RoomLayer.WINDOW_NS }
+        val o = JSONObject().put("key", needsKey).put("fps", last.size)
+        if (last.isNotEmpty()) o.put("ahead_ms", last.map { it.aheadMs }.sorted()[last.size / 2])
+        o.put("way_ms", RoomLayer.spread(last.map { it.wayMs })).put("pose_ms", RoomLayer.spread(last.mapNotNull { it.poseMs })).put("age_ms", RoomLayer.spread(last.map { it.ageMs }))
     }
 
     private companion object {
-        const val WINDOW_NS = 1_000_000_000L
-
-        /** One thread for the pieces, a little behind the others; it goes when there has been nothing to do for a while. */
-        fun worker(): Executor = ThreadPoolExecutor(1, 1, 5, TimeUnit.SECONDS, LinkedBlockingQueue()) { r ->
-            Thread(r, "room-pieces").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
-        }.apply { allowCoreThreadTimeOut(true) }
+        const val KEPT = 64
     }
 }
 
@@ -169,25 +236,33 @@ class CameraPicture {
 /**
  * Which pictures are fit to be shown when a light flashes for another time in every other frame (`strobe/README.md`): then every second picture is darker, and a screen that
  * showed them all would blink fifteen times a second before somebody's eyes. A picture that is plainly darker than the one shown before it is left out,
- * but never two in a row: a room that does get darker is shown so, a thirtieth of a second later.
+ * but never two in a row: a room that does get darker is shown so, a thirtieth of a second later. Where a picture is missing before the second one, it was the bright one, and
+ * up to [MOST] are left out.
  */
 class EvenLight {
     private var shown = -1.0
-    private var left = false
+    private var left = 0
+    private var lastNs = Long.MIN_VALUE
+    /** The time from one picture to the next, ns: the shortest there was lately. */
+    private var everyNs = Long.MAX_VALUE
 
-    /** Whether the picture of mean brightness [mean] (0 to 255) is to be shown. */
-    fun shows(mean: Double): Boolean {
-        if (!left && shown >= 0 && mean < shown * DARKER - 1) {
-            left = true
+    /** Whether the picture of [tsNs] and mean brightness [mean] (0 to 255) is to be shown. */
+    fun shows(tsNs: Long, mean: Double): Boolean {
+        val gap = if (lastNs == Long.MIN_VALUE) 0 else tsNs - lastNs
+        lastNs = tsNs
+        if (gap > 0) everyNs = minOf(gap, if (everyNs == Long.MAX_VALUE) gap else everyNs + everyNs / 32)
+        if (shown >= 0 && mean < shown * DARKER - 1 && (left == 0 || left < MOST && 2 * gap > 3 * everyNs)) {
+            left++
             return false
         }
-        left = false
+        left = 0
         shown = mean
         return true
     }
 
     companion object {
         private const val DARKER = 0.92
+        private const val MOST = 3
 
         /** The mean of every [step]th pixel both ways of a Y plane. */
         fun mean(y: ByteBuffer, width: Int, height: Int, stride: Int, step: Int = 16): Double {

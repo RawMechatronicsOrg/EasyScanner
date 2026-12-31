@@ -1,8 +1,9 @@
 //! What waits to go from the host to the phone (docs/STREAM.md, "Keeping
 //! the delay down"): a `CLOCK_PONG` goes ahead of everything waiting; at most
 //! one `RESULT`, one `CLOUD` and one `POSE` wait, a newer one replacing the one
-//! waiting; a `ROOM` goes when nothing else waits; everything else is never
-//! dropped and goes in order. What waits is
+//! waiting; a `ROOM` goes when nothing else waits; everything else, a
+//! `PICTURE` too, which those after it need, is never dropped and goes in
+//! order. What waits is
 //! bounded: [`MAX_PONGS`] pongs, the oldest giving way to a newer one; and
 //! [`MAX_WAITING`] messages or [`MAX_WAITING_BYTES`] of the rest, past which
 //! the phone is not reading what it is sent and its connection is to end.

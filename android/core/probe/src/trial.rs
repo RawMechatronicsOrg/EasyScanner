@@ -19,6 +19,7 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use easyscanner_stream::film::Film;
 use easyscanner_stream::link::Sender;
 use easyscanner_stream::message::{Json, Message, Pose, Room, ty};
 use easyscanner_stream::room::{Shelf, Way};
@@ -126,6 +127,8 @@ impl Script {
 
 /// The host's part of it, for one stream.
 pub struct Trial {
+    /// Of who draws the room for the phone.
+    pub film: Arc<Film>,
     state: Mutex<State>,
     cv: Condvar,
 }
@@ -157,7 +160,7 @@ impl Trial {
             over: false,
             sent: (0, 0),
         };
-        let t = Arc::new(Trial { state: Mutex::new(state), cv: Condvar::new() });
+        let t = Arc::new(Trial { film: Arc::default(), state: Mutex::new(state), cv: Condvar::new() });
         let me = t.clone();
         std::thread::spawn(move || me.send());
         t
@@ -209,7 +212,10 @@ impl Trial {
                 s.ready.push_back((due, p, tx.clone()));
                 self.cv.notify_all();
             }
-            Told::Status(draws) => s.draws = *draws,
+            Told::Status(layer) => {
+                s.draws = !layer.is_null();
+                self.film.told(layer);
+            }
             Told::ClockDone => s.more(tx, None),
         }
     }
@@ -228,6 +234,7 @@ impl Trial {
             }
             let (_, p, tx) = s.ready.pop_front().unwrap();
             s.sent.0 += u64::from(tx.send(Message::Pose(p)));
+            self.film.pose(p);
             s.more(&tx, Some(&p));
         }
     }
@@ -265,8 +272,8 @@ impl State {
 pub enum Told {
     /// A `FRAME`, its `ts_ns`.
     Frame(i64),
-    /// A `STATUS`: whether the phone draws the room.
-    Status(bool),
+    /// A `STATUS`: what the phone says of the room over its picture.
+    Status(Value),
     ClockDone,
 }
 
@@ -274,7 +281,7 @@ impl Told {
     pub fn of(m: &Message) -> Option<Told> {
         match m {
             Message::Frame(f) => f.ts_ns().map(Told::Frame),
-            Message::Status(s) => Some(Told::Status(s.get("layer").is_some_and(|l| !l.is_null()))),
+            Message::Status(s) => Some(Told::Status(s.get("layer").cloned().unwrap_or_default())),
             Message::ClockDone(_) => Some(Told::ClockDone),
             _ => None,
         }

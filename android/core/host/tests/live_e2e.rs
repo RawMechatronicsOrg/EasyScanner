@@ -500,7 +500,7 @@ fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<Buf
                             "boot_minus_mono_ns": BOOT_MINUS_MONO, "stills_sent": got.lock().unwrap().stills_sent.len(),
                             "results": 0, "result_latency_ms": null, "encoder_failure": null, "device": {"battery_pct": 80}});
             if plan.draws {
-                st["layer"] = json!({"look": "veil"});
+                st["layer"] = json!({"look": "missing"});
             }
             if let Some((_, exchanges)) = &mut strobe {
                 st["clock"] = json!({"exchanges": std::mem::take(exchanges), "failed": 0, "last_error": null});

@@ -19,6 +19,7 @@
 //!   and one `POSE` waiting at most, the room's pieces last.
 //! - [`room`]: the pieces of a room for the phone's screen, and which of them
 //!   go next; how fast the camera goes, from its last poses.
+//! - [`film`]: the film of the room as an engine draws it for the phone.
 //! - [`life`]: the times (silence, takeover, giving up, the pings) and the
 //!   rules made with them.
 //! - [`link`]: the host's reading and writing threads of one connection.
@@ -28,6 +29,7 @@
 
 pub mod clock;
 pub mod echo;
+pub mod film;
 pub mod framing;
 pub mod hello;
 pub mod life;

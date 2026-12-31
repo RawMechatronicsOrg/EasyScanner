@@ -26,6 +26,8 @@ options:
   --save-video       write the film as it came (video.hevc or video.h264, Annex B)
   --trial FILE       a room and a way through it, for a phone that lays them over its picture
                      (research/ar/trial.py writes such files)
+  --view PORT        with --trial: where the phone is, for a program of this PC that draws the room
+                     for its screen, on 127.0.0.1 (docs/REMOTE.md, GET /eye, POST /picture)
   --quiet            no line each second
 hosted only:
   --lock             POST /lock first (once more on a 503)
@@ -54,7 +56,7 @@ fn value(s: &str) -> Value {
 }
 
 fn parse(args: &[String]) -> Result<(Options, Option<Hosted>, SocketAddr), String> {
-    let mut o = Options { seconds: 20.0, out: run::default_out(), echo_results: false, save_video: false, quiet: false, trial: None };
+    let mut o = Options { seconds: 20.0, out: run::default_out(), echo_results: false, save_video: false, quiet: false, trial: None, view: None };
     let mode = args.first().map(String::as_str);
     let mut h = Hosted { url: String::new(), lock: None, close_first: false, open: Map::new() };
     let (mut bind, mut port) = ("127.0.0.1".to_owned(), 8090u16);
@@ -74,6 +76,7 @@ fn parse(args: &[String]) -> Result<(Options, Option<Hosted>, SocketAddr), Strin
             "--seconds" => o.seconds = num(arg()?)?,
             "--out" => o.out = PathBuf::from(arg()?),
             "--trial" => o.trial = Some(PathBuf::from(arg()?)),
+            "--view" => o.view = Some(arg()?.parse().map_err(|e| format!("--view: {e}"))?),
             "--bind" if mode == Some("serve") => bind = arg()?,
             "--port" if mode == Some("serve") => port = arg()?.parse().map_err(|_| "--port: a port number")?,
             "--echo-results" | "--save-video" | "--quiet" | "--lock" | "--close-first" => {

@@ -39,6 +39,7 @@ pub mod ty {
     pub const HOST_END: u8 = 74;
     pub const POSE: u8 = 75;
     pub const ROOM: u8 = 76;
+    pub const PICTURE: u8 = 77;
 }
 
 /// The two ends of a stream.
@@ -98,6 +99,7 @@ pub fn name(t: u8) -> Option<&'static str> {
         ty::HOST_STATUS => "HOST_STATUS",
         ty::POSE => "POSE",
         ty::ROOM => "ROOM",
+        ty::PICTURE => "PICTURE",
         _ => return None,
     })
 }
@@ -445,6 +447,40 @@ impl Piece {
     }
 }
 
+/// `PICTURE` (77): the room as an engine draws it on the PC, seen from where the phone is, one picture of an H.264 film. Below the picture lie, each a third as
+/// wide and as high, how much of it is covered, left, and how far it is, beside it, as light: 1 / m, white [`Picture::nearest`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Picture {
+    /// [`Picture::KEY`]; a reader ignores bits it does not know.
+    pub flags: u32,
+    /// Counts up; between two that come one after the other none is missing.
+    pub number: u32,
+    /// The frame whose pose it goes back to, camera clock.
+    pub ts_ns: i64,
+    pub room: u32,
+    /// From where it is drawn: camera to room, w, x, y, z, and the place, m, z up; as in a [`Pose`].
+    pub turn: [f32; 4],
+    pub place: [f32; 3],
+    /// The picture's own size, px, and its lens, fx, fy, cx, cy, which does not bend. It sees more than the phone's.
+    pub size: [u32; 2],
+    pub lens: [f32; 4],
+    /// So near, m, is what is white in the part that says how far it is.
+    pub nearest: f32,
+    /// Annex B; a key picture brings its parameter sets with it.
+    pub data: Vec<u8>,
+}
+
+impl Picture {
+    /// It can be shown without those before it.
+    pub const KEY: u32 = 1;
+    /// The bytes before `data`, of which the first four say how many they are.
+    pub const HEAD: usize = 80;
+
+    pub fn is_key(&self) -> bool {
+        self.flags & Self::KEY != 0
+    }
+}
+
 /// Every message of version 1, by its type. The JSON ones keep their text.
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -477,6 +513,7 @@ pub enum Message {
     HostEnd(Json),
     Pose(Pose),
     Room(Room),
+    Picture(Picture),
 }
 
 impl PartialEq for Message {
@@ -511,6 +548,7 @@ impl PartialEq for Message {
             (KeyFrame, KeyFrame) => true,
             (Pose(a), Pose(b)) => a.same(b),
             (Room(a), Room(b)) => a == b,
+            (Picture(a), Picture(b)) => a == b,
             (Cloud(a), Cloud(b)) => {
                 a.ts_ns == b.ts_ns
                     && a.dots.len() == b.dots.len()
@@ -594,6 +632,7 @@ impl Message {
             Cloud(c) => c.dots.len() * 16,
             Pose(_) => self::Pose::BYTES,
             Room(r) => r.pieces.iter().map(Piece::bytes).sum(),
+            Picture(p) => self::Picture::HEAD + p.data.len(),
             ClockPing(_) | ClockDone(_) | ClockPong(_) | KeyFrame => 40,
         }
     }
@@ -626,6 +665,7 @@ impl Message {
             HostEnd(_) => ty::HOST_END,
             Pose(_) => ty::POSE,
             Room(_) => ty::ROOM,
+            Picture(_) => ty::PICTURE,
         }
     }
 
@@ -652,6 +692,7 @@ impl Message {
             Cloud(c) => self::Cloud::HEAD + self::Cloud::DOT_BYTES * c.dots.len(),
             Pose(_) => self::Pose::BYTES,
             Room(r) => self::Room::HEAD + r.pieces.iter().map(Piece::bytes).sum::<usize>(),
+            Picture(p) => self::Picture::HEAD + p.data.len(),
         }
     }
 
@@ -745,6 +786,17 @@ impl Message {
                     out.extend_from_slice(p.dots.as_flattened());
                 }
             }
+            Picture(p) => {
+                for v in [self::Picture::HEAD as u32, p.flags, p.number] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+                out.extend_from_slice(&p.ts_ns.to_le_bytes());
+                out.extend_from_slice(&p.room.to_le_bytes());
+                p.turn.iter().chain(&p.place).for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+                p.size.iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+                p.lens.iter().chain(&[p.nearest]).for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+                out.extend_from_slice(&p.data);
+            }
         }
     }
 
@@ -771,6 +823,7 @@ impl Message {
     /// shorter than its fields, a JSON payload that is not one object, an
     /// `IMU` that is not whole records, and the counts of `FRAME`, `STILL`,
     /// `RESULT`, `CLOUD` and `ROOM` that the payload does not hold are refused.
+    /// `PICTURE` says how long its head is, which may have grown too.
     /// The fixed-size messages (the clock's, `POSE`) may have grown at their
     /// end: what follows their fields is ignored.
     pub fn decode(t: u8, payload: &[u8]) -> Result<Option<Message>, ProtocolError> {
@@ -898,6 +951,17 @@ impl Message {
                 }
                 Message::Room(Room { room, side, apart, pieces })
             }
+            ty::PICTURE => {
+                let mut c = Cur::new(payload, "PICTURE", Picture::HEAD)?;
+                let (head, flags, number) = (c.u32()? as usize, c.u32()?, c.u32()?);
+                if head < Picture::HEAD || head > payload.len() {
+                    return refuse(format!("PICTURE: a head of {head} bytes in {}", payload.len()));
+                }
+                let (ts_ns, room, turn, place) = (c.i64()?, c.u32()?, c.floats()?, c.floats()?);
+                let size = [c.u32()?, c.u32()?];
+                let (lens, [nearest]) = (c.floats()?, c.floats()?);
+                Message::Picture(Picture { flags, number, ts_ns, room, turn, place, size, lens, nearest, data: payload[head..].to_vec() })
+            }
             _ => return Ok(None),
         }))
     }
@@ -982,6 +1046,8 @@ mod tests {
         round_trip(Message::HostEnd(obj(json!({"reason": "done"}))));
         round_trip(Message::Pose(Pose { ts_ns: t, flags: Pose::KNOWN | 1 << 31, room: u32::MAX, mended: 3, turn: [1.0, 0.0, -0.0, f32::NAN], size: [1440, 1080], gyro_ms: 21.5, ..Pose::default() }));
         round_trip(Message::Room(Room { room: 7, side: 0.27, apart: 0.02, pieces: vec![] }));
+        round_trip(Message::Picture(Picture { flags: Picture::KEY, number: 9, ts_ns: t, room: 7, turn: [1.0, 0.0, 0.0, 0.0], place: [1.0, 2.0, 3.0], size: [1152, 864], lens: [900.0, 901.0, 575.5, 431.5], nearest: 0.25, data: vec![0, 0, 0, 1, 0x67] }));
+        round_trip(Message::Picture(Picture::default()));
         round_trip(Message::Room(Room {
             room: 7,
             side: 0.27,
@@ -992,10 +1058,10 @@ mod tests {
 
     #[test]
     fn a_type_it_does_not_know_is_none() {
-        for t in [0u8, 12, 13, 63, 77, 127, 128, 255] {
+        for t in [0u8, 12, 13, 63, 78, 127, 128, 255] {
             assert_eq!(Message::decode(t, b"anything").unwrap(), None, "type {t}");
         }
-        for t in (1..=11).chain(64..=76) {
+        for t in (1..=11).chain(64..=77) {
             assert!(name(t).is_some(), "type {t}");
         }
     }

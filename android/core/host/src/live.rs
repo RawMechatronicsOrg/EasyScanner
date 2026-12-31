@@ -476,6 +476,8 @@ struct Shared {
     strobe: OnceLock<Box<dyn Light>>,
     /// Set once somebody looks.
     view: Arc<View>,
+    /// Held from taking pieces of the room until they are queued: an older one of a number is not to come after a newer.
+    of_room: Mutex<()>,
     readout_ns: Option<i64>,
     calibrations: Option<PathBuf>,
     /// What the engine was configured with at the start.
@@ -528,6 +530,7 @@ impl Shared {
     /// ([`link::ROOM_ON_ITS_WAY`]). Asked with every frame and every finished clock exchange.
     fn more_of_room(&self, seen: Option<&easyscanner_stream::message::Pose>) {
         let Some(tx) = lock(&self.sender).clone() else { return };
+        let _one = lock(&self.of_room);
         if tx.accepts(ty::ROOM)
             && let left @ 1.. = tx.room_left()
             && let Some(r) = self.view.next_of_room(left, seen)
@@ -870,6 +873,7 @@ impl Stream {
             seen: Mutex::new(Seen::default()),
             strobe: OnceLock::new(),
             view: Arc::default(),
+            of_room: Mutex::new(()),
             readout_ns: o.readout_ns,
             calibrations: o.calibrations.clone(),
             config: cfg,
@@ -1322,7 +1326,8 @@ impl Ingest {
             Input::Link(n, link, addr) => {
                 self.begin(n);
                 if n == self.current {
-                    self.sh.view.phone_is_new();
+                    let to = link.sender();
+                    self.sh.view.phone_is_new(move |p| to.picture(p));
                     *lock(&self.sh.sender) = Some(link.sender());
                     self.log("peer", json!({"connection": self.connections, "address": addr}));
                     self.link = Some(link);
@@ -1417,7 +1422,7 @@ impl Ingest {
                 }
                 self.queue_ms = s.get("queue_ms").and_then(Value::as_f64);
                 // what it draws over its picture; an app that knows nothing of that has no such key
-                self.sh.view.draws_room(s.get("layer").is_some_and(|l| !l.is_null()));
+                self.sh.view.draws_room(s.get("layer").unwrap_or(&Value::Null));
                 if let Some(b) = self.sh.strobe.get() {
                     b.status(&s);
                 }
@@ -1642,7 +1647,7 @@ impl Ingest {
                 "frames_received": st.received, "frames_decoded": st.decoded, "frames_processed": st.processed,
                 "latency_ms": if fit.is_some() { json!({"arrival": spread_json(arrival), "result": spread_json(result)}) } else { Value::Null },
                 "engine_ms": engine.map(|s| round2(s.median)),
-                "capture_id": self.sh.capture_id, "writing": true,
+                "capture_id": self.sh.capture_id, "writing": true, "room": self.sh.view.has_room(),
                 "clock": fit.map(|f| json!({"rms_us": f.rms_us.round(), "min_rtt_us": f.min_rtt_us.round()})),
                 "decode_ms": spread_json(decode), "frames_skipped": st.skipped, "frames_written": st.written,
                 "key_frames_asked": st.key_frames_asked,

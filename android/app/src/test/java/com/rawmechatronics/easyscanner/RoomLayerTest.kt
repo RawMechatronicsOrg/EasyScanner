@@ -35,13 +35,13 @@ class RoomLayerTest {
         assertEquals(30.0, o.getJSONObject("pose_ms").getDouble("median"), 0.0)
         assertEquals(100.0, o.getJSONObject("behind_ms").getDouble("p95"), 0.0)
         assertEquals("nothing for a second", 0, l.status(9 * s)!!.getInt("fps"))
-        l.change(RoomLook.VEIL)
-        assertEquals("veil", l.status(9 * s)!!.getString("look"))
+        l.change(RoomLook.MISSING)
+        assertEquals("missing", l.status(9 * s)!!.getString("look"))
         l.hide()
         assertNull(l.status(9 * s))
         l.change(RoomLook.TINT)
         assertNull("a look alone does not show it", l.look)
-        assertEquals(listOf(RoomLook.VEIL, RoomLook.TINT, null, null), listOf("veil", "tint", "net", null).map { RoomLook.of(it) })
+        assertEquals(listOf(RoomLook.MODEL, RoomLook.MISSING, RoomLook.TINT, null, null), listOf("model", "missing", "tint", "veil", null).map { RoomLook.of(it) })
     }
 
     @Test
@@ -56,12 +56,56 @@ class RoomLayerTest {
         l.room(StreamMessage.Room(9, .27f, .02f, listOf(wall)), 0)
         assertEquals("a wall that comes in", 2, born(0))
         l.pose(pose(2, mended = 1), 5_000_000_000)
-        l.room(StreamMessage.Room(9, .27f, .02f, listOf(StreamMessage.Piece(2, FloatArray(3), ByteArray(80)))), 5_100_000_000)
+        l.room(StreamMessage.Room(9, .27f, .02f, listOf(StreamMessage.Piece(2, FloatArray(3) { .1f }, ByteArray(80)))), 5_100_000_000)
         assertEquals("the same wall, elsewhere", 0, born(5_200_000_000))
         // another stream: nothing of this one
         l.begin()
         assertNull(l.pieces.number)
         assertNull(l.ahead.latest)
+    }
+
+    @Test
+    fun whatHoldsNoNumbersIsNoPose() {
+        val l = RoomLayer { it.run() }
+        l.pose(pose(1), 0)
+        for (bad in listOf(Float.NaN, Float.POSITIVE_INFINITY)) {
+            val p = pose(2)
+            p.place[1] = bad
+            l.pose(p, 0)
+            assertEquals("one of them would stay in all that comes after it", 1L, l.ahead.latest!!.pose.tsNs)
+        }
+        // one that says it is lost may have what it likes
+        val lost = StreamMessage.Pose(3, 0, 9, 0, FloatArray(4), FloatArray(3) { Float.NaN }, FloatArray(3), FloatArray(3), 3f, 1440, 1080, FloatArray(4), FloatArray(5), FloatArray(4), 0f)
+        l.pose(lost, 0)
+        assertEquals(3L, l.ahead.latest!!.pose.tsNs)
+    }
+
+    @Test
+    fun theFilmIsAskedForWithTheEnginesPictureAndToldOf() {
+        val l = RoomLayer { it.run() }
+        val got = ArrayList<Long>()
+        l.film = { m, _ -> got += m.number }
+        fun picture(n: Long, w: Int = 1152, near: Float = .25f) = StreamMessage.Picture(1, n, n * 100, 9, floatArrayOf(1f, 0f, 0f, 0f), FloatArray(3), w, 864, floatArrayOf(900f, 900f, 575.5f, 431.5f), near, ByteArray(4))
+        l.show(RoomLook.TINT, 90) { 0 }
+        l.picture(picture(1), 0)
+        assertTrue("another look has no use for it, and the PC draws nothing", got.isEmpty() && l.status(0)!!.isNull("film"))
+        l.change(RoomLook.MODEL)
+        assertTrue(l.status(0)!!.getJSONObject("film").getBoolean("key"))
+        l.picture(picture(2), 0)
+        l.picture(picture(3, w = 0), 0)
+        l.picture(picture(4, near = Float.NaN), 0)
+        assertEquals(listOf(2L), got)
+        l.note.needsKey = false
+        // of the frame at 1 s the pose came at 1.1 and the picture at 1.14; it was drawn over the camera's of 1.08, which was 95 ms old by then
+        val ms = 1_000_000L
+        l.pose(pose(1000 * ms), 1100 * ms)
+        l.note.drawn(1000 * ms, 1140 * ms, 1080 * ms, 1175 * ms, 95.0)
+        val f = l.status(1200 * ms)!!.getJSONObject("film")
+        assertEquals(listOf(false, 1, 80.0), listOf(f.getBoolean("key"), f.getInt("fps"), f.getDouble("ahead_ms")))
+        assertEquals(listOf(35.0, 75.0, 175.0), listOf("way_ms", "pose_ms", "age_ms").map { f.getJSONObject(it).getDouble("median") })
+        assertFalse("nothing for a second", l.status(3000 * ms)!!.getJSONObject("film").has("ahead_ms"))
+        l.note.broken = true
+        assertTrue("this phone cannot: the PC need not draw", l.status(0)!!.isNull("film"))
     }
 
     @Test
@@ -87,20 +131,26 @@ class RoomLayerTest {
 
     @Test
     fun aLightThatFlashesInTurnDoesNotBlinkOnTheScreen() {
+        val every = 33_333_333L
+        fun EvenLight.of(vararg means: Double) = means.mapIndexed { i, m -> shows(i * every, m) }
         // long and short flashes in turn: only the bright ones are shown
-        val a = EvenLight()
-        assertEquals(List(10) { it % 2 == 0 }, List(10) { a.shows(if (it % 2 == 0) 120.0 else 60.0) })
+        assertEquals(List(10) { it % 2 == 0 }, EvenLight().of(*DoubleArray(10) { if (it % 2 == 0) 120.0 else 60.0 }))
         // even light with the trembling it has: all of them
-        val b = EvenLight()
-        assertTrue(List(20) { b.shows(100.0 + it % 3) }.all { it })
+        assertTrue(EvenLight().of(*DoubleArray(20) { 100.0 + it % 3 }).all { it })
         // a room that gets dark is shown so, one picture later, and one that slowly does at once
-        val c = EvenLight()
-        assertEquals(listOf(true, true, false, true, true), listOf(100.0, 100.0, 20.0, 20.0, 20.0).map { c.shows(it) })
-        val d = EvenLight()
-        assertTrue(List(50) { d.shows(200.0 - 3 * it) }.all { it })
+        assertEquals(listOf(true, true, false, true, true), EvenLight().of(100.0, 100.0, 20.0, 20.0, 20.0))
+        assertTrue(EvenLight().of(*DoubleArray(50) { 200.0 - 3 * it }).all { it })
         // and one that is quite dark does not tremble
-        val e = EvenLight()
-        assertTrue(listOf(4.0, 3.5, 4.0, 3.2).all { e.shows(it) })
+        assertTrue(EvenLight().of(4.0, 3.5, 4.0, 3.2).all { it })
+        // a bright one that is missing does not let the dark one through that comes after it
+        val a = EvenLight()
+        val bright = (0 until 60).filter { it % 2 == 0 && it != 20 && it != 30 && it != 32 }
+        val shown = (0 until 60).filter { it % 2 == 1 || it in bright }.filter { a.shows(it * every, if (it % 2 == 0) 120.0 else 60.0) }
+        assertEquals(bright, shown)
+        // but a dark room is a dark room, though pictures are missing
+        val b = EvenLight()
+        for (i in 0 until 10) b.shows(i * every, 100.0)
+        assertEquals(listOf(false, false, false, true), (0 until 4).map { b.shows((12 + 2 * it) * every, 20.0) })
     }
 
     @Test

@@ -238,6 +238,8 @@ class StreamScreen {
 
     fun room(m: StreamMessage.Room) = layer.room(m, System.nanoTime())
 
+    fun picture(m: StreamMessage.Picture) = layer.picture(m, System.nanoTime())
+
     /** The engine's status lines, parsed here on the stream's thread; too long, or not an object, they are not shown. */
     fun messages(text: String) {
         if (text.length > StreamProtocol.MAX_MESSAGES_LENGTH) return

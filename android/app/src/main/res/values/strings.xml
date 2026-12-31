@@ -258,8 +258,9 @@
     <string name="node_active">A PC is controlling this phone (hosted mode). Stop that first.</string>
     <string name="layer_open">Show what is scanned over the picture</string>
     <string name="layer_close">Close</string>
-    <string name="layer_veil">Look: veil</string>
-    <string name="layer_tint">Look: tint</string>
+    <string name="layer_model">Look: 3D model</string>
+    <string name="layer_missing">Look: what is missing</string>
+    <string name="layer_tint">Look: what is scanned</string>
     <string name="layer_picture">The camera\'s picture with what is scanned of the room laid over it</string>
     <string name="layer_waiting">Waiting for the room</string>
     <string name="layer_lost">Lost: point at what is scanned</string>

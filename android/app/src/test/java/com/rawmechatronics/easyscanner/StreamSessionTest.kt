@@ -401,7 +401,7 @@ class StreamSessionTest {
         host.hello(id)
         val hello = host.read() as StreamMessage.Json
         val phone = StreamProtocol.checkHello(hello.text, StreamSide.PHONE, id)
-        assertEquals((64..76).toSet(), phone.accepts)
+        assertEquals((64..77).toSet(), phone.accepts)
         host.startReading()
         assertTrue(rec.connected.poll(5, TimeUnit.SECONDS) != null)
         host.next<StreamMessage.ClockPing>(StreamProtocol.CLOCK_PING)

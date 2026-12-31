@@ -94,7 +94,7 @@ class HostedActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, back)
         b.nodeLayer.setOnClickListener { remoteLayer(look().word)?.let { why -> b.nodeMessage.text = why } }
         b.layerClose.setOnClickListener { closeLayer() }
-        b.layerLook.setOnClickListener { remoteLayer(if (look() == RoomLook.VEIL) RoomLook.TINT.word else RoomLook.VEIL.word) }
+        b.layerLook.setOnClickListener { remoteLayer(RoomLook.entries[(look().ordinal + 1) % RoomLook.entries.size].word) }
         b.nodeToggle.setOnClickListener {
             if (HostedService.active) {
                 HostedService.stop(this)
@@ -268,8 +268,8 @@ class HostedActivity : AppCompatActivity() {
 
     // ── the room over the picture ───────────────────────────────────────────
 
-    /** The look that was chosen last; the veil at first. */
-    private fun look(): RoomLook = RoomLook.of(PreferenceManager.getDefaultSharedPreferences(this).getString(PREF_LOOK, null)) ?: RoomLook.VEIL
+    /** The look that was chosen last; the engine's picture at first. */
+    private fun look(): RoomLook = RoomLook.of(PreferenceManager.getDefaultSharedPreferences(this).getString(PREF_LOOK, null)) ?: RoomLook.MODEL
 
     /** The thermal state at which the drawing stops, for the scan comes first. */
     private fun hot() = (getSystemService(PowerManager::class.java)?.currentThermalStatus ?: 0) >= PowerManager.THERMAL_STATUS_SEVERE
@@ -290,7 +290,13 @@ class HostedActivity : AppCompatActivity() {
         if (hot()) return getString(R.string.layer_hot)
         PreferenceManager.getDefaultSharedPreferences(this).edit { putString(PREF_LOOK, look.word) }
         if (over == null) openLayer(camera, screen.layer, look) else screen.layer.change(look)
-        b.layerLook.setText(if (look == RoomLook.VEIL) R.string.layer_veil else R.string.layer_tint)
+        b.layerLook.setText(
+            when (look) {
+                RoomLook.MODEL -> R.string.layer_model
+                RoomLook.MISSING -> R.string.layer_missing
+                RoomLook.TINT -> R.string.layer_tint
+            },
+        )
         return null
     }
 
@@ -336,8 +342,9 @@ class HostedActivity : AppCompatActivity() {
         over = null
         why?.let { b.nodeMessage.text = it }
         camera.pictures = null
-        HostedService.instance?.streamScreen?.layer?.hide()
+        // no picture of it is drawn any more: only then it is said to be gone
         view.end()
+        HostedService.instance?.streamScreen?.layer?.hide()
         b.layerView.removeView(view)
         b.layerPage.visibility = View.GONE
         back.isEnabled = false
@@ -423,7 +430,8 @@ class HostedActivity : AppCompatActivity() {
             return
         }
         val screen = service.streamScreen
-        b.nodeLayer.visibility = if (screen?.open == true) View.VISIBLE else View.GONE
+        // only where there is a room: over a scan on the table there is nothing to lay
+        b.nodeLayer.visibility = if (screen?.open == true && screen.hostStatus?.optBoolean("room") == true) View.VISIBLE else View.GONE
         if (over != null) {
             // everything else is under the picture: nothing of it is drawn, and the preview is not asked for
             renderLayer(service, screen)

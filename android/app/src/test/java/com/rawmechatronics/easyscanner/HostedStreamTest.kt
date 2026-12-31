@@ -420,7 +420,7 @@ class HostedStreamTest {
         val hello = host.hello(id)
         val h = hello.obj()
         // what the phone reads: results drawn, calibrations kept, as the open asked
-        assertEquals((64..76).toSet(), hello.accepts)
+        assertEquals((64..77).toSet(), hello.accepts)
         assertEquals("0.7.0", h.getString("app_version"))
         val device = h.getJSONObject("device")
         assertEquals("android", device.getString("platform"))
@@ -510,7 +510,7 @@ class HostedStreamTest {
             ),
         )
         until("the room and the pose are there") { screen.layer.pieces.number == 9L && screen.layer.ahead.latest?.pose?.tsNs == made[5] }
-        screen.layer.show(RoomLook.VEIL, 90) { 0L }
+        screen.layer.show(RoomLook.MISSING, 90) { 0L }
         assertEquals("what came before it was shown is not lost", made[5], screen.layer.ahead.latest!!.pose.tsNs)
         val shown = screen.layer.ahead.at(made[5] + 100_000_000, screen.layer.pieces.number)
         screen.layer.drawn(System.nanoTime(), 12.0, shown, 10, 90.0, 30.0)
@@ -518,7 +518,7 @@ class HostedStreamTest {
         do {
             layer = host.next<StreamMessage.Json>(StreamProtocol.STATUS).obj().optJSONObject("layer")
         } while (layer == null)
-        assertEquals(listOf("veil", "room", 10, 1), listOf(layer.getString("look"), layer.getString("shown"), layer.getInt("dots"), layer.getInt("pieces")))
+        assertEquals(listOf("missing", "room", 10, 1), listOf(layer.getString("look"), layer.getString("shown"), layer.getInt("dots"), layer.getInt("pieces")))
         screen.layer.hide()
         until("the result and the cloud are on the screen") { screen.resultCount == 1L && screen.cloudCount == 1L }
         assertEquals(made[5], screen.results.latest()!!.timestampNs)

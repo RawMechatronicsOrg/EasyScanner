@@ -5,6 +5,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -16,14 +17,15 @@ import kotlin.math.min
  * whose pieces changed is packed anew and lies [ready] for who draws.
  *
  * Each dot has the time it was first seen at: it comes in softly, once. A piece is sent again and again as the room gets better, and a
- * dot that lies where one lay before is no new one; nor is any while the whole room is moved a little, for it was mended ([mending]).
+ * dot that lies where one lay before is no new one; nor is any while the whole room is moved a little, for it was mended ([mending]), but in a piece that is new and has none beside it that was
+ * there before: that is a part of the room nobody has seen yet.
  *
  * All the work is done on [worker], a thread of its own: neither the stream's thread, which answers the PC's clock, nor the one that draws waits for it.
  * No Android classes: `RoomPiecesTest`.
  */
 class RoomPieces(private val worker: Executor = Executor { it.run() }, private val mostDots: Int = MOST_DOTS) {
     /** One piece: where it lies, its dots as they came, and when each was first seen, in ticks of [TICK_MS] from 1; 0: long ago. */
-    private class Kept(val low: FloatArray, val side: Float, val dots: ByteArray, val born: IntArray, val block: Long) {
+    private class Kept(val low: FloatArray, val side: Float, val dots: ByteArray, val born: IntArray, val block: Long, val sinceNs: Long) {
         val count: Int get() = born.size
     }
 
@@ -62,6 +64,10 @@ class RoomPieces(private val worker: Executor = Executor { it.run() }, private v
         private set
     @Volatile var count = 0
         private set
+    /** The pieces that did not find room: the PC does not send them again, and what they show is drawn as missing. */
+    @Volatile var leftOut = 0
+        private set
+    private val out = HashSet<Int>()
 
     /** How far apart the dots are, m. */
     @Volatile var apart = 0.02f
@@ -87,6 +93,8 @@ class RoomPieces(private val worker: Executor = Executor { it.run() }, private v
         }
         dots = 0
         count = 0
+        out.clear()
+        leftOut = 0
         room = null
     }
 
@@ -119,7 +127,11 @@ class RoomPieces(private val worker: Executor = Executor { it.run() }, private v
             val was = pieces[p.number]
             if (p.low.any { !it.isFinite() || it < -FARTHEST_M || it > FARTHEST_M }) continue
             // a room that is too large for the phone: what is there stays, and is kept up to date
-            if (dots - (was?.count ?: 0) + p.count > mostDots) continue
+            if (dots - (was?.count ?: 0) + p.count > mostDots) {
+                if (was == null) out += p.number
+                continue
+            }
+            out -= p.number
             if (was != null) {
                 blocks[was.block]?.let { it.pieces.remove(p.number); it.changed = true }
                 dots -= was.count
@@ -129,18 +141,20 @@ class RoomPieces(private val worker: Executor = Executor { it.run() }, private v
                 continue
             }
             val key = key(p.low, m.side)
-            val k = Kept(p.low, m.side, p.dots, born(p, was, now, atNs), key)
+            val k = Kept(p.low, m.side, p.dots, born(p, m.side, was, now, atNs), key, was?.sinceNs ?: atNs)
             pieces[p.number] = k
             dots += k.count
             blocks.getOrPut(key) { Block(key) }.let { it.pieces[p.number] = k; it.changed = true }
         }
         count = pieces.size
+        leftOut = out.size
     }
 
     private fun tick(atNs: Long): Int = ((atNs - startNs) / (TICK_MS * 1_000_000L)).toInt() + 1
 
-    private fun born(p: StreamMessage.Piece, was: Kept?, now: Int, atNs: Long): IntArray {
-        if (atNs - mendedNs < MENDING_NS) return IntArray(p.count)
+    private fun born(p: StreamMessage.Piece, side: Float, was: Kept?, now: Int, atNs: Long): IntArray {
+        // a room that moves a little moves into the pieces beside those it was in
+        if (atNs - mendedNs < MENDING_NS && (was != null || pieces.values.any { k -> k.sinceNs <= mendedNs && (0..2).all { abs(k.low[it] - p.low[it]) < 1.2f * side } })) return IntArray(p.count)
         val out = IntArray(p.count) { now }
         if (was == null) return out
         // the cells of some 2 cm that had a dot, and since when; a dot in one of them, or beside one, is that one
@@ -168,25 +182,20 @@ class RoomPieces(private val worker: Executor = Executor { it.run() }, private v
         return (at(0) * CELLS + at(1)) * CELLS + at(2)
     }
 
-    /** Called with every picture: what has changed is packed anew, a little at a time, and no block more often than every [AGAIN_NS]. Returns at once. */
+    /** Called with every picture: what has changed is packed anew, a little at a time, that which has waited longest first, and no block more often than every [AGAIN_NS]. Returns at once. */
     fun pack(nowNs: Long, most: Int = PACKED_AT_ONCE) {
         if (!asked.compareAndSet(false, true)) return
         work {
             asked.set(false)
             val now = tick(nowNs)
-            var left = most
-            val gone = ArrayList<Long>()
-            for (b in blocks.values) {
-                // its youngest dots are old by now: before their age goes round it is said for good
-                if (!b.changed && b.youngest > 0 && now - b.youngest > OLD_TICKS) b.changed = true
-                if (!b.changed || left <= 0 || nowNs - b.packedNs < AGAIN_NS) continue
-                left--
+            // its youngest dots are old by now: before their age goes round it is said for good
+            for (b in blocks.values) if (!b.changed && b.youngest > 0 && now - b.youngest > OLD_TICKS) b.changed = true
+            for (b in blocks.values.filter { it.changed && nowNs - it.packedNs >= AGAIN_NS }.sortedBy { it.packedNs }.take(most)) {
                 b.packedNs = nowNs
                 val p = pack(b, now)
                 synchronized(packed) { packed.put(b.key, p)?.let { spare.addLast(it.bytes) } }
-                if (b.pieces.isEmpty()) gone += b.key
+                if (b.pieces.isEmpty()) blocks.remove(b.key)
             }
-            for (k in gone) blocks.remove(k)
         }
     }
 

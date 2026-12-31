@@ -208,21 +208,24 @@ class RoomPoseTest {
         }
         fun state(i: Int) = seen[i].state to seen[i].cover
         assertEquals(RoomAhead.State.WAITING to 0f, state(4))
+        assertEquals("known for half a second, and then softly", listOf(0f, 1f), listOf(seen[19].cover, seen[30].cover))
         assertEquals(RoomAhead.State.ROOM to 1f, state(60))
-        assertEquals(RoomAhead.State.LOST, seen[65].state)
-        assertEquals(RoomAhead.State.LOST to 0f, state(75))
-        assertEquals(RoomAhead.State.ROOM to 1f, state(105))
+        // the last it was sure of is of the 59th picture: a quarter of a second it does
+        assertEquals(RoomAhead.State.ROOM to 1f, state(66))
+        assertEquals(RoomAhead.State.LOST, seen[67].state)
+        assertEquals(RoomAhead.State.LOST to 0f, state(77))
+        assertEquals(RoomAhead.State.ROOM to 1f, state(121))
         assertEquals(RoomAhead.State.APART to 0f, state(140))
-        assertEquals(RoomAhead.State.ROOM to 1f, state(170))
+        assertEquals(RoomAhead.State.ROOM to 1f, state(181))
         // the last pose was of the 179th picture: at 195 it is more than half a second old
         assertEquals(RoomAhead.State.ROOM to 1f, state(194))
         assertEquals(RoomAhead.State.OLD, seen[195].state)
         assertEquals(RoomAhead.State.OLD to 0f, state(206))
-        assertEquals(RoomAhead.State.ROOM to 1f, state(235))
+        assertEquals(RoomAhead.State.ROOM to 1f, state(239))
         // never at once, neither away nor back
         for ((x, y) in seen.zipWithNext()) assertTrue("${x.cover} to ${y.cover}", abs(x.cover - y.cover) < 0.12)
         // while it fades it stays where the room is
-        for (i in 65..70) assertTrue("${off(seen[i], i / 30.0)} px", off(seen[i], i / 30.0) < 12)
+        for (i in 65..70) assertTrue("${off(seen[i], i / 30.0)} px", off(seen[i], i / 30.0) < 14)
     }
 
     @Test
@@ -238,11 +241,70 @@ class RoomPoseTest {
 
     @Test
     fun aPlaceThatIsSomewhereElseIsNotFlownTo() {
-        val steps = steps(50, 90) { i, a -> if (i >= 5) a.put(pose((i - 5) / 30.0, true, off = if (i >= 60) doubleArrayOf(1.0, 0.0, 0.0) else DoubleArray(3)), 0) }
+        val steps = steps(50, 100) { i, a -> if (i >= 5) a.put(pose((i - 5) / 30.0, true, off = if (i >= 60) doubleArrayOf(1.0, 0.0, 0.0) else DoubleArray(3)), 0) }
         assertEquals(1f, steps[9].second.cover)
-        assertEquals("gone, and coming in anew", 0f, steps[10].second.cover, 0.12f)
-        assertEquals(1f, steps[25].second.cover)
-        val c = hand(60 / 30.0).second
-        assertEquals("at once where it is", c[0] + 1.0, steps[10].second.place[0], 0.01)
+        for (i in 10..17) {
+            val (s, x) = steps[i].second to hand((50 + i) / 30.0).second[0]
+            assertTrue("$i: it goes where it was, softly: ${s.cover}, ${s.place[0] - x} m off", s.cover in 0.02f..0.95f && abs(s.place[0] - x) < 0.02)
+        }
+        val gone = steps.drop(10).first { it.second.cover == 0f }.second
+        assertTrue(steps.indexOfFirst { it.second === gone } in 18..20)
+        for (i in 21..49) assertEquals("and comes in where it is now", hand((50 + i) / 30.0).second[0] + 1.0, steps[i].second.place[0], 0.02)
+        assertTrue(steps[33].second.cover == 0f && steps[46].second.cover == 1f)
+    }
+
+    /** How often the cover turns from coming to going or back, at the most within a second. */
+    private fun turns(covers: List<Float>): Int {
+        val at = ArrayList<Int>()
+        var way = 0
+        for ((i, p) in covers.zipWithNext().withIndex()) {
+            val now = p.second.compareTo(p.first)
+            if (now != 0 && now != way) {
+                if (way != 0 || now > 0) at += i
+                way = now
+            }
+        }
+        return at.indices.maxOfOrNull { i -> at.count { it in at[i] until at[i] + 30 } } ?: 0
+    }
+
+    @Test
+    fun theLayerNeverFlickersWhateverThePosesDo() {
+        // '#': known, '.': lost, ' ': none comes, '!': somewhere else; 30 a second. As a tracker loses its way over a table: the review of 31 December
+        val patterns = mapOf(
+            "lost and found" to "###.#..###.#...#.#####",
+            "every other" to "#.",
+            "a third of a second each" to "##########..........",
+            "just long enough to begin" to "################........",
+            "just past the hold" to "#################.........",
+            "none comes" to "################                 ",
+            "elsewhere and back" to "####################!!!!!!!!",
+            "elsewhere now and then" to "#######!#####!!##",
+            "somewhere new each time" to "##########!!!!!!!!!!",
+        )
+        for ((name, pattern) in patterns) for (begin in 0 until 8) {
+            val a = RoomAhead()
+            val covers = ArrayList<Float>()
+            for (i in 0 until 900) {
+                val t = i / 30.0
+                val c = if (i < 60) '#' else pattern[(i + begin) % pattern.length]
+                if (c != ' ') a.put(pose(t, flags = if (c == '.') 0 else 1, off = if (c == '!') doubleArrayOf(2.0, 0.0, 0.0) else DoubleArray(3)), 0)
+                covers += a.at(t0 + (t * 1e9).toLong(), 3).cover
+            }
+            assertTrue("$name: ${turns(covers)} turns in a second", turns(covers) <= 2)
+            for ((x, y) in covers.zipWithNext()) assertTrue("$name: $x to $y", abs(x - y) < 0.12)
+            if (name == "every other") assertEquals("a frame lost now and then is nothing", 1f, covers.drop(60).min())
+        }
+        // and at random
+        val r = java.util.Random(1)
+        repeat(40) {
+            val c = Cover()
+            val p = r.nextDouble() * 0.3
+            var there = true
+            val covers = (0 until 900).map { i ->
+                if (r.nextDouble() < p) there = !there
+                c.at(i * frame, there)
+            }
+            assertTrue("${turns(covers)} turns in a second", turns(covers) <= 2)
+        }
     }
 }

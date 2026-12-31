@@ -74,6 +74,7 @@ class StreamCrossTest {
         val clouds = LinkedBlockingQueue<StreamMessage.Cloud>()
         val poses = LinkedBlockingQueue<StreamMessage.Pose>()
         val rooms = LinkedBlockingQueue<StreamMessage.Room>()
+        val pictures = LinkedBlockingQueue<StreamMessage.Picture>()
         val stills = LinkedBlockingQueue<String>()
         val closed = CountDownLatch(1)
         @Volatile var closedWhy: String? = null
@@ -87,6 +88,7 @@ class StreamCrossTest {
                 m is StreamMessage.Cloud -> clouds.put(m)
                 m is StreamMessage.Pose -> poses.put(m)
                 m is StreamMessage.Room -> rooms.put(m)
+                m is StreamMessage.Picture -> pictures.put(m)
                 m is StreamMessage.Json && m.type == StreamProtocol.STILL_REQUEST -> {
                     val id = m.obj().getString("id")
                     stills.put(id)
@@ -182,6 +184,10 @@ class StreamCrossTest {
         assertEquals(12, summary.getInt("rooms"))
         assertEquals((1..12).toList(), pieces.map { it.number })
         for (p in pieces) assertTrue(p.count == p.number && p.low[0] == p.number.toFloat() && p.dots.all { it.toInt() == p.number })
+        // a film: none of its pictures is left out
+        assertEquals(12, summary.getInt("pictures"))
+        assertEquals((1L..12L).toList(), phone.pictures.map { it.number })
+        for (p in phone.pictures) assertTrue(p.key == (p.number == 1L) && p.tsNs == sent[p.number.toInt() - 1] && p.data.size.toLong() == p.number && p.data.all { it.toLong() == p.number })
         assertEquals("user", phone.closedWhy)
     }
 

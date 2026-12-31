@@ -137,6 +137,23 @@ sealed class StreamMessage(val type: Int) {
 
         val count: Int get() = dots.size / StreamProtocol.ROOM_DOT
     }
+
+    /**
+     * The room as an engine draws it on the PC, seen from where the phone is: one picture of an H.264 film (`docs/STREAM.md`, "PICTURE"). [turn] and [place]: from where
+     * it is drawn, as in a [Pose]; [lens] fx, fy, cx, cy of its [width] x [height], which does not bend. Below the picture lie, each a third as wide and as high, how much
+     * of it is covered, left, and how far it is, beside it: 1 / m, white at [nearest] m. [data]: Annex B, with its parameter sets where [key] is.
+     */
+    class Picture(
+        val flags: Int, val number: Long, val tsNs: Long, val room: Long, val turn: FloatArray, val place: FloatArray, val width: Int, val height: Int,
+        val lens: FloatArray, val nearest: Float, val data: ByteArray,
+    ) : StreamMessage(StreamProtocol.PICTURE) {
+        init {
+            require(turn.size == 4 && place.size == 3 && lens.size == 4) { "a picture of other sizes" }
+        }
+
+        /** It can be shown without those before it. */
+        val key: Boolean get() = flags and StreamProtocol.FLAG_KEY != 0
+    }
 }
 
 /** A `HELLO` that was read and taken: [accepts] the types its side reads. */
@@ -192,8 +209,9 @@ object StreamProtocol {
     const val HOST_END = 74
     const val POSE = 75
     const val ROOM = 76
+    const val PICTURE = 77
 
-    /** `FRAME`'s flags: bit 0, a key frame. */
+    /** `FRAME`'s and `PICTURE`'s flags: bit 0, a key frame. */
     const val FLAG_KEY = 1
 
     const val FRAME_HEAD = 16
@@ -208,9 +226,12 @@ object StreamProtocol {
     const val ROOM_HEAD = 16
     const val ROOM_PIECE_HEAD = 20
     const val ROOM_DOT = 8
+    const val PICTURE_HEAD = 80
+    /** The parts below a `PICTURE`'s picture are so many times smaller than it. */
+    const val PICTURE_PARTS = 3
 
-    /** The phone reads these; `RESULT`, `CLOUD`, `POSE` and `ROOM` only where it draws what the host makes, `CALIBRATION` where it keeps them. */
-    val PHONE_ACCEPTS = (64..76).toList()
+    /** The phone reads these; `RESULT`, `CLOUD`, `POSE`, `ROOM` and `PICTURE` only where it draws what the host makes, `CALIBRATION` where it keeps them. */
+    val PHONE_ACCEPTS = (64..77).toList()
 
     /** The files a `CALIBRATION` may name; the phone ignores any other. */
     val CALIBRATION_FILES = setOf("live_intrinsics.json", "laser_plane.json", "imu_calib.json")
@@ -219,7 +240,7 @@ object StreamProtocol {
     fun isRequired(type: Int): Boolean = type in 1..7 || type == END || type in 64..66 || type == HOST_END
 
     /** A type this version knows. */
-    fun known(type: Int): Boolean = type in 1..11 || type in 64..76
+    fun known(type: Int): Boolean = type in 1..11 || type in 64..77
 
     fun maxLength(type: Int): Int = if (type == STILL) MAX_STILL_LENGTH else MAX_LENGTH
 
@@ -368,6 +389,12 @@ object StreamProtocol {
                 b.putInt(p.count).put(p.dots)
             }
         }
+        is StreamMessage.Picture -> message(PICTURE, PICTURE_HEAD + m.data.size) { b ->
+            fun all(a: FloatArray) = a.forEach { b.putInt(it.toRawBits()) }
+            b.putInt(PICTURE_HEAD).putInt(m.flags).putInt(m.number.toInt()).putLong(m.tsNs).putInt(m.room.toInt())
+            all(m.turn); all(m.place); b.putInt(m.width).putInt(m.height); all(m.lens); b.putInt(m.nearest.toRawBits())
+            b.put(m.data)
+        }
     }
 
     // ── decoding ─────────────────────────────────────────────────────────────
@@ -485,6 +512,20 @@ object StreamProtocol {
                 if (b.hasRemaining()) throw StreamProtocolException("ROOM: $k pieces, and ${b.remaining()} bytes after them")
                 StreamMessage.Room(room, side, apart, pieces)
             }
+            PICTURE -> {
+                need(PICTURE_HEAD, "PICTURE")
+                fun floats(n: Int) = FloatArray(n) { Float.fromBits(b.int) }
+                val from = b.position()
+                val head = u32()
+                if (head < PICTURE_HEAD || head > b.limit() - from) throw StreamProtocolException("PICTURE: a head of $head bytes in ${b.limit() - from}")
+                val (flags, number, ts) = Triple(b.int, u32(), b.long)
+                val (room, turn, place) = Triple(u32(), floats(4), floats(3))
+                val (w, h) = b.int to b.int
+                val lens = floats(4)
+                val nearest = Float.fromBits(b.int)
+                b.position(from + head.toInt())
+                StreamMessage.Picture(flags, number, ts, room, turn, place, w, h, lens, nearest, ByteArray(b.remaining()).also { b.get(it) })
+            }
             else -> null
         }
     }
@@ -545,6 +586,7 @@ object StreamProtocol {
         HOST_STATUS -> "HOST_STATUS"
         POSE -> "POSE"
         ROOM -> "ROOM"
+        PICTURE -> "PICTURE"
         else -> "type $type"
     }
 

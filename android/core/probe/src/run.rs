@@ -54,6 +54,8 @@ pub struct Options {
     pub quiet: bool,
     /// A room and a way through it, for a phone that draws them over its picture ([`crate::trial`]).
     pub trial: Option<PathBuf>,
+    /// The port of 127.0.0.1 on which a program that draws the room for the phone hears where it is ([`crate::eye`]).
+    pub view: Option<u16>,
 }
 
 /// Hosted: the phone and what to ask of it.
@@ -153,7 +155,8 @@ fn start(c: Conn, rec: &Arc<Mutex<Recorder>>, clock: &RefClock, echo_results: bo
     }
     let n = lock(rec).connected(&c.hello.stream_id, &c.hello.json);
     let (rec, first) = (rec.clone(), c.first);
-    HostLink::start(c.reader, &c.stream, c.hello.accepts, clock.clone(), move |ev, tx| match ev {
+    let film = trial.as_ref().map(|t| t.film.clone());
+    let link = HostLink::start(c.reader, &c.stream, c.hello.accepts, clock.clone(), move |ev, tx| match ev {
         Event::Message(m, t_us) => {
             let t_first = match first.swap(NONE, Ordering::SeqCst) {
                 NONE => t_us,
@@ -173,7 +176,12 @@ fn start(c: Conn, rec: &Arc<Mutex<Recorder>>, clock: &RefClock, echo_results: bo
         }
         Event::Closed(why) => lock(&rec).closed(n, why),
     })
-    .map_err(|e| format!("the connection's threads: {e}"))
+    .map_err(|e| format!("the connection's threads: {e}"))?;
+    if let Some(f) = film {
+        let to = link.sender();
+        f.begin(move |p| to.picture(p));
+    }
+    Ok(link)
 }
 
 /// Streams until `o.seconds` past the first connection, or the phone's
@@ -189,6 +197,9 @@ fn drive(
     finish: impl FnOnce(Option<HostLink>),
 ) -> Result<Value, String> {
     let trial = o.trial.as_deref().map(Script::read).transpose()?.map(Trial::start);
+    if let (Some(t), Some(port)) = (&trial, o.view) {
+        crate::eye::serve(port, t.film.clone())?;
+    }
     let t0 = Instant::now();
     let mut started: Option<Instant> = None;
     let mut link: Option<HostLink> = None;

@@ -174,7 +174,7 @@ class RemoteControl : ContentProvider() {
         return JSONObject().put("on", true)
     }
 
-    /** What is scanned laid over the picture, as the hosted screen's button does it: `veil`, `tint` or `off`. */
+    /** What is scanned laid over the picture, as the hosted screen's button does it: `model`, `tint` or `off`. */
     private fun layer(look: String): JSONObject {
         val screen = Screens.front as? HostedActivity ?: throw Refused("the hosted screen is not in front: open it first")
         screen.remoteLayer(look)?.let { throw Refused(it) }

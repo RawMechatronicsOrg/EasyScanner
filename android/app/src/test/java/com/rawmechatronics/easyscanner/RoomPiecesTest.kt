@@ -107,10 +107,14 @@ class RoomPiecesTest {
         all(r, 10_000 * ms)
         r.mending(10_000 * ms)
         // 5 cm on, and a piece where there was none
-        r.put(room(wall(1, FloatArray(3), x = 150), wall(3, floatArrayOf(0f, 2f, 0f))), 11_000 * ms)
+        r.put(room(wall(1, FloatArray(3), x = 150), wall(3, floatArrayOf(0f, side, 0f))), 11_000 * ms)
         assertTrue(all(r, 11_000 * ms).values.flatten().all { it.born == 0 })
+        // a part of the room that nobody has seen yet comes in as ever, and so does what is beside it alone
+        r.put(room(wall(5, floatArrayOf(6f, 2f, 0f))), 11_100 * ms)
+        r.put(room(wall(6, floatArrayOf(6f, 2f + side, 0f))), 11_200 * ms)
+        assertTrue(all(r, 11_500 * ms).values.flatten().filter { it.born > 0 }.size == wall(5, FloatArray(3)).count + wall(6, FloatArray(3)).count)
         r.put(room(wall(4, floatArrayOf(0f, 4f, 0f))), 20_000 * ms)
-        assertTrue(all(r, 20_000 * ms).values.flatten().all { it.born > 0 })
+        assertEquals("and after a while whatever is new", wall(4, FloatArray(3)).count, all(r, 20_000 * ms).values.flatten().count { it.born > 0 })
     }
 
     @Test
@@ -140,7 +144,7 @@ class RoomPiecesTest {
     fun aFewBlocksATimeAndNoMoreThanThereIsRoomFor() {
         val r = RoomPieces(mostDots = 10 * 169)
         r.put(room(*(0 until 12).map { wall(it, floatArrayOf(3f * it, 0f, 0f)) }.toTypedArray()), 0)
-        assertEquals("two too many", 1690 to 10, r.dots to r.count)
+        assertEquals("two too many, and it says so", listOf(1690, 10, 2), listOf(r.dots, r.count, r.leftOut))
         assertEquals(listOf(4, 4, 2, 0), List(4) { all(r, 0, most = 4).size })
         // what is there is kept up to date all the same
         r.put(room(wall(3, floatArrayOf(9f, 0f, 0f), x = 50)), 0)
