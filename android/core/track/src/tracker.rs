@@ -2495,7 +2495,6 @@ mod tests {
         }
     }
 
-    /// A pause: the phone is laid aside for half a minute and sees nothing. What the accelerometer sums up over it is metres a second.
     /// While somebody else is about to say where the camera is: a way that is lost is not searched for, one that is not is followed as ever, and with the
     /// next frame that is searched it is back.
     #[test]
@@ -2523,6 +2522,7 @@ mod tests {
         assert!(o[0].wide > 0 && o[4].pose.is_some(), "{:?}", o.iter().map(|o| (o.how, o.wide)).collect::<Vec<_>>());
     }
 
+    /// A pause: the phone is laid aside for half a minute and sees nothing. What the accelerometer sums up over it is metres a second.
     #[test]
     fn it_is_back_after_half_a_minute_in_the_dark() {
         for (bias, readout) in [(0.05, 0.0), (0.05, 0.03), (0.09, 0.0)] {
