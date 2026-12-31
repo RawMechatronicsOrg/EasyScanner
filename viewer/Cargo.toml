@@ -14,7 +14,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 bytemuck = { version = "1.25", features = ["derive"] }
 # what draws the cloud
-faf-cloud = { git = "https://github.com/RawMechatronicsOrg/FAF-thegamengine", rev = "75e41354fa71546b9d48897f804ce3a5aa4c200d" }
+faf-cloud = { git = "https://github.com/RawMechatronicsOrg/FAF-thegamengine", rev = "793d9dd4fa9dd8f6327d67399ec1dccb9597e526" }
 
 # No more of it than a window with a cloud, lines and words asks for.
 [dependencies.bevy]
