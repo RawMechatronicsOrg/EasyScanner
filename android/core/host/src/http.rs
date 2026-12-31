@@ -423,7 +423,7 @@ fn reason(status: u16) -> &'static str {
 }
 
 /// The next request on a connection; `None` when the client closed it.
-pub fn read_request(r: &mut BufReader<TcpStream>) -> io::Result<Option<Request>> {
+pub fn read_request(r: &mut impl BufRead) -> io::Result<Option<Request>> {
     let Some(lines) = read_head(r)? else { return Ok(None) };
     let mut first = lines[0].split(' ');
     let (method, target) = (first.next().unwrap_or("").to_ascii_uppercase(), first.next().unwrap_or("/").to_string());
@@ -508,12 +508,24 @@ impl Drop for Server {
     }
 }
 
+/// A connection each part of which is acknowledged as it is read. A sender that waits with the last part of what it says until the parts before are acknowledged, as WSL's own
+/// relay from Windows does, waits 40 ms else, and so did every body of more than some kB.
+struct Prompt(TcpStream);
+
+impl io::Read for Prompt {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        #[cfg(target_os = "linux")]
+        let _ = std::os::linux::net::TcpStreamExt::set_quickack(&self.0, true); // for this once: the kernel takes it back
+        self.0.read(b)
+    }
+}
+
 fn serve(s: TcpStream, handler: &Handler, stop: &AtomicBool) {
     let _ = s.set_nodelay(true);
     let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
     let Ok(w) = s.try_clone() else { return };
     let mut w = io::BufWriter::new(w);
-    let mut r = BufReader::new(s);
+    let mut r = BufReader::new(Prompt(s));
     while !stop.load(Ordering::SeqCst) {
         let req = match read_request(&mut r) {
             Ok(Some(req)) => req,
@@ -532,7 +544,7 @@ fn serve(s: TcpStream, handler: &Handler, stop: &AtomicBool) {
             break;
         }
     }
-    let _ = r.get_ref().shutdown(Shutdown::Both);
+    let _ = r.get_ref().0.shutdown(Shutdown::Both);
 }
 
 #[cfg(test)]
@@ -554,6 +566,26 @@ mod tests {
             }),
         )
         .unwrap()
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn who_sends_in_parts_does_not_wait_for_an_answer_to_each() {
+        let e = echo();
+        let mut c = TcpStream::connect(e.addr()).unwrap(); // as it is from the start: a small part waits until the one before is acknowledged
+        let mut times: Vec<Duration> = (0..21)
+            .map(|_| {
+                let t = Instant::now();
+                c.write_all(b"POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\n").unwrap();
+                c.write_all(b"abc").unwrap();
+                let mut b = [0; 4096];
+                assert!(c.read(&mut b).unwrap() > 0);
+                std::thread::sleep(Duration::from_millis(5));
+                t.elapsed()
+            })
+            .collect();
+        times.sort();
+        assert!(times[10] < Duration::from_millis(25), "{:?} at the median", times[10]);
     }
 
     #[test]
