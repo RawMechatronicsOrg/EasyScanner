@@ -10,9 +10,10 @@ import androidx.core.view.WindowInsetsCompat
  * bar; AppCompat already counts its action bar into the top inset it passes on.
  */
 fun padBelowBars(view: View) {
+    val own = intArrayOf(view.paddingLeft, view.paddingTop, view.paddingRight, view.paddingBottom)
     ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
         val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-        v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+        v.setPadding(own[0] + bars.left, own[1] + bars.top, own[2] + bars.right, own[3] + bars.bottom)
         insets
     }
 }

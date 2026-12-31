@@ -90,6 +90,8 @@ class HostedActivity : AppCompatActivity() {
         b = ActivityHostedBinding.inflate(layoutInflater)
         setContentView(b.root)
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
+        // as Android 15 has it anyway: the window goes on under the bars, for the room's picture takes all of the screen, and the page keeps beside them by itself
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         padBelowBars(b.nodePage)
         onBackPressedDispatcher.addCallback(this, back)
         b.nodeLayer.setOnClickListener { remoteLayer(look().word)?.let { why -> b.nodeMessage.text = why } }
@@ -271,8 +273,10 @@ class HostedActivity : AppCompatActivity() {
     /** The look that was chosen last; the engine's picture at first. */
     private fun look(): RoomLook = RoomLook.of(PreferenceManager.getDefaultSharedPreferences(this).getString(PREF_LOOK, null)) ?: RoomLook.MODEL
 
+    private fun warmth() = getSystemService(PowerManager::class.java)?.currentThermalStatus ?: 0
+
     /** The thermal state at which the drawing stops, for the scan comes first. */
-    private fun hot() = (getSystemService(PowerManager::class.java)?.currentThermalStatus ?: 0) >= PowerManager.THERMAL_STATUS_SEVERE
+    private fun hot() = warmth() >= PowerManager.THERMAL_STATUS_SEVERE
 
     /**
      * The room over the picture with the look [word] ([RoomLook.word]), or `off`, as the screen's buttons do it. Null, or why not.
@@ -316,6 +320,7 @@ class HostedActivity : AppCompatActivity() {
         b.nodeOverlay.visibility = View.GONE
         camera.pictures = pictures
         over = v to camera
+        plainSinceNs = System.nanoTime()
         wordsAsked = 0
         wordsShown = 0
         turnWords(0f)
@@ -326,6 +331,8 @@ class HostedActivity : AppCompatActivity() {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsetsCompat.Type.systemBars())
         }
+        // beside the camera's cut-out too: the picture goes to the screen's edge
+        window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
     }
 
     /** The words stand over the picture while the phone does, and in its middle when it lies on its side: there they have the room. */
@@ -350,6 +357,7 @@ class HostedActivity : AppCompatActivity() {
         back.isEnabled = false
         held.disable()
         supportActionBar?.show()
+        window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT }
         WindowCompat.getInsetsController(window, b.root).show(WindowInsetsCompat.Type.systemBars())
         lastPreview = -1L
     }
@@ -365,8 +373,15 @@ class HostedActivity : AppCompatActivity() {
             return
         }
         val now = System.nanoTime()
+        // the engine's film goes before the drawing does, and comes back only once the phone is cool again
+        val note = screen.layer.note
+        val warmth = warmth()
+        if (warmth >= PowerManager.THERMAL_STATUS_MODERATE) note.hot = true else if (warmth == PowerManager.THERMAL_STATUS_NONE) note.hot = false
+        val room = screen.layer.state == RoomAhead.State.ROOM
+        if (!room || screen.layer.look != RoomLook.MODEL || now - note.seenNs < WORDS_COME_NS) plainSinceNs = now
         val words = if (!screen.connected) R.string.layer_no_stream else if (now - screen.layer.drawnNs > STANDS_NS) R.string.layer_stands else when (screen.layer.state) {
-            RoomAhead.State.ROOM -> 0
+            // no model, though it was chosen: why, for as long as it takes to read it
+            RoomAhead.State.ROOM -> if (now - plainSinceNs !in PLAIN_COMES_NS..PLAIN_GOES_NS) 0 else if (note.hot) R.string.layer_warm else if (note.broken) R.string.layer_no_film else R.string.layer_no_model
             RoomAhead.State.WAITING -> R.string.layer_waiting
             RoomAhead.State.LOST -> R.string.layer_lost
             RoomAhead.State.APART -> R.string.layer_apart
@@ -387,6 +402,8 @@ class HostedActivity : AppCompatActivity() {
     private var wordsAsked = 0
     private var wordsShown = 0
     private var wordsSinceNs = 0L
+    /** Since when what is missing is shown in the place of the model that was asked for. */
+    private var plainSinceNs = 0L
 
     private fun render() {
         val service = HostedService.instance
@@ -491,5 +508,7 @@ class HostedActivity : AppCompatActivity() {
         const val STANDS_NS = 1_500_000_000L
         const val WORDS_COME_NS = 300_000_000L
         const val WORDS_GO_NS = 700_000_000L
+        const val PLAIN_COMES_NS = 4_000_000_000L
+        const val PLAIN_GOES_NS = 11_000_000_000L
     }
 }

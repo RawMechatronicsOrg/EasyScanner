@@ -49,12 +49,25 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
         if (imu.sensors.isNotEmpty()) imu.listen(GYRO_HZ)
         pictures.onPicture = { requestRender() }
         layer.film = film::put
+        renderer.onSlow = {
+            post {
+                fine = SLOW_PX
+                resize(width, height)
+            }
+        }
+    }
+
+    /** The shorter side of what is drawn, px. */
+    private var fine = DRAWN_PX
+
+    override fun onSizeChanged(w: Int, h: Int, oldW: Int, oldH: Int) {
+        super.onSizeChanged(w, h, oldW, oldH)
+        resize(w, h)
     }
 
     /** No finer than what it is made of: the camera's small picture and the film have fewer pixels than the screen, whose own scaling costs nothing. */
-    override fun onSizeChanged(w: Int, h: Int, oldW: Int, oldH: Int) {
-        super.onSizeChanged(w, h, oldW, oldH)
-        val k = min(1f, DRAWN_PX / min(w, h).coerceAtLeast(1))
+    private fun resize(w: Int, h: Int) {
+        val k = min(1f, fine / min(w, h).coerceAtLeast(1))
         holder.setFixedSize((w * k).toInt().coerceAtLeast(1), (h * k).toInt().coerceAtLeast(1))
     }
 
@@ -70,6 +83,9 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
     private class Renderer(private val layer: RoomLayer, private val film: RoomFilm, private val pictures: RoomPictures, turn: Int, private val clock: () -> Long, private val feel: () -> Unit) : GLSurfaceView.Renderer {
         private val turn = ((turn % 360) + 360) % 360
         @Volatile var onFailed: ((String) -> Unit)? = null
+        /** Called once, on the drawing thread, when this phone is too slow for thirty of the engine's pictures a second. */
+        @Volatile var onSlow: (() -> Unit)? = null
+        private var slow = 0
         private var failed = false
 
         private var dots = Program(0)
@@ -211,8 +227,9 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
             layer.look?.let { look = it }
             val filmed = film.latest()
             val of = filmed?.picture
-            val fits = look == RoomLook.MODEL && of != null && pose != null && of.room == pose.room && p.tsNs - of.tsNs < FILM_OLD_NS
+            val fits = look == RoomLook.MODEL && !layer.note.hot && of != null && pose != null && of.room == pose.room && p.tsNs - of.tsNs < FILM_OLD_NS
             val share = if (filmed == null) 0f else model.at(p.tsNs, fits)
+            if (share > 0f) layer.note.seenNs = begun
             keep(begun)
             if (shown.cover > 0f && share < 1f && pose != null) drawn = cover(p, shown, pose, begun)
             compose(p, shown, pose, filmed, share)
@@ -221,6 +238,9 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
             val done = System.nanoTime()
             val ms = (done - begun) / 1e6f
             densest = (densest * if (ms > SLOW_MS) 1.05f else if (ms < QUICK_MS) 0.98f else 1f).coerceIn(DENSEST_PX, SPARSEST_PX)
+            // three seconds of them, and hardly one in time
+            if (share == 1f) slow = if (ms > SLOW_MS) slow + 1 else max(0, slow - 2)
+            if (slow > 90) onSlow?.let { it(); onSlow = null }
             val first = pose != null && shown.poseAtNs != lastPose && shown.cover > 0f
             if (first) lastPose = shown.poseAtNs
             // a picture that is only drawn again, for the view was laid out anew, is none of the camera's
@@ -487,8 +507,9 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
     private companion object {
         const val TAG = "RoomView"
         const val GYRO_HZ = 200
-        /** The shorter side of what is drawn, px. */
+        /** The shorter side of what is drawn, px, and that of a phone which is too slow for it. */
         const val DRAWN_PX = 720f
+        const val SLOW_PX = 540f
         /** The longer side of the picture that the dots are drawn into, px. */
         const val SMALL = 256
         /** Dots nearer to one another than this in it are left out, and the others are larger: it is made soft over more than that afterwards. */

@@ -67,8 +67,13 @@ class RoomLayer(worker: Executor = worker()) {
     }
 
     fun change(to: RoomLook) {
-        if (look != null) look = to
+        if (look == null) return
+        if (to != look) note.seenNs = System.nanoTime()
+        look = to
     }
+
+    /** The engine's pictures are of use: the PC draws none else. */
+    val wantsFilm: Boolean get() = look == RoomLook.MODEL && !note.broken && !note.hot
 
     fun hide() {
         look = null
@@ -86,7 +91,7 @@ class RoomLayer(worker: Executor = worker()) {
     }
 
     fun picture(m: StreamMessage.Picture, atNs: Long) {
-        if (look != RoomLook.MODEL || !sound(m.turn, m.place, m.lens, floatArrayOf(m.nearest)) || m.width !in 16..4096 || m.height !in 16..4096) return
+        if (!wantsFilm || !sound(m.turn, m.place, m.lens, floatArrayOf(m.nearest)) || m.width !in 16..4096 || m.height !in 16..4096) return
         film?.invoke(m, atNs)
     }
 
@@ -129,7 +134,7 @@ class RoomLayer(worker: Executor = worker()) {
             .put("draw_ms", spread(last.map { it.drawMs })).put("pose_ms", spread(last.mapNotNull { it.poseMs }))
             .put("behind_ms", spread(last.mapNotNull { it.behindMs })).put("picture_ms", spread(last.map { it.pictureMs }))
             .put("dots", pieces.dots).put("drawn", dotsDrawn).put("pieces", pieces.count).put("left_out", pieces.leftOut)
-            .put("film", if (l == RoomLook.MODEL && !note.broken) note.status(nowNs) else JSONObject.NULL)
+            .put("film", if (wantsFilm) note.status(nowNs) else JSONObject.NULL)
     }
 
     companion object {
@@ -158,6 +163,10 @@ class FilmNote {
     @Volatile var needsKey = true
     /** This phone's decoder does not take it. */
     @Volatile var broken = false
+    /** The phone is too warm to decode it beside the scan. */
+    @Volatile var hot = false
+    /** When it was seen last, `System.nanoTime`; from when it is asked for on. */
+    @Volatile var seenNs = 0L
     /** What the screen shows, as parts of the camera's picture as it is filmed: left, top, right, bottom. A screen of another shape shows more than that picture. */
     @Volatile var view: List<Float>? = null
 
@@ -170,6 +179,7 @@ class FilmNote {
         rows.clear()
         poses.clear()
         needsKey = true
+        seenNs = System.nanoTime()
     }
 
     /** The pose of the frame [tsNs] came at [atNs]. */

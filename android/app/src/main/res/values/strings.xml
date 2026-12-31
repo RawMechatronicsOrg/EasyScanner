@@ -266,6 +266,9 @@
     <string name="layer_lost">Lost: point at what is scanned</string>
     <string name="layer_apart">Not joined to the room yet</string>
     <string name="layer_old">The PC is behind</string>
+    <string name="layer_no_model">No 3D model from the PC. Orange: not scanned yet</string>
+    <string name="layer_no_film">This phone cannot show the 3D model. Orange: not scanned yet</string>
+    <string name="layer_warm">Too warm for the 3D model. Orange: not scanned yet</string>
     <string name="layer_stands">The camera has stopped</string>
     <string name="layer_no_stream">The PC is not connected</string>
     <string name="layer_hot">The phone is too hot to draw over the picture: here is the map. The scan goes on.</string>
