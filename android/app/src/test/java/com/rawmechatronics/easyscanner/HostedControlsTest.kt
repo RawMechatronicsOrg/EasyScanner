@@ -19,6 +19,9 @@ class HostedControlsTest {
     private val wide = HostedControls("2", manualSensor = true, focusMinDiopters = 0f, isoRange = 48..3200, exposureRangeNs = 60_000L..100_000_000L)
     private val main = HostedControls("0", manualSensor = true, focusMinDiopters = 10f, isoRange = 50..3200, exposureRangeNs = 100_000L..30_000_000_000L)
 
+    /** The Galaxy M31's main camera: no `MANUAL_SENSOR` among its capabilities, and yet auto exposure that can be off, and these ranges. */
+    private val onTrial = HostedControls("0", manualSensor = false, focusMinDiopters = 10f, isoRange = 20..3200, exposureRangeNs = 60_000L..100_000_000L, byTrial = true)
+
     private fun refused(block: () -> Unit): String = try {
         block()
         fail("not refused")
@@ -70,6 +73,95 @@ class HostedControlsTest {
     }
 
     @Test
+    fun aCameraThatPromisesNoExposureIsTriedWithThreePictures() {
+        assertNull(onTrial.refusal())
+        val p = onTrial.metered(16_000_000, 400, 2.5f, JSONObject(), "manual", false, listOf(2.0f, 1.0f, 1.0f, 1.6f))
+        fun of(t: HostedProfile) = t.exposureNs to t.iso
+        val t = onTrial.trial(p)
+        // as it was, then a quarter of the sensitivity, then a quarter of the time; the lens and the colours as they were
+        assertEquals(listOf(16_000_000L to 400, 16_000_000L to 100, 4_000_000L to 400), listOf(t.bright, t.lessIso, t.lessTime).map(::of))
+        assertEquals(p.copy(iso = 100), t.lessIso)
+        // at the ends of its ranges there is still a quarter below the first
+        val low = onTrial.trial(p.copy(exposureNs = 100_000, iso = 20))
+        assertEquals(listOf(240_000L to 80, 240_000L to 20, 60_000L to 80), listOf(low.bright, low.lessIso, low.lessTime).map(::of))
+        val high = onTrial.trial(p.copy(exposureNs = 30_000_000, iso = 3200))
+        assertEquals(listOf(30_000_000L to 3200, 30_000_000L to 800, 7_500_000L to 3200), listOf(high.bright, high.lessIso, high.lessTime).map(::of))
+    }
+
+    private fun look(y: Double, colour: Double = 0.0, burnt: Double = 0.0) = HostedControls.Look(y, 120 + colour / 2, 130 + colour / 2, burnt)
+
+    @Test
+    fun whatACameraReportsIsNotBelievedAgainstItsPictures() {
+        fun of(bright: Double, lessIso: Double, lessTime: Double, colour: Double = 0.08 * bright, again: Double = bright) =
+            HostedControls.byHand(look(bright), look(lessIso), look(lessTime), look(bright, colour), look(again))
+        // a quarter of the light in a picture's curve
+        assertEquals(HostedControls.ByHand(true, true), of(120.0, 64.0, 63.0))
+        // the Galaxy M31: the exposure and the colours change the picture, the sensitivity only what it says
+        assertEquals(HostedControls.ByHand(false, true), of(120.0, 119.0, 63.0))
+        assertEquals(HostedControls.ByHand(false, true), of(120.0, 64.0, 121.0))
+        assertEquals(HostedControls.ByHand(true, false), of(120.0, 64.0, 63.0, colour = 0.4))
+        // in dim light the colours move less, and count all the same
+        assertEquals(HostedControls.ByHand(false, true), of(30.0, 30.0, 16.0))
+    }
+
+    @Test
+    fun picturesThatCannotTellGiveNoVerdict() {
+        val a = look(120.0)
+        fun of(bright: HostedControls.Look? = a, lessIso: HostedControls.Look? = look(64.0), lessTime: HostedControls.Look? = look(63.0), again: HostedControls.Look? = a) =
+            HostedControls.byHand(bright, lessIso, lessTime, look(120.0, 10.0), again)
+        assertEquals(HostedControls.ByHand(true, true), of())
+        // one did not come: the camera was taken, or hosted mode ended
+        assertNull(of(bright = null))
+        assertNull(of(lessIso = null))
+        assertNull(of(lessTime = null))
+        assertNull(of(again = null))
+        // dark, burnt out, or somebody went by the lamp while it was tried
+        assertNull(of(bright = look(9.0), lessIso = look(9.0), lessTime = look(9.0), again = look(9.0)))
+        assertNull(of(bright = look(200.0, burnt = 0.3), again = look(200.0)))
+        assertNull(of(again = look(90.0)))
+        // a white balance that cannot be tried is one it does not take
+        assertEquals(HostedControls.ByHand(true, false), HostedControls.byHand(a, look(64.0), look(63.0), null, a))
+    }
+
+    @Test
+    fun aVerdictIsKeptForAsLongAsTheSystemIsTheSame() {
+        val v = HostedControls.ByHand(exposure = false, gains = true)
+        assertEquals(v, HostedControls.ByHand.of(v.kept("samsung/m31/1"), "samsung/m31/1"))
+        assertNull(HostedControls.ByHand.of(v.kept("samsung/m31/1"), "samsung/m31/2"))
+        assertNull(HostedControls.ByHand.of(null, "samsung/m31/1"))
+        assertNull(HostedControls.ByHand.of("something else", "samsung/m31/1"))
+    }
+
+    @Test
+    fun aFrozenExposureIsAProfileOfItsOwnAndTakesNoOther() {
+        val p = HostedProfile(20_000_000, 118, 2.5f, "manual", false, listOf(2.0f, 1.0f, 1.0f, 1.6f))
+        val held = p.copy(exposureMode = "auto_locked")
+        assertFalse(p.frozen)
+        assertTrue(held.frozen && held.exposureFrozen)
+        assertTrue(p.copy(wbMode = "auto_locked").frozen)
+        assertFalse(p.fingerprint == held.fingerprint)
+        assertEquals("manual", p.toJson().getString("exposure_mode"))
+        assertEquals("auto_locked", held.toJson().getString("exposure_mode"))
+        for (patch in listOf("exposure_ns", "iso")) {
+            assertTrue(refused { onTrial.patched(held, JSONObject().put(patch, 1000)) }.startsWith("camera 0 takes no exposure_ns and no iso"))
+        }
+        // the lens and the lamp are still its own
+        assertEquals(3.0f, onTrial.patched(held, JSONObject().put("focus_diopters", 3.0)).focusDiopters)
+        assertTrue(onTrial.patched(held, JSONObject().put("torch", true)).torch)
+    }
+
+    @Test
+    fun aCameraOnTrialHasToSayWhatItDid() {
+        val silent = HostedFrame(1, null, null, 2.5f)
+        val p = HostedProfile(8_000_000, 200, 2.5f, "manual", false)
+        assertEquals(listOf("exposure", "iso"), onTrial.exposureIssues(p, silent))
+        // one that promises it is believed where it says nothing, as before
+        assertEquals(emptyList<String>(), main.exposureIssues(p, silent))
+        assertEquals(listOf("exposure"), main.exposureIssues(p, HostedFrame(1, 9_000_000, 200, 2.5f)))
+        assertEquals(listOf("iso"), main.exposureIssues(p, HostedFrame(1, 8_000_000, 220, 2.5f)))
+    }
+
+    @Test
     fun aLensThatMovesIsLockedWhereItStandsAndMustSayWhere() {
         assertFalse(main.focusFixed)
         val p = main.metered(10_000_000, 100, 2.5f, JSONObject(), "auto_locked", true)
@@ -77,6 +169,7 @@ class HostedControlsTest {
         assertFalse(p.focusFixed)
         assertFalse(p.toJson().getBoolean("focus_fixed"))
         assertTrue(p.torch)
+        assertEquals(0f, main.metered(10_000_000, 100, -1.12f, JSONObject(), "auto_locked", true).focusDiopters)
         assertEquals("the camera reports no focus distance", refused { main.metered(10_000_000, 100, null, JSONObject(), "auto_locked", false) })
         assertNull(main.focus(null))
         assertEquals(2.5f, main.focus(2.5f))
@@ -213,6 +306,12 @@ class HostedControlsTest {
     fun aMainCameraThatCannotBeLockedGivesWayToOneThatCan() {
         val plain = mainLens.copy(manualSensor = false)
         assertEquals(wideLens, HostedLens.default(listOf(plain, wideLens)))
+        // so does one that only may take an exposure, to one that promises it; to one that cannot it does not
+        assertEquals(wideLens, HostedLens.default(listOf(plain.copy(byTrial = true), wideLens)))
+        assertEquals(plain.copy(byTrial = true), HostedLens.default(listOf(wideLens.copy(manualSensor = false), plain.copy(byTrial = true))))
+        val wideOnTrial = wideLens.copy(manualSensor = false, byTrial = true)
+        assertEquals(wideOnTrial, HostedLens.default(listOf(plain, wideOnTrial)))
+        assertEquals(plain.copy(byTrial = true), HostedLens.default(listOf(wideOnTrial, plain.copy(byTrial = true))))
         // with none that can be locked it is the main one all the same, and the screen says what it lacks
         assertEquals(plain, HostedLens.default(listOf(wideLens.copy(manualSensor = false), plain)))
         // cameras that do not say what they are: the first that can be locked, else the first

@@ -51,6 +51,12 @@ data class CameraInfo(
     /** Closest focus, diopters. */
     val maxDiopters: Float,
     val manualSensor: Boolean,
+    /**
+     * The camera does not promise an exposure by hand (`MANUAL_SENSOR`), and yet lists auto exposure as something that can be
+     * off, and the ranges of the exposure and the sensitivity: whether it takes them is found by asking ([HostedControls.byTrial]).
+     * Its auto exposure can be frozen, for the case that it does not.
+     */
+    val exposureByTrial: Boolean,
     val exposureRangeNs: Range<Long>?,
     val isoRange: Range<Int>?,
     val aeCompRange: Range<Int>,
@@ -121,6 +127,7 @@ data class CameraInfo(
                 ?: analysis.first()
 
             val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+            val manual = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in caps
             val minFocus = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
             val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
             val label = buildString {
@@ -139,7 +146,12 @@ data class CameraInfo(
                 guess = guess(c),
                 manualFocus = minFocus > 0f,
                 maxDiopters = minFocus,
-                manualSensor = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in caps,
+                manualSensor = manual,
+                exposureByTrial = !manual &&
+                    c.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true &&
+                    CameraMetadata.CONTROL_AE_MODE_OFF in (c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES) ?: IntArray(0)) &&
+                    c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) != null &&
+                    c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) != null,
                 exposureRangeNs = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE),
                 isoRange = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE),
                 aeCompRange = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(0, 0),

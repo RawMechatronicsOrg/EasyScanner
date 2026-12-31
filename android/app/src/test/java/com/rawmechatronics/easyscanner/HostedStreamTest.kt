@@ -347,9 +347,13 @@ class HostedStreamTest {
         camera.mode = "metering"
         refused(409, "no locked profile")
         camera.mode = "locked"
-        camera.profile = camera.profile.copy(wbMode = "auto_locked")
-        refused(409, "white balance")
-        camera.profile = camera.profile.copy(wbMode = "manual", exposureNs = 50_000_000)
+        // a camera that holds only what it metered: it films with that, and takes nothing else
+        camera.profile = camera.profile.copy(exposureMode = "auto_locked", wbMode = "auto_locked")
+        refused(409, "takes no exposure_ns", """{"exposure_ns":20000000}""")
+        refused(409, "takes no exposure_ns", """{"iso":400}""")
+        open("{}")
+        call("POST", "/stream/close", "{}")
+        camera.profile = camera.profile.copy(exposureMode = "manual", wbMode = "manual", exposureNs = 50_000_000)
         refused(409, "does not fit a frame")
         // its own exposure fits: open
         open("""{"exposure_ns":20000000,"iso":400}""")
@@ -387,8 +391,8 @@ class HostedStreamTest {
         val o = open()
         assertTrue(o.isNull("imu"))
         assertEquals(0, noImu.opened!!.imuHz)
-        // a refused open left nothing open: only the four that went through were closed
-        assertEquals(4, video.closes.get())
+        // a refused open left nothing open: only the five that went through were closed
+        assertEquals(5, video.closes.get())
     }
 
     // ── a host on the stream ────────────────────────────────────────────────

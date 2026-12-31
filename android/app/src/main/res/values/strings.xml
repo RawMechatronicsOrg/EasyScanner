@@ -248,6 +248,7 @@
     <string name="node_focus_fixed">fixed focus</string>
     <string name="node_focus_auto">autofocus</string>
     <string name="node_lens_no_manual">no manual exposure: cannot be locked</string>
+    <string name="node_lens_by_trial">manual exposure not promised: tried when it locks</string>
     <string name="node_lock">Lock focus + exposure</string>
     <string name="node_unlock">Unlock</string>
     <string name="node_locking">Metering and locking…</string>
