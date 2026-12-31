@@ -1939,6 +1939,7 @@ dependencies = [
 [[package]]
 name = "faf-cloud"
 version = "0.35.0"
+source = "git+https://github.com/RawMechatronicsOrg/FAF-thegamengine?rev=0ab728a3476841fa8ebb20379f8c3c329e931f9d#0ab728a3476841fa8ebb20379f8c3c329e931f9d"
 dependencies = [
  "bevy",
  "bytemuck",

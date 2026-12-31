@@ -16,7 +16,7 @@ bytemuck = { version = "1.25", features = ["derive"] }
 # what goes to the phone's screen, and how it is written (../docs/STREAM.md)
 easyscanner-stream = { path = "../android/core/stream" }
 # what draws the cloud
-faf-cloud = { git = "https://github.com/RawMechatronicsOrg/FAF-thegamengine", rev = "793d9dd4fa9dd8f6327d67399ec1dccb9597e526" }
+faf-cloud = { git = "https://github.com/RawMechatronicsOrg/FAF-thegamengine", rev = "0ab728a3476841fa8ebb20379f8c3c329e931f9d" }
 
 # No more of it than a window with a cloud, lines and words asks for.
 [dependencies.bevy]
