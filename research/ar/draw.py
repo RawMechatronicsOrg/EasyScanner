@@ -34,28 +34,36 @@ class Cloud:
         i = torch.nonzero(ok)[:, 0]
         return torch.stack([u[i], v[i]], 1), z[i], i
 
-    @torch.inference_mode()
-    def draw(self, pose, lens, grow=1.25, most=4, **how):
-        """-> which point is seen in each pixel (h, w), -1 where none is, and how far it is, m (0). A point is one pixel first; then each pixel takes the
-        nearest of those about it that are wide enough to reach it, up to `most` px off."""
-        uv, z, i = self.seen(pose, lens, **how)
-        h, w = lens.h, lens.w
+    def _grown(self, a, key, h, w, wide, most):
+        """Points as single pixels `a` (n, 2) of an (h, w) picture, `key` with the depth in front; then each pixel takes the nearest of those about it that are wide
+        enough to reach it, up to `most` px off. `wide`: px of a point 1 m away."""
         none = torch.iinfo(torch.int64).max
         best = torch.full((h * w + 1,), none, dtype=torch.int64, device=self.device)
-        a = uv.round().long()
         inside = (a >= 0).all(1) & (a[:, 0] < w) & (a[:, 1] < h)
-        best.scatter_reduce_(0, torch.where(inside, a[:, 1] * w + a[:, 0], h * w), ((z * 1e5).long() << 32) | i, "amin")
+        best.scatter_reduce_(0, torch.where(inside, a[:, 1] * w + a[:, 0], h * w), key, "amin")
         one = torch.full((h + 2 * most, w + 2 * most), none, dtype=torch.int64, device=self.device)
         one[most:-most, most:-most] = best[:-1].view(h, w)
         best = one[most:-most, most:-most].clone()
-        wide = float(lens.f.mean()) * self.size * grow
         for y in range(-most, most + 1):
             for x in range(-most, most + 1):
                 off = max(abs(x), abs(y))
                 if off:
                     k = one[most + y:most + y + h, most + x:most + x + w]
                     best = torch.where(k < int(wide / (2 * off) * 1e5) << 32, torch.minimum(best, k), best)
-        some = best != none
+        return best
+
+    @torch.inference_mode()
+    def draw(self, pose, lens, grow=1.25, most=4, **how):
+        """-> which point is seen in each pixel (h, w), -1 where none is, and how far it is, m (0)."""
+        uv, z, i = self.seen(pose, lens, **how)
+        key, (h, w), wide = ((z * 1e5).long() << 32) | i, (lens.h, lens.w), float(lens.f.mean()) * self.size * grow
+        best = self._grown(uv.round().long(), key, h, w, wide, most)
+        near = torch.nonzero(z < wide / (2 * most))[:, 0]
+        if len(near):  # so near that a point is wider than that: a quarter as fine is enough for them
+            a = self._grown(((uv[near] - 1.5) / 4).round().long(), key[near], -(-h // 4), -(-w // 4), wide / 4, most)
+            a = a.repeat_interleave(4, 0).repeat_interleave(4, 1)[:h, :w]
+            best = torch.where(best >= int(wide / (2 * most) * 1e5) << 32, torch.minimum(a, best), best)  # between them nothing behind shows
+        some = best != torch.iinfo(torch.int64).max
         return torch.where(some, best & 0xFFFFFFFF, -1), torch.where(some, (best >> 32).float() / 1e5, 0.0)
 
     def colours(self, who):

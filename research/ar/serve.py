@@ -17,8 +17,10 @@ Asks for `av` and `aiohttp` beside what the drawing asks for.
 
 import argparse
 import asyncio
+import base64
 import json
 import struct
+import sys
 import threading
 import time
 from fractions import Fraction
@@ -99,6 +101,8 @@ class Run:
         self.rows, self.told, self.stop = {}, [], threading.Event()
         for k in range(12):  # the card's first pictures take long
             self.make(self.pictures[0], self.poses[0], 0)
+        self.ready = [self.make(p, q, k) for k, (p, q) in enumerate(zip(self.pictures, self.poses))] if a.drawn_before else None
+        self.own = self.film() if a.way_back == "layer" else []
         print(f"{len(self.i)} pictures, {len(self.cloud)} points; http://127.0.0.1:{a.port}/", flush=True)
 
     def make(self, picture, pose, k):
@@ -107,7 +111,6 @@ class Run:
         colour, cover = layer(self.cloud, who, deep, a.look, float(self.small.f[0]))
         if a.way_back == "layer":
             x = grey(cover)
-            mark(x, k, self.small.h // 30)
         else:
             x = nv12(over(torch.from_numpy(picture).to(self.cloud.device), colour, cover))
             mark(x, k, self.lens.h // 30)
@@ -117,7 +120,7 @@ class Run:
         L = self.lens
         return {"w": L.w, "h": L.h, "fps": FPS, "bits": BITS, "back": self.a.way_back, "codec": self.a.codec, "layer": [self.small.w, self.small.h], "f": L.f.tolist(), "c": L.c.tolist(),
                 "dist": L.dist.tolist(), "turns": np.round(self.turns, 7).reshape(-1, 9).tolist() if self.a.way_back == "layer" else [],
-                "colour": {"veil": (24, 26, 40)}.get(self.a.look, (80, 210, 190)), "uplink": self.a.uplink, "preview_ms": self.a.preview_ms, "read_every": self.a.read_every}
+                "colour": {"veil": (24, 26, 40)}.get(self.a.look, (80, 210, 190)), "uplink": self.a.uplink, "preview_ms": self.a.preview_ms - self.a.up_ms, "read_every": self.a.read_every, "keep": self.a.keep, "still": self.a.no_turn}
 
     def film(self):
         """The walk's pictures as a page keeps them in place of a camera."""
@@ -126,23 +129,23 @@ class Run:
         return [e(nv12(torch.from_numpy(p).to(dev)), k, k == 0) for k, p in enumerate(self.pictures)]
 
     def go(self, send):
-        """The camera's pace: a picture that is not done when the next one comes makes that one late, as in a live run."""
+        """The camera's pace. Is the drawing behind, the newest picture goes next and those before it not at all."""
         a = self.a
         size = (self.small.w, self.small.h) if a.way_back == "layer" else (self.lens.w, self.lens.h)
-        e, begin = Encoder(a.codec, *size, a.bits, not a.no_promise), now() + 300
+        e, begin, k = Encoder(a.codec, *size, a.bits, not a.no_promise), now() + 300, -1
         send(json.dumps({"begin": begin}))
-        for k in range(len(self.pictures)):
+        while (k := max(k + 1, int((now() - begin) * FPS / 1000))) < len(self.pictures):
             while (left := begin + k * 1000 / FPS - now()) > 0 and not self.stop.is_set():
                 time.sleep(min(left, 5) / 1000 if left > 1 else 0)
             if self.stop.is_set():
                 return
             came = begin + k * 1000 / FPS
-            x = self.make(self.pictures[k], self.poses[k], k)
+            x = self.ready[k] if self.ready else self.make(self.pictures[k], self.poses[k], k)
             drawn = now()
-            b = e(x, k, k == 0)
+            b = e(x, k, not self.rows)
             out = now()
             self.rows[k] = {"came": came, "drawn": drawn, "out": out, "bytes": len(b)}
-            send(struct.pack("<IBd", k, k == 0, came) + b)
+            send(struct.pack("<IBd", k, len(self.rows) == 1, came) + b)
         time.sleep(1.5)
         send(json.dumps({"end": True}))
 
@@ -191,13 +194,15 @@ async def main(a):
                 await ws.send_str(json.dumps({"ping": j["ping"], "pc": now()}))
             elif j.get("ready"):
                 if a.way_back == "layer" and not j.get("film"):
-                    for k, b in enumerate(await loop.run_in_executor(None, run.film)):
+                    for k, b in enumerate(run.own):
                         send(struct.pack("<IBd", k, 2 + (k == 0), 0) + b)
                     send(json.dumps({"film": len(run.pictures)}))
                 else:
                     threading.Thread(target=run.go, args=(send,), daemon=True).start()
             elif "rows" in j:
                 run.told += j["rows"]
+                if j.get("kept"):
+                    Path(f"{a.out or 'page'}-{j['kept_at']}.jpg").write_bytes(base64.b64decode(j.pop("kept").split(",")[1]))
                 if j.get("last"):
                     run.page = {k: v for k, v in j.items() if k not in ("rows", "last")}
                     over_.set()
@@ -224,12 +229,12 @@ def tell(run):
     """What a run gave, in ms from the picture's coming in, without the first second."""
     rows = [{**run.rows[r["k"]], **r} for r in run.told if r["k"] in run.rows and r["k"] >= FPS]
     f = lambda v: [round(float(x), 1) for x in np.percentile(v, [50, 95, 99])] if len(v) else None  # noqa: E731
-    out = {"args": {k: v for k, v in vars(run.a).items() if k not in ("capture", "way", "tape", "out")}, "sent": len(run.rows), "shown": len(rows), "page": getattr(run, "page", None)}
+    out = {"args": {k: v for k, v in vars(run.a).items() if k not in ("capture", "way", "tape", "out")}, "pictures": len(run.pictures), "sent_pictures": len(run.rows), "shown": len(rows), "page": getattr(run, "page", None)}
     if rows:
         for k in ("drawn", "out", "sent", "got", "decoded", "drawn_there", "next"):
             out[k] = f([r[k] - r["came"] for r in rows if r.get(k) is not None])
         out["steps"] = {b: f([r[b] - r[a] for r in rows if r.get(a) is not None and r.get(b) is not None]) for a, b in (("came", "drawn"), ("drawn", "out"), ("out", "got"), ("got", "decoded"), ("decoded", "drawn_there"), ("drawn_there", "next"))}
-        out["mbit_s"] = round(sum(r["bytes"] for r in rows) * 8 / 1e6 / (len(rows) / FPS), 2)
+        out["mbit_s"] = round(sum(r["bytes"] for r in rows) * 8 / 1e6 / ((rows[-1]['k'] - rows[0]['k'] + 1) / FPS), 2)
         out["marks"] = {"read": sum(r.get("mark") is not None for r in rows), "wrong": sum(r.get("mark") not in (None, r["k"] % (1 << BITS)) for r in rows)}
         out["later_than_ms"] = {n: round(float(np.mean([r["next"] - r["came"] > n for r in rows if r.get("next")])), 4) for n in (50, 100, 150, 200)}
         if getattr(run, "up", 0):
@@ -251,13 +256,17 @@ def parser():
     p.add_argument("--way-back", choices=("whole", "layer"), default="whole")
     p.add_argument("--look", choices=LOOKS, default="net")
     p.add_argument("--width", type=int, default=960)
-    p.add_argument("--layer-width", type=int, default=480, help="the room is drawn so wide and made larger")
+    p.add_argument("--layer-width", type=int, default=960, help="the room is drawn so wide, and made larger where the picture is")
     p.add_argument("--codec", choices=("avc", "hevc"), default="avc")
     p.add_argument("--bits", type=int, default=6_000_000, help="a second")
+    p.add_argument("--drawn-before", action="store_true", help="the pictures are drawn before the run: the way alone is measured, whatever else the card is busy with")
     p.add_argument("--no-promise", action="store_true", help="the film as the card gives it: a decoder then waits for pictures that never come (promise.py)")
     p.add_argument("--uplink", type=float, default=0.0, metavar="MBIT", help="so much is sent up beside it, as the phone's film is")
-    p.add_argument("--preview-ms", type=float, default=60.0, help="layer: how old the page's own picture is when it shows it")
+    p.add_argument("--up-ms", type=float, default=145.0, help="layer: how old a picture is when its pose is known here (times.py); in this run it comes in at once, so the page's own go ahead of it by so much")
+    p.add_argument("--preview-ms", type=float, default=60.0, help="layer: how old the page's own picture is when it is decoded")
     p.add_argument("--read-every", type=int, default=5, help="of so many pictures the number is read back")
+    p.add_argument("--no-turn", action="store_true", help="layer: it is not turned to the picture's moment, to see what that is worth")
+    p.add_argument("--keep", type=int, nargs="*", default=[], metavar="N", help="these pictures are sent back as the page drew them, and left beside --out")
     p.add_argument("--port", type=int, default=8795)
     p.add_argument("--page", default="page.html")
     p.add_argument("--wait", type=float, default=180.0)
@@ -266,4 +275,8 @@ def parser():
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.winmm.timeBeginPeriod(1)  # else a sleep of a ms takes up to 16
     asyncio.run(main(parser().parse_args()))

@@ -12,7 +12,7 @@ import torch
 import torch.nn.functional as F
 
 LOOKS = "net", "tint", "veil"
-TEAL, AMBER, NIGHT = (80, 210, 190), (255, 176, 70), (24, 26, 40)
+TEAL, NIGHT = (80, 210, 190), (24, 26, 40)
 EVERY = 0.10  # m between the net's lines
 
 
@@ -29,28 +29,33 @@ def soft(x, k):
 
 
 @torch.inference_mode()
-def layer(cloud, who, deep, look, f):
-    """`who`, `deep` as Cloud.draw gives them, `f` px: the lens's. -> (h, w, 3) 0 to 255 and (h, w) 0 to 1"""
+def layer(cloud, who, deep, look, f, fresh=None):
+    """`who`, `deep` as Cloud.draw gives them, `f` px: the lens's; `fresh` (points,): how far each has come in, 0 to 1. -> (h, w, 3) 0 to 255 and (h, w) 0 to 1"""
     h, w = who.shape
-    wide = max(3, round(h / 60) | 1)
+    wide = max(3, round(h / 34) | 1)
     there = closed(who >= 0, wide)
     inside = soft(there, wide)
+    if fresh is not None:
+        some = (who >= 0).float()
+        # how far what is about each pixel has come in, holes left out
+        inside = inside * (soft(torch.where(who >= 0, fresh[who.clamp_min(0)], 0.0), wide) / soft(some, wide).clamp_min(1e-3)).clamp(0, 1)
+    inside = inside * inside * (3 - 2 * inside)
     colour = lambda c: torch.tensor(c, device=who.device, dtype=torch.float32).expand(h, w, 3)  # noqa: E731
     if look == "veil":
         return colour(NIGHT), 0.62 * (1 - inside)
-    rim = (4 * inside * (1 - inside)).clamp(0, 1) * there
+    rim = 4 * inside * (1 - inside)
     if look == "tint":
-        return colour(TEAL), (0.20 * inside * there + 0.35 * rim).clamp(0, 1)
+        return colour(TEAL), 0.24 * inside + 0.16 * rim
     k = who.clamp_min(0)
     X, N = cloud.X[k], cloud.N[k].abs()
-    # a line's width: 1.6 px, but no less than the points lie apart
-    half = (0.8 * deep / f).clamp_min(cloud.size * 0.55)[..., None]
+    # a line's width: 1.2 px, but no less than the points lie apart
+    half = (0.6 * deep / f).clamp_min(cloud.size * 0.4)[..., None]
     off = (X / EVERY - (X / EVERY).round()).abs() * EVERY
     line = (1.5 - off / half).clamp(0, 1) * (N < 0.75)  # not the lines of a plane that the surface itself lies in
     line = line.max(-1).values * (who >= 0)
     far = (1 - deep / 4.5).clamp(0.25, 1)  # far off the lines would run into one another
     line = F.avg_pool2d(line[None, None], 3, 1, 1)[0, 0]
-    return colour(TEAL), (0.07 * inside * there + 0.62 * line * far + 0.20 * rim).clamp(0, 0.75)
+    return colour(TEAL), 0.07 * inside + 0.60 * line * far * inside + 0.10 * rim
 
 
 @torch.inference_mode()

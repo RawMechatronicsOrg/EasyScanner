@@ -47,6 +47,7 @@ def main():
     p.add_argument("--mended", required=True)
     p.add_argument("--room", required=True)
     p.add_argument("--every", type=int, default=15)
+    p.add_argument("--live", action="store_true", help="by the live poses, which are less even, in place of the mended ones")
     p.add_argument("--out")
     a = p.parse_args()
     w = Walked(a.capture, a.way, a.mended)
@@ -54,7 +55,7 @@ def main():
     cloud, small = Cloud(*room(a.room)), Lens(w.told["lens"], 0.25)
     t = np.array([w.moment(i) for i in range(len(w.ts))])
     known = w.known & np.r_[False, np.diff(t) < 0.05]
-    P = w.mended
+    P = w.live if a.live else w.mended
     # how fast the hand turns and goes, from the gyroscope and from the mended way over 100 ms
     turn = np.array([np.degrees(np.linalg.norm(r)) if (r := g.rate(x)) is not None else np.nan for x in t[::3]])
     ok = known[3:] & known[:-3]
