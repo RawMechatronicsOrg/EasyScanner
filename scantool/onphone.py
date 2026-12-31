@@ -81,6 +81,10 @@ def here(place, ahead, up=np.array([0, 0, 1.0])):
     return np.concatenate([place + 0.5 * s * ahead, *(tip + s * (0.18 * d * side - 0.18 * ahead) for d in (-1, 1))])
 
 
+class TooOld(Exception):
+    """The host is one from before all this."""
+
+
 class OnPhone(threading.Thread):
     """Follows a build as a page would, and tells the host `at`."""
 
@@ -108,7 +112,7 @@ class OnPhone(threading.Thread):
             except (OSError, http.client.HTTPException):  # the host is gone, or not there yet
                 self.line = None
                 time.sleep(0.5)
-            except LookupError as e:  # one from before all this
+            except TooOld as e:
                 print("the phone gets nothing of the room:", e, flush=True)
                 return
             except Exception:  # the room goes on
@@ -123,7 +127,7 @@ class OnPhone(threading.Thread):
         r = self.line.getresponse()
         said = r.read()
         if r.status == 404:
-            raise LookupError(f"the host knows no {path}")
+            raise TooOld(f"the host knows no {path}")
         if r.status != 200:
             raise ValueError(f"{path}: {r.status} {said[:200]}")
         self.draws = json.loads(said).get("draws", False)

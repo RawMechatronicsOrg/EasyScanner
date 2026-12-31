@@ -168,6 +168,27 @@ def test_the_host_may_be_older_or_gone(knows, capsys):
         assert not p.is_alive() and "nothing of the room" in capsys.readouterr().out
 
 
+def test_what_goes_wrong_once_does_not_end_it(capsys):
+    host, skin = Host(), Skin()
+    skin.put(1234, wall(1234)[1])
+    b = built(skin)
+    lie, asked = b.where_pieces_lie, []
+
+    def once():
+        asked.append(1)
+        if len(asked) == 1:
+            raise KeyError("a piece that has just gone")
+        return lie()
+    b.where_pieces_lie = once
+    p = onphone.OnPhone(b, host.at)
+    p.start()
+    p.join(1.6)
+    assert p.is_alive() and "/cloud" in [path for path, _ in host.got] and "KeyError" in capsys.readouterr().err
+    b.stopped = True
+    p.join(3)
+    assert not p.is_alive()
+
+
 def rooms(got):
     """The pieces of all /room bodies as the host reads them: {number: (low, dots)}, and the head of the last."""
     out, head = {}, None

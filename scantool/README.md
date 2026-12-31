@@ -113,9 +113,9 @@ python scantool/scantool.py try CAPTURE --calibrations DIR --farm farm.json --gp
 
 `DIR` holds the `live_intrinsics.json`, `laser_plane.json` and `boardless.json` of that walk.
 
-**The room on the phone's own screen.** While you walk, the phone's hosted screen has a button, "Show what is scanned over the picture": the camera's picture as large as the screen, and what the room does not have yet
-under a dim veil. So you see where to go without looking at the PC ([docs/HOSTED.md](../docs/HOSTED.md#the-room-over-the-picture)). Without that button the same page shows the room as a small map, green what was seen well, grey what was
-seen little, an amber arrow where you are. `onphone.py` thins the room for both; a phone that shows neither costs the walk nothing but the map, once a second. Nobody has walked with it yet.
+**The room on the phone's own screen.** While you walk, the phone's hosted screen has a button, "Show what is scanned over the picture". Where [`viewer/`](../viewer/README.md) is built the real room on the screen turns into its 3D model as
+you walk; without it, or by another button there, what the room does not have yet lies under an orange wash. So you see where to go without looking at the PC ([docs/HOSTED.md](../docs/HOSTED.md#the-room-over-the-picture)). Without that button the same page shows the room as a small map, green what was seen well, grey what was
+seen little, an amber arrow where you are. `onphone.py` thins the room for both, whether the phone shows it or not: some 0.4 ms of one processor for each piece that has changed, and 70 ms once a second for the map of a large room. Nobody has walked with it yet.
 
 **The room in a window of its own.** Where [`viewer/`](../viewer/README.md) is built the page has a button, "Window": the room as it grows, drawn as a surface by the author's game engine, with the phone in it, the laser's line,
 size, surface and delay in numbers, and a colour for what was seen little and is worth another visit. `--window` opens it by itself. Other programs may read what it reads, at the same time: [docs/LIVE_FEED.md](../docs/LIVE_FEED.md).
