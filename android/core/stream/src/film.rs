@@ -30,6 +30,8 @@ struct State {
     key: bool,
     /// So much later than the frame its pose is of a picture is shown over, ms, as the phone tells it.
     ahead_ms: Option<f64>,
+    /// What its screen shows, as parts of its camera's picture: left, top, right, bottom; more than 0 to 1 where it is of another shape.
+    view: Option<[f64; 4]>,
     /// The newest pose that went to the phone.
     seen: Option<Pose>,
 }
@@ -42,7 +44,7 @@ impl Film {
     /// Another connection, whose pictures go over `to`: whoever is there has none.
     pub fn begin(&self, to: impl Fn(Picture) -> bool + Send + Sync + 'static) {
         let mut s = self.lock();
-        *s = State { to: Some(Box::new(to)), ahead_ms: s.ahead_ms, ..State::default() };
+        *s = State { to: Some(Box::new(to)), ahead_ms: s.ahead_ms, view: s.view, ..State::default() };
     }
 
     /// What the phone says, its `STATUS`'s `layer`: it shows the film while its `film` is an object.
@@ -53,6 +55,7 @@ impl Film {
         s.wanted = film.is_some();
         s.key |= began || film.is_some_and(|f| f.get("key").is_some_and(|k| *k == json!(true)));
         s.ahead_ms = film.and_then(|f| f.get("ahead_ms")?.as_f64()).or(s.ahead_ms);
+        s.view = film.and_then(|f| f.get("view")?.as_array()?.iter().filter_map(Value::as_f64).collect::<Vec<_>>().try_into().ok()).or(s.view);
         drop(s);
         self.news.notify_all();
     }
@@ -64,7 +67,8 @@ impl Film {
     }
 
     /// Where the phone is: `{"film": whether it shows the film, "key": whether the next picture has to be a key picture, "ahead_ms": so much later than its pose's
-    /// frame a picture is shown, null while nobody knows, "pose": the newest that went to the phone, null before there is one}`. Not before there is a pose of
+    /// frame a picture is shown, "view": what its screen shows, as parts of its camera's picture, left, top, right, bottom, each null while nobody knows, "pose": the
+    /// newest that went to the phone, null before there is one}`. Not before there is a pose of
     /// another frame than that of `after`, or [`EYE_WAITS`] is over.
     pub fn eye(&self, after: i64) -> Value {
         let until = Instant::now() + EYE_WAITS;
@@ -80,7 +84,7 @@ impl Film {
             json!({"ts_ns": p.ts_ns, "known": p.flags & Pose::KNOWN != 0, "room": p.room, "mended": p.mended, "turn": p.turn, "place": p.place, "going": p.going, "turning": p.turning,
                 "lens": {"width": p.size[0], "height": p.size[1], "fx": p.lens[0], "fy": p.lens[1], "cx": p.lens[2], "cy": p.lens[3], "dist": p.bend}})
         });
-        json!({"film": s.wanted, "key": s.key, "ahead_ms": s.ahead_ms, "pose": pose})
+        json!({"film": s.wanted, "key": s.key, "ahead_ms": s.ahead_ms, "view": s.view, "pose": pose})
     }
 
     /// One picture, the payload of a `PICTURE`, to the phone at once: -> `{"film", "sent", "key"}`: whether the phone shows it, whether this one went, and
@@ -149,8 +153,8 @@ mod tests {
     fn who_asks_where_the_phone_is_hears_of_it_at_once_when_there_is_news() {
         let f = Arc::new(Film::default());
         f.pose(Pose { ts_ns: 5, ..Pose::default() });
-        assert_eq!(f.eye(0), json!({"film": false, "key": false, "ahead_ms": null, "pose": null}), "nobody shows a film: there is nothing to draw");
-        f.told(&json!({"film": {"ahead_ms": 71.5}}));
+        assert_eq!(f.eye(0), json!({"film": false, "key": false, "ahead_ms": null, "view": null, "pose": null}), "nobody shows a film: there is nothing to draw");
+        f.told(&json!({"film": {"ahead_ms": 71.5, "view": [-0.25, 0.0, 1.25, 1.0]}}));
         let (g, t) = (f.clone(), Instant::now());
         let asks = std::thread::spawn(move || g.eye(5));
         std::thread::sleep(Duration::from_millis(20));
@@ -160,6 +164,6 @@ mod tests {
         assert!(f.eye(7)["pose"]["ts_ns"] == 7 && t.elapsed() > EYE_WAITS, "no news, and it says what there is");
         // what it told of the delay is as good for the next connection
         f.begin(|_| true);
-        assert_eq!(f.eye(0)["ahead_ms"], 71.5);
+        assert_eq!((&f.eye(0)["ahead_ms"], &f.eye(0)["view"]), (&json!(71.5), &json!([-0.25, 0.0, 1.25, 1.0])));
     }
 }

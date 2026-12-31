@@ -10,8 +10,9 @@ use faf_cloud::Lens;
 
 use crate::h264;
 
-/// The picture's width, px. Of the phone's own picture it shows a little more on every side ([`crate::eye`]).
-pub const WIDE: usize = 1152;
+/// So many pixels a picture has, in whatever shape the phone's screen asks for, and no more in one row than any phone's decoder takes.
+pub const PIXELS: f32 = 1_250_000.0;
+pub const WIDEST: usize = 1920;
 /// The parts below it are so many times smaller.
 pub const THIRD: usize = 3;
 /// So near, m, is white in the part that says how far it is.
@@ -264,8 +265,15 @@ fn fill(near: &mut [f32], tone: &mut [[f32; 3]], cover: &[f32], w: usize, h: usi
             return; // nothing is covered at all
         }
     }
+    // from one tile's middle to the next without a step
+    let between = |v: usize, most: usize| {
+        let at = ((v as f32 + 0.5) / TILE as f32 - 0.5).clamp(0.0, (most - 1) as f32);
+        (at as usize, (at as usize + 1).min(most - 1), at.fract())
+    };
     for (i, _) in cover.iter().enumerate().filter(|(_, a)| **a == 0.0) {
-        let [n, r, g, b] = tiles[i / w / TILE * tw + i % w / TILE].0;
+        let ((y0, y1, y), (x0, x1, x)) = (between(i / w, th), between(i % w, tw));
+        let t = |y: usize, x: usize| tiles[y * tw + x].0;
+        let [n, r, g, b]: [f32; 4] = std::array::from_fn(|k| (t(y0, x0)[k] * (1.0 - x) + t(y0, x1)[k] * x) * (1.0 - y) + (t(y1, x0)[k] * (1.0 - x) + t(y1, x1)[k] * x) * y);
         (near[i], tone[i]) = (n, [r, g, b]);
     }
 }

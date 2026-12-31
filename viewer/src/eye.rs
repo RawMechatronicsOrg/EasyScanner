@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -22,7 +22,7 @@ use faf_cloud::{Cloud, CloudLook, CloudPictures, CloudPlugin, Lens, PictureDesk}
 use serde_json::Value;
 
 use crate::feed::json;
-use crate::film::{Encoder, From, NEAREST, Pack, THIRD, WIDE};
+use crate::film::{Encoder, From, NEAREST, PIXELS, Pack, THIRD, WIDEST};
 use crate::follow::Follow;
 use crate::http::Get;
 use crate::window::ToCard;
@@ -38,7 +38,7 @@ pub struct Eye {
     pub led: bool,
 }
 
-/// So much more than the phone's own picture is drawn, from the middle to each side: what it turns, other than was foreseen, until the picture is seen.
+/// So much more than the phone's screen shows is drawn, from the middle to each side: what it turns, other than was foreseen, until the picture is seen.
 const MORE: f32 = 1.13;
 /// Till the phone tells it: so much later than the frame that its pose is of a picture is seen, s; and what is not believed.
 const AHEAD_S: f32 = 0.09;
@@ -77,6 +77,8 @@ struct PhoneLens {
 struct Told {
     film: bool,
     ahead_s: Option<f32>,
+    /// What the phone's screen shows, as parts of its camera's picture: from, to.
+    view: Option<(Vec2, Vec2)>,
     seen: Option<Seen>,
     /// When it came.
     at: Option<Instant>,
@@ -108,14 +110,20 @@ impl Told {
             })
         })();
         let ahead_s = v["ahead_ms"].as_f64().map(|m| m as f32 / 1000.0);
-        Some(Told { film: v["film"].as_bool()?, ahead_s, seen, at: Some(Instant::now()) })
+        let view = numbers(&v["view"]).map(|[l, t, r, b]| (Vec2::new(l, t), Vec2::new(r, b))).filter(|(from, to)| from.min_element() > -4.0 && to.max_element() < 5.0 && (to - from).min_element() > 0.1);
+        Some(Told { film: v["film"].as_bool()?, ahead_s, view, seen, at: Some(Instant::now()) })
     }
 }
 
 impl PhoneLens {
-    /// The ray through a place of its picture, at 1 m.
+    /// The ray through a place of its picture, at 1 m. Beyond the picture's corners nobody has measured how the lens bends: there it goes on as at that distance from the
+    /// middle, as the phone draws it (`RoomView.kt`).
     fn ray(&self, px: Vec2) -> Vec2 {
-        let bent = (px - self.c) / self.f;
+        let end = self.size - 1.0;
+        let corner = [Vec2::ZERO, Vec2::new(end.x, 0.0), Vec2::new(0.0, end.y), end].iter().map(|c| ((c - self.c) / self.f).length()).fold(0.0, f32::max);
+        let far = (px - self.c) / self.f;
+        let beyond = (far.length() / corner).max(1.0);
+        let bent = far / beyond;
         let [k1, k2, p1, p2, k3] = self.bend;
         let mut q = bent;
         for _ in 0..12 {
@@ -124,16 +132,22 @@ impl PhoneLens {
             let off = Vec2::new(2.0 * p1 * q.x * q.y + p2 * (r + 2.0 * q.x * q.x), p1 * (r + 2.0 * q.y * q.y) + 2.0 * p2 * q.x * q.y);
             q = (bent - off) / along.max(0.2);
         }
-        q
+        q * beyond
     }
 
-    /// A lens that does not bend and sees all this one does, and [`MORE`]: of a picture [`WIDE`], as high as the phone's is.
-    fn around(&self) -> Lens {
-        let high = (WIDE as f32 * self.size.y / self.size.x / 48.0).round().clamp(4.0, 24.0) as usize * 48;
-        let end = self.size - 1.0;
-        let reach = (0..=16).map(|i| i as f32 / 16.0).flat_map(|t| [Vec2::new(t * end.x, 0.0), Vec2::new(t * end.x, end.y), Vec2::new(0.0, t * end.y), Vec2::new(end.x, t * end.y)]).fold(Vec2::splat(0.1), |far, px| far.max(self.ray(px).abs()));
-        let f = (WIDE as f32 / 2.0 / reach.x).min(high as f32 / 2.0 / reach.y) / MORE;
-        Lens { width: WIDE as u32, height: high as u32, fx: f, fy: f, cx: WIDE as f32 / 2.0 - 0.5, cy: high as f32 / 2.0 - 0.5 }
+    /// A lens that does not bend and sees all that the phone's screen shows, `view`, and [`MORE`].
+    fn around(&self, view: Option<(Vec2, Vec2)>) -> Lens {
+        let (from, to) = view.unwrap_or((Vec2::ZERO, Vec2::ONE));
+        let (from, to) = (from * self.size - 0.5, to * self.size - 0.5);
+        let rays: Vec<Vec2> = (0..=16).map(|i| from.lerp(to, i as f32 / 16.0)).flat_map(|p| [Vec2::new(p.x, from.y), Vec2::new(p.x, to.y), Vec2::new(from.x, p.y), Vec2::new(to.x, p.y)]).map(|px| self.ray(px)).collect();
+        let (low, high) = rays.iter().fold((Vec2::MAX, Vec2::MIN), |(a, b), r| (a.min(*r), b.max(*r)));
+        let (middle, half) = ((low + high) / 2.0, ((high - low) / 2.0 * MORE).max(Vec2::splat(0.05)));
+        // as many pixels as may be in this shape, each side of whole thirds of whole blocks
+        let whole = |v: f32, most: usize| ((v / 48.0).round() as usize).clamp(4, most / 48) * 48;
+        let w = whole((PIXELS * half.x / half.y).sqrt(), WIDEST);
+        let h = whole(w as f32 * half.y / half.x, WIDEST);
+        let f = (w as f32 / 2.0 / half.x).min(h as f32 / 2.0 / half.y);
+        Lens { width: w as u32, height: h as u32, fx: f, fy: f, cx: w as f32 / 2.0 - 0.5 - middle.x * f, cy: h as f32 / 2.0 - 0.5 - middle.y * f }
     }
 }
 
@@ -236,7 +250,6 @@ pub fn run(asked: Eye) -> Result<(), String> {
         });
     }
     let mut get = Get::new(&asked.phone).map_err(|e| e.to_string())?;
-    let post = Get::new(&asked.phone).map_err(|e| e.to_string())?;
     let b = both.clone();
     thread::spawn(move || b.follow(&mut get));
     // the card is not touched before somebody wants to see it
@@ -246,14 +259,14 @@ pub fn run(asked: Eye) -> Result<(), String> {
         }
         let t = both.wait(0);
         if let (true, Some(s)) = (t.film, &t.seen) {
-            break s.lens;
+            break (s.lens, t.view);
         }
     };
     let cloud = Cloud::default();
     let follow = Follow::room(&asked.room, Arc::new(ToCard(cloud.feed()))).map_err(|e| e.to_string())?;
     let (tell, told) = channel();
     let (b, ffmpeg) = (both.clone(), asked.ffmpeg.clone());
-    thread::Builder::new().name("film".into()).spawn(move || film(&b, &told, &ffmpeg, post)).map_err(|e| e.to_string())?;
+    thread::Builder::new().name("film".into()).spawn(move || film(&b, &told, &ffmpeg, &asked.phone)).map_err(|e| e.to_string())?;
 
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.build().set(WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..default() }).disable::<bevy::winit::WinitPlugin>().disable::<PipelinedRenderingPlugin>())
@@ -276,9 +289,9 @@ pub fn run(asked: Eye) -> Result<(), String> {
                 && s.ts_ns != had
             {
                 had = s.ts_ns;
-                if eye.of != s.lens {
+                if eye.of != (s.lens, t.view) {
                     app.world_mut().despawn(eye.entity);
-                    eye = Camera::put(app.world_mut(), s.lens);
+                    eye = Camera::put(app.world_mut(), (s.lens, t.view));
                 }
                 let (turn, place) = s.later(t.ahead_s.unwrap_or(AHEAD_S).clamp(0.0, FARTHEST_S));
                 number += 1;
@@ -309,13 +322,14 @@ pub fn run(asked: Eye) -> Result<(), String> {
 struct Camera {
     entity: Entity,
     desk: PictureDesk,
-    of: PhoneLens,
+    /// The phone's lens and what its screen shows.
+    of: (PhoneLens, Option<(Vec2, Vec2)>),
     lens: Lens,
 }
 
 impl Camera {
-    fn put(world: &mut World, of: PhoneLens) -> Camera {
-        let lens = of.around();
+    fn put(world: &mut World, of: (PhoneLens, Option<(Vec2, Vec2)>)) -> Camera {
+        let lens = of.0.around(of.1);
         let pictures = CloudPictures::new(lens);
         let desk = pictures.desk();
         Camera { entity: world.spawn(pictures).id(), desk, of, lens }
@@ -323,8 +337,8 @@ impl Camera {
 }
 
 /// Lays out what was drawn, has it encoded, and gives it to the host.
-fn film(both: &Both, asked: &Receiver<(Asked, PictureDesk)>, ffmpeg: &std::path::Path, post: Get) {
-    let mut post = Some(post);
+fn film(both: &Both, asked: &Receiver<(Asked, PictureDesk)>, ffmpeg: &std::path::Path, phone: &str) {
+    let numbers = Arc::<AtomicU32>::default();
     let mut pack: Option<(Pack, Encoder, Sender<(Asked, [f32; 2])>)> = None;
     let (mut waiting, mut before) = (VecDeque::new(), None::<Instant>);
     while both.goes_on() {
@@ -345,11 +359,11 @@ fn film(both: &Both, asked: &Receiver<(Asked, PictureDesk)>, ffmpeg: &std::path:
         let (w, h) = (a.lens.width as usize, a.lens.height as usize);
         if pack.as_ref().is_none_or(|p| (p.0.w, p.0.h) != (w, h)) {
             let p = Pack::new(w, h);
-            let Some(post) = post.take() else { return };
-            match Encoder::start(ffmpeg, w, p.all(), KBIT, KEY_EVERY) {
-                Ok((e, units)) => {
-                    let (tell, told) = channel();
-                    thread::spawn(move || give(units, &told, post));
+            match Encoder::start(ffmpeg, w, p.all(), KBIT, KEY_EVERY).and_then(|e| Ok((e, Get::new(phone)?))) {
+                Ok(((e, units), post)) => {
+                    let ((tell, told), numbers) = (channel(), numbers.clone());
+                    thread::spawn(move || give(units, &told, post, &numbers));
+                    before = None;
                     pack = Some((p, e, tell));
                 }
                 Err(e) => {
@@ -371,12 +385,12 @@ fn film(both: &Both, asked: &Receiver<(Asked, PictureDesk)>, ffmpeg: &std::path:
 }
 
 /// From the encoder to the host.
-fn give(mut units: crate::film::Units, told: &Receiver<(Asked, [f32; 2])>, mut post: Get) {
-    let (mut times, mut number) = (Times::default(), 0);
+fn give(mut units: crate::film::Units, told: &Receiver<(Asked, [f32; 2])>, mut post: Get, numbers: &AtomicU32) {
+    let mut times = Times::default();
     while let (Ok(u), Ok((a, [drawn, laid]))) = (units.picture(), told.recv()) {
         let ms = || a.told.elapsed().as_secs_f32() * 1000.0;
         let encoded = ms();
-        number += 1;
+        let number = numbers.fetch_add(1, Ordering::Relaxed) + 1;
         let [x, y, z, w] = a.turn.to_array();
         let m = Message::Picture(Picture {
             flags: if u.key { Picture::KEY } else { 0 },
@@ -398,7 +412,7 @@ fn give(mut units: crate::film::Units, told: &Receiver<(Asked, [f32; 2])>, mut p
     }
 }
 
-const _: () = assert!(WIDE.is_multiple_of(16 * THIRD));
+const _: () = assert!(WIDEST.is_multiple_of(16 * THIRD));
 
 #[cfg(test)]
 mod tests {
@@ -432,23 +446,35 @@ mod tests {
     }
 
     #[test]
-    fn the_picture_shows_all_that_the_phones_shows_and_more() {
+    fn the_picture_shows_all_that_the_screen_shows_and_more() {
         let l = told("").seen.unwrap().lens;
         // the lens and back
-        let q = l.ray(Vec2::new(100.0, 900.0));
-        let r = q.length_squared();
-        let [k1, k2, p1, p2, k3] = l.bend;
-        let bent = q * (1.0 + r * (k1 + r * (k2 + r * k3))) + Vec2::new(2.0 * p1 * q.x * q.y + p2 * (r + 2.0 * q.x * q.x), p1 * (r + 2.0 * q.y * q.y) + 2.0 * p2 * q.x * q.y);
-        assert!((bent * l.f + l.c).distance(Vec2::new(100.0, 900.0)) < 0.01);
-        let a = l.around();
-        assert_eq!((a.width, a.height), (1152, 864));
-        let mut least = f32::MAX;
-        for px in [Vec2::ZERO, Vec2::new(1439.0, 0.0), Vec2::new(0.0, 1079.0), Vec2::new(1439.0, 1079.0), Vec2::new(720.0, 0.0), Vec2::new(0.0, 540.0)] {
-            let q = l.ray(px) * a.fx + Vec2::new(a.cx, a.cy);
-            for (v, end) in [(q.x, a.width as f32), (q.y, a.height as f32)] {
-                least = least.min(v.min(end - v));
+        let bent = |q: Vec2| {
+            let r = q.length_squared();
+            let [k1, k2, p1, p2, k3] = l.bend;
+            q * (1.0 + r * (k1 + r * (k2 + r * k3))) + Vec2::new(2.0 * p1 * q.x * q.y + p2 * (r + 2.0 * q.x * q.x), p1 * (r + 2.0 * q.y * q.y) + 2.0 * p2 * q.x * q.y)
+        };
+        assert!((bent(l.ray(Vec2::new(100.0, 900.0))) * l.f + l.c).distance(Vec2::new(100.0, 900.0)) < 0.01);
+        // beyond the picture it goes on without a step, whatever the numbers would do there
+        let (a, b) = (l.ray(Vec2::new(-1.0, -1.0)), l.ray(Vec2::new(1.0, 1.0)));
+        assert!(a.distance(b) < 0.004 && l.ray(Vec2::new(-400.0, 540.0)).x < l.ray(Vec2::new(-200.0, 540.0)).x);
+        // the phone's own picture, and a long screen that shows more above and below; the phone lies on its side in it
+        for (view, size) in [(None, (1296, 960)), (Some((Vec2::new(-0.29, 0.0), Vec2::new(1.29, 1.0))), (1632, 768))] {
+            let a = l.around(view);
+            assert_eq!((a.width, a.height), size);
+            let (from, to) = view.unwrap_or((Vec2::ZERO, Vec2::ONE));
+            let mut least = f32::MAX;
+            for (x, y) in [(from.x, from.y), (to.x, from.y), (from.x, to.y), (to.x, to.y), (0.5, from.y), (0.5, to.y), (from.x, 0.5), (to.x, 0.5)] {
+                let q = l.ray(Vec2::new(x, y) * l.size - 0.5) * a.fx + Vec2::new(a.cx, a.cy);
+                least = [q.x / a.width as f32, 1.0 - q.x / a.width as f32, q.y / a.height as f32, 1.0 - q.y / a.height as f32].into_iter().fold(least, f32::min);
             }
+            assert!(least > 0.04 && least < 0.1, "{least}");
         }
-        assert!(least > 0.04 * a.height as f32 && least < 0.1 * a.height as f32, "{least}");
+        assert_eq!(told(r#", "x": 0"#).view, None);
+        let t = Told::read(br#"{"film": true, "view": [-0.25, 0, 1.25, 1], "pose": null}"#).unwrap();
+        assert_eq!(t.view, Some((Vec2::new(-0.25, 0.0), Vec2::new(1.25, 1.0))));
+        for odd in ["[0, 0, 0, 1]", "[-9, 0, 1, 1]", "[0, 0, 1]"] {
+            assert!(Told::read(format!(r#"{{"film": true, "view": {odd}, "pose": null}}"#).as_bytes()).unwrap().view.is_none(), "{odd}");
+        }
     }
 }

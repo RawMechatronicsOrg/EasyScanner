@@ -1,5 +1,6 @@
 package com.rawmechatronics.easyscanner
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.util.concurrent.Executor
@@ -157,6 +158,8 @@ class FilmNote {
     @Volatile var needsKey = true
     /** This phone's decoder does not take it. */
     @Volatile var broken = false
+    /** What the screen shows, as parts of the camera's picture as it is filmed: left, top, right, bottom. A screen of another shape shows more than that picture. */
+    @Volatile var view: List<Float>? = null
 
     private class Row(val atNs: Long, val aheadMs: Double, val wayMs: Double, val ageMs: Double, val poseMs: Double?)
 
@@ -187,6 +190,7 @@ class FilmNote {
     fun status(nowNs: Long): JSONObject = synchronized(this) {
         val last = rows.filter { nowNs - it.atNs <= RoomLayer.WINDOW_NS }
         val o = JSONObject().put("key", needsKey).put("fps", last.size)
+        view?.let { v -> o.put("view", JSONArray(v.map { Math.round(it * 1000) / 1000.0 })) }
         if (last.isNotEmpty()) o.put("ahead_ms", last.map { it.aheadMs }.sorted()[last.size / 2])
         o.put("way_ms", RoomLayer.spread(last.map { it.wayMs })).put("pose_ms", RoomLayer.spread(last.mapNotNull { it.poseMs })).put("age_ms", RoomLayer.spread(last.map { it.ageMs }))
     }
@@ -293,6 +297,13 @@ object RoomLens {
             last = bent
         }
         return 2.56f
+    }
+
+    /** How far from the middle the farthest corner of a picture [w] x [h] is seen through the lens fx, fy, cx, cy, at 1 m, bent as it is. */
+    fun corner(w: Int, h: Int, lens: FloatArray): Float {
+        val x = max(lens[2], w - 1 - lens[2]) / lens[0]
+        val y = max(lens[3], h - 1 - lens[3]) / lens[1]
+        return sqrt(x * x + y * y)
     }
 
     /** What a camera sees that stands at [eye]: worked out once for a picture, then asked for every block ([sees]). [turn] takes its axes to the room's. */

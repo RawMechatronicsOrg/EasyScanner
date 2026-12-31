@@ -741,7 +741,7 @@ over the last second:
 | `dots`, `drawn`, `pieces` | Dots kept, dots drawn in the last picture, pieces kept |
 | `shown` | What it shows: `room`, or why not: `waiting`, `lost`, `apart`, `old` |
 | `left_out` | Pieces that did not find room on the phone (it keeps 800 000 dots): what they show is drawn as missing |
-| `film` | Of the engine's pictures; `null` while the phone has no use for them: another look, or a decoder that does not take them. `key`: the next has to be a key picture; `fps`: how many different ones were drawn; `ahead_ms`: so much later than the frame its pose is of was the camera's picture it was shown with, the median; `way_ms`, `pose_ms`, `age_ms`, each `{"median", "p95"}`: until it was drawn, from its own coming, from that of its frame's `POSE`, and from the frame itself |
+| `film` | Of the engine's pictures; `null` while the phone has no use for them: another look, or a decoder that does not take them. `key`: the next has to be a key picture; `fps`: how many different ones were drawn; `ahead_ms`: so much later than the frame its pose is of was the camera's picture it was shown with, the median; `view`: what the screen shows, `[left, top, right, bottom]` as parts of the camera's picture, below 0 and above 1 where the screen goes on beyond it; `way_ms`, `pose_ms`, `age_ms`, each `{"median", "p95"}`: until it was drawn, from its own coming, from that of its frame's `POSE`, and from the frame itself |
 
 ## Clocks
 

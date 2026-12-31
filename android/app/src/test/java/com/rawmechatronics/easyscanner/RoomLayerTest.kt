@@ -104,6 +104,8 @@ class RoomLayerTest {
         assertEquals(listOf(false, 1, 80.0), listOf(f.getBoolean("key"), f.getInt("fps"), f.getDouble("ahead_ms")))
         assertEquals(listOf(35.0, 75.0, 175.0), listOf("way_ms", "pose_ms", "age_ms").map { f.getJSONObject(it).getDouble("median") })
         assertFalse("nothing for a second", l.status(3000 * ms)!!.getJSONObject("film").has("ahead_ms"))
+        l.note.view = listOf(-.25f, 0f, 1.25f, 1f)
+        assertEquals("[-0.25,0,1.25,1]", l.status(0)!!.getJSONObject("film").getJSONArray("view").toString())
         l.note.broken = true
         assertTrue("this phone cannot: the PC need not draw", l.status(0)!!.isNull("film"))
     }

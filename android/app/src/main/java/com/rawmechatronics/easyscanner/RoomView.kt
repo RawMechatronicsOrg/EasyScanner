@@ -51,6 +51,13 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
         layer.film = film::put
     }
 
+    /** No finer than what it is made of: the camera's small picture and the film have fewer pixels than the screen, whose own scaling costs nothing. */
+    override fun onSizeChanged(w: Int, h: Int, oldW: Int, oldH: Int) {
+        super.onSizeChanged(w, h, oldW, oldH)
+        val k = min(1f, DRAWN_PX / min(w, h).coerceAtLeast(1))
+        holder.setFixedSize((w * k).toInt().coerceAtLeast(1), (h * k).toInt().coerceAtLeast(1))
+    }
+
     /** The last word: nothing is drawn, and nothing listened to, from now on. */
     fun end() {
         pictures.onPicture = null
@@ -387,9 +394,10 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
             val w = if (upright) p.height else p.width
             val h = if (upright) p.width else p.height
             val k = min(viewW.toFloat() / w, viewH.toFloat() / h)
-            val pw = (w * k).toInt()
-            val ph = (h * k).toInt()
-            GLES30.glViewport((viewW - pw) / 2, (viewH - ph) / 2, pw, ph)
+            // the screen is drawn whole: above and below the camera's picture the model goes on
+            val beyond = floatArrayOf(viewW / (w * k), viewH / (h * k))
+            val (bx, by) = if (upright) beyond[1] to beyond[0] else beyond[0] to beyond[1]
+            layer.note.view = listOf(0.5f - bx / 2, 0.5f - by / 2, 0.5f + bx / 2, 0.5f + by / 2)
             GLES30.glUseProgram(picture.id)
             fun at(name: String) = picture.at(name)
             for (i in 0..2) {
@@ -412,6 +420,7 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
             }
             GLES30.glUniform4f(at("uTurn"), r[0], r[1], r[2], r[3])
             GLES30.glUniform2f(at("uFrom"), r[4], r[5])
+            GLES30.glUniform2f(at("uBeyond"), beyond[0], beyond[1])
             GLES30.glUniform1f(at("uWhole"), s.cover)
             GLES30.glUniform1f(at("uTint"), if (look == RoomLook.TINT) 1f else 0f)
             GLES30.glUniform1f(at("uModel"), if (pose == null) 0f else share)
@@ -420,6 +429,7 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
                 val ph = pose.height.toFloat()
                 GLES30.glUniform4f(at("uLens"), pose.lens[0] / pw, pose.lens[1] / ph, (pose.lens[2] + .5f) / pw, (pose.lens[3] + .5f) / ph)
                 GLES30.glUniform1fv(at("uBend"), 5, pose.bend, 0)
+                GLES30.glUniform1f(at("uCorner"), RoomLens.corner(pose.width, pose.height, pose.lens))
             }
             GLES30.glActiveTexture(GLES30.GL_TEXTURE4)
             GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, this.filmed)
@@ -434,8 +444,8 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
                     for (i in 0..2) matrix[3 * c + i] = v[i].toFloat()
                 }
                 GLES30.glUniformMatrix3fv(at("uToFilm"), 1, false, matrix, 0)
-                val by = Quat.turn(back, DoubleArray(3) { s.place[it] - m.place[it] })
-                GLES30.glUniform3f(at("uShift"), by[0].toFloat(), by[1].toFloat(), by[2].toFloat())
+                val shift = Quat.turn(back, DoubleArray(3) { s.place[it] - m.place[it] })
+                GLES30.glUniform3f(at("uShift"), shift[0].toFloat(), shift[1].toFloat(), shift[2].toFloat())
                 GLES30.glUniform4f(at("uFilmLens"), m.lens[0] / m.width, m.lens[1] / m.height, (m.lens[2] + .5f) / m.width, (m.lens[3] + .5f) / m.height)
                 GLES30.glUniform3f(at("uFilmSize"), m.width.toFloat(), (m.height + m.height / StreamProtocol.PICTURE_PARTS).toFloat(), 1f / m.nearest)
                 GLES30.glUniformMatrix4fv(at("uCorners"), 1, false, filmed.corners, 0)
@@ -477,6 +487,8 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
     private companion object {
         const val TAG = "RoomView"
         const val GYRO_HZ = 200
+        /** The shorter side of what is drawn, px. */
+        const val DRAWN_PX = 720f
         /** The longer side of the picture that the dots are drawn into, px. */
         const val SMALL = 256
         /** Dots nearer to one another than this in it are left out, and the others are larger: it is made soft over more than that afterwards. */
@@ -559,21 +571,25 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
         const val PICTURE_VERTEX = """#version 300 es
             layout(location = 0) in vec2 aAt;
             uniform vec4 uTurn;
-            uniform vec2 uFrom;
+            uniform vec2 uFrom, uBeyond;             // the screen is so many times as large as the picture
             uniform vec4 uLens;                      // f and c as parts of the picture
-            uniform float uBend[5];
+            uniform float uBend[5], uCorner;
             uniform mat3 uToFilm;                    // this camera's axes to those of the one the film was drawn by
             out vec2 vAt;
             out vec3 vRay;
             void main() {
-                vec2 s = vec2(aAt.x, 1.0 - aAt.y);   // from the screen's upper left corner
+                vec2 s = (vec2(aAt.x, 1.0 - aAt.y) - 0.5) * uBeyond + 0.5;   // from the picture's upper left corner on the screen
                 vAt = uFrom + vec2(uTurn.z * s.y + uTurn.x * s.x, uTurn.y * s.x + uTurn.w * s.y);
-                vec2 b = (vAt - uLens.zw) / max(uLens.xy, 0.01), q = b;
+                vec2 b = (vAt - uLens.zw) / max(uLens.xy, 0.01);
+                // farther out than the picture's corners nobody has measured the bend: it goes on as it is there
+                float beyond = max(length(b) / max(uCorner, 0.01), 1.0);
+                b /= beyond;
+                vec2 q = b;
                 for (int i = 0; i < 8; i++) {        // the other way round than the lens bends
                     float r = dot(q, q), g = 1.0 + r * (uBend[0] + r * (uBend[1] + r * uBend[4]));
                     q = (b - vec2(2.0 * uBend[2] * q.x * q.y + uBend[3] * (r + 2.0 * q.x * q.x), uBend[2] * (r + 2.0 * q.y * q.y) + 2.0 * uBend[3] * q.x * q.y)) / max(g, 0.2);
                 }
-                vRay = uToFilm * vec3(q, 1.0);
+                vRay = uToFilm * vec3(q * beyond, 1.0);
                 gl_Position = vec4(aAt * 2.0 - 1.0, 0.0, 1.0);
             }"""
         const val PICTURE_FRAGMENT = """
@@ -621,19 +637,23 @@ class RoomView(context: Context, private val layer: RoomLayer, private val pictu
             }
             #endif
             void main() {
+                highp vec2 out2 = abs(vAt - 0.5);
+                float inside = max(out2.x, out2.y) < 0.5 ? 1.0 : 0.0;
                 float y = texture(uY, vAt).r;
                 float u = texture(uU, vAt).r - 0.50196;
                 float v = texture(uV, vAt).r - 0.50196;
-                vec3 c = clamp(vec3(y + 1.402 * v, y - 0.344136 * u - 0.714136 * v, y + 1.772 * u), 0.0, 1.0);
+                vec3 c = clamp(vec3(y + 1.402 * v, y - 0.344136 * u - 0.714136 * v, y + 1.772 * u), 0.0, 1.0) * inside;
                 vec3 a = c;
-                if (uWhole > 0.0 && uModel < 1.0) {
+                if (uWhole > 0.0 && uModel < 1.0 && inside > 0.0) {
                     float there = smoothstep(0.35, 0.8, room(vAt)), rim = 4.0 * there * (1.0 - there);
                     a = uTint > 0.5 ? mix(c, vec3(0.314, 0.824, 0.745), 0.24 * there + 0.16 * rim) : mix(c, vec3(1.0, 0.549, 0.118), 0.40 * (1.0 - there) + 0.50 * rim * rim);
                 }
                 #ifdef FILM
                 if (uWhole > 0.0 && uModel > 0.0) {
                     vec4 m = model();
-                    a = mix(a, mix(vec3(0.30 * dot(c, vec3(0.299, 0.587, 0.114)) + 0.02), m.rgb, m.a), uModel);
+                    // the camera's picture goes over into the dark about it without a line
+                    float own = 0.30 * dot(c, vec3(0.299, 0.587, 0.114)) * smoothstep(0.0, 0.04, 0.5 - max(out2.x, out2.y));
+                    a = mix(a, mix(vec3(own + 0.02), m.rgb, m.a), uModel);
                 }
                 #endif
                 oColour = vec4(mix(c, a, uWhole), 1.0);
