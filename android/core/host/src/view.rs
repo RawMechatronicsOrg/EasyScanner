@@ -1,16 +1,18 @@
 //! What a running `easyscanner-host live` or `replay` sees, for a program on
 //! this PC: the newest frame with what the engine found in it, and the cloud
-//! (docs/REMOTE.md). On a port of 127.0.0.1, to be read only.
+//! (docs/REMOTE.md). On a port of 127.0.0.1.
 //!
 //! `GET /frame?after=<ts_ns>`, with `&full=1` at the picture's own size, and
 //! `GET /cloud?have=<n>`: as [`View::newest`] and [`View::newest_cloud`] give
-//! them, `204` when there is nothing newer.
+//! them, `204` when there is nothing newer. The other way, `POST /cloud`: dots
+//! for the phone's screen in place of the engine's preview ([`View::give_cloud`]).
 
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use easyscanner_engine::h;
+use easyscanner_stream::message::{Cloud, Dot};
 use serde_json::{Value, json};
 
 use crate::decode::halved;
@@ -22,6 +24,16 @@ use crate::yuv::{Colour, Range};
 pub struct View {
     asked: AtomicBool,
     now: Mutex<Now>,
+    given: Mutex<Given>,
+}
+
+/// What a program of this PC gave for the phone's screen.
+#[derive(Default)]
+struct Given {
+    /// A cloud was given: the engine's own preview does not go to the phone any more.
+    clouds: bool,
+    /// The newest, until it has gone.
+    cloud: Option<Vec<Dot>>,
 }
 
 #[derive(Default)]
@@ -65,6 +77,40 @@ impl View {
         let mut v = self.now();
         v.cloud += 1;
         v.dots = dots;
+    }
+
+    fn given(&self) -> MutexGuard<'_, Given> {
+        self.given.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Dots for the phone's small view, which turns what a `CLOUD` brings: `body` has x, y, z (mm, z up) and level of each as
+    /// floats, as [`View::newest_cloud`] gives them, and at most as many as a `CLOUD` has.
+    pub fn give_cloud(&self, body: &[u8]) -> Result<(), String> {
+        let (dots, rest) = body.as_chunks::<16>();
+        if !rest.is_empty() || dots.len() > Cloud::MOST {
+            return Err(format!("{} bytes: at most {} dots of four floats", body.len(), Cloud::MOST));
+        }
+        let dots: Vec<Dot> = dots
+            .iter()
+            .map(|d| [0, 4, 8, 12].map(|i| f32::from_le_bytes(d[i..i + 4].try_into().unwrap())))
+            .map(|[x, y, z, level]| Dot { p: [x, y, z], level: level.clamp(0.0, 3.0) as u8 })
+            .collect();
+        if dots.iter().any(|d| d.p.iter().any(|v| !v.is_finite())) {
+            return Err("a dot that is nowhere".into());
+        }
+        let mut g = self.given();
+        (g.clouds, g.cloud) = (true, Some(dots));
+        Ok(())
+    }
+
+    /// Whether a program gives the phone's clouds.
+    pub fn gives_clouds(&self) -> bool {
+        self.given().clouds
+    }
+
+    /// The newest that was given, once.
+    pub fn take_cloud(&self) -> Option<Vec<Dot>> {
+        self.given().cloud.take()
     }
 
     /// The newest frame, when it is later than `after`: a line of JSON (`ts_ns`, `w`, `h` of the picture given, `full_range`,
@@ -137,6 +183,17 @@ fn answer(view: &View, r: &Request) -> Answer {
     if !r.header("host").is_some_and(|h| matches!(h.rsplit_once(':').map_or(h, |(name, _)| name), "127.0.0.1" | "localhost")) {
         return Answer::error(403, "from this PC, by its number");
     }
+    if r.method == "POST" {
+        // a page of the web can post here without asking, but not without saying where it is from
+        if r.header("origin").is_some() {
+            return Answer::error(403, "not from a web page");
+        }
+        let taken = match r.path.as_str() {
+            "/cloud" => view.give_cloud(&r.body),
+            _ => return Answer::error(404, "POST /cloud"),
+        };
+        return taken.map_or_else(|e| Answer::error(400, &e), |()| Answer::json(200, &json!({})));
+    }
     let number = |k: &str| r.query(k).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
     let found = match (r.method.as_str(), r.path.as_str()) {
         ("GET", "/frame") => view.newest(number("after"), number("full") == 1),
@@ -203,13 +260,38 @@ mod tests {
         assert_eq!(get("/cloud?have=0").1["cloud"], 1, "a's own where nothing joins them");
     }
 
+    fn ask_of(v: &View, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Answer {
+        let headers = headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        answer(v, &Request { method: method.into(), path: path.into(), query: Vec::new(), headers, body: body.to_vec(), arrived: std::time::Instant::now() })
+    }
+
+    #[test]
+    fn a_cloud_that_is_given_waits_until_it_is_taken() {
+        let v = View::default();
+        let own = [("host", "127.0.0.1:8192")];
+        let dots = |n: usize| -> Vec<u8> { (0..n).flat_map(|i| [i as f32, -2.0, 1500.0, 3.0]).flat_map(f32::to_le_bytes).collect() };
+        assert!(!v.gives_clouds() && v.take_cloud().is_none());
+        assert_eq!(ask_of(&v, "POST", "/cloud", &own, &dots(5)).status, 200);
+        assert_eq!(ask_of(&v, "POST", "/cloud", &own, &dots(2)).status, 200);
+        assert_eq!(v.take_cloud(), Some(vec![Dot { p: [0.0, -2.0, 1500.0], level: 3 }, Dot { p: [1.0, -2.0, 1500.0], level: 3 }]), "the newest");
+        assert!(v.gives_clouds() && v.take_cloud().is_none());
+        // none too many, whole ones, and somewhere; and none of a web page's
+        assert_eq!(ask_of(&v, "POST", "/cloud", &own, &dots(Cloud::MOST)).status, 200);
+        let nowhere: Vec<u8> = [f32::NAN, 0.0, 0.0, 1.0].iter().flat_map(|f| f.to_le_bytes()).collect();
+        for bad in [dots(Cloud::MOST + 1), dots(1)[..15].to_vec(), nowhere] {
+            assert_eq!(ask_of(&v, "POST", "/cloud", &own, &bad).status, 400, "{} bytes", bad.len());
+        }
+        assert_eq!(v.take_cloud().map(|d| d.len()), Some(Cloud::MOST), "what is refused changes nothing");
+        assert_eq!(ask_of(&v, "POST", "/cloud", &[("host", "127.0.0.1:8192"), ("origin", "https://example.com")], &dots(1)).status, 403);
+        assert_eq!(ask_of(&v, "POST", "/cloud", &[("host", "example.com")], &dots(1)).status, 403);
+        assert_eq!(ask_of(&v, "POST", "/frame", &own, &dots(1)).status, 404);
+        assert!(v.take_cloud().is_none());
+    }
+
     #[test]
     fn only_a_program_of_this_pc_is_answered() {
         let v = View::default();
-        let ask = |host: &str| {
-            let headers = vec![("host".to_string(), host.to_string())];
-            answer(&v, &Request { method: "GET".into(), path: "/frame".into(), query: Vec::new(), headers, body: Vec::new(), arrived: std::time::Instant::now() }).status
-        };
+        let ask = |host: &str| ask_of(&v, "GET", "/frame", &[("host", host)], &[]).status;
         for own in ["127.0.0.1:8192", "localhost:8192", "127.0.0.1"] {
             assert_eq!(ask(own), 204, "{own}");
         }

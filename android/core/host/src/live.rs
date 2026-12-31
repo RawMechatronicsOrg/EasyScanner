@@ -2011,15 +2011,20 @@ impl Driver<'_> {
                 ((false, n), levels)
             }
         };
-        let mut cloud = false;
+        let mut dots = None;
         if serial != self.preview_serial {
             self.preview_serial = serial;
-            let dots: Vec<Dot> = levels.iter().enumerate().flat_map(|(l, v)| v.iter().map(move |p| Dot { p: *p, level: l as u8 })).collect();
+            let own: Vec<Dot> = levels.iter().enumerate().flat_map(|(l, v)| v.iter().map(move |p| Dot { p: *p, level: l as u8 })).collect();
             if self.sh.view.asked() {
-                self.sh.view.cloud(dots.iter().flat_map(|d| [d.p[0], d.p[1], d.p[2], d.level as f32]).collect());
+                self.sh.view.cloud(own.iter().flat_map(|d| [d.p[0], d.p[1], d.p[2], d.level as f32]).collect());
             }
-            cloud = self.sh.send(Message::Cloud(Cloud { ts_ns: r.ts_ns, dots }));
+            dots = Some(own);
         }
+        // the map of a room, from who builds it, in place of the engine's preview; it waits while the phone is away
+        if self.sh.view.gives_clouds() {
+            dots = if self.sh.accepts(ty::CLOUD) { self.sh.view.take_cloud() } else { None };
+        }
+        let cloud = dots.is_some_and(|dots| self.sh.send(Message::Cloud(Cloud { ts_ns: r.ts_ns, dots })));
         {
             let mut st = lock(&self.sh.stats);
             st.processed += 1;

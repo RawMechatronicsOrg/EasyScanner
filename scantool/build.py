@@ -33,6 +33,7 @@ from farm import Farm, Job, cards
 from fuse import Room
 from lines import Lines, put_right
 from live import Live
+from onphone import OnPhone
 from places import Places, upright
 from settle import APART_S, Frame, Mend, Past, Ruler, again, trust
 from skin import AWAY, BLOCK, FINE, Pictures, Skin
@@ -681,7 +682,7 @@ class Build:
             s["seldom"] = seldom
         if self.drawn is not None and not self.over:
             s["drawn_ms"] = round(1000 * (time.monotonic() - self.drawn))
-        s["grid"] = {"low": list(self.a.low), "pieces": self.room.blocks, "side": BLOCK * self.a.voxel, "cube": self.a.voxel, "span": self.skin.span, "step": self.a.voxel / FINE}
+        s["grid"] = self.grid()
         if self.path:
             way = [*self.path[:: max(1, len(self.path) // 400)], self.path[-1]]
             n = [n for n, _ in way]
@@ -692,6 +693,10 @@ class Build:
             s["apart"] = bool(self.legs) and self.leg not in self.inside
             s["stretches"] = {"joined": len(self.inside), "apart": len(set(self.legs) - self.inside)}
         return s
+
+    def grid(self):
+        """Where the pieces of the cloud lie, m, z down."""
+        return {"low": list(self.a.low), "pieces": self.room.blocks, "side": BLOCK * self.a.voxel, "cube": self.a.voxel, "span": self.skin.span, "step": self.a.voxel / FINE}
 
     def card(self):
         """The memory of the card that has the room, MB: all of it; what this program uses: the room, the pictures for the colours, the solving; and what it could still take."""
@@ -875,6 +880,8 @@ def main():
     o = Build(a) if not a.steady else AtTheEnd(a) if a.steady == "end" else Steady(a)
     try:
         serve(o, a.port)
+        if a.live:
+            OnPhone(o, a.live).start()
         if a.live and a.led:
             threading.Thread(target=lambda: (sys.stdin.buffer.read(), o.walk.over.set()), daemon=True).start()
         o.run()

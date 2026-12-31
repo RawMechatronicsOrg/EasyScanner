@@ -334,6 +334,8 @@ pub struct Cloud {
 }
 
 impl Cloud {
+    /// The phone draws none of more dots.
+    pub const MOST: usize = 4000;
     pub const HEAD: usize = 12;
     pub const DOT_BYTES: usize = 16;
 }

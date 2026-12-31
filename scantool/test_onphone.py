@@ -1,0 +1,157 @@
+"""What the phone's own screen gets of a room: python -m pytest scantool"""
+
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE)]
+import onphone  # noqa: E402
+from skin import KIND, packed  # noqa: E402
+
+GRID = {"low": [-2.0, -2.0, -1.0], "pieces": [16, 16, 10], "side": 0.24, "cube": 0.015, "span": 0.27, "step": 0.005}
+
+
+def piece(X, N, number):
+    """Points X (n, 3), m, z down, as the room has them in its piece `number`."""
+    _, ny, nz = GRID["pieces"]
+    low = np.array(GRID["low"]) + np.array([number // (ny * nz), number // nz % ny, number % nz]) * GRID["side"] - GRID["cube"]
+    r = np.zeros(len(X), KIND)
+    r["p"], r["n"], r["c"] = ((X - low) / GRID["span"] * 65535).round().clip(0, 65535), packed(torch.tensor(N, dtype=torch.float32)).numpy(), (200, 100, 50)
+    return r
+
+
+def wall(number):
+    """5 mm apart, across the piece at x = its middle, seen from the side of the lower x."""
+    _, ny, nz = GRID["pieces"]
+    at = np.array(GRID["low"]) + np.array([number // (ny * nz), number // nz % ny, number % nz]) * GRID["side"]
+    y, z = np.meshgrid(np.arange(48) * 0.005 + 0.0025, np.arange(48) * 0.005 + 0.0025)
+    X = np.c_[np.full(y.size, 0.12), y.ravel(), z.ravel()] + at
+    return X, piece(X, np.tile([-1.0, 0, 0.2], (len(X), 1)) / np.hypot(1, 0.2), number)
+
+
+class Host:
+    """Takes what is given to it."""
+
+    def __init__(self, knows=("/cloud",)):
+        self.got = got = []
+
+        class Take(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                got.append((self.path, body))
+                self.send_response(200 if self.path in knows else 404)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *_):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Take)
+        self.at = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+class Skin:
+    def __init__(self):
+        self.version, self.told, self.little = 0, [], None
+
+    def put(self, number, points):
+        self.version += 1
+        self.told.append((self.version, number, points.tobytes()))
+
+    def since(self, version, most=6_000_000):
+        new = [t for t in self.told if t[0] > version][:2]  # a few at a time, as it does
+        return new[-1][0] if new else version, b"".join(np.array([i, len(b) // 12], "<i4").tobytes() + b for _, i, b in new)
+
+    def seldom(self):
+        return self.little
+
+
+def built(skin, now=None):
+    return SimpleNamespace(skin=skin, grid=lambda: GRID, now=lambda: now, stopped=False)
+
+
+def test_a_piece_is_thinned_and_lies_where_it_did():
+    X, r = wall(1234)
+    d = onphone.thin(r, GRID["span"])
+    p = onphone.OnPhone(built(s := Skin()), "http://127.0.0.1:1")
+    s.put(1234, r)
+    assert p.follow() == [1234]
+    low, same = p.pieces[1234]
+    assert (same == d).all() and 130 < len(d) < 200 and d.itemsize == 8
+    Y = low + d["at"] * GRID["span"] / 255
+    # z up now, as docs/LIVE_FEED.md has the room
+    assert np.abs(Y[:, 0] - X[0, 0]).max() < 0.0015
+    a, b = X * [1, -1, -1], Y
+    assert np.abs(b.min(0) - a.min(0)).max() < 0.011 and np.abs(b.max(0) - a.max(0)).max() < 0.011
+    n = onphone.unpacked(d["n"])
+    assert np.allclose(n, np.array([-1, 0, -0.2]) / np.hypot(1, 0.2), atol=0.02)
+    assert (d["c"] == (200 >> 3 << 11 | 100 >> 2 << 5 | 50 >> 3)).all() and (d["seen"] == 255).all()
+    # directions of all kinds come through the folding
+    v = np.random.default_rng(0).normal(size=(500, 3))
+    v /= np.linalg.norm(v, axis=1, keepdims=True)
+    assert np.abs(onphone.unpacked(onphone.folded(v)) - v).max() < 0.02 and np.abs(onphone.folded(v).astype(int) - packed(torch.tensor(v)).numpy()).max() <= 1
+    # a piece that is empty after all is gone
+    s.put(1234, r[:0])
+    assert p.follow() == [1234] and not p.pieces
+
+
+def test_the_map_has_few_enough_dots_and_says_where_the_phone_is():
+    host, skin = Host(), Skin()
+    for i in range(60, 160):
+        skin.put(i * 10, wall(i * 10)[1])
+    skin.little = [600, 610]
+    now = {"n": 5, "sure": True, "pose": [[0.0, 0.0, 1.0, 1.0], [-1.0, 0.0, 0.0, 2.0], [0.0, -1.0, 0.0, 1.5]]}  # looks along x
+    p = onphone.OnPhone(built(skin, now), host.at)
+    p.follow()
+    p.map()
+    path, body = host.got.pop()
+    d = np.frombuffer(body, "<f4").reshape(-1, 4)
+    assert path == "/cloud" and 1000 < len(d) <= onphone.MOST and np.isfinite(d).all()
+    X = np.concatenate([low + q["at"] * GRID["span"] / 255 for low, q in p.pieces.values()]) * 1000
+    room, phone = d[d[:, 3] != onphone.HERE], d[d[:, 3] == onphone.HERE]
+    assert np.abs(room[:, :3].min(0) - X.min(0)).max() < 1000 * p.step and np.abs(room[:, :3].max(0) - X.max(0)).max() < 1000 * p.step
+    assert (room[:, 3] == onphone.SELDOM).any() and (room[:, 3] == onphone.GOOD).mean() > 0.9
+    assert np.allclose(phone[0, :3], [1000, 2000, 1500]) and np.allclose(phone[:, 0].max(), 1500)
+    # nothing new, nothing sent; a larger room is told more coarsely, never in more dots
+    p.map()
+    assert not host.got
+    for i in range(160, 256):
+        skin.put(i * 10 + 5, wall(i * 10 + 5)[1])
+    was = p.step
+    p.follow()
+    p.map()
+    assert len(host.got) == 1 and len(host.got[0][1]) <= 16 * onphone.MOST and p.step >= was
+    # and where the phone is not known the room is told all the same
+    p.build.now = lambda: {"n": 6, "sure": False}
+    p.map()
+    assert (np.frombuffer(host.got[-1][1], "<f4").reshape(-1, 4)[:, 3] != onphone.HERE).all()
+
+
+@pytest.mark.parametrize("knows", [True, False])
+def test_the_host_may_be_older_or_gone(knows, capsys):
+    host, skin = Host(("/cloud",) if knows else ()), Skin()
+    skin.put(1234, wall(1234)[1])
+    b = built(skin)
+    p = onphone.OnPhone(b, host.at)
+    p.start()
+    p.join(0.5)
+    if knows:
+        assert p.is_alive() and len(host.got) == 1
+        host.server.shutdown()
+        host.server.server_close()
+        b.stopped = True
+        p.join(3)
+        assert not p.is_alive() and "Traceback" not in capsys.readouterr().err
+    else:
+        assert not p.is_alive() and "no map" in capsys.readouterr().out
