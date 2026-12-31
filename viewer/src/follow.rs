@@ -116,6 +116,13 @@ impl Follow {
         Ok(follow)
     }
 
+    /// The room alone, without where the phone is in it.
+    pub fn room(address: &str, draws: Arc<dyn Draws>) -> std::io::Result<Follow> {
+        let (both, mut room) = (Arc::<Both>::default(), Get::new(address)?);
+        both.clone().keep_at("room", move |b| b.follow_room(&mut room, &*draws))?;
+        Ok(Follow(both))
+    }
+
     /// A finished room: `room.bin` and `room.json` of its folder.
     pub fn folder(folder: &Path, draws: &dyn Draws) -> Result<Follow, String> {
         let read = |name: &str| std::fs::read(folder.join(name)).map_err(|e| format!("{}: {e}", folder.join(name).display()));

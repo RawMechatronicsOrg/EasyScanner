@@ -5,8 +5,9 @@
 
 use std::process::ExitCode;
 
+use easyscanner_viewer::eye::{self, Eye};
 use easyscanner_viewer::stills::Stills;
-use easyscanner_viewer::window::{Asked, run};
+use easyscanner_viewer::window::{self, Asked};
 
 const HELP: &str = "The room that is being scanned, as it grows.
 
@@ -16,13 +17,16 @@ const HELP: &str = "The room that is being scanned, as it grows.
   --room URL       where the feed is (docs/LIVE_FEED.md): the guide's, or a builder's own, http://127.0.0.1:8772
   --host URL       where the scan of a thing is seen, where there is no room (default: http://127.0.0.1:8192)
   --layer URL      what another program wants to see in the room, or a file with it; as often as there are such
+  --phone URL      no window: the room as the phone would see it, for its own screen, by way of the host that has it (docs/REMOTE.md, GET /eye), say
+                   http://127.0.0.1:8192; --ffmpeg PROGRAM: which one encodes it (default: ffmpeg)
   --led            it closes when its standard input does: so it does not outlive who started it; --stays: but not with a finished room in it
   --light, --dark  the words and the cloud bright or not, whatever the scan does
   --stills FILE    pictures of it without a window, for whoever works on it (src/stills.rs), with
   --out FOLDER, --size WxH, --film PICTURES_A_SECOND
 ";
 
-fn asked() -> Result<Asked, String> {
+fn asked() -> Result<(Asked, Option<Eye>), String> {
+    let (mut phone, mut ffmpeg) = (None, None);
     let mut a = Asked { room: "http://127.0.0.1:8770/room".into(), host: Some("http://127.0.0.1:8192".into()), ..Asked::default() };
     let (mut args, mut steps, mut out, mut size, mut film) = (std::env::args().skip(1), None, None, [1280, 900], 0.0);
     while let Some(x) = args.next() {
@@ -30,6 +34,8 @@ fn asked() -> Result<Asked, String> {
         match x.as_str() {
             "--room" => a.room = value()?,
             "--host" => a.host = Some(value()?).filter(|h| h != "none"),
+            "--phone" => phone = Some(value()?),
+            "--ffmpeg" => ffmpeg = Some(value()?),
             "--led" => a.led = true,
             "--stays" => a.stays = true,
             "--layer" => a.layers.push(value()?),
@@ -52,7 +58,8 @@ fn asked() -> Result<Asked, String> {
         }
     }
     a.stills = steps.map(|steps| Stills { size, steps, out: out.unwrap_or_else(|| ".".into()).into(), film });
-    Ok(a)
+    let eye = phone.map(|phone| Eye { phone, room: a.room.clone(), ffmpeg: ffmpeg.unwrap_or("ffmpeg".into()).into(), led: a.led });
+    Ok((a, eye))
 }
 
 /// The console of whoever started it, if there is one: without this what it says there would be lost. Where its words go into a file or to a program they go there.
@@ -75,7 +82,7 @@ fn speak_there() {}
 
 fn main() -> ExitCode {
     speak_there();
-    match asked().and_then(run) {
+    match asked().and_then(|(a, eye)| eye.map_or_else(|| window::run(a), eye::run)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");

@@ -1,4 +1,4 @@
-//! `GET` from a program on this PC, over one connection that stays. No more of HTTP than the guide, the builder and the host speak, and what a program with a layer of
+//! `GET` from a program on this PC, and `POST` to it, over one connection that stays. No more of HTTP than the guide, the builder and the host speak, and what a program with a layer of
 //! its own may answer with: a length told beforehand, pieces, or an end that is the connection's. Whoever answers cannot hold this program up, nor fill its memory.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -59,14 +59,23 @@ impl Get {
 
     /// The status and the body. A connection that was closed meanwhile is opened anew, once.
     pub fn get(&mut self, path: &str) -> io::Result<(u16, Vec<u8>)> {
+        self.with(path, None)
+    }
+
+    /// The same, `body` going there.
+    pub fn post(&mut self, path: &str, body: &[u8]) -> io::Result<(u16, Vec<u8>)> {
+        self.with(path, Some(body))
+    }
+
+    fn with(&mut self, path: &str, body: Option<&[u8]>) -> io::Result<(u16, Vec<u8>)> {
         let kept = self.open.is_some();
-        match self.ask(path) {
-            Err(e) if kept && e.kind() != io::ErrorKind::TimedOut && e.kind() != io::ErrorKind::WouldBlock => self.ask(path),
+        match self.ask(path, body) {
+            Err(e) if kept && e.kind() != io::ErrorKind::TimedOut && e.kind() != io::ErrorKind::WouldBlock => self.ask(path, body),
             got => got,
         }
     }
 
-    fn ask(&mut self, path: &str) -> io::Result<(u16, Vec<u8>)> {
+    fn ask(&mut self, path: &str, body: Option<&[u8]>) -> io::Result<(u16, Vec<u8>)> {
         // taken: after anything that goes wrong the connection is no more
         let mut c = match self.open.take() {
             Some(c) => c,
@@ -79,7 +88,10 @@ impl Get {
         };
         c.get_mut().end = Instant::now() + self.whole;
         let root = if self.before.is_empty() && !path.starts_with('/') { "/" } else { "" };
-        c.get_mut().s.write_all(format!("GET {}{root}{path} HTTP/1.1\r\nHost: {}\r\n\r\n", self.before, self.host).as_bytes())?;
+        let (method, length) = body.map_or(("GET", String::new()), |b| ("POST", format!("Content-Length: {}\r\n", b.len())));
+        let mut all = format!("{method} {}{root}{path} HTTP/1.1\r\nHost: {}\r\n{length}\r\n", self.before, self.host).into_bytes();
+        all.extend_from_slice(body.unwrap_or_default());
+        c.get_mut().s.write_all(&all)?;
         let first = line(&mut c)?;
         let status = first.split(' ').nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| wrong(format!("not an answer: {first}")))?;
         let (mut length, mut pieces, mut stays) = (None, false, first.starts_with("HTTP/1.1"));
