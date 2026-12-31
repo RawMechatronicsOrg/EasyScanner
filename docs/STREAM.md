@@ -607,7 +607,7 @@ phone draws right whatever it has itself, and after a lost connection with
 the first one. The pose is the tracker's own of that frame, moved by what
 the builder of the room knows by then of the mended way: it is the
 `pose` of [`/now`](LIVE_FEED.md#the-newest-frame), without the way round
-through the builder. Speeds are those of the last 70 ms.
+through the builder. Speeds are those since the frame before.
 
 A pose is 100 to 200 ms old when it comes. The phone moves it on to the
 moment of the picture it lays the room over: it turns it by its gyroscope,

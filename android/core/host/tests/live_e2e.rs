@@ -1069,7 +1069,7 @@ fn hosted_a_scan_goes_on_without_the_board() {
         let t = i as f64 * FRAME_NS as f64 * 1e-9;
         let up = |v: V3| [v[0] / 1000.0, -v[1] / 1000.0, -v[2] / 1000.0];
         off.push(norm(sub(up(way(t).camera_position()), p.place.map(|v| v as f64))));
-        let go = scale(sub(up(way(t).camera_position()), up(way(t - 0.067).camera_position())), 1.0 / 0.067);
+        let go = scale(sub(up(way(t).camera_position()), up(way(t - 1.0 / 30.0).camera_position())), 30.0);
         slow.push(norm(sub(go, p.going.map(|v| v as f64))));
     }
     off.sort_by(f64::total_cmp);

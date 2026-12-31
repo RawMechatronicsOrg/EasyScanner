@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-from skin import KIND
+from wire import KIND
 
 APART = 0.02  # m between the dots
 TOLD = np.dtype([("at", "u1", 3), ("seen", "u1"), ("n", "u1", 2), ("c", "<u2")])  # a dot as the phone gets it: 8 bytes, docs/STREAM.md

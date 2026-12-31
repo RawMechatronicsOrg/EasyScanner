@@ -104,7 +104,7 @@ impl Shelf {
                 self.pieces.remove(&number);
             }
         }
-        (!out.is_empty()).then(|| Room { room: self.room, side: self.side, apart: self.apart, pieces: out })
+        (!out.is_empty()).then_some(Room { room: self.room, side: self.side, apart: self.apart, pieces: out })
     }
 }
 
@@ -124,8 +124,9 @@ pub struct Way {
 }
 
 impl Way {
-    /// Over about so long, ns: shorter tells of the tracker's trembling, longer of what the hand did before.
-    const OVER: i64 = 70_000_000;
+    /// Over at least so long, ns, which is one frame of thirty: longer tells of what the hand did before. On a recorded walk what was moved on by 133 ms so was 14 px off at
+    /// 95 %, by the speed of two frames 16, by that of three 17.
+    const OVER: i64 = 30_000_000;
     /// A hole of so long, or a step of so much, and it begins anew.
     const HOLE: i64 = 150_000_000;
     const STEP_M: f64 = 0.15;

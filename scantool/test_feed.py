@@ -130,3 +130,35 @@ def test_what_was_seen_little_is_told():
     assert little and all(x(i) > 0 for i in little) and {i for i in all_ if x(i) > 0.35} <= set(little) < set(all_)
     room.little = None
     assert skin.seldom() is None
+
+def test_the_builder_says_where_the_way_lies_as_it_tells_the_newest_frame():
+    import build
+    from settle import Mend
+    turn = lambda a, t: np.block([[np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]]), np.array(t, float)[:, None]], [np.zeros((1, 3)), 1]])  # noqa: E731
+    pose, solved = turn(0.7, [0.3, -0.2, 1.5]), turn(0.72, [0.33, -0.21, 1.48])
+    b = object.__new__(build.Build)
+    b.alone, b.seen, b.walk = False, None, Namespace(lens=Namespace(K=np.eye(3)))
+    assert b.lying() is None
+    shot = Namespace(n=9, t=1.0, sure=True, part=0, pose=pose, line=np.zeros((0, 3)), unsure=2.0)
+    b.seen, b.mend = (0.0, shot), Mend([7], [pose], [solved], [])
+    P, part, by = b.lying()
+    now = np.array(b.now()["pose"])
+    assert part is None and np.allclose(np.linalg.inv(P @ by)[:3], now, atol=2e-5) and np.allclose(now[:, 3], np.linalg.inv(solved)[:3, 3] * [1, -1, -1], atol=1e-4)
+    # with no board: a part that has just begun is nobody's yet; one that lies apart lies nowhere; one that is in the room lies as a whole where that has it
+    b.alone, b.leg, b.inside, shot.part = True, 0, frozenset([0]), 1
+    assert b.lying() is None
+    b.leg = 1
+    assert b.lying()[1:] == (1, None)
+    b.inside, b.mend = frozenset([0, 1]), Mend((), (), (), [5], [0, 1], {1: turn(0.1, [1, 2, 3])})
+    P, part, by = b.lying()
+    assert part == 1 and np.allclose(by, turn(0.1, [1, 2, 3]) @ np.diag([1, -1, -1, 1])) and np.allclose(np.linalg.inv(P @ by)[:3], b.now()["pose"], atol=2e-5)
+    shot.sure = False
+    assert b.lying() is None
+
+
+def test_the_phones_dots_have_the_directions_of_the_rooms():
+    import onphone
+    from skin import packed
+    v = np.random.default_rng(0).normal(size=(500, 3))
+    v /= np.linalg.norm(v, axis=1, keepdims=True)
+    assert np.abs(onphone.folded(v).astype(int) - packed(torch.tensor(v)).numpy()).max() <= 1 and np.abs(onphone.unpacked(packed(torch.tensor(v)).numpy()) - v).max() < 0.02

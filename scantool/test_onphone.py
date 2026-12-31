@@ -10,12 +10,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import torch
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE)]
 import onphone  # noqa: E402
-from skin import KIND, packed  # noqa: E402
+from wire import KIND  # noqa: E402
 
 GRID = {"low": [-2.0, -2.0, -1.0], "pieces": [16, 16, 10], "side": 0.24, "cube": 0.015, "span": 0.27, "step": 0.005}
 
@@ -25,7 +24,7 @@ def piece(X, N, number):
     _, ny, nz = GRID["pieces"]
     low = np.array(GRID["low"]) + np.array([number // (ny * nz), number // nz % ny, number % nz]) * GRID["side"] - GRID["cube"]
     r = np.zeros(len(X), KIND)
-    r["p"], r["n"], r["c"] = ((X - low) / GRID["span"] * 65535).round().clip(0, 65535), packed(torch.tensor(N, dtype=torch.float32)).numpy(), (200, 100, 50)
+    r["p"], r["n"], r["c"] = ((X - low) / GRID["span"] * 65535).round().clip(0, 65535), onphone.folded(N), (200, 100, 50)
     return r
 
 
@@ -106,7 +105,7 @@ def test_a_piece_is_thinned_and_lies_where_it_did():
     # directions of all kinds come through the folding
     v = np.random.default_rng(0).normal(size=(500, 3))
     v /= np.linalg.norm(v, axis=1, keepdims=True)
-    assert np.abs(onphone.unpacked(onphone.folded(v)) - v).max() < 0.02 and np.abs(onphone.folded(v).astype(int) - packed(torch.tensor(v)).numpy()).max() <= 1
+    assert np.abs(onphone.unpacked(onphone.folded(v)) - v).max() < 0.02
     # a piece that is empty after all is gone
     s.put(1234, r[:0])
     assert p.follow() == [1234] and not p.pieces
@@ -252,28 +251,3 @@ def test_where_the_way_lies_is_told_when_it_changes_and_whether_it_jumped():
     assert n == 5 and s["mended"] == 1
     p.said = -np.inf
     assert lies(1, by)[0] == 6, "once a second all the same"
-
-
-def test_the_builder_says_where_the_way_lies_as_it_tells_the_newest_frame():
-    import build
-    from settle import Mend
-    turn = lambda a, t: np.block([[np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]]), np.array(t, float)[:, None]], [np.zeros((1, 3)), 1]])  # noqa: E731
-    pose, solved = turn(0.7, [0.3, -0.2, 1.5]), turn(0.72, [0.33, -0.21, 1.48])
-    b = object.__new__(build.Build)
-    b.alone, b.seen, b.walk = False, None, SimpleNamespace(lens=SimpleNamespace(K=np.eye(3)))
-    assert b.lying() is None
-    shot = SimpleNamespace(n=9, t=1.0, sure=True, part=0, pose=pose, line=np.zeros((0, 3)), unsure=2.0)
-    b.seen, b.mend = (0.0, shot), Mend([7], [pose], [solved], [])
-    P, part, by = b.lying()
-    now = np.array(b.now()["pose"])
-    assert part is None and np.allclose(np.linalg.inv(P @ by)[:3], now, atol=2e-5) and np.allclose(now[:, 3], np.linalg.inv(solved)[:3, 3] * [1, -1, -1], atol=1e-4)
-    # with no board: a part that has just begun is nobody's yet; one that lies apart lies nowhere; one that is in the room lies as a whole where that has it
-    b.alone, b.leg, b.inside, shot.part = True, 0, frozenset([0]), 1
-    assert b.lying() is None
-    b.leg = 1
-    assert b.lying()[1:] == (1, None)
-    b.inside, b.mend = frozenset([0, 1]), Mend((), (), (), [5], [0, 1], {1: turn(0.1, [1, 2, 3])})
-    P, part, by = b.lying()
-    assert part == 1 and np.allclose(by, turn(0.1, [1, 2, 3]) @ np.diag([1, -1, -1, 1])) and np.allclose(np.linalg.inv(P @ by)[:3], b.now()["pose"], atol=2e-5)
-    shot.sure = False
-    assert b.lying() is None
