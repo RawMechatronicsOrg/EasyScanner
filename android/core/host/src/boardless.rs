@@ -1101,8 +1101,10 @@ impl Follower {
         let d = mm.unwrap_or(0.0);
         let (run, lo, hi) = (self.beside.0.and(t), self.beside.1, self.beside.2);
         let (lo, hi) = if run.frames == 1 { (d, d) } else { (lo.min(d), hi.max(d)) };
-        // `turned_by_hand` had an earlier frame to go by in this one, and saw a turn that the gyroscope did not feel
-        let turns = self.moved > 0 && self.turns.front().is_some_and(|q| t - q.0 >= MOVED_S);
+        // `turned_by_hand` had an earlier frame to go by in this one, and saw a turn that the gyroscope did not feel; one that has stopped feels nothing,
+        // and what was seen before that says nothing of now
+        let felt = self.tracker.as_ref().and_then(|k| k.gyro.as_ref()).is_some_and(|g| g.covers(t - MOVED_S, t));
+        let turns = felt && self.moved > 0 && self.turns.front().is_some_and(|q| t - q.0 >= MOVED_S);
         // near enough, or in a hand: begun to be counted again
         self.beside = if map.is_some() && d < HOME_MM || hi - lo > HOME_STILL_MM || map.is_none() && turns { Default::default() } else { (run, lo, hi) };
         self.carried = 0;
@@ -1257,7 +1259,9 @@ impl Follower {
 
     /// Whether a hand turns the board seen at `t`: the gyroscope did not feel that turn.
     fn turned_by_hand(&mut self, seen: &Seen, t: f64) -> bool {
-        while self.turns.front().is_some_and(|q| t - q.0 > 2.0 * MOVED_S || q.0 >= t) {
+        // in a walk that is lost a frame may take longer than all that is looked back over at the camera's pace
+        let back = if self.walks { BREAK_S } else { 2.0 * MOVED_S };
+        while self.turns.front().is_some_and(|q| t - q.0 > back || q.0 >= t) {
             self.turns.pop_front();
         }
         self.turns.push_back((t, seen.pose.r, seen.turn_deg));
@@ -2737,13 +2741,51 @@ mod tests {
             assert!(!on_from_the_board(&r) && !r.f().alone, "each {gap:.2} s: {:?}", r.b.notes);
         }
         // with no map to see it against the gyroscope tells
-        for gap in [DT, 1.0 / 15.0, 0.1, 0.143, 0.25] {
-            let mut r = walks_by("hand-lost", |_, _| None);
-            (r.covered, r.turned) = (false, Box::new(|t: f64| 0.15 * (5.0 * t).sin()));
-            let n = (1..=40).find(|_| { after(&mut r, gap); on_from_the_board(&r) });
+        for gap in [DT, 1.0 / 15.0, 0.143, 0.25, 0.7] {
+            let mut r = in_a_hand("hand-lost");
+            let n = (1..=((20.0 / gap) as usize).min(40)).find(|_| { after(&mut r, gap); on_from_the_board(&r) });
             assert!(n.is_none() && !r.f().alone, "each {gap:.2} s: in frame {n:?}");
             r.turned = Box::new(|_| 0.0);
             assert!((0..20).any(|_| { after(&mut r, gap); on_from_the_board(&r) }), "each {gap:.2} s: it lies still again");
+        }
+        // nor where only the frames that are searched take long
+        let mut r = in_a_hand("hand-searched");
+        let (from, mut gap) = (r.t, DT);
+        while r.t < from + 10.0 {
+            after(&mut r, gap);
+            assert!(!on_from_the_board(&r) && !r.f().alone, "after {:.2} s", r.t - from);
+            gap = if searches(&mut r) { 0.6 } else { DT };
+        }
+    }
+
+    /// The way is lost, and a hand turns the board to and fro in sight.
+    fn in_a_hand(name: &str) -> Rig {
+        let mut r = walks_by(name, |_, _| None);
+        (r.covered, r.turned) = (false, Box::new(|t: f64| 0.15 * (5.0 * t).sin()));
+        r
+    }
+
+    /// What was seen of a hand says nothing of a board that nobody can tell it of any more, or that was out of sight since: it is believed as soon as any other.
+    #[test]
+    fn a_board_that_a_hand_has_let_go_is_believed_as_any_other() {
+        for (deaf, gap, frames) in [(true, DT, 20), (true, 0.143, 5), (false, DT, 10)] {
+            let mut r = in_a_hand("let-go");
+            while r.f().moved < 2 {
+                assert!(!on_from_the_board(&r) && !r.f().alone);
+                r.next();
+            }
+            r.turned = Box::new(|_| 0.0);
+            if deaf {
+                // the sensors stop for good
+                r.sent = None;
+            } else {
+                r.covered = true;
+                after(&mut r, BREAK_S + 0.1);
+                r.covered = false;
+            }
+            assert!(r.f().moved > 0);
+            let n = (1..=frames).find(|_| { after(&mut r, gap); on_from_the_board(&r) });
+            assert!(if deaf { n.is_some() } else { n == Some(frames) }, "sensors stopped {deaf}, each {gap:.2} s: in frame {n:?}");
         }
     }
 
