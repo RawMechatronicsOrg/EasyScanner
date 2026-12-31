@@ -28,6 +28,8 @@ struct State {
     wanted: bool,
     /// One before is missing there: the next has to be a key picture.
     key: bool,
+    /// The number of the last picture that was given, went or not.
+    last: Option<u32>,
     /// So much later than the frame its pose is of a picture is shown over, ms, as the phone tells it.
     ahead_ms: Option<f64>,
     /// What its screen shows, as parts of its camera's picture: left, top, right, bottom; more than 0 to 1 where it is of another shape.
@@ -97,6 +99,8 @@ impl Film {
         };
         let mut s = self.lock();
         let key = p.is_key();
+        // one that was lost on its way here is missing to all after it as well
+        s.key |= s.last.replace(p.number).is_some_and(|l| p.number != l.wrapping_add(1));
         let sent = s.wanted && (key || !s.key) && s.to.as_ref().is_some_and(|to| to(p));
         s.key = !sent;
         Ok(json!({"film": s.wanted, "sent": sent, "key": s.key}))
@@ -141,12 +145,14 @@ mod tests {
         // the phone cannot go on by itself
         f.told(&json!({"look": "model", "film": {"key": true}}));
         assert_eq!((give(10, false), give(11, true)), ([true, false, true], [true, true, false]));
-        assert_eq!(*went.lock().unwrap(), [4, 5, 8, 9, 11]);
+        // one that never came here
+        assert_eq!((give(12, false), give(14, false), give(15, true), give(16, false)), ([true, true, false], [true, false, true], [true, true, false], [true, true, false]));
+        assert_eq!(*went.lock().unwrap(), [4, 5, 8, 9, 11, 12, 15, 16]);
         assert!(f.give(&[0; 79]).is_err());
         // another connection begins anew
         f.begin(|_| true);
         f.told(&json!({"film": {}}));
-        assert_eq!((give(12, false), give(13, true)), ([true, false, true], [true, true, false]));
+        assert_eq!((give(17, false), give(18, true)), ([true, false, true], [true, true, false]));
     }
 
     #[test]

@@ -79,6 +79,8 @@ struct Told {
     ahead_s: Option<f32>,
     /// What the phone's screen shows, as parts of its camera's picture: from, to.
     view: Option<(Vec2, Vec2)>,
+    /// The frame its newest pose is of, whether the phone's place is known there or not.
+    frame: Option<i64>,
     seen: Option<Seen>,
     /// When it came.
     at: Option<Instant>,
@@ -111,7 +113,7 @@ impl Told {
         })();
         let ahead_s = v["ahead_ms"].as_f64().map(|m| m as f32 / 1000.0);
         let view = numbers(&v["view"]).map(|[l, t, r, b]| (Vec2::new(l, t), Vec2::new(r, b))).filter(|(from, to)| from.min_element() > -4.0 && to.max_element() < 5.0 && (to - from).min_element() > 0.1);
-        Some(Told { film: v["film"].as_bool()?, ahead_s, view, seen, at: Some(Instant::now()) })
+        Some(Told { film: v["film"].as_bool()?, ahead_s, view, frame: p["ts_ns"].as_i64(), seen, at: Some(Instant::now()) })
     }
 }
 
@@ -192,7 +194,7 @@ impl Both {
             };
             let there = told.is_some();
             let told = told.unwrap_or_default();
-            after = told.seen.as_ref().map_or(after, |s| s.ts_ns);
+            after = told.frame.unwrap_or(after); // of a frame whose place nobody knows too, or the host answers at once for as long as the way is lost
             let film = told.film;
             *held(&self.told) = told;
             self.news.notify_all();
@@ -449,10 +451,11 @@ mod tests {
         assert!(place.distance(Vec3::new(1.05, 2.0, 3.0)) < 1e-6 && turn.angle_between(Quat::from_rotation_z(0.1)) < 1e-3);
         // lost, or not told so that it could be drawn: nothing is
         for more in [r#", "known": false"#, r#", "place": [1, null, 3]"#, r#", "lens": {}"#, r#", "turn": [1, 0, 0]"#] {
-            assert!(told(more).seen.is_none(), "{more}");
+            let t = told(more);
+            assert!(t.seen.is_none() && t.frame == Some(7), "{more}");
         }
         let t = Told::read(br#"{"film": false, "key": false, "ahead_ms": null, "pose": null}"#).unwrap();
-        assert!(!t.film && t.ahead_s.is_none() && t.seen.is_none());
+        assert!(!t.film && t.ahead_s.is_none() && t.seen.is_none() && t.frame.is_none());
         assert!(Told::read(b"[]").is_none() && Told::read(b"").is_none());
     }
 

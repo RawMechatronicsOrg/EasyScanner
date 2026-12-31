@@ -29,6 +29,7 @@ class RoomFilm(private val note: FilmNote) {
     // the thread's own
     private var codec: MediaCodec? = null
     private var size = 0 to 0
+    private var last = 0L
     private val waiting = ArrayDeque<StreamMessage.Picture>()
     private val free = ArrayDeque<Int>()
     private var failures = 0
@@ -44,12 +45,14 @@ class RoomFilm(private val note: FilmNote) {
     fun put(m: StreamMessage.Picture, atNs: Long) {
         hand.post {
             if (failures > MOST_FAILURES || surface == null) return@post
-            if (m.key && (codec == null || size != m.width to m.height)) begin(m)
+            // numbers that begin anew are another film's: the engine was begun anew
+            if (m.key && (codec == null || size != m.width to m.height || m.number <= last)) begin(m)
             if (codec == null || (note.needsKey && !m.key)) {
                 note.needsKey = true
                 return@post
             }
             if (m.key) note.needsKey = false
+            last = m.number
             synchronized(came) {
                 came[m.number] = Shown(m, atNs)
                 if (came.size > KEPT) came.keys.sorted().take(came.size - KEPT).forEach { came.remove(it) }
@@ -88,6 +91,7 @@ class RoomFilm(private val note: FilmNote) {
 
     private fun begin(m: StreamMessage.Picture) {
         end()
+        synchronized(came) { came.clear() }
         size = m.width to m.height
         try {
             val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, m.width, m.height + m.height / StreamProtocol.PICTURE_PARTS)

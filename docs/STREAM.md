@@ -651,7 +651,7 @@ picture of an H.264 film, sent while `STATUS`'s `layer.film` is an object.
 |---|---|---|
 | 0 | `u32 head` | How many bytes this head has, 80: the film's begin behind it. It may grow |
 | 4 | `u32 flags` | Bit 0: a key picture, which brings its parameter sets and needs none before it |
-| 8 | `u32 number` | Counts up. The film's pictures come in their order, and none is left out between two key pictures |
+| 8 | `u32 number` | Counts up by one with each picture that is drawn, whether it goes or not. The film's pictures come in their order, and none is left out between two key pictures. A key picture whose number is not above the last one's begins another film |
 | 12 | `i64 ts_ns` | The frame whose pose it goes back to, camera clock |
 | 20 | `u32 room` | The room's number, as in `POSE` |
 | 24 | `f32 turn[4]`, `f32 place[3]` | From where it is drawn, as in `POSE`: where the phone was expected to be when it is seen |
