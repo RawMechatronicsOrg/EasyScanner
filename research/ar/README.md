@@ -19,8 +19,8 @@ phone, and one that is recommended. **The app and the host are as they were.** W
 ## In short
 
 - **Recommended: the phone draws the cloud itself** (way c), thinned to a point every 2 cm, over its own camera's picture, from the PC's last pose moved on by its gyroscope. It lies best of those that do
-  not hold the picture back (2 px off at the median, 9 at 95 %, beside the 3 and 10 that the room itself is off), costs Wi-Fi some 2 Mbit/s, survives its stutters, and asks nothing of the PC's card.
-- **The room sits well enough.** As it is live, not mended, by the live pose: 3.2 px off at the median, 9.5 at 95 %, of a picture 1440 wide.
+  not hold the picture back (2 px off at the median, 9 at 95 %, beside the 3 and 9 that the room itself is off), costs Wi-Fi some 2 Mbit/s, survives its stutters, and asks nothing of the PC's card.
+- **The room sits well enough.** As it is live, not mended, by the live pose: 3.3 px off at the median, 9.4 at 95 %, of a picture 1440 wide.
 - **A film sent back is late, and nothing mends that**: some 145 ms until the pose is known, 15 to draw, and 104 to 119 more until it is on a phone's glass. Together more than a quarter of a second.
 - **Some 33 of today's 145 ms are given away on the PC**: by the host's own note its decoder hands a picture out only when the next one has come. To mend that helps every scan, with no change to the phone.
 - **The first step needs no change to the app**: by its code it draws a small turning cloud already, when the host sends one. In a room the host sends none.
@@ -53,15 +53,15 @@ The phone's own picture is not new either: the camera gives it after 58 ms, and 
 
 | the room | the pose | off, px | squares found |
 |---|---|---|---|
-| **as it was at that moment, nothing mended** | **live** | **3.2 / 9.5** | 6794 |
-| finished | mended | 3.1 / 7.5 | 7288 |
-| finished | live | 4.9 / 27 | 5804 |
-| finished | mended, turned by 0.3 degrees to see that the measure tells it | 5.1 / 11.6 | 7273 |
+| **as it was at that moment, nothing mended** | **live** | **3.3 / 9.4** | 7459 |
+| finished | mended | 3.1 / 7.4 | 7876 |
+| finished | live | 4.7 / 27 | 6448 |
+| finished | mended, turned by 0.3 degrees to see that the measure tells it | 5.0 / 11.5 | 7799 |
 
 - The first row is what a person would see. Room and pose err together: a walk that has drifted has a room that has drifted with it. The third is what must not be done: a mended room under an unmended pose. **When the room is mended the pose has to be handed on mended too**,
   and what is seen jumps by as much: 49 mm at most on this walk. It should glide there within half a second.
 - The colours of the room come from the same pictures, so the finished rows are somewhat flattered; the first has only pictures from before.
-- By edges, each to the nearest of the picture that runs the same way, the first row has a median of 2.2 px and 57 % within 3. That measure is weak: a room laid 60 px aside still has 32 % within 3, and its 95 % is the edge of the search. Lean on the squares.
+- By edges, each to the nearest of the picture that runs the same way, the first row has a median of 2.8 px and 55 % within 3. That measure is weak: a room laid 60 px aside still has 31 % within 3, and its 95 % is the edge of the search. Lean on the squares.
 - **The lens's bend must be drawn.** Without it: 7.5 px / 22 off, 64 in the corner.
 
 ## How late may it be?
@@ -105,7 +105,7 @@ On a Galaxy A12, a weak phone, in its Chrome, over Wi-Fi at 2.4 GHz through `adb
 - **More to do made the phone quicker**, not slower (the row with 20 Mbit/s up): it keeps its clock down when it has little to do. The tail over Wi-Fi grew. 30 Mbit/s up, as the A23's film has in a room, was not tried on this phone's Wi-Fi.
 - **From the page to the glass a browser takes three beats of the screen**, 46 ms. It does not tell Android which picture is which: `glass.py` finds the lag after which most drawings have a picture on the glass within one beat (75 %, at other lags 43). The rest waited longer. An app that
   decodes onto its own surface saves some of that; how much was not measured.
-- **FAF can take the drawing over**: `faf-cloud` draws the same room from the same poses 0.2 to 0.8 px from where `draw.py` does, without gaps, in 8 ms / 26 at 960x720 from asked to there. Its lens has no bend yet. The runs above are with `draw.py`.
+- **FAF can take the drawing over**: `faf-cloud` draws the same room from the same poses some 1 px from where `draw.py` does, of 960, with this phone's bend and no worse at the rim than in the middle, without gaps, the depth 1 to 2 mm apart at the median, in 4.8 ms / 6.0 from asked to there on a quiet card (four pictures compared, 190 timed). The runs above are with `draw.py`.
 - With two renders of another program on the card the drawing fell behind by seconds, until `serve.py` was taught to leave out what is late. **Whatever is drawn on the PC for the phone competes with the net that builds the room.**
 
 **How many points can the phone draw?** `points.html`, a made-up room seen from its middle, 720x960, the same A12:
@@ -125,7 +125,7 @@ the second in place of a camera. Most of it is the browser's own work; an app do
 | | a: the PC sends the whole picture | b: the PC sends the layer | **c: the phone draws the cloud** | d: a map in a corner, or a second screen |
 |---|---|---|---|---|
 | what the person sees of the camera | 270 ms old and more: 2 degrees behind the hand at the usual speed, 10 at 95 % | the phone's own picture | the phone's own picture | the phone's own picture |
-| the layer off the picture, beside the room's own 3.2 / 9.5 px | 0 | 4.4 / 21 to 5.7 / 27 (100 to 133 ms behind, as it was on the A12) | 2.0 / 9.0 to 2.8 / 12 | nothing to be off |
+| the layer off the picture, beside the room's own 3.3 / 9.4 px | 0 | 4.4 / 21 to 5.7 / 27 (100 to 133 ms behind, as it was on the A12) | 2.0 / 9.0 to 2.8 / 12 | nothing to be off |
 | Wi-Fi down | 5 Mbit/s | 1.4 | some 2 (worked out, not sent), and 3 MB for the whole room after a loss | 0.5 |
 | Wi-Fi stutters | the person sees nothing move | the layer lags, turned | the layer stays, and drifts: 7.5 / 31 px after 300 ms | the map waits |
 | the phone's work | decoding | decoding, one layer laid over | up to 240 000 points | little |

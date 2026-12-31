@@ -58,10 +58,10 @@ def squares(film, drawn, ok):
     ys = torch.arange(REACH, h - SQUARE - REACH, STEP, device=film.device)
     xs = torch.arange(REACH, w - SQUARE - REACH, STEP, device=film.device)
     y, x = (a.flatten() for a in torch.meshgrid(ys, xs, indexing="ij"))
-    cut = lambda a, size, back: F.unfold(a[None, None], size, stride=STEP)[0].T.reshape(-1, size, size) if back == 0 else None  # noqa: E731
-    t = cut(drawn[REACH:h - REACH, REACH:w - REACH], SQUARE, 0)
-    m = cut(ok[REACH:h - REACH, REACH:w - REACH].float(), SQUARE, 0)
-    f = cut(film, SQUARE + 2 * REACH, 0)
+    cut = lambda a, size: F.unfold(a[None, None], size, stride=STEP)[0].T.reshape(-1, size, size)  # noqa: E731
+    t = cut(drawn[REACH:h - REACH, REACH:w - REACH], SQUARE)
+    m = cut(ok[REACH:h - REACH, REACH:w - REACH].float(), SQUARE)
+    f = cut(film, SQUARE + 2 * REACH)
     n = min(len(t), len(f), len(y))
     t, m, f, y, x = t[:n], m[:n], f[:n], y[:n], x[:n]
     gx, gy = t[:, 1:-1, 2:] - t[:, 1:-1, :-2], t[:, 2:, 1:-1] - t[:, :-2, 1:-1]
@@ -204,7 +204,7 @@ def main():
             grey = 0.299 * c[..., 0] + 0.587 * c[..., 1] + 0.114 * c[..., 2]
             ok = fill & ~odd
             two = fine(torch.where(there, grey, blur(grey * there, 1.5) / blur(there.float(), 1.5).clamp_min(1e-3)), fill)
-            mid, off = squares(one, torch.where(ok, two, 0.0), ok)
+            _, off = squares(one, torch.where(ok, two, 0.0), ok)
             lf = lf or lines(one, ~odd)
             ld = lines(two, ok)
             near = edges(lf[0], ld[0], lf[1], ld[1])

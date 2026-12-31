@@ -12,7 +12,6 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
-from draw import Cloud
 from fit import Growing
 from gpukit import NvencWriter
 from looks import LOOKS, layer, over

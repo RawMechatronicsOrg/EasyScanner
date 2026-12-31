@@ -13,7 +13,6 @@ from gyro import Gyro, NOMINAL  # noqa: E402
 from shared.film import GYRO, objects, pictures, records, sensor  # noqa: E402
 
 KIND = np.dtype([("p", "<u2", 3), ("n", "u1", 2), ("c", "u1", 3), ("who", "u1")])  # a point as scantool/skin.py packs it
-PIECE = 16  # cubes along a side of a piece (scantool/fuse.py, BLOCK)
 
 
 def unpacked(n):
