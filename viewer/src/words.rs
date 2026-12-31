@@ -182,6 +182,9 @@ pub fn say_of(t: &Told) -> Say {
         if s.full > 0 && s.card.is_none_or(|c| c.free < 3.0 * TIGHT_MB) || s.card.is_some_and(|c| c.free < TIGHT_MB) {
             return say(Tone::Wrong, "The graphics card is full", if s.full > 0 { "Some of what you see is missing in the room." } else { "Close what else uses it, or finish the walk." });
         }
+        if !begun && (s.grid.is_none() || s.workers.iter().any(|w| w.state == "starting")) {
+            return say(Tone::Calm, "Waking the graphics cards", "");
+        }
         if !begun {
             return say(Tone::Calm, "Learning the place", "The room begins once the phone knows where it is.");
         }

@@ -155,7 +155,8 @@ impl Scan {
 
     /// The camera of the phone, by the newest frame that has a pose, or by the state where nobody tells of frames.
     pub fn phone(&self) -> Option<(Vec3, Mat3)> {
-        if self.told.state.done {
+        // after the walk it is put down
+        if !words::walking(&self.told) {
             return None;
         }
         let of_state = || {

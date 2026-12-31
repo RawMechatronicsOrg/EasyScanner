@@ -75,6 +75,8 @@ fn a_problem_is_said_and_only_the_one_that_matters() {
     let mut t = told();
     t.state.camera = None;
     t.lost_since = Some(long_ago(20.0));
+    assert_eq!(title(&t), "Waking the graphics cards");
+    t.state.grid = Some(crate::made::grid(0.01));
     assert_eq!(title(&t), "Learning the place", "nobody is lost before the walk has begun");
     let mut t = told();
     t.state.apart = true;
