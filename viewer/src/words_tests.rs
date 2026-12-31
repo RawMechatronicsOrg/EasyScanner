@@ -43,6 +43,12 @@ fn what_is_not_told_is_a_dash_and_no_guess() {
 }
 
 #[test]
+fn what_this_window_does_not_draw_is_said() {
+    let rows = |refused| small(&told(), &Own { refused, ..Own::default() }).into_iter().filter(|r| r.0.contains("not drawn")).map(|r| (r.1, r.2)).collect::<Vec<_>>();
+    assert!(rows(0).is_empty() && rows(1200) == [("1,200 pieces".to_string(), true)]);
+}
+
+#[test]
 fn the_pace_is_that_of_the_last_seconds() {
     let mut t = told();
     t.paces = vec![(long_ago(4.0), 100), (long_ago(2.0), 128), (Instant::now(), 156)];

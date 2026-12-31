@@ -155,6 +155,16 @@ impl Room {
         true
     }
 
+    /// Which pieces there are.
+    pub fn numbers(&self) -> Vec<i32> {
+        self.pieces.keys().copied().collect()
+    }
+
+    /// Where piece `number` lies, over how much, and its points.
+    pub fn piece(&self, number: i32) -> Option<(Vec3, f32, &[Dot])> {
+        Some((self.pieces.get(&number)?.corner, self.grid.as_ref()?.span, &self.pieces[&number].dots))
+    }
+
     pub fn seldom(&self, number: i32) -> bool {
         self.seldom.contains(&number)
     }

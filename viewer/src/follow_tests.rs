@@ -465,3 +465,17 @@ fn no_feed_can_make_the_screen_flash() {
         drop(f);
     }
 }
+
+#[test]
+fn what_the_card_has_lost_is_handed_over_once_more() {
+    let all = made::room(&made::grid(0.02), 0.0);
+    let seldom: Vec<i32> = all.keys().copied().take(3).collect();
+    let s = seldom.clone();
+    let feed = Fed::new(0, Arc::new(Mutex::new(Box::new(move |p: &str| halves(p, 2, json!({"seldom": s}))))));
+    let (before, after) = (Arc::<Drawn>::default(), Arc::<Drawn>::default());
+    let f = Follow::live(&format!("http://127.0.0.1:{}/room", feed.port), None, before.clone()).unwrap();
+    until("the room", || held(&before.pieces).len() == all.len() && held(&before.seldom).len() == 3);
+    f.hand_over_again(after.clone());
+    until("all of it again", || held(&after.pieces).len() == all.len());
+    assert!(*held(&after.pieces) == *held(&before.pieces) && *held(&after.seldom) == *held(&before.seldom) && after.clears.load(Ordering::Relaxed) == 0);
+}

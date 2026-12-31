@@ -268,12 +268,16 @@ fn leave_with_who_led(app: &mut App, stays: bool) {
     });
 }
 
-fn take(mut scan: ResMut<Scan>, clouds: Query<&Cloud>, times: Res<DiagnosticsStore>) {
+fn take(mut scan: ResMut<Scan>, clouds: Query<&Cloud>, times: Res<DiagnosticsStore>, mut restarts: Local<u32>) {
     scan.told = scan.follow.told();
     scan.dark = scan.lit.map_or(words::walking(&scan.told), |l| !l);
     let pictures = times.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.average()).unwrap_or(0.0) as f32;
-    if let Some(s) = clouds.iter().next().map(Cloud::stats) {
-        scan.own = Own { pictures, card_ms: s.gpu_ms, card_bytes: s.gpu_bytes, waiting: s.waiting, drawn: s.drawn };
+    if let Some(cloud) = clouds.iter().next() {
+        let s = cloud.stats();
+        if std::mem::replace(&mut *restarts, s.restarts) != s.restarts {
+            scan.follow.hand_over_again(Arc::new(ToCard(cloud.feed())));
+        }
+        scan.own = Own { pictures, card_ms: s.gpu_ms, card_bytes: s.gpu_bytes, waiting: s.waiting, refused: s.refused, drawn: s.drawn };
     }
 }
 

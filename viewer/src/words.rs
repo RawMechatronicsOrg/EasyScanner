@@ -43,6 +43,8 @@ pub struct Own {
     /// Of the card's memory, for the cloud, bytes; and points not on the card yet.
     pub card_bytes: u64,
     pub waiting: usize,
+    /// Pieces that are not drawn, for the card has no room for them.
+    pub refused: usize,
     /// Of all points those in the last picture.
     pub drawn: usize,
 }
@@ -135,6 +137,9 @@ pub fn small(t: &Told, own: &Own) -> Vec<(String, String, bool)> {
         add("free on that card", format!("{} of {}", gb(c.free), gb(c.all)), c.free < TIGHT_MB);
     }
     add("this window on the card", gb(own.card_bytes as f32 / 1e6), false);
+    if own.refused > 0 {
+        add("not drawn here, for want of room", format!("{} pieces", thousands(own.refused as u64)), true);
+    }
     add("this window's points in memory", gb(t.bytes as f32 / 1e6), false);
     add("this window", format!("{:.0} pictures/s, {:.1} ms each", own.pictures, own.card_ms), false);
     for w in &s.workers {

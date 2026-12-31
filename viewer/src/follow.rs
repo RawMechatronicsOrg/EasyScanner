@@ -140,6 +140,21 @@ impl Follow {
         held(&self.0.told).clone()
     }
 
+    /// All that is there handed over once more, on a thread of its own: whoever draws has lost it, as when the card was reset.
+    pub fn hand_over_again(&self, draws: Arc<dyn Draws>) {
+        let both = self.0.clone();
+        thread::spawn(move || {
+            let all = held(&both.room).numbers();
+            for number in all {
+                // held meanwhile, so that a newer one does not come before it
+                let room = held(&both.room);
+                if let Some((low, span, dots)) = room.piece(number) {
+                    both.hand_over(&*draws, number, low, span, dots, room.seldom(number));
+                }
+            }
+        });
+    }
+
     /// The point a look falls on: [`Room::hit`].
     pub fn hit(&self, eye: Vec3, ahead: Vec3, near: f32, below: f32) -> Option<Vec3> {
         held(&self.0.room).hit(eye, ahead, near, below)
