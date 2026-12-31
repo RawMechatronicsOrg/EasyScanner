@@ -199,6 +199,9 @@ pub struct Options {
     /// After so many frames without a pose a new part of the way is begun with a map of its own, its size by the laser, and laid on
     /// the map once both see the same; 0: never.
     pub anew: usize,
+    /// Whether the picture is searched where the points are not found near where they should be. In a large map that takes ten times a frame's time: it is
+    /// left out of a frame in which somebody else is about to say where the camera is.
+    pub search: bool,
     /// There is no board: the first map is begun with the first picture that shows the laser's line. Its zero is where the camera is
     /// then, its z points down by gravity, and the laser holds the size of every map all along.
     pub alone: bool,
@@ -238,6 +241,7 @@ impl Default for Options {
             far: 1.0,
             bridge: 0,
             anew: 0,
+            search: true,
             alone: false,
         }
     }
@@ -963,7 +967,7 @@ impl Tracker {
         let turn = self.sighted.and_then(|(t, _)| self.strays(t, s.t));
         // near first: the farther a search goes, the more places look like the right one
         for reach in [REACH, (REACH * (1 + self.lost)).min(REACH_MOST)] {
-            if got.is_some() || out.wide >= reach {
+            if got.is_some() || out.wide >= reach || !self.opt.search {
                 continue;
             }
             out.wide = reach;
@@ -2492,6 +2496,33 @@ mod tests {
     }
 
     /// A pause: the phone is laid aside for half a minute and sees nothing. What the accelerometer sums up over it is metres a second.
+    /// While somebody else is about to say where the camera is: a way that is lost is not searched for, one that is not is followed as ever, and with the
+    /// next frame that is searched it is back.
+    #[test]
+    fn a_picture_is_not_searched_where_that_is_not_wanted() {
+        let scene = blots();
+        let mut k = tracker(Broken::Not, Broken::Not, 8.0);
+        let look = |k: &mut Tracker, i: usize, dark: bool| {
+            let t = 1.0 + i as f64 / 30.0;
+            let mut f = filmed(&scene, &hand, t, 0.0);
+            if dark {
+                f.grey.px.fill(90);
+            }
+            k.step(f, (t < 4.0).then_some((hand(t), STILL)), None)
+        };
+        (0..100).for_each(|i| drop(look(&mut k, i, false)));
+        k.opt.search = false;
+        assert!((100..110).all(|i| look(&mut k, i, false).pose.is_some()), "it is not lost, and needs no search");
+        (110..140).for_each(|i| drop(look(&mut k, i, true)));
+        // the sensors do not know any more where it is
+        assert!(k.lost > k.opt.adrift);
+        let o: Vec<Out> = (140..145).map(|i| look(&mut k, i, false)).collect();
+        assert!(o.iter().all(|o| o.pose.is_none() && (o.wide, o.looked) == (0, 0)), "{:?}", o.iter().map(|o| (o.how, o.wide, o.looked)).collect::<Vec<_>>());
+        k.opt.search = true;
+        let o: Vec<Out> = (145..150).map(|i| look(&mut k, i, false)).collect();
+        assert!(o[0].wide > 0 && o[4].pose.is_some(), "{:?}", o.iter().map(|o| (o.how, o.wide)).collect::<Vec<_>>());
+    }
+
     #[test]
     fn it_is_back_after_half_a_minute_in_the_dark() {
         for (bias, readout) in [(0.05, 0.0), (0.05, 0.03), (0.09, 0.0)] {

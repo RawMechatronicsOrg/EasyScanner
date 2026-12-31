@@ -130,16 +130,44 @@ const HOME_MM: f64 = 30.0;
 /// 2026-12-27. What lies farther still was carried there …
 const FAR_MM: f64 = 400.0;
 const FAR_DEG: f64 = 10.0;
-/// … when so many frames in a row say so, …
-const HOME_FRAMES: usize = 10;
+/// … when it is seen for so long without a break, s: ten frames at the camera's pace. A frame may take five times as long while the way is lost, and who
+/// walks by does not wait for ten of those. A gap as long as that is a break, …
+const HOME_S: f64 = 0.28;
+/// … in so many frames at least that say the same, for one or two are wrong now and then. A board that was carried away is not believed again in this
+/// walk: that takes ten, however slowly they come, …
+const HOME_FRAMES: usize = 3;
+const CARRIED_FRAMES: usize = 10;
 /// … and it does not move in them against the map, by more than this, mm: that is a board in a hand.
 const HOME_STILL_MM: f64 = 15.0;
+/// While the way is lost and the board is seen the picture is not searched for the way: the board says where the camera is, and the search is what the
+/// next frames are lost by. If it has said nothing after so long, s, the search goes on.
+const BOARD_SAYS_S: f64 = 1.0;
 /// In a room the board gives poses for so long once the map is begun, s.
 const ROOM_BOARD_S: f64 = 12.0;
 /// With no board what a walk lacks to begin is looked for again each so many frames …
 const AGAIN: usize = 30;
 /// … and a motion sensor that has told nothing for so long, s, is one of these things.
 const QUIET_S: f64 = 2.0;
+
+/// What is seen in one frame after the other: in how many, since when, and when last, s.
+#[derive(Clone, Copy, Debug, Default)]
+struct Run {
+    frames: usize,
+    since: f64,
+    last: f64,
+}
+
+impl Run {
+    /// Seen at `t` as well; after a break it begins anew.
+    fn and(self, t: f64) -> Run {
+        if self.frames == 0 || t - self.last > HOME_S { Run { frames: 1, since: t, last: t } } else { Run { frames: self.frames + 1, last: t, ..self } }
+    }
+
+    /// Long enough, and in so many frames at least.
+    fn holds(&self, frames: usize) -> bool {
+        self.frames >= frames && self.last - self.since >= HOME_S
+    }
+}
 
 /// `boardless.json`.
 #[derive(Clone, Debug, Deserialize)]
@@ -456,9 +484,10 @@ struct Follower {
     /// It was not, or there is none, and it is not looked at any more.
     alone: bool,
     /// Frames in a row in which the board was seen beside where the map has it, or while the way was lost; the least and the most
-    /// that was, mm; and those in which it lay too far from there.
-    beside: (usize, f64, f64),
-    carried: usize,
+    /// that was, mm; those in which it lay too far from there; and since when it is seen in every frame while the way is lost, s.
+    beside: (Run, f64, f64),
+    carried: Run,
+    says: Option<f64>,
     /// Since when the map alone gives the pose, the board out of sight.
     away: Option<f64>,
     lost: bool,
@@ -576,8 +605,9 @@ impl Follower {
             began: None,
             walks: o.no_board,
             alone: o.no_board,
-            beside: (0, 0.0, 0.0),
-            carried: 0,
+            beside: (Run::default(), 0.0, 0.0),
+            carried: Run::default(),
+            says: None,
             away: None,
             lost: false,
             map: (0, 0),
@@ -872,6 +902,9 @@ impl Follower {
             // in a room its own way of going on, `bridge`, does that
             tracker.opt.anew = if self.plane.is_some() && !self.room { ANEW } else { 0 };
         }
+        // `home` hears what the board says in this frame
+        self.says = (self.walks && !self.alone && self.lost && sure.is_some()).then(|| self.says.unwrap_or(t));
+        tracker.opt.search = self.says.is_none_or(|since| t - since >= BOARD_SAYS_S);
         let grey = Grey { w: f.width, h: f.height, px: f.y.chunks(f.y_stride).take(f.height).flat_map(|r| &r[..f.width]).copied().collect() };
         let o = self.pool.install(|| tracker.step(Frame { t, readout, grey, stripe, laser }, board, None));
         #[cfg(test)]
@@ -1040,7 +1073,7 @@ impl Follower {
     /// map begun anew. Where it lies far from there it was carried away, and it is not believed any more.
     fn home(&mut self, t: f64, seen: Option<Seen>, map: Option<Pose>) {
         let Some(b) = seen else {
-            (self.beside, self.carried) = ((0, 0.0, 0.0), 0);
+            (self.beside, self.carried) = Default::default();
             return;
         };
         let size = self.cfg.board;
@@ -1050,8 +1083,8 @@ impl Follower {
             _ => self.astray(&b.pose, FAR_MM, FAR_DEG, t),
         };
         if far {
-            (self.beside, self.carried) = ((0, 0.0, 0.0), self.carried + 1);
-            if self.carried >= HOME_FRAMES {
+            (self.beside, self.carried) = (Default::default(), self.carried.and(t));
+            if self.carried.holds(CARRIED_FRAMES) {
                 self.alone = true;
                 self.say(&json!({"t_s": t, "event": "the board was carried away"}));
                 self.note("the board is not where it was: in this walk it is not looked at any more".into());
@@ -1059,12 +1092,12 @@ impl Follower {
             return;
         }
         let d = mm.unwrap_or(0.0);
-        let (n, lo, hi) = if self.beside.0 == 0 { (0, d, d) } else { self.beside };
-        let (lo, hi) = (lo.min(d), hi.max(d));
+        let (run, lo, hi) = (self.beside.0.and(t), self.beside.1, self.beside.2);
+        let (lo, hi) = if run.frames == 1 { (d, d) } else { (lo.min(d), hi.max(d)) };
         // near enough, or in a hand: begun to be counted again
-        self.beside = if map.is_some() && d < HOME_MM || hi - lo > HOME_STILL_MM { (0, 0.0, 0.0) } else { (n + 1, lo, hi) };
-        self.carried = 0;
-        if self.beside.0 >= HOME_FRAMES {
+        self.beside = if map.is_some() && d < HOME_MM || hi - lo > HOME_STILL_MM { Default::default() } else { (run, lo, hi) };
+        self.carried = Run::default();
+        if self.beside.0.holds(HOME_FRAMES) {
             self.say(&json!({"t_s": t, "event": "on from the board", "off_mm": mm}));
             self.note(match mm {
                 Some(mm) => format!("the board was seen again {mm:.0} mm from where the map had it: the walk goes on from it"),
@@ -1198,7 +1231,7 @@ impl Follower {
         if let Some(t) = &mut self.tracker {
             t.forget();
         }
-        (self.beside, self.carried) = ((0, 0.0, 0.0), 0);
+        (self.beside, self.carried, self.says) = Default::default();
         (self.began, self.walks, self.alone, self.away, self.learnt, self.lost, self.anchor, self.good, self.map) = (None, self.no_board, self.no_board, None, 0.0, false, 0, 0, (0, 0));
         // the numbers go on, for who reads them knows only by them that it is another map
         self.gone = if self.counts[How::Map as usize] + self.counts[How::Apart as usize] > 0 { self.part + 1 } else { 0 };
@@ -2604,6 +2637,160 @@ mod tests {
             }
             assert!(r.b.notes.iter().any(|n| n.contains("board")) && r.b.status()["moved"] == json!(0) && !r.f().alone, "{:?}", r.b.notes);
         }
+    }
+
+    /// A walk that has left the board, which is out of sight; from here on the tracker tells what `map` makes of its pose, `None`: the way is lost.
+    fn walks_by(name: &str, map: impl Fn(f64, Pose) -> Option<Pose> + Send + 'static) -> Rig {
+        let mut r = walked_off(name);
+        r.f().forge = Some(Box::new(move |t, mut o| {
+            if o.how == How::Map {
+                o.pose = o.pose.and_then(|p| map(t, p));
+                o.how = if o.pose.is_some() { How::Map } else { How::Lost };
+            }
+            o
+        }));
+        (0..5).for_each(|_| drop(r.next()));
+        r
+    }
+
+    /// The next frame, so long, s, after the one before it.
+    fn after(r: &mut Rig, gap: f64) -> Vec<f32> {
+        r.t += gap - DT;
+        r.next()
+    }
+
+    fn on_from_the_board(r: &Rig) -> bool {
+        r.b.notes.iter().any(|n| n.contains("found again by the board") || n.contains("the board was seen again"))
+    }
+
+    /// Lost in a large map a frame takes long, and who walks by the board shows it for a moment: that is enough, however few frames it is.
+    #[test]
+    fn a_lost_way_goes_on_from_a_board_that_is_seen_for_a_moment() {
+        for gaps in [&[0.17][..], &[0.1, 0.17, 0.13]] {
+            let mut r = walks_by("moment", |_, _| None);
+            for i in 0..8 {
+                after(&mut r, gaps[i % gaps.len()]);
+            }
+            r.covered = false;
+            let (from, mut i) = (r.t, 0);
+            while r.t + gaps[i % gaps.len()] - DT < from + 0.6 {
+                after(&mut r, gaps[i % gaps.len()]);
+                i += 1;
+            }
+            assert!(on_from_the_board(&r) && !r.f().alone, "{gaps:?}: {i} frames: {:?}", r.b.notes);
+            let out = r.next();
+            assert!(r.off(&out).is_some_and(|d| d < 1.0), "{gaps:?}: {:?}", r.off(&out));
+        }
+    }
+
+    /// At the camera's pace it takes ten frames, as it always did.
+    #[test]
+    fn at_the_camera_s_pace_the_board_is_believed_in_the_tenth_frame() {
+        for (name, map) in [("lost", None), ("drifted", Some([0.0, 70.0, 0.0]))] {
+            let mut r = walks_by(&format!("tenth-{name}"), move |_, p| map.map(|d| Pose { t: add(p.t, d), ..p }));
+            r.covered = false;
+            let n = (1..30).find(|_| { r.next(); on_from_the_board(&r) });
+            assert_eq!(n, Some(10), "{name}: {:?}", r.b.notes);
+        }
+    }
+
+    /// One or two that are wrong decide nothing, at whatever pace they come, nor do some more within a moment.
+    #[test]
+    fn a_few_poses_of_the_board_decide_nothing() {
+        let mut r = walks_by("few", |_, _| None);
+        for (gap, most) in [(DT, 8), (0.1, 3), (0.17, 2), (0.27, 2)] {
+            for few in [1, 2, most, 1, 2, most] {
+                r.covered = false;
+                (0..few).for_each(|_| drop(after(&mut r, gap)));
+                r.covered = true;
+                after(&mut r, gap);
+                assert!(!on_from_the_board(&r) && !r.f().alone && r.f().lost, "{few} frames each {gap:.2} s: {:?}", r.b.notes);
+            }
+        }
+        // nor do those that lie so far apart that nobody knows what was between them
+        r.covered = false;
+        (0..6).for_each(|_| drop(after(&mut r, 0.5)));
+        assert!(!on_from_the_board(&r) && !r.f().alone && r.f().lost, "{:?}", r.b.notes);
+    }
+
+    /// A board that somebody carries by moves against the map: it says nothing of where the camera is.
+    #[test]
+    fn a_board_in_a_hand_is_not_taken_at_any_pace() {
+        let mut r = walks_by("hand", |t, p| Some(Pose { t: add(p.t, [0.0, 40.0 + 120.0 * (t % 2.0), 0.0]), ..p }));
+        r.covered = false;
+        for gap in [DT, 0.1, 0.143] {
+            let end = r.t + 1.9;
+            while r.t < end {
+                after(&mut r, gap);
+            }
+            assert!(!on_from_the_board(&r) && !r.f().alone, "each {gap:.2} s: {:?}", r.b.notes);
+        }
+    }
+
+    /// It is given up for the whole walk, so it takes as many frames as ever, however slowly they come.
+    #[test]
+    fn a_board_that_was_carried_away_is_given_up_after_ten_frames_and_not_before() {
+        for (gap, lost) in [(DT, false), (0.143, false), (0.143, true)] {
+            let mut r = walks_by("far", move |_, p| (!lost).then_some(p));
+            (r.covered, r.turned) = (false, Box::new(|_| 0.5));
+            let n = (1..40).find(|_| { after(&mut r, gap); r.f().alone });
+            assert_eq!(n, Some(10), "each {gap:.2} s, lost {lost}: {:?}", r.b.notes);
+            assert!(!on_from_the_board(&r));
+        }
+    }
+
+    /// The search is what makes a frame take long while the way is lost: it is left out where the board is about to say where the camera is, there alone, and
+    /// not for ever.
+    #[test]
+    fn a_lost_way_is_not_searched_for_in_a_frame_that_shows_the_board() {
+        let searches = |r: &mut Rig| r.f().tracker.as_ref().unwrap().opt.search;
+        let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let is = lost.clone();
+        let mut r = walks_by("search", move |_, p| (!is.load(std::sync::atomic::Ordering::Relaxed)).then_some(p));
+        r.covered = false;
+        for _ in 0..20 {
+            r.next();
+            assert!(!r.f().lost && searches(&mut r), "a way that is not lost is looked for as ever");
+        }
+        r.covered = true;
+        lost.store(true, std::sync::atomic::Ordering::Relaxed);
+        (0..3).for_each(|_| drop(r.next()));
+        assert!(r.f().lost && searches(&mut r), "the board is out of sight");
+        r.covered = false;
+        for i in 0..9 {
+            r.next();
+            assert!(r.f().lost && !searches(&mut r), "frame {i}");
+        }
+        r.next();
+        assert!(on_from_the_board(&r));
+        r.next();
+        assert!(searches(&mut r), "it is not lost any more");
+        // one that was carried away says nothing, and then it is searched again
+        let mut r = walks_by("search-far", |_, _| None);
+        (r.covered, r.turned) = (false, Box::new(|_| 0.5));
+        while !r.f().alone {
+            r.next();
+            assert!(!searches(&mut r));
+        }
+        r.next();
+        assert!(r.f().lost && searches(&mut r));
+        // and one that now says the one and now the other keeps nobody from searching for long
+        let mut r = walks_by("search-both", |_, _| None);
+        (r.covered, r.turned) = (false, Box::new(|t: f64| if (t * 30.0).round() as i64 % 8 < 4 { 0.5 } else { 0.0 }));
+        let (from, mut off) = (r.t, 0.0f64);
+        while r.t < from + 3.0 && !on_from_the_board(&r) {
+            r.next();
+            if !searches(&mut r) {
+                off = off.max(r.t - from);
+            }
+        }
+        assert!(off > 0.5 && off < BOARD_SAYS_S + 0.1 && r.f().lost && !r.f().alone, "{off}: {:?}", r.b.notes);
+        // nor where the frames come so slowly that each is a beginning
+        r.covered = true;
+        r.next();
+        (r.covered, r.turned) = (false, Box::new(|_| 0.0));
+        let slow: Vec<bool> = (0..5).map(|_| { after(&mut r, 0.4); searches(&mut r) }).collect();
+        assert!(slow == [false, false, false, true, true] && r.f().lost && !on_from_the_board(&r), "{slow:?}");
     }
 
     #[test]
