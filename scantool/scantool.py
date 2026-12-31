@@ -101,6 +101,30 @@ def ask(path):
         return r.read()
 
 
+class Line:
+    """A connection to build.py that stays: what several programs ask thirty times a second would take a port of this PC each time, and hold it for minutes."""
+
+    def __init__(self):
+        self.lock, self.c = threading.Lock(), None
+
+    def ask(self, path):
+        with self.lock:
+            if self.c and self.c.port != PORT:
+                self.c = None
+            for kept in (True, False) if self.c else (False,):  # one that was closed meanwhile is opened anew, once
+                self.c = self.c if kept else http.client.HTTPConnection("127.0.0.1", PORT, timeout=3)
+                try:
+                    self.c.request("GET", path)
+                    r = self.c.getresponse()
+                    b = r.read()
+                    return b if r.status == 200 else b""
+                except (OSError, http.client.HTTPException) as e:
+                    self.c.close()
+                    self.c = None
+                    if not kept or isinstance(e, TimeoutError):
+                        raise
+
+
 def end(p):
     """With what it started."""
     if p and p.poll() is None:
@@ -160,6 +184,7 @@ class ScanTool(room.Room):
         super().__init__(a, of)
         self.way = "without" if getattr(a, "no_board", False) or self.WAYS and self.kept().get("way") == "without" else "with"
         self.other = a.iso  # the ISO of the way that is not picked
+        self.line = Line()
 
     @property
     def alone(self):
@@ -606,7 +631,7 @@ class ScanTool(room.Room):
             if path == "/room/cloud":
                 return self.built.cloud(asked.get("have", 0)), "application/octet-stream"
             if path == "/room/now":
-                return b"" if self.built.done else ask(f"/now?after={asked.get('after', 0)}"), "application/json"
+                return b"" if self.built.done else self.line.ask(f"/now?after={asked.get('after', 0)}"), "application/json"
             if path in ("/room/things", "/room/things.bin"):
                 f = self.built.folder / ("things.json" if path == "/room/things" else "things.bin")
                 return f.read_bytes() if f.is_file() else b"", "application/json" if path == "/room/things" else "application/octet-stream"

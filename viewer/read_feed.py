@@ -20,13 +20,17 @@ class Feed:
     def update(self):
         """Takes what is new. -> the state"""
         s = json.loads(self.ask("/state"))
+        if s.get("feed", 1) > 1:
+            raise RuntimeError("this reader knows version 1 of the feed: see docs/LIVE_FEED.md")
         if s.get("out") == self.out and "version" not in s:  # who builds it does not answer: what we have stays
             return s
         if s.get("out") != self.out or s.get("version", 0) < self.version:  # another room, or this one begun anew
             self.version, self.out, self.pieces = 0, s.get("out"), {}
         while s.get("grid") and self.version < s["version"]:
             g, b = s["grid"], self.ask(f"/cloud?have={self.version}")
-            self.version, i = int(np.frombuffer(b, "<i8", 1)[0]), 8
+            if len(b) < 8 or (version := int(np.frombuffer(b, "<i8", 1)[0])) <= self.version:
+                break  # nobody answers just now: the next time
+            self.version, i = version, 8
             while i < len(b):
                 number, n = np.frombuffer(b, "<i4", 2, i).tolist()
                 d, (_, ny, nz) = np.frombuffer(b, DOT, n, i + 8), g["pieces"]
@@ -39,6 +43,11 @@ class Feed:
 if __name__ == "__main__":
     feed = Feed(*sys.argv[1:2])
     while True:
-        s = feed.update()
+        try:
+            s = feed.update()
+        except OSError as e:  # no room yet, or nobody there
+            print(e, flush=True)
+            time.sleep(1)
+            continue
         print(f"{sum(len(p) for p, _ in feed.pieces.values()):,} points in {len(feed.pieces)} pieces, the phone at {s.get('camera')}", flush=True)
         time.sleep(1)

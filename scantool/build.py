@@ -37,7 +37,7 @@ from places import Places, upright
 from settle import APART_S, Frame, Mend, Past, Ruler, again, trust
 from skin import AWAY, BLOCK, FINE, Pictures, Skin
 from ties import believed
-from walk import SIZE, Lens, Walk, quarters, without_specks
+from walk import SIZE, UNTOLD, Lens, Walk, quarters, without_specks
 
 from shared import ply
 
@@ -696,7 +696,10 @@ class Build:
     def card(self):
         """The memory of the card that has the room, MB: all of it; what this program uses: the room, the pictures for the colours, the solving; and what it could still take."""
         dev = self.room.device
-        (free, all_), own, held = torch.cuda.mem_get_info(dev), torch.cuda.memory_allocated(dev), torch.cuda.memory_reserved(dev)
+        try:
+            (free, all_), own, held = torch.cuda.mem_get_info(dev), torch.cuda.memory_allocated(dev), torch.cuda.memory_reserved(dev)
+        except RuntimeError:  # a number to be looked at is not worth the room, whose last state is told before it is written
+            return None
         return {"name": torch.cuda.get_device_name(dev), "mb": round(all_ / 1e6), "own_mb": round(own / 1e6), "free_mb": round((free + held - own) / 1e6)}
 
     def now(self, after=0, most=120):
@@ -704,11 +707,11 @@ class Build:
         if not self.seen or self.seen[1].n <= after:
             return None
         came, shot = self.seen
-        s = {"n": shot.n, "t": round(shot.t, 3), "age_ms": round(1000 * (time.monotonic() - came)), "sure": bool(shot.sure and (not self.alone or shot.part == self.leg))}
+        s = {"n": shot.n, "t": round(shot.t, 3), "age_ms": round(1000 * (time.monotonic() - came)), "sure": bool(shot.sure and (not self.alone or self.legs and shot.part == self.leg))}
         if not s["sure"]:  # lost, or in a part of the walk that has only just begun
             return s
         P, X = self.mend.pose(shot.n, shot.pose), before(shot.line[::max(1, len(shot.line) // most)], self.walk.lens.K)
-        s |= {"pose": (UP[:, None] * np.c_[P[:3, :3].T, where(P[None])[0]]).round(5).tolist(), "unsure_mm": round(float(shot.unsure), 2) if np.isfinite(shot.unsure) else None, "line": ((X - P[:3, 3]) @ P[:3, :3] * UP).round(3).tolist()}
+        s |= {"pose": (UP[:, None] * np.c_[P[:3, :3].T, where(P[None])[0]]).round(5).tolist(), "unsure_mm": round(float(shot.unsure), 2) if np.isfinite(shot.unsure) and shot.unsure != UNTOLD else None, "line": ((X - P[:3, 3]) @ P[:3, :3] * UP).round(3).tolist()}
         if self.alone:
             s["apart"] = shot.part not in self.inside
         return s

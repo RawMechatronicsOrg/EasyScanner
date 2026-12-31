@@ -102,9 +102,30 @@ def test_a_frame_without_a_pose_says_so_and_no_more():
     b = object.__new__(build.Build)
     b.alone, b.seen = False, (time.monotonic(), Namespace(n=7, t=1.0, sure=False))
     assert b.now(6) | {"age_ms": 0} == {"n": 7, "t": 1.0, "age_ms": 0, "sure": False} and b.now(7) is None
-    # on a walk with no board: of a part that has only just begun nobody knows yet where it lies
-    b.alone, b.leg, b.seen = True, 0, (time.monotonic(), Namespace(n=8, t=1.1, sure=True, part=1))
+    # on a walk with no board: of a part that has only just begun nobody knows yet where it lies, nor of the first of all
+    b.alone, b.leg, b.legs, b.seen = True, 0, [0], (time.monotonic(), Namespace(n=8, t=1.1, sure=True, part=1))
     assert b.now(7)["sure"] is False
+    b.legs, b.seen = [], (time.monotonic(), Namespace(n=9, t=1.2, sure=True, part=0))
+    assert b.now(8)["sure"] is False
+
+
+def test_how_unsure_a_pose_is_is_null_where_the_tracker_does_not_say_it():
+    import build
+    from settle import Mend
+    from walk import UNTOLD, Shot
+    b = object.__new__(build.Build)
+    b.alone, b.mend, b.walk = False, Mend(), Namespace(lens=Namespace(K=np.array([[330.0, 0, 250], [0, 330, 190], [0, 0, 1]])))
+    for n, (unsure, told) in enumerate(((1.234, 1.23), (UNTOLD, None), (float("nan"), None)), 1):
+        b.seen = time.monotonic(), Shot(n, 0.0, None, np.eye(4), np.zeros((0, 3)), True, unsure=unsure)
+        assert b.now(0)["unsure_mm"] == told and json.dumps(b.now(0), allow_nan=False)
+
+
+def test_a_card_that_does_not_tell_its_memory_costs_no_room():
+    import build
+    b = object.__new__(build.Build)
+    b.room = Namespace(device="cuda:0")
+    with mock.patch.object(build.torch.cuda, "mem_get_info", side_effect=RuntimeError("the driver was reset")):
+        assert b.card() is None
 
 
 @cuda

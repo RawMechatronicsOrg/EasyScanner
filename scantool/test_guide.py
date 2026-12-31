@@ -238,9 +238,15 @@ def test_the_page_gets_the_room_through_the_guide(guide, tmp_path):
 
 def test_what_the_guide_says_of_a_room_whose_builder_does_not_answer(guide, tmp_path, monkeypatch):
     """docs/LIVE_FEED.md: its name alone, and nothing for the others; and that it has ended, once it has."""
-    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     class Builder(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            came.append(self.client_address)
+            super().setup()
+
         def do_GET(self):
             b = {"/state": json.dumps({"out": str(folder.resolve()), "version": 5}), "/cloud?have=2": "the cloud", "/now?after=7": '{"n": 8}', "/now?after=8": ""}[self.path].encode()
             self.send_response(200)
@@ -251,19 +257,28 @@ def test_what_the_guide_says_of_a_room_whose_builder_does_not_answer(guide, tmp_
         def log_message(self, *_):
             pass
 
-    folder, ended = tmp_path / "out" / "room-2", []
+    folder, ended, came = tmp_path / "out" / "room-2", [], []
     folder.mkdir()
     g = scantool.ScanTool(scantool.settings(guide.a), of=guide)
     asked = lambda what, **k: g.answer(f"/room/{what}", k)[0]  # noqa: E731
     assert g.answer("/room/state", {}) is None  # no room yet: a 404
     g.built = scantool.Built(folder, Namespace(poll=lambda: ended[0] if ended else None))
-    s = HTTPServer(("127.0.0.1", 0), Builder)
+    s = ThreadingHTTPServer(("127.0.0.1", 0), Builder)
+    s.daemon_threads = True
     threading.Thread(target=s.serve_forever, daemon=True).start()
     monkeypatch.setattr(scantool, "PORT", s.server_port)
     try:
         assert json.loads(asked("state")) == {"out": str(folder.resolve()), "version": 5}
         assert asked("cloud", have=2) == b"the cloud" and json.loads(asked("now", after=7)) == {"n": 8} and asked("now", after=8) == b""
+        # the newest frame is asked for thirty times a second by each program: all of it goes over one connection, and one that was closed is opened anew
+        n = len(came)
+        for _ in range(20):
+            assert asked("now", after=8) == b""
+        assert len(came) == n
+        g.line.c.sock.shutdown(socket.SHUT_RDWR)
+        assert json.loads(asked("now", after=7)) == {"n": 8} and len(came) == n + 1
     finally:
+        g.line.c.close()
         s.shutdown()
         s.server_close()
     assert json.loads(asked("state")) == {"out": str(folder)} and asked("cloud", have=2) == asked("now", after=7) == b""

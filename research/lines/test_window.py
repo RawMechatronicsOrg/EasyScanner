@@ -96,6 +96,24 @@ def test_one_that_falls_over_is_said_and_not_started_again_and_again(made, tmp_p
     assert said[-1] == "window  closed"
 
 
+def test_a_window_that_a_hand_has_just_opened_is_not_taken_for_the_one_before(made):
+    w, said = made(STAYS)
+    w.toggle()
+    first = w.p
+
+    class Asked:  # while it is asked for the one that has ended a hand shuts it and opens another
+        returncode = 1
+
+        def poll(self):
+            if w.p is self:
+                w.p = first
+                w.toggle(), w.toggle()
+            return self.returncode
+    w.p = Asked()
+    w.look(guide("room", run=1))
+    assert w.open and w.p is not first and first.poll() is not None and not any("fell over" in x for x in said)
+
+
 def test_where_it_is_not_built_there_is_no_button_and_no_harm(tmp_path, monkeypatch):
     monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
     monkeypatch.setattr(window, "HOME", tmp_path)

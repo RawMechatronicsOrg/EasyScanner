@@ -11,7 +11,7 @@ Everything is asked by HTTP `GET` at `127.0.0.1`. Nobody else is answered: the p
 
 | Address | Who answers | From when till when |
 |---|---|---|
-| `http://127.0.0.1:8770/room/…` | the guide (`research/lines/strobed.py`, `scantool/scantool.py`) | as long as it runs, once a room was begun or opened from its list; before that `404`. After the walk it gives the finished room from its folder. **This is the one to use** |
+| `http://127.0.0.1:8770/room/…` | the guide (`research/lines/strobed.py`, `scantool/scantool.py`) | while its scan tool is picked, once a room was begun or opened from its list; before that, and while it is at a scan on the table, `404`. After the walk it gives the finished room from its folder. **This is the one to use** |
 | `http://127.0.0.1:8772/…` | the builder (`scantool/build.py`) | while a room is built, and no longer; the only one where it was started by hand |
 
 Behind both stand the same three:
@@ -19,7 +19,7 @@ Behind both stand the same three:
 | Ask | Answer |
 |---|---|
 | `/state` | JSON, [below](#the-state). From the guide `{"out": …}` alone while the builder does not answer: it is waking, or was busy for a moment, or has ended |
-| `/cloud?have=N` | [what is new](#the-cloud) since version `N`; 0: all |
+| `/cloud?have=N` | [what is new](#the-cloud) since version `N`; 0: all. From the guide a `200` with an empty body where the builder does not answer: ask again later |
 | `/now?after=N` | JSON, [the newest frame](#the-newest-frame), if it is later than number `N`; else nothing, a `200` with an empty body |
 
 Ask the state two or three times a second, `/cloud` when the state's `version` is higher than what you have, `/now` up to thirty times a second. Keep one
@@ -36,12 +36,12 @@ table may change at any time.
 
 | Field | |
 |---|---|
-| `feed` | The version of this page. Missing: a builder from before it (no `/now`, `lens`, `card`, `drawn_ms`, `seldom`) |
+| `feed` | The version of this page. Higher than you know: say so and stop. Missing: a builder from before it (no `/now`, `lens`, `card`, `drawn_ms`, `seldom`) |
 | `out` | The folder the room will be in: its name. **When it changes, forget all you have**, it is another room |
 | `version` | Of the cloud. When it is lower than yours the same room was begun anew: forget all. **When it is missing**, and `out` is the room you have, nobody answers for the builder just now: keep all and ask again |
 | `grid` | Where the pieces of the cloud lie: `low` [x, y, z], `pieces` [nx, ny, nz], `side`, `cube`, `span`, all m; `step`, how far apart the points are, m |
 | `points` | How many there are |
-| `camera`, `ahead`, `path` | The place of the phone in the newest frame, where it looks, and the way it went, at most some 400 places. The way is mended while it is walked: take all of it anew each time |
+| `camera`, `ahead`, `path` | The place of the phone in the newest frame that has a pose, where it looks, and the way it went, at most some 400 places. The way is mended while it is walked: take all of it anew each time |
 | `t`, `since` | Seconds of the film, now and when the first pose came. `t - since` is how long the walk goes |
 | `walked_m` | Metres walked, a hand's tremble left out |
 | `frames`, `used`, `poor` | Frames that came; pictures in the room; pictures left out, for the laser told too little of them |
@@ -49,7 +49,7 @@ table may change at any time.
 | `drawn_ms` | How long ago the newest picture came that is in the points of `/cloud`. During the walk only |
 | `seldom` | The numbers of the pieces of the cloud whose surface was seen little, less than by six pictures from a metre away: they are worth another visit. On two walks a third to nine tenths of the laser's points in such pieces lay over 30 mm from the surface, elsewhere less than a tenth. Not with `--steady` |
 | `workers` | The cards that work out the depth: `name`, `card`, `state` (`starting`, `ready`, `no room on the card`, `gone`, `ended`), `pictures`, `a_second`, `ms` |
-| `card` | The memory of the card that has the room, MB (a million bytes): `name`, `mb`, all of it; `own_mb`, what the builder uses; `free_mb`, what it could still take |
+| `card` | The memory of the card that has the room, MB (a million bytes): `name`, `mb`, all of it; `own_mb`, what the builder uses; `free_mb`, what it could still take; `null` where it does not tell |
 | `lens` | Of the phone's camera, px: `width`, `height`, `fx`, `fy`, `cx`, `cy`, and `dist`, OpenCV's five |
 | `no_board`, `apart`, `stretches` | On a walk without a board: whether what is walked just now does not yet lie anywhere in the room; how many stretches are `joined`, and `apart` |
 | `finishing` | 0 to 1, after the walk: the room is put together once more. Many pieces change then |
@@ -94,7 +94,7 @@ places are. It points to the side the surface was seen from.
 | `age_ms` | How long ago it came to the builder |
 | `sure` | Whether the tracker knows where it was taken from. If not, nothing of what follows is there: the walk is lost, or has not begun |
 | `pose` | Three rows of four: the camera's x axis (right in the picture as it is filmed), y (down) and z (ahead) as columns, then its place, m. A point of the camera's frame is `pose @ [x, y, z, 1]` in the room. The picture is as the sensor has it: it lies on its side when the phone stands |
-| `unsure_mm` | How far off that may be, by the tracker's own word, 1 sigma. 9.0 where it does not say |
+| `unsure_mm` | How far off that may be, by the tracker's own word, 1 sigma; `null` where it does not say |
 | `line` | What the laser's line lies on, m, at most some 240 places from one end of the line to the other. Where the line jumps from one thing to the next so do they |
 | `apart` | On a walk without a board: this stretch does not yet lie anywhere in the room, and the pose is a guess |
 
@@ -128,13 +128,17 @@ class Feed:
     def update(self):
         """Takes what is new. -> the state"""
         s = json.loads(self.ask("/state"))
+        if s.get("feed", 1) > 1:
+            raise RuntimeError("this reader knows version 1 of the feed: see docs/LIVE_FEED.md")
         if s.get("out") == self.out and "version" not in s:  # who builds it does not answer: what we have stays
             return s
         if s.get("out") != self.out or s.get("version", 0) < self.version:  # another room, or this one begun anew
             self.version, self.out, self.pieces = 0, s.get("out"), {}
         while s.get("grid") and self.version < s["version"]:
             g, b = s["grid"], self.ask(f"/cloud?have={self.version}")
-            self.version, i = int(np.frombuffer(b, "<i8", 1)[0]), 8
+            if len(b) < 8 or (version := int(np.frombuffer(b, "<i8", 1)[0])) <= self.version:
+                break  # nobody answers just now: the next time
+            self.version, i = version, 8
             while i < len(b):
                 number, n = np.frombuffer(b, "<i4", 2, i).tolist()
                 d, (_, ny, nz) = np.frombuffer(b, DOT, n, i + 8), g["pieces"]
@@ -147,7 +151,12 @@ class Feed:
 if __name__ == "__main__":
     feed = Feed(*sys.argv[1:2])
     while True:
-        s = feed.update()
+        try:
+            s = feed.update()
+        except OSError as e:  # no room yet, or nobody there
+            print(e, flush=True)
+            time.sleep(1)
+            continue
         print(f"{sum(len(p) for p, _ in feed.pieces.values()):,} points in {len(feed.pieces)} pieces, the phone at {s.get('camera')}", flush=True)
         time.sleep(1)
 ```
