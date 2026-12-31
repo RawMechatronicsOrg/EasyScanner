@@ -156,3 +156,70 @@ def test_the_fit_finds_a_shift():
     ok = torch.ones((500, 600), dtype=torch.bool)
     _, off = squares(fine(torch.from_numpy(b), ok), fine(torch.from_numpy(a), ok), ok)
     assert len(off) > 40 and np.abs(np.median(off, 0) - [5.4, -3.2]).max() < 0.2
+
+
+def told(file):
+    """What trial.py wrote: (lines, {number of a piece: (low corner, dots)})"""
+    import trial
+    b, i, lines, pieces = file.read_bytes(), 0, [], {}
+    while i < len(b):
+        end = b.index(b"\n", i)
+        lines.append(j := json.loads(b[i:end]))
+        i = end + 1
+        if "room" in j:
+            _, side, apart, k = struct.unpack_from("<IffI", b, i)
+            assert (round(side, 3), round(apart, 3)) == (trial.SIDE, 0.02)
+            at = i + 16
+            for _ in range(k):
+                n, *low, m = struct.unpack_from("<ifffI", b, at)
+                pieces[n] = np.array(low), np.frombuffer(b, trial.onphone.TOLD, m, at + 20)
+                at += 20 + 8 * m
+            i += j["room"]
+            assert at == i
+    return lines, pieces
+
+
+def test_a_made_up_trial_is_a_room_and_a_way_through_it(tmp_path):
+    import trial
+    from argparse import Namespace
+    trial.made(Namespace(file=str(tmp_path / "t"), seconds=10))
+    lines, pieces = told(tmp_path / "t")
+    X = np.concatenate([low + d["at"] * trial.SIDE / 255 for low, d in pieces.values()])
+    assert np.allclose(X.min(0), [-2.5, -2, 0], atol=0.02) and np.allclose(X.max(0), [2.5, 2, 2.4], atol=0.02) and len(X) > 150_000
+    N = np.concatenate([trial.onphone.unpacked(d["n"]) for _, d in pieces.values()])
+    floor = X[:, 2] < 0.001
+    assert (N[floor, 2] > 0.99).all()
+    assert [k for j in lines for k in j if k in ("lost", "apart", "silent", "late_ms")] == ["late_ms", "late_ms", "lost", "apart", "silent"]
+    for kind in ("room", "q"):  # each in its order; the probe asks each by itself
+        t = [j["t"] for j in lines if kind in j]
+        assert t == sorted(t) and t[0] == 0
+    way = [j for j in lines if "q" in j]
+    assert 230 < len(way) < 300 and {j["mended"] for j in way} == {0, 1} and all(abs(np.linalg.norm(j["q"]) - 1) < 1e-5 for j in way)
+
+
+def test_a_phone_that_is_held_upright_looks_where_it_should():
+    import trial
+    R = trial.looking(np.array([0, 0, 1.5]), np.array([2.0, 0, 1.5]))
+    assert np.allclose(R[:, 2], [1, 0, 0]) and np.allclose(R[:, 0], [0, 0, -1]) and np.isclose(np.linalg.det(R), 1), "the picture's x runs down the phone"
+
+
+def test_marks_lie_where_the_corners_are_seen(tmp_path):
+    import trial
+    from argparse import Namespace
+    im = np.full((1080, 1440, 3), 90, np.uint8)
+    corners = [(300, 250), (1100, 300), (700, 800)]
+    for x, y in corners:
+        im[y:y + 120, x:x + 120] = 220
+    cv2.imwrite(str(tmp_path / "f.png"), im)
+    guess = {"fx": 3000.0, "fy": 3000.0, "cx": 2039.5, "cy": 1529.5, "dist": [0] * 5, "width": 4080, "height": 3060}
+    (tmp_path / "h.json").write_text(json.dumps({"phone_hello": {"camera": {"video_size": [1440, 1080]}, "engine_camera": {"guess": guess}}}))
+    trial.marks(Namespace(file=str(tmp_path / "m"), film=str(tmp_path / "f.png"), lens=str(tmp_path / "h.json")))
+    lines, pieces = told(tmp_path / "m")
+    assert [j for j in lines if "q" in j] == [{"t": 0.0, "q": [1, 0, 0, 0], "at": [0, 0, 0]}]
+    X = np.concatenate([low + d["at"] * trial.SIDE / 255 for low, d in pieces.values()])
+    f = 3000 * 1440 / 4080
+    px = X[:, :2] / X[:, 2:] * f + [719.5, 539.5]
+    assert np.allclose(X[:, 2], 2, atol=1e-3)
+    near = [np.hypot(*(px - c).T) < 60 for c in corners]
+    for c, k in zip(corners, near):
+        assert k.sum() > 60 and np.allclose(px[k].mean(0), c, atol=4)
