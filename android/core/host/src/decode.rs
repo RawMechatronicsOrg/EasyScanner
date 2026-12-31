@@ -306,7 +306,8 @@ impl LiveDecoder {
         // on threads of its own gives a frame only when a later one goes in
         cmd.args(["-threads:v", "1"]);
         // … and as large as `showinfo` said: after a new size in the middle FFmpeg would scale each to the first one's size
-        cmd.args(["-autoscale:v", "0"]);
+        // (`-autoscale 0` is FFmpeg 6 alone: later ones take the 0 for the output's name)
+        cmd.args(["-noautoscale:v"]);
         cmd.args(["-f", "rawvideo", "-flush_packets", "1", "pipe:1"]);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("ffmpeg: {e}"))?;
