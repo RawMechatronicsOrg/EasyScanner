@@ -69,8 +69,16 @@ are of the finished command, run once, and nothing was changed after it that tou
 - Dark wood and leather come out a little olive. The cause was not found.
 - Coloured walls would come out paler than they are: nothing tells the lamps' own tint from the paint. Not tried.
 
-**Open.** Trained on 66 to 172 s of the walk alone the printer on its box came out whole from kept-back views, with the whole walk it is ragged again (by eye, one training each). Either it was moved
-between the visits, or some visits stand a little wrong there. Not known which; it is the first thing to look into.
+**Why the printers fall apart** is only partly known. Looked into afterwards, on the walk of the 27th:
+
+- Nothing speaks for a thing that was moved or a visit that stands wrong. The table has the same height in both of its visits to 5 mm, its cameras lie 4 mm from those that were solved for the older
+  splat, and the older way draws the printers whole from the same pictures. Features could not be matched between the two visits of the table, which see it from different sides.
+- The pictures' own depths are wrong there. Held against features that several pictures of one visit triangulate, they have what the cloud lacks some 9 cm too far off (median), towards the wall
+  behind. Whether the net draws it so, or the laser's points on that wall pull it there when the depth is put right (on black the laser is not seen), was not told apart. Either way the cloud has
+  no surface where the frame is, and its colour ends on the wall.
+- Putting these depths right by such features, tried in two trainings, brought 0.9 and 0.8 dB at one printer seen from above and nothing sure anywhere else (all the printers together 0.2 dB), and is
+  not in the code. Bolts and letters can be triangulated, smooth black posts have nothing to hold on to, and where the mistake was over 5 cm it only fell from 9 to 6 cm. What would be next: depth
+  from the posts' edges in neighbouring pictures.
 
 ### What did not help
 
