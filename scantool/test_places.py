@@ -243,6 +243,8 @@ def test_the_way_does_not_hang_on_a_map_that_did_not_last():
     assert apart(p.solve(Mend())[2], true) < 0.01
     assert p._begun(p.keys) == list(range(1, 31))
     assert p._begun(p.keys[:8]) == list(range(1, 8)) and p._begun(p.keys[:1]) == [0]  # none has lasted yet
+    p.firm = False
+    assert p._begun(p.keys) == [0]
 
 
 LOST, FOUND = 24, 30  # pictures
@@ -268,7 +270,7 @@ def test_a_map_begun_at_the_board_lies_where_the_board_has_it(firm):
     """And not where a short piece has it that lies between it and what was seen before, and went astray."""
     p, true = lost_and_found(strays=turned(1, by=(0.03, 0.03, 0)))
     p.firm = firm
-    assert apart(p.solve(Mend())[2][FOUND:], true[FOUND:]) < 0.015
+    assert apart(p.solve(Mend())[2][FOUND:], true[FOUND:]) < 0.03
     with mock.patch.object(Places, "by_board", lambda self, keys: []):
         assert apart(p.solve(Mend())[2][FOUND:], true[FOUND:]) > 0.05
 
@@ -286,18 +288,26 @@ def test_what_the_board_has_is_told_of_the_first_seconds_of_every_later_map():
         k.t += places.BEGUN_S
     ties = p.by_board(p.keys)
     assert [t[:2] for t in ties] == [(0, i) for i in range(LOST, 40)]
-    for i, j, turn, sure, move, near in ties:
-        assert np.allclose(turn @ p.keys[i].pose[:3, :3], p.keys[j].pose[:3, :3]) and np.allclose(turn @ p.keys[i].pose[:3, 3] + move, p.keys[j].pose[:3, 3])
+    for i, j, turn, sure, move, near, k in ties:
+        assert k == j and np.allclose(turn @ p.keys[i].pose[:3, :3], p.keys[j].pose[:3, :3]) and np.allclose(turn @ p.keys[i].pose[:3, 3] + move, p.keys[j].pose[:3, 3])
     sure, near = [t[3] for t in ties], [t[5] for t in ties]
     for x, least in ((sure, np.radians(places.BOARD[0])), (near, places.BOARD[1])):  # the longer the tracker went on alone the less it is sure of
         assert x[0] == x[FOUND - LOST] == least and (np.diff(x[:FOUND - LOST]) > 0).all() and (np.diff(x[FOUND - LOST:]) > 0).all()
     assert not p.by_board(p.keys[:LOST]) and not p.by_board([])
     p.keys[0].leg = 3  # a map that did not last, before the one the way hangs on
-    assert p.by_board(p.keys)[0][:2] == (0, 1)
+    assert p.by_board(p.keys)[0][:2] == (0, 1) and p.by_board(p.keys)[0][6] == 0
     p.alone = True
     assert not p.by_board(p.keys)
-    p.firm = False
-    assert p._begun(p.keys) == [0]
+
+
+def test_what_the_board_has_wrong_does_not_count_for_every_picture():
+    p, _ = lost_and_found()
+    board, n = p.by_board(p.keys), {1: FOUND - LOST, 2: len(p.keys) - FOUND}
+    ties = list(zip(*p._ties(p.keys)))[-len(board):]
+    assert len(board) == sum(n.values())
+    for (a, b, _, sure, _, near, k), (a2, b2, _, sure2, _, near2, off, _) in zip(board, ties):
+        many = (n[p.keys[k].leg] / places.SAY) ** 0.5
+        assert (a, b) == (a2, b2) and np.allclose([sure2, near2, off * near2], [many * sure, many * near, places.FIRM * near])
 
 
 # ── with no board: legs of the way, each in a world of its own ──

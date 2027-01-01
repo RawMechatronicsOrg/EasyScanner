@@ -348,6 +348,10 @@ def test_a_way_that_strays_further_than_the_tracker_may_is_not_believed():
     assert asked(strays, strays, [(2, 22), (3, 23)], leg=anew).all()
     wrong = [P if i < 15 or i >= 20 else P @ slip for i, P in enumerate(told)]
     assert asked(wrong, told, [], leg=anew).tolist() == [True] * 15 + [False] * 5 + [True] * 10
+    wrong = [P if i < 23 else P @ slip for i, P in enumerate(told)]  # soon after the map began, where the board still has a say
+    assert asked(wrong, told, [], leg=anew).tolist() == [True] * 23 + [False] * 7
+    wrong = [P if i >= 4 else P @ slip for i, P in enumerate(told)]  # the first map did not last, and the way hangs on the next
+    assert asked(wrong, told, [], leg=lambda i: int(i >= 4)).tolist() == [False] * 4 + [True] * 26
 
 
 @pytest.mark.parametrize("firm", [False, True])
@@ -359,7 +363,7 @@ def test_only_with_firm_a_way_is_held_back(firm):
     strays = np.array([P if i < 20 else P @ turned(4.0, (0, 1, 0), (0.12, 0, 0)) for i, P in enumerate(told)])
     got = np.arange(30), told, strays
     b.stats = {"t": 60.0}
-    b.places = Namespace(keys=[Namespace(n=i, t=2.0 * i, leg=0, doubt=0.5 * i, q=None) for i in range(30)], links={}, focal=535.0, firm=firm, alone=False, by_board=lambda keys: [], solve=lambda *_: got)
+    b.places = Namespace(keys=[Namespace(n=i, t=2.0 * i, leg=0, doubt=0.5 * i, q=None) for i in range(30)], links={}, focal=535.0, firm=firm, alone=True, by_board=lambda keys: [], solve=lambda *_: got)
     n, _, new = b.solved(None, None)
     assert len(n) == len(new) == (20 if firm else 30) and b.stats.get("refused") == ({"ways": 1, "pictures": 10} if firm else None)
     b.places.solve = lambda *_: None
