@@ -54,6 +54,12 @@ KNOWN, AIR = 500, 0.25  # of a leg's laser points, where the room is known at so
 # 4.8 s long, they were 0.1 to 1.8 deg and 2 to 123 mm off
 GAP_DEG, GAP_M = (0.4, 0.1), (0.02, 0.02)
 FIRM, SLIPS = 6.0, 3.0  # so many times that they may be off before they are let go of, and that the tracker may within a leg
+# with a board each map of the tracker begins there, so the board has how it lies to the first: to these deg and m, and worse as the tracker doubts since. Of a board seen in
+# full its first poses were 2 to 6 mm and 0.2 deg off, of one seen for half a second and from the side 30 to 45 mm
+BOARD = 0.2, 0.005
+# what the board has wrong all the pictures of a map have from it: so they count as no more than so many. Of a play that lost its way the rest came out 15 mm off with 1, 11 with
+# 3 and 10 with 7; where a hand had moved the board by 30 to 80 mm meanwhile, in another, 13, 19 and 34 to 58
+SAY = 3
 FAR_OFF, WORSE = 1.0, 0.05  # m that a leg may lie from where they have it, and so much more for each s squared that the tracker was lost
 GUESSED = 1.0, 0.6  # lost longer than so many s and farther away than so many m the tracker begins at a place it guesses (`begin` in tracker.rs): only the turn is the sensors'
 
@@ -438,19 +444,39 @@ class Places:
 
     def _ties(self, keys):
         """How the camera went by the tracker from a picture to the next and to the sixth after it, within one of its maps, and with no board from one of
-        them to the next by the sensors: (i, j, the turn, how sure, rad, the move, how sure, m, how many times that it may be off)."""
-        out = [], [], [], [], [], [], []
+        them to the next by the sensors: (i, j, the turn, how sure, rad, the move, how sure, m, how many times that it may be off, whether it is the board's)."""
+        out = [], [], [], [], [], [], [], []
         for step in (1, 6):
             for a, b in zip(range(len(keys)), range(step, len(keys))):
                 s = keys[b].t - keys[a].t
                 if self.alone and keys[a].leg != keys[b].leg and (sure := self._bridged(keys[a], keys[b])):
                     went = keys[b].pose @ np.linalg.inv(keys[a].pose)
-                    for x, v in zip(out, (a, b, went[:3, :3], np.radians(sure[0]), went[:3, 3], sure[1], FIRM)):
+                    for x, v in zip(out, (a, b, went[:3, :3], np.radians(sure[0]), went[:3, 3], sure[1], FIRM, False)):
                         x.append(v)
                 if keys[a].leg == keys[b].leg and s < 8:
                     unsure, went = np.sqrt(keys[b].doubt - keys[a].doubt), keys[b].pose @ np.linalg.inv(keys[a].pose)
-                    for x, v in zip(out, (a, b, went[:3, :3], np.radians(0.08 + 0.12 * unsure), went[:3, 3], 0.002 + MOVE * unsure, SLIPS)):
+                    for x, v in zip(out, (a, b, went[:3, :3], np.radians(0.08 + 0.12 * unsure), went[:3, 3], 0.002 + MOVE * unsure, SLIPS, False)):
                         x.append(v)
+        ties = self.by_board(keys)
+        for a, b, turn, sure, move, near, k in ties:
+            many = max(sum(keys[x[6]].leg == keys[k].leg for x in ties) / SAY, 1) ** 0.5  # as much less sure, and let go of as far off
+            for x, v in zip(out, (a, b, turn, many * sure, move, many * near, FIRM / many, True)):
+                x.append(v)
+        return out
+
+    def by_board(self, keys):
+        """How the picture that the way hangs on stands to those of the first seconds of every other map of the tracker, for the board gave them all: (i, j, the turn, how sure,
+        rad, the move, how sure, m, which of the two is the other map's). Without that a map that shows nothing of the others is held by whatever short piece lies between
+        them, and that is where the way was lost."""
+        if self.alone or not keys:
+            return []
+        first, began, out = self._begun(keys)[0], {}, []
+        for i, k in enumerate(keys):
+            t, doubt = began.setdefault(k.leg, (k.t, k.doubt))
+            if k.leg != keys[first].leg and k.t - t < BEGUN_S:
+                a, b = sorted((first, i))
+                unsure, went = np.sqrt(k.doubt - doubt), keys[b].pose @ np.linalg.inv(keys[a].pose)
+                out.append((a, b, went[:3, :3], np.radians(BOARD[0] + 0.12 * unsure), went[:3, 3], BOARD[1] + MOVE * unsure, i))
         return out
 
     def solve(self, mend, inside=None):
@@ -498,11 +524,13 @@ class Places:
             who, no, s = np.flatnonzero(there), np.zeros(len(keys), int), there[a] & there[b] if len(a) else np.zeros(0, bool)
             who = np.r_[begun[0], who[who != begun[0]]]  # the first that `solve` is given stays
             no[who] = np.arange(len(who))
-            # a sighting that is listened to from 30 px off may cost 400 times what one of 1.5 may, and where a wall is blank the wrong ones outshouted the
-            # tracker: so in every round it is as sure of itself beside them as in the last
-            as_sure = px / ROUNDS[-1][0] if self.firm else 1.0
-            tied = (no[a[s]], no[b[s]], ties[0][s], ties[1][s] / as_sure, ties[2][s], ties[3][s] / as_sure) if s.any() else None
-            loose = as_sure * (torch.tensor(ties[4][s], dtype=torch.float64, device=self.device) if self.alone and s.any() else SLIPS)
+            tied = loose = None
+            if s.any():
+                # a sighting that is listened to from 30 px off may cost 400 times what one of 1.5 may, and where a wall is blank the wrong ones outshouted the
+                # tracker, and what lies between two maps the board: so in every round these are as sure of themselves beside them as in the last
+                as_sure = np.where(self.firm | ties[5][s], px / ROUNDS[-1][0], 1.0)
+                tied = no[a[s]], no[b[s]], ties[0][s], ties[1][s] / as_sure, ties[2][s], ties[3][s] / as_sure
+                loose = torch.tensor(as_sure * ties[4][s], dtype=torch.float64, device=self.device)
             r, v, _, _ = solve(R[who], t[who], X[ids], no[of[k]], j, q[k], z[k], self.focal, self.device, tied, rounds=steps, px=px, loose=loose, say=False, rest=self.rest, enough=enough)
             R, t = carried(R0, t0, when, there, r[no[there]], v[no[there]])
         self.wanted = False

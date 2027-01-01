@@ -191,7 +191,7 @@ def test_a_room_that_is_turned_at_the_end_is_not_lost(breaks_off):
     b = begun(judge=lambda *_: GOOD)
     b.inside = frozenset([0])
     got, was = solved(b, turned(3.0, by=(0.2, 0, 0))), both(b.room)
-    b.places = Namespace(keys=[Namespace(n=i, t=float(i), leg=0, doubt=0.1 * i, q=None) for i in range(6)], links={}, focal=214.0, known=3, firm=True, take=lambda wait: [], link=lambda *_: None, seek=lambda *_: None, solve=lambda *_: got)
+    b.places = Namespace(keys=[Namespace(n=i, t=float(i), leg=0, doubt=0.1 * i, q=None) for i in range(6)], links={}, focal=214.0, known=3, firm=True, alone=True, by_board=lambda keys: [], take=lambda wait: [], link=lambda *_: None, seek=lambda *_: None, solve=lambda *_: got)
     b.unlinked, b.unseen, b.meets, b.gather = [], [], lambda *_: None, lambda *x: x
     turn, before = b.loop.turn, b.mend
 
@@ -317,16 +317,18 @@ def test_places_may_be_found_while_it_is_asked_what_is_tied():
 
 
 def test_a_way_that_strays_further_than_the_tracker_may_is_not_believed():
-    from test_places import turned
+    from places import Places
+    from test_places import K, turned
     from ties import believed
     X, told = np.random.default_rng(3).uniform(-1.2, 1.2, (300, 3)) + [0, 0, 3.0], np.array([turned(0.0, by=(0.02 * i, 0.01 * i, 0)) for i in range(30)])
     seen = lambda P: ((Y := X @ P[:3, :3].T + P[:3, 3])[:, :2] / Y[:, 2:])  # noqa: E731
     every, slip = (np.arange(300), np.arange(300)), turned(4.0, (0, 1, 0), (0.12, 0, 0))
 
-    def asked(new, true, again, leg=lambda i: 0):
-        keys = [Namespace(n=10 * i, t=2.0 * i, leg=leg(i), doubt=0.5 * i, q=seen(P)) for i, P in enumerate(true)]
-        links = {(10 * a, 10 * b): every for a, b in [*((i, i + 1) for i in range(29) if i != 19), *again]}
-        return believed(Namespace(keys=keys, links=links, focal=535.0), (10 * np.arange(30), told, np.array(new)))
+    def asked(new, true, again, leg=lambda i: 0, alone=False):
+        p = Places(K, "cpu", alone, firm=True)
+        p.keys = [Namespace(n=10 * i, t=2.0 * i, leg=leg(i), doubt=0.5 * i, q=seen(P), pose=told[i]) for i, P in enumerate(true)]
+        p.links = {(10 * a, 10 * b): every for a, b in [*((i, i + 1) for i in range(29) if i != 19), *again]}
+        return believed(p, (10 * np.arange(30), told, np.array(new)))
     strays = [P if i < 20 else P @ slip for i, P in enumerate(told)]
     assert asked(told, told, []).all()
     assert asked(strays, told, [(2, 22), (3, 23)]).tolist() == [True] * 20 + [False] * 10  # what is known again says otherwise
@@ -338,7 +340,18 @@ def test_a_way_that_strays_further_than_the_tracker_may_is_not_believed():
     bends = [P @ turned(0.4 * k, (0, 1, 0), (0.03 * k, 0, 0)) for i, P in enumerate(told) for k in [min(max(i - 19, 0), 6)]]
     k = asked(bends, told, [])
     assert k[:14].all() and not k[20:].any()
-    assert asked(strays, strays, [], leg=lambda i: i >= 20).all()  # a map begun anew at the board: what it is off the one before is no slip
+    assert asked(strays, strays, [], leg=lambda i: i >= 20, alone=True).all()  # a map that was laid by what is seen in it: what it is off the one before is no slip
+    # with a board a map lies where that has it, or where it is known again, whatever became of the one before
+    anew = lambda i: int(i >= 12) + int(i >= 20)  # noqa: E731
+    assert asked(told, told, [], leg=anew).all()
+    assert asked(strays, strays, [], leg=anew).tolist() == [True] * 20 + [False] * 10
+    assert asked(strays, strays, [(2, 22), (3, 23)], leg=anew).all()
+    wrong = [P if i < 15 or i >= 20 else P @ slip for i, P in enumerate(told)]
+    assert asked(wrong, told, [], leg=anew).tolist() == [True] * 15 + [False] * 5 + [True] * 10
+    wrong = [P if i < 23 else P @ slip for i, P in enumerate(told)]  # soon after the map began, where the board still has a say
+    assert asked(wrong, told, [], leg=anew).tolist() == [True] * 23 + [False] * 7
+    wrong = [P if i >= 4 else P @ slip for i, P in enumerate(told)]  # the first map did not last, and the way hangs on the next
+    assert asked(wrong, told, [], leg=lambda i: int(i >= 4)).tolist() == [False] * 4 + [True] * 26
 
 
 @pytest.mark.parametrize("firm", [False, True])
@@ -350,7 +363,7 @@ def test_only_with_firm_a_way_is_held_back(firm):
     strays = np.array([P if i < 20 else P @ turned(4.0, (0, 1, 0), (0.12, 0, 0)) for i, P in enumerate(told)])
     got = np.arange(30), told, strays
     b.stats = {"t": 60.0}
-    b.places = Namespace(keys=[Namespace(n=i, t=2.0 * i, leg=0, doubt=0.5 * i, q=None) for i in range(30)], links={}, focal=535.0, firm=firm, solve=lambda *_: got)
+    b.places = Namespace(keys=[Namespace(n=i, t=2.0 * i, leg=0, doubt=0.5 * i, q=None) for i in range(30)], links={}, focal=535.0, firm=firm, alone=True, by_board=lambda keys: [], solve=lambda *_: got)
     n, _, new = b.solved(None, None)
     assert len(n) == len(new) == (20 if firm else 30) and b.stats.get("refused") == ({"ways": 1, "pictures": 10} if firm else None)
     b.places.solve = lambda *_: None
