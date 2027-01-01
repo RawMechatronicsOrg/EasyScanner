@@ -416,11 +416,12 @@ after that run was only played on a card of the lab, with the depths of a record
   66 ways solved from pieces of both it held back 2 pictures of one, and no way was worse for it.
 - **After the way was lost and found at the board** the solve could carry off all that came after, with `--steady` and without, and with or without `--firm`: it knew nothing of the board, and hung the new map
   on the short piece of the way that lay between, where the tracker was up to 0.39 m off. Now it knows how the board has the two maps to each other, and each map is believed or
-  not for itself. In one of six recorded plays that was the fault: the last two minutes, which the tracker had to 5 to 9 mm, came out 30 to 54 mm and 1.5 deg off, without `--firm` up to 131 mm
-  and 4.5 deg; now 4 to 11 mm and 0.2 deg either way. The other five are as good as before. (Solved again from the recorded pictures, at the times of a live walk; not a live walk itself.)
+  not for itself. With `--firm` that was the fault in one of six recorded plays: the last two minutes, which the tracker had to 5 to 9 mm, came out 30 to 54 mm and 1.5 deg off, and now 4 to 11 mm
+  and 0.2 deg; the other five are as good as before. Without `--firm` it was in three: up to 131, 101 and 69 mm off and 3 to 5 deg, now up to 11, 17 and 11 mm and 0.4 deg at most. (Solved
+  again from the recorded pictures, at the times of a live walk; not a live walk itself.)
 - **So the board must lie still also while you are lost.** If a hand moves it then, the pictures know better where the new map shows what was seen before, and only there: moved on paper by 30
-  and 80 mm in two plays, the rest of the way was 19 mm off at worst in the one (13 with the board in its place) and as good as ever in the other. Where nothing old is seen again the room goes
-  with the board.
+  and 80 mm in one play, the rest of the way was with `--firm` 19 mm off at worst (13 with the board in its place), without it up to 42, and for a while 99; in another, moved by 80 mm, it was as
+  good as ever. Where nothing old is seen again the room goes with the board.
 - With no board it was tried on made-up walks only.
 
 ### A larger room
