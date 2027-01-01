@@ -54,6 +54,9 @@ KNOWN, AIR = 500, 0.25  # of a leg's laser points, where the room is known at so
 # 4.8 s long, they were 0.1 to 1.8 deg and 2 to 123 mm off
 GAP_DEG, GAP_M = (0.4, 0.1), (0.02, 0.02)
 FIRM, SLIPS = 6.0, 3.0  # so many times that they may be off before they are let go of, and that the tracker may within a leg
+# with a board each map of the tracker begins there, so the board has how it lies to the first: to these deg and m, and worse as the tracker doubts since. Of a board seen in
+# full its first poses were 2 to 6 mm and 0.2 deg off, of one seen for half a second and from the side 30 to 45 mm
+BOARD = 0.2, 0.005
 FAR_OFF, WORSE = 1.0, 0.05  # m that a leg may lie from where they have it, and so much more for each s squared that the tracker was lost
 GUESSED = 1.0, 0.6  # lost longer than so many s and farther away than so many m the tracker begins at a place it guesses (`begin` in tracker.rs): only the turn is the sensors'
 
@@ -451,6 +454,23 @@ class Places:
                     unsure, went = np.sqrt(keys[b].doubt - keys[a].doubt), keys[b].pose @ np.linalg.inv(keys[a].pose)
                     for x, v in zip(out, (a, b, went[:3, :3], np.radians(0.08 + 0.12 * unsure), went[:3, 3], 0.002 + MOVE * unsure, SLIPS)):
                         x.append(v)
+        for tie in self.by_board(keys):
+            for x, v in zip(out, (*tie, FIRM)):
+                x.append(v)
+        return out
+
+    def by_board(self, keys):
+        """How the picture that the way hangs on stands to those of the first seconds of every other map of the tracker, for the board gave them all: as `_ties`. Without
+        that a map that shows nothing of the others is held by whatever short piece lies between them, and that is where the way was lost."""
+        if self.alone or not keys:
+            return []
+        first, began, out = self._begun(keys)[0], {}, []
+        for i, k in enumerate(keys):
+            t, doubt = began.setdefault(k.leg, (k.t, k.doubt))
+            if k.leg != keys[first].leg and k.t - t < BEGUN_S:
+                a, b = sorted((first, i))
+                unsure, went = np.sqrt(k.doubt - doubt), keys[b].pose @ np.linalg.inv(keys[a].pose)
+                out.append((a, b, went[:3, :3], np.radians(BOARD[0] + 0.12 * unsure), went[:3, 3], BOARD[1] + MOVE * unsure))
         return out
 
     def solve(self, mend, inside=None):
@@ -502,7 +522,7 @@ class Places:
             # tracker: so in every round it is as sure of itself beside them as in the last
             as_sure = px / ROUNDS[-1][0] if self.firm else 1.0
             tied = (no[a[s]], no[b[s]], ties[0][s], ties[1][s] / as_sure, ties[2][s], ties[3][s] / as_sure) if s.any() else None
-            loose = as_sure * (torch.tensor(ties[4][s], dtype=torch.float64, device=self.device) if self.alone and s.any() else SLIPS)
+            loose = as_sure * torch.tensor(ties[4][s], dtype=torch.float64, device=self.device) if s.any() else None
             r, v, _, _ = solve(R[who], t[who], X[ids], no[of[k]], j, q[k], z[k], self.focal, self.device, tied, rounds=steps, px=px, loose=loose, say=False, rest=self.rest, enough=enough)
             R, t = carried(R0, t0, when, there, r[no[there]], v[no[there]])
         self.wanted = False

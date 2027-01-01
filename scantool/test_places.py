@@ -243,6 +243,59 @@ def test_the_way_does_not_hang_on_a_map_that_did_not_last():
     assert apart(p.solve(Mend())[2], true) < 0.01
     assert p._begun(p.keys) == list(range(1, 31))
     assert p._begun(p.keys[:8]) == list(range(1, 8)) and p._begun(p.keys[:1]) == [0]  # none has lasted yet
+
+
+LOST, FOUND = 24, 30  # pictures
+
+
+def lost_and_found(strays=None, nudged=None):
+    """The way is lost, goes on for some pictures in another map of the tracker, and then from the board in a third. `strays`: what the tracker has wrong in the middle of the
+    second map, where nothing else says how the one half of the pictures lies to the other. `nudged`: how a hand moved the board before the third."""
+    p, true = past_a_wall(n=100)
+    p.keys, middle = p.keys[:44], (LOST + FOUND) // 2
+    for i, k in enumerate(p.keys):
+        k.leg = int(i >= LOST) + int(i >= FOUND)
+        if strays is not None and middle <= i < FOUND:
+            k.pose = k.pose @ strays
+        if nudged is not None and i >= FOUND:
+            k.pose = k.pose @ nudged
+    p.links = {(x, y): v for (x, y), v in p.links.items() if y < 440 and (strays is None or not x < 10 * middle <= y)}
+    return p, true[:44]
+
+
+@pytest.mark.parametrize("firm", [False, True])
+def test_a_map_begun_at_the_board_lies_where_the_board_has_it(firm):
+    """And not where a short piece has it that lies between it and what was seen before, and went astray."""
+    p, true = lost_and_found(strays=turned(1, by=(0.03, 0.03, 0)))
+    p.firm = firm
+    assert apart(p.solve(Mend())[2][FOUND:], true[FOUND:]) < 0.015
+    with mock.patch.object(Places, "by_board", lambda self, keys: []):
+        assert apart(p.solve(Mend())[2][FOUND:], true[FOUND:]) > 0.05
+
+
+@pytest.mark.parametrize("firm", [False, True])
+def test_pictures_that_show_one_place_know_better_than_a_board_that_was_moved(firm):
+    p, true = lost_and_found(nudged=turned(8, by=(0.15, 0, 0)))
+    p.firm = firm
+    assert apart([k.pose for k in p.keys[FOUND:]], true[FOUND:]) > 0.1 and apart(p.solve(Mend())[2][FOUND:], true[FOUND:]) < 0.02
+
+
+def test_what_the_board_has_is_told_of_the_first_seconds_of_every_later_map():
+    p, _ = lost_and_found()
+    for k in p.keys[40:]:
+        k.t += places.BEGUN_S
+    ties = p.by_board(p.keys)
+    assert [t[:2] for t in ties] == [(0, i) for i in range(LOST, 40)]
+    for i, j, turn, sure, move, near in ties:
+        assert np.allclose(turn @ p.keys[i].pose[:3, :3], p.keys[j].pose[:3, :3]) and np.allclose(turn @ p.keys[i].pose[:3, 3] + move, p.keys[j].pose[:3, 3])
+    sure, near = [t[3] for t in ties], [t[5] for t in ties]
+    for x, least in ((sure, np.radians(places.BOARD[0])), (near, places.BOARD[1])):  # the longer the tracker went on alone the less it is sure of
+        assert x[0] == x[FOUND - LOST] == least and (np.diff(x[:FOUND - LOST]) > 0).all() and (np.diff(x[FOUND - LOST:]) > 0).all()
+    assert not p.by_board(p.keys[:LOST]) and not p.by_board([])
+    p.keys[0].leg = 3  # a map that did not last, before the one the way hangs on
+    assert p.by_board(p.keys)[0][:2] == (0, 1)
+    p.alone = True
+    assert not p.by_board(p.keys)
     p.firm = False
     assert p._begun(p.keys) == [0]
 

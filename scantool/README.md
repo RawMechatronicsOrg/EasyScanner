@@ -414,6 +414,12 @@ after that run was only played on a card of the lab, with the depths of a record
   tracker's motion than six times its doubt stays with the tracker, unless two places known again say otherwise; that piece is then 5 cm off, as the tracker has it. Of faults put
   into real ways this stops four in five of 1 degree and 30 mm and nearly all of 2 degrees and more. The six was chosen on both walks, and no third has confirmed it. Of
   66 ways solved from pieces of both it held back 2 pictures of one, and no way was worse for it.
+- **After the way was lost and found at the board** the solve could carry off all that came after, with `--steady` and without, and with or without `--firm`: it knew nothing of the board, and hung the new map
+  on the short piece of the way that lay between, where the tracker was up to 0.39 m off. Now it knows how the board has the two maps to each other, and each map is believed or
+  not for itself. In one of five recorded plays that was the fault: the last two minutes, which the tracker had to 5 to 9 mm, came out 30 to 54 mm and 1.5 deg off, without `--firm` up to 131 mm
+  and 4.5 deg; now 5 to 11 mm and 0.3 deg either way. The other four are as good as before. (Solved again from the recorded pictures, at the times of a live walk; not a live walk itself.)
+- **So the board must lie still also while you are lost.** If a hand moves it then, the pictures know better only where the new map shows places that were seen while the way was sure:
+  moved on paper by 30 to 150 mm in two plays, one stayed 4 mm off at every distance, in the other the rest of the room went with the board; before this the other was right too.
 - With no board it was tried on made-up walks only.
 
 ### A larger room
