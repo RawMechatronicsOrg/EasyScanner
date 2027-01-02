@@ -43,6 +43,11 @@ impl Room {
 
     /// `file`: a `room.ply`, whose surface it is then, or a `things.json` with the `room.ply` it names beside it, if there is one.
     pub fn read(file: &Path) -> Result<Room, String> {
+        // its room.json says so: then all of it stands turned against the board, and a tracker would be told of walls where there are none
+        let told = std::fs::read(file.with_file_name("room.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        if told.is_some_and(|r| r["hangs"] == true) {
+            return Err(format!("{}: its board hung on a wall, and the twin knows only rooms whose board lay", file.display()));
+        }
         let things = if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("ply")) { skin::of(file, None)? } else { things::of(file)? };
         if things.is_empty() {
             return Err(format!("{}: there is nothing in it to see", file.display()));
@@ -107,5 +112,18 @@ mod tests {
         let said = open(&file).unwrap_err();
         std::fs::remove_file(&file).unwrap();
         assert!(said.contains("nothing in it"), "{said}");
+    }
+
+    #[test]
+    fn a_room_whose_board_hung_is_refused() {
+        let folder = std::env::temp_dir().join(format!("easyscanner-hung-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("things.json"), r#"{"room": null, "things": []}"#).unwrap();
+        for (told, why) in [(r#"{"hangs": true, "points": 5}"#, "hung on a wall"), (r#"{"points": 5}"#, "nothing in it")] {
+            std::fs::write(folder.join("room.json"), told).unwrap();
+            let said = open(&folder.join("things.json")).unwrap_err();
+            assert!(said.contains(why), "{said}");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

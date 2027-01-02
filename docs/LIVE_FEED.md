@@ -46,6 +46,7 @@ table may change at any time.
 | `t`, `since` | Seconds of the film, now and when the first pose came. `t - since` is how long the walk goes |
 | `walked_m` | Metres walked, a hand's tremble left out |
 | `hangs` | True where the board hangs on a wall. It is known with the first pose; until then `grid` is that of a board that lies, and nothing is in it |
+| `from_board` | With `hangs`: three rows of three, what turns a place in the board's frame, z into the board, to the room's with z down |
 | `frames`, `used`, `poor` | Frames that came; pictures in the room; pictures left out, for the laser told too little of them |
 | `behind_ms` | From a frame's coming to its being in the room, the median of the last sixty |
 | `drawn_ms` | How long ago the newest picture came that is in the points of `/cloud`. During the walk only |
@@ -101,7 +102,8 @@ places are. It points to the side the surface was seen from.
 | `apart` | On a walk without a board: this stretch does not yet lie anywhere in the room, and the pose is a guess |
 
 The pose is already mended as the room is. That of the host's `/frame` ([REMOTE.md](REMOTE.md#what-it-sees---view)) is the tracker's own, some centimetres off it
-after a minute; that is also where the picture is to be had.
+after a minute, and where the board hangs (`hangs`) in another frame, the board's; `from_board` of the state turns that into the room's, z down. That is also where the
+picture is to be had.
 
 ## In Python
 

@@ -386,7 +386,8 @@ impl Boardless {
 
     /// With no board: the number of the part of the walk the last pose is in, 0 for the first map; which way is down in its frame; and
     /// where on the first map every part laid so far is, `x_map = r x_part + t`. They are all told each time, so who misses a frame misses
-    /// none. In a room with a board it is which way is down in the board's frame alone, for the board may hang on a wall.
+    /// none. In a room with a board it is which way is down alone, for the board may hang on a wall: in the board's frame, but for a part that is not laid on its map
+    /// yet, where it is in that part's.
     pub fn part(&self) -> Option<Value> {
         let f = self.follower.as_ref().filter(|f| f.no_board || f.room)?;
         if !f.no_board {

@@ -56,6 +56,7 @@ SOME = {False: 400, True: 100}  # frames put together anew at a time: by then th
 HELD = 10  # of so many pictures one is not used, but asked: its laser's points are held against the room
 # the room's corners, m: in the board's frame, or, with no board, where the camera began, for a room reaches behind it too: 125 million cubes of 11 bytes, 1.3 GB
 LIMITS = {False: ((-4, -4, -2.4), (4, 4, 1.2)), True: ((-4, -5, -2.4), (6, 5, 1.8))}
+FULL_TRIES = 10  # half a second apart
 CUT_OFF = 0.02  # of what the laser saw: if more lies outside it is said
 WALL = (-4.5, -6, -2.6), (4.5, 0.6, 2.6)  # where the board hangs on a wall: along it, into it and down (walk.standing). Before the wall is the room, behind it next to nothing
 WIDE = (-20, -20, -5), (20, 20, 4)  # with --steady, where only what has a surface takes memory: a house, a floor above and one below
@@ -212,10 +213,12 @@ class Build:
             return
         if self.into_room is None:
             self.into_room = np.eye(4)
+            if shot.down is None:
+                print("nobody says which way is down: the board is taken for lying", flush=True)
             if shot.down is not None and (R := standing(shot.down)) is not None:
                 self.into_room[:3, :3] = R
                 print(f"the board hangs: down is {np.round(shot.down, 2).tolist()} in its frame, and the room is put upright", flush=True)
-                self.stats["hangs"] = True
+                self.stats["hangs"], self.stats["from_board"] = True, R.round(6).tolist()
                 if wall := getattr(self.a, "wall", None):
                     self.a.low, self.a.high = wall
                     self.begin_anew()
@@ -223,9 +226,22 @@ class Build:
             shot.told, shot.pose = shot.pose, shot.pose @ self.into_room.T
 
     def begin_anew(self):
-        """Another room, of the size that is asked for now, before there is anything in it."""
-        self.room = self.empty()
-        self.skin = Skin(self.room, self.skin.pictures)
+        """Another room, of the size that is asked for now, before there is anything in it. The one before gives its memory back first, so the card need not hold two; and where
+        that is full for a moment the walk does not end for it."""
+        old, pictures = self.room, self.skin.pictures
+        with self.skin.drawing:  # of a room that nobody has told anything nothing is drawn, so nobody misses what goes here
+            for name in ("far", "weight", "colour", "who"):
+                setattr(old, name, torch.empty(0, device=old.device))
+        for left in range(FULL_TRIES, -1, -1):
+            torch.cuda.empty_cache()
+            try:
+                self.room = self.empty(old.device)
+                break
+            except torch.OutOfMemoryError:
+                if not left:
+                    raise
+                time.sleep(0.5)
+        self.skin = Skin(self.room, pictures)
 
     def broke(self, e):
         """What came till now is still a room."""

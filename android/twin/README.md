@@ -27,7 +27,8 @@ target/release/easyscanner-twin replay <capture> --boardless <boardless.json> --
 - `--twin-helps`: also, what the room hides is not looked for, and is none of the points that were missed.
 - Without `--twin`: nothing is asked.
 
-The twin is in the board's frame. So the board lies where it lay when the room was built, and with `--no-board` there is none.
+The twin is in the board's frame. So the board lies where it lay when the room was built, and with `--no-board` there is none. A room whose board hung on a wall is turned
+against the board (`hangs` in its `room.json`), and is refused.
 Where the board was put elsewhere the twin is wrong as a whole; `twin_line` below shows it at once, and nothing else does.
 
 `twin-ask <file> < rays > answers` asks the same room for a program of another kind: six little-endian f64 a ray (the eye, where

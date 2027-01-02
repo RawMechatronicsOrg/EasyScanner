@@ -171,6 +171,9 @@ class Steady(AtTheEnd):
     def empty(self, device=None):
         return Sums(self.a.low, self.a.high, self.a.voxel, device or self.room.device)
 
+    def begin_anew(self):
+        raise RuntimeError("the loop holds on to its room: --steady has the wide one, which does for a board on a wall too")
+
     # ── the live path ──
 
     def take(self, *x):

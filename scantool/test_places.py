@@ -754,7 +754,7 @@ def test_poses_are_put_upright_where_the_board_hangs_and_left_alone_where_it_lie
         P = s.pose
         b.put_upright(s)
         assert s.told is P and np.allclose(s.pose[:3, :3] @ standing([0, 1, 0]), P[:3, :3]) and np.allclose(s.pose[:3, 3], P[:3, 3])
-        assert begun == [build.WALL[0]] and b.stats == {"hangs": True} and b.a.high == build.WALL[1], k
+        assert begun == [build.WALL[0]] and b.stats == {"hangs": True, "from_board": standing([0, 1, 0]).round(6).tolist()} and b.a.high == build.WALL[1], k
     begun.clear()
     b = builder(a=Namespace(low=(-1, -1, -1), high=(1, 1, 1), wall=None))  # who says how large the room is is heard
     b.put_upright(shot([0, 1, 0]))
@@ -790,9 +790,20 @@ def test_a_room_with_its_board_on_a_wall_stands_upright():
     with tempfile.TemporaryDirectory() as out, mock.patch.multiple(build, Walk=lambda *_: film, Farm=lambda *_: cards, cards=lambda *_: [], AGAIN_S=0.5):
         a = Namespace(live=None, capture="", way="", walk="", farm="", out=out, rate=30, new=3, pace=1000.0, start=0, until=None, voxel=0.02, low=(-2, -2, -0.6), high=(2, 2, 0.3), wall=((-2, -2, -1.6), (2, 2, 1.6)), pictures=150, no_board=False, firm=True, seen=False)
         b = film.built = build.Build(a)
-        b.run()
+        first, empty, full = b.room, b.empty, [torch.OutOfMemoryError("for a moment")] * 2
+
+        def once_it_is_not_full(device=None):  # the card is full just then
+            if full:
+                raise full.pop()
+            return empty(device)
+        b.empty, broke = once_it_is_not_full, []
+        with mock.patch.object(threading, "excepthook", lambda x: broke.append(x.exc_value)):
+            b.run()
         b.log.close()
         s = json.loads((Path(out) / "room.json").read_text())
+    assert not broke, "who draws goes on drawing"
+    assert not full and not first.far.numel() and b.room is not first, "the first has given its memory back"
+    assert np.allclose(np.array(s["from_board"]) @ film.down / np.linalg.norm(film.down), [0, 0, 1], atol=1e-5)
     X = b.room.surface()[0]
     assert np.quantile(np.abs(np.abs(X) - [1.5, 1.5, 1.2]).min(1), 0.95) < 0.02 and (np.ptp(X, 0) > [2.9, 2.9, 1.5]).all(), "its walls are where they are, and all there"
     assert s["hangs"] and s["grid"]["low"] == [-2, -2, -1.6] and s["cut_off"] < 0.01 and not s.get("broken") and not s.get("unsettled")

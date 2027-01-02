@@ -236,6 +236,8 @@ class Skin:
     def _update(self, most, least, all_of_it):
         changed = self.room.changed.flatten()
         ids = torch.nonzero(changed > (0 if all_of_it else 40))[:, 0]
+        if not len(ids):  # split would give one part all the same, and a room that gave its memory back has nothing to look at
+            return 0
         left = max(0, len(ids) - most)
         if left:
             ids = ids[changed[ids].topk(most).indices]
