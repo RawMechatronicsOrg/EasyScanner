@@ -25,8 +25,10 @@ There are three ways to scan with it:
 | **Guided from a PC** ([research/lines](research/lines/README.md)) | A thing on the board, in a dark room: flashes in step with the camera freeze the hand's shake, the scan goes on where the board is hidden, and a closed, coloured model comes out | The same, a PC, a flash controller ([strobe](strobe/README.md)) |
 | **[Scan Tool](scantool/README.md)** (advanced) | A room, built up on the screen while you walk through it | All of that, one or more graphics cards and a depth model that you set up yourself |
 
-The second and the third are research, in one workshop with one phone; the third
-has so far run on the film of a walk, not yet with a phone in the hand.
+The second and the third are research, in one workshop with one phone. The third
+has walked through that workshop live: on 2 January 2027 a room of 3.5 x 2.6 m in
+four minutes, about 0.6 % too small by two shelves of known size
+([how it went](scantool/README.md#a-live-walk-held-against-two-shelves)).
 
 The second takes [two phones on one mount](docs/TWO_PHONES.md) as well, lit by
 the same flashes, the laser between them. **Tried on rendered films and with
@@ -43,7 +45,7 @@ profile you have on the shelf.
 calibration and a hand-held scan exported as PLY ([first scan](#first-scan-on-a-real-phone)).
 On the emulator the engine's end-to-end tests put the camera within
 0.07–1.3 mm at ~500 mm and the laser plane within 0.005°; the accuracy of
-real scans has not been measured yet. There are ready
+real scans by the app alone has not been measured yet. There are ready
 [APKs](https://github.com/RawMechatronicsOrg/EasyScanner/releases), the
 [assembly](cad/assembly/README.md) (STEP, FreeCAD, glTF) and printable
 [ChArUco boards](#charuco-boards) from A4 to A0 with their generator.

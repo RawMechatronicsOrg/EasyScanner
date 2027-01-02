@@ -591,6 +591,38 @@ All of this was with BASE. What a card does with it, 504 x 378: RTX 5060 Ti 30 m
 Tried and left out: stereo between the frames with the tracker's poses, to sharpen the net's depth. It made it worse, 29 mm
 off instead of 15: the poses of frames a second apart are not good to a pixel.
 
+### A live walk, held against two shelves
+
+2 January 2027, a phone in the hand: 4:00, 36 m, a workshop of 3.5 x 2.6 m, `--firm`, the board on a wall, the camera and the laser calibrated on the board
+just before; one RTX 5060 Ti in this PC and three RTX 2060 SUPER in two others.
+
+| | |
+|---|---|
+| From a frame's coming to its being in the room | about 0.5 s, and up to 6 s while the room was put together anew beside it |
+| The way | held for three minutes, then lost for 47 s with no board in sight; found again a second after the board was seen |
+| After the walk | 29 s |
+| Points | 1.7 million |
+| The laser's points that were not used, from the surface, median and 90 % | 8, 30 mm |
+
+The last two rows are of the room built again from the film of that walk. Live the opposite wall was cut off: the builder took the board for lying and reached 2.4 m from it.
+Since then the phone's sensors tell which way is down.
+
+**How true it is** was measured in the cloud, in the pictures with their poses and by the laser's points, against two KALLAX shelves (by IKEA 1465 mm long and high, holes 350 mm apart)
+and the board by a ruler; in the second column with the lens and the laser calibrated by the walk itself (`calibrate.py --anyway`: it had refused, for two corners
+of the picture and one end of the line were seen too seldom). That calibration is of the same walk it is judged by, so this is no proof that it does as well on another.
+
+| | Calibrated on the board | By the walk | True |
+|---|---|---|---|
+| Long shelf, length | 1452 ± 3 mm | 1457 ± 2 | 1465 |
+| It is longer at the top than at its foot by | 4.4 mm | 0.2 | 0 |
+| Tall shelf, height | 1458 ± 10 | 1456 ± 6 | 1465 |
+| Holes, across and up | 348.9, 348.2 | 349.3, 348.0 | 350 |
+| The board's squares | 43.54 | 43.69 | 43.8 |
+| The laser puts a wall too near by, for each metre further off | 15 mm | none found | |
+
+So the room is some 0.6 % too small, and much of that is the laser's plane: on the board, from near, it comes out short further off, by 0.5 % at a metre in the middle of the line and
+1.8 % at its left end. [Calibrate by a walk](#calibrate-for-a-room) before you measure anything. Where the other 0.4 % go is not known.
+
 ### Without a board
 
 The same two rooms with the board painted out of the film from the first picture to the last, and nothing of it told to anybody: the walk of
@@ -653,8 +685,8 @@ one map of four was 8 % too large, and both agreed. That is why the walk is to b
 
 ## Not there yet
 
-- **A walk without a board with a live phone**, and any walk outdoors. With a board one was walked live, on 2026-12-29; without one all that comes after
-  the phone has run on films.
+- **A walk without a board with a live phone**, and any walk outdoors. With a board two were walked live, on 2026-12-29 and on
+  [2027-01-02](#a-live-walk-held-against-two-shelves); without one all that comes after the phone has run on films.
 - `--steady` is off by default until it has been walked live: so far it had only films. What speaks against it stands [above](#a-room-that-is-put-right-all-the-time).
 - About a twentieth of the surface still stands there twice. Where a slip lies between two of the pictures that are compared, the few
   frames between them are moved by a guess; and where no line of the laser ever came the net alone tells the depth.
