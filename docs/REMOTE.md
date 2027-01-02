@@ -154,6 +154,9 @@ And a program that draws this room as the phone would see it gives a film of it:
 `204` when there is nothing newer. Nothing is kept until somebody has asked
 once. The guides on the PC and the [Scan Tool](../scantool/README.md) live on it.
 
+With `--room` and a board the line of JSON of `/frame` has one more key, `down`: which way is down in the board's frame, `[x, y, z]`, a unit vector, for the board may hang on a wall.
+It is there once the sensors tell.
+
 ### A walk with no board
 
 With `--boardless <file> --room --no-board` ([android/README.md](../android/README.md#scanning-on-without-the-board))

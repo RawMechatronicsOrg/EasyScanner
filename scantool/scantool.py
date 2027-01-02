@@ -552,7 +552,7 @@ class ScanTool(room.Room):
         more = f"\n{n} stretch{'es' if n > 1 else ''} of the walk, {out.get('seconds') or 0:.0f} s, {'are' if n > 1 else 'is'} left out: nothing in {'them' if n > 1 else 'it'} was seen twice." if (n := out.get("stretches") or 0) else ""
         more += f"\nMade without a board, for reference and not for measuring: {TRUE_TO}." if bare else ""
         size = r.get("room") or {}
-        more += "\nPart of what you saw lies further out than the room reaches, and is left out." if size.get("outside") else ""
+        more += "\nPart of what you saw lies further out than the room reaches, and is left out." if size.get("outside") or (r.get("cut_off") or 0) > 0.02 else ""
         more += "\nThe graphics card was full: some of what you saw is missing." if size.get("full") else ""
         self.show("room", "The room is ready", ("It broke off before the walk was over: what there was till then is kept." if r.get("broken") else "It is as it was built during the walk: it could not be straightened. A wall seen twice, minutes apart, can stand there double." if r.get("unsettled") else "Built during the walk, then straightened by the places you came back to." if r.get("known_again") else "Built during the walk, then straightened by all the laser saw. No place was seen twice, so what the walk drifted is still in it.") + more, view="room", done=True, progress=None, no_board=bare,
                   nums=[["walk", f"{int(t) // 60}:{int(t) % 60:02d}"], ["walked, m", number(r.get("walked_m"), 1)], ["points", number(r["points"])], ["off the laser, mm", number(off.get("median_mm"), 0)], ["90% within, mm", number(off.get("p90_mm"), 0)], ["pictures used", number(r["used"])]],

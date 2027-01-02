@@ -386,9 +386,13 @@ impl Boardless {
 
     /// With no board: the number of the part of the walk the last pose is in, 0 for the first map; which way is down in its frame; and
     /// where on the first map every part laid so far is, `x_map = r x_part + t`. They are all told each time, so who misses a frame misses
-    /// none.
+    /// none. In a room with a board it is which way is down alone, for the board may hang on a wall: in the board's frame, but for a part that is not laid on its map
+    /// yet, where it is in that part's.
     pub fn part(&self) -> Option<Value> {
-        let f = self.follower.as_ref().filter(|f| f.no_board)?;
+        let f = self.follower.as_ref().filter(|f| f.no_board || f.room)?;
+        if !f.no_board {
+            return f.down().map(|d| json!({"down": d}));
+        }
         Some(json!({"part": f.part, "down": f.down(), "laid": f.laid.iter().map(|j| json!({"part": j.part, "r": j.by.r, "t": j.by.t})).collect::<Vec<_>>()}))
     }
 
@@ -1026,7 +1030,7 @@ impl Follower {
             if o.how == How::Apart || self.no_board {
                 l.insert("part".into(), json!(self.part));
             }
-            if self.no_board {
+            if self.no_board || self.room {
                 l.insert("down".into(), json!(self.down()));
             }
             if self.twin.is_some() {
@@ -1753,13 +1757,13 @@ mod tests {
         synth::pose(420.0 + s(15.0, 0.8, 0.0), 0.3 + s(0.16, 0.9, 0.0), s(0.2, 0.7, 1.0), 0.1 + s(0.08, 0.5, 2.0), [s(14.0, 0.6, 0.5), s(10.0, 0.8, 2.0)])
     }
 
-    /// What the gyroscope (rad/s) and the accelerometer (m/s2) of a phone on the way `at` tell at `t`.
-    fn felt(at: &dyn Fn(f64) -> Pose, t: f64) -> [V3; 2] {
+    /// What the gyroscope (rad/s) and the accelerometer (m/s2) of a phone on the way `at` tell at `t`; `falls`: what things fall by in the board's frame, mm/s2.
+    fn felt(at: &dyn Fn(f64) -> Pose, t: f64, falls: V3) -> [V3; 2] {
         let h = 2e-3;
         let place = |t: f64| add(at(t).camera_position(), mat_t_vec(&at(t).r, LEVER));
         let w = scale(log(&mat_mul(&at(t + h).r, &transpose(&at(t - h).r))), -0.5 / h);
         let a = scale(sub(add(place(t + h), place(t - h)), scale(place(t), 2.0)), 1.0 / (h * h));
-        let f = mat_vec(&at(t).r, sub(a, [0.0, 0.0, 9810.0]));
+        let f = mat_vec(&at(t).r, sub(a, falls));
         [mat_t_vec(&AXES, w), scale(mat_t_vec(&AXES, f), 1e-3)]
     }
 
@@ -1774,6 +1778,8 @@ mod tests {
         cfg: Value,
         /// The sensors have told up to here, s; `None`: there are none.
         sent: Option<f64>,
+        /// What things fall by in the board's frame, mm/s2.
+        falls: V3,
         /// How long a frame is read, ns, and what is told of it.
         skew: i64,
         meta: FrameMeta,
@@ -1830,6 +1836,7 @@ mod tests {
                 cfg,
                 dir,
                 sent: Some(-0.5),
+                falls: [0.0, 0.0, 9810.0],
                 skew: 0,
                 meta: FrameMeta::default(),
                 sees: true,
@@ -1912,7 +1919,7 @@ mod tests {
                 for (i, kind) in [KIND_GYRO, KIND_ACCEL].into_iter().enumerate() {
                     for k in 0..n {
                         let s = from + 0.005 * k as f64;
-                        self.b.imu(kind, &[T0 + (s * 1e9) as i64], &felt(&way, s)[i].map(|v| v as f32));
+                        self.b.imu(kind, &[T0 + (s * 1e9) as i64], &felt(&way, s, self.falls)[i].map(|v| v as f32));
                     }
                 }
                 self.sent = Some(from + 0.005 * n as f64);
@@ -2576,6 +2583,28 @@ mod tests {
             seen.clear();
             seen.extend(rays.iter().map(|r| Some(-eye[2] / r[2]).filter(|far| *far > 0.0).map(|far| easyscanner_track::twin::Surface { far, normal: [0.0, 0.0, -1.0], of: 7 })));
         }
+    }
+
+    /// Who builds the room has to know whether the board lies or hangs on a wall. A table's scan does not ask.
+    #[test]
+    fn in_a_room_with_a_board_it_is_told_which_way_is_down_in_its_frame() {
+        for (name, falls) in [("lies", [0.0, 0.0, 9810.0]), ("hangs", [0.0, 9810.0, 0.0])] {
+            let mut r = Rig::new(name, None);
+            (r.room, r.falls) = (Some(carpet()), falls);
+            r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, best: None, twin: None, wait: true }, &r.dir, &r.cfg).unwrap();
+            r.until(14.0, |f| f.began.is_some());
+            let to = r.t + ROOM_BOARD_S + 1.0;
+            while r.t < to {
+                r.next();
+            }
+            let told = r.b.part().unwrap();
+            let down: V3 = serde_json::from_value(told["down"].clone()).unwrap();
+            assert!(norm(sub(down, scale(falls, 1.0 / 9810.0))) < 2f64.to_radians() && told.as_object().unwrap().len() == 1, "{name}: {told}");
+            r.b.follower = None;
+            let log = fs::read_to_string(r.dir.join(LOG_JSONL)).unwrap();
+            assert!(log.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|l| l["pose"] == json!("map")).all(|l| l["down"].is_array() && l.get("part").is_none()), "{name}");
+        }
+        assert!(Rig::new("lies-table", None).b.part().is_none());
     }
 
     #[test]

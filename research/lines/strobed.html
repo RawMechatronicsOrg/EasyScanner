@@ -368,9 +368,9 @@ function draw(ms) {
   if (sc?.bearing != null && turns) goal.az = cam.az + wrap(sc.bearing + off - cam.az);      // the board turns on the screen as it does on the table, the phone stays before it
   for (const n of ["az", "el", "r"]) cam[n] += (goal[n] - cam[n]) * .09; cam.at = cam.at.map((x, i) => x + (goal.at[i] - x) * .09);
   matrix(); gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
-  const dark = live.dim, o = [], [bx, by, q] = B, e = q / 2, R = Math.hypot(mid[0], mid[1]) + 12;
-  if (!ui.no_board) quad(o, [-e, -e, -1], [bx * q + e, -e, -1], [bx * q + e, by * q + e, -1], [-e, by * q + e, -1], dark ? [.1, .085, .065, 1] : [.115, .115, .115, 1]);
-  if (!ui.no_board) for (let y = 0; y < by; y++) for (let x = 0; x < bx; x++) if ((x + y) % 2) quad(o, [x * q, y * q, -.6], [x * q + q, y * q, -.6], [x * q + q, y * q + q, -.6], [x * q, y * q + q, -.6], dark ? [.03, .027, .022, 1] : [.05, .05, .05, 1]);
+  const dark = live.dim, o = [], [bx, by, q] = B, e = q / 2, R = Math.hypot(mid[0], mid[1]) + 12, lies = !ui.no_board && !(v === "room" && A.state?.hangs);      // one on a wall is in the room itself
+  if (lies) quad(o, [-e, -e, -1], [bx * q + e, -e, -1], [bx * q + e, by * q + e, -1], [-e, by * q + e, -1], dark ? [.1, .085, .065, 1] : [.115, .115, .115, 1]);
+  if (lies) for (let y = 0; y < by; y++) for (let x = 0; x < bx; x++) if ((x + y) % 2) quad(o, [x * q, y * q, -.6], [x * q + q, y * q, -.6], [x * q + q, y * q + q, -.6], [x * q, y * q + q, -.6], dark ? [.03, .027, .022, 1] : [.05, .05, .05, 1]);
   if (sc || v === "place") (sc?.sides || Array(8).fill(0)).forEach((s, i) => {
     const a = i * Math.PI / 4 + .025, b = (i + 1) * Math.PI / 4 - .025; arc(o, R, R + 30, a, b, [.3, .24, .16, .55]); if (s > 0) arc(o, R, R + 30, a, a + (b - a) * s, [...GREEN, s >= 1 ? .75 : .4], .8);
     if (sc && i === sc.to) arc(o, R - 8, R + 38, a, b, [...AMBER, still ? .6 : .35 + .35 * Math.sin(ms / 260)], 1);

@@ -1,5 +1,5 @@
 """A recorded walk through a room as it came: each frame without the lens, where the tracker had the camera then, and the
-laser's line with its ranges. World: the board's, metres, OpenCV's axes (z into the board, so up is -z). With no board it is
+laser's line with its ranges. World: the board's, metres, OpenCV's axes (z into the board, so up is -z where it lies; where it hangs see `standing`). With no board it is
 the walk's own: it begins where the camera is, which looks along x, and z is down all the same."""
 
 import json
@@ -20,6 +20,7 @@ from shared.film import objects, pictures, records  # noqa: E402
 
 SIZE = 504, 378  # what the net is given
 UNTOLD = 9.0  # mm: how unsure a pose counts of which the tracker does not say it
+LIES = 0.82  # the cosine of 35 deg: a board that is tilted by no more lies, on a table that is not level or a book
 
 
 @dataclass
@@ -40,7 +41,8 @@ class Shot:
     doubt: float = 0.0  # what `unsure` has added up to till then: its square over the seconds
     part: int = 0  # with no board: the number of the tracker's map the pose is in, each in a world of its own
     laid: tuple = ()  # with no board: the parts that the tracker itself has laid on its first map till then: (part, (4, 4): x_first of x_part, m)
-    down: object = None  # with no board: which way is down in that map's world by the sensors till then, (3,)
+    down: object = None  # which way is down in that map's world by the sensors till then, (3,); with a board in the board's. None: nobody knows
+    told: object = None  # where the board hangs: `pose` as the tracker told it, in the board's frame; `pose` is in the room's (build.Build.put_upright)
     lasts: float = 0.0  # s since the frame before it in the same map
     beside: bool = False  # it lies between those that the net is asked for: only its line is taken
 
@@ -84,6 +86,18 @@ class Lens:
 
 
 TURNS = [np.eye(3), np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1.0]]), np.diag([-1.0, -1, 1]), np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1.0]])]
+
+
+def standing(down):
+    """The turn (3, 3) from the board's frame to the room's, whose z is down, where the board hangs on a wall or stands: x goes along the wall and y into it. None where it
+    lies: then the board's frame is the room's."""
+    z = np.asarray(down, float) / np.linalg.norm(down)
+    if z[2] > LIES:
+        return None
+    y = np.eye(3)[2 if abs(z[2]) < LIES else 1]  # into the wall; of a board on the ceiling along its side
+    y = y - z * (y @ z)
+    y /= np.linalg.norm(y)
+    return np.stack([np.cross(y, z), y, z])
 
 
 def quarters(pose, down=(0, 0, 1)):
