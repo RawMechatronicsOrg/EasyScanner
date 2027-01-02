@@ -609,7 +609,8 @@ Since then the phone's sensors tell which way is down.
 
 **How true it is** was measured in the cloud, in the pictures with their poses and by the laser's points, against two KALLAX shelves (by IKEA 1465 mm long and high, holes 350 mm apart)
 and the board by a ruler; in the second column with the lens and the laser calibrated by the walk itself (`calibrate.py --anyway`: it had refused, for two corners
-of the picture and one end of the line were seen too seldom). That calibration is of the same walk it is judged by, so this is no proof that it does as well on another.
+of the picture and one end of the line were seen too seldom). Both columns were measured alike, in one go; measured for itself before that, the same room gave
+1452 ± 4, 1459 ± 10 and 43.56, which are the numbers on the project's page. That calibration is of the same walk it is judged by, so this is no proof that it does as well on another.
 
 | | Calibrated on the board | By the walk | True |
 |---|---|---|---|
