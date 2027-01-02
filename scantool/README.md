@@ -97,7 +97,9 @@ calibrations of its own, in `room/` of the guide's folder, for its focus is anot
 1. it wakes the cards;
 2. you move the phone over the board for some fifteen seconds: the board gives the room its size, and the tracker learns what stands
    around. After that the board may leave the picture. Leave it where it lies: when it is seen again, what the map has drifted
-   since is taken out, and who is lost is found there. One that was carried away is not believed any more;
+   since is taken out, and who is lost is found there. One that was carried away is not believed any more.
+   It may hang on a wall too: the phone feels which way is down, and the room is put upright and reaches from that wall 6 m into the room and 4.5 m to either side.
+   From a board that lies it reaches 4 m to each side and 2.4 m up. What is further out is left out, and that is said (`build.py --low --high`, or [`--steady`](#a-larger-room));
 3. you walk, slowly and sideways, half a metre to two and a half from the walls, and come back to places from another side. The room
    grows on the screen. When it says that you are lost, go back to where you have been. Away from the screen, switch the voice on;
 4. a hand over the camera for two seconds ends it; else it ends after four minutes. Then the room is straightened: all of it is put

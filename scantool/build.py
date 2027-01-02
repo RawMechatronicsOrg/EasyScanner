@@ -38,7 +38,7 @@ from places import Places, upright
 from settle import APART_S, Frame, Mend, Past, Ruler, again, trust
 from skin import AWAY, BLOCK, FINE, Pictures, Skin
 from ties import believed
-from walk import SIZE, UNTOLD, Lens, Walk, quarters, without_specks
+from walk import SIZE, UNTOLD, Lens, Walk, quarters, standing, without_specks
 
 from shared import ply
 
@@ -56,6 +56,8 @@ SOME = {False: 400, True: 100}  # frames put together anew at a time: by then th
 HELD = 10  # of so many pictures one is not used, but asked: its laser's points are held against the room
 # the room's corners, m: in the board's frame, or, with no board, where the camera began, for a room reaches behind it too: 125 million cubes of 11 bytes, 1.3 GB
 LIMITS = {False: ((-4, -4, -2.4), (4, 4, 1.2)), True: ((-4, -5, -2.4), (6, 5, 1.8))}
+CUT_OFF = 0.02  # of what the laser saw: if more lies outside it is said
+WALL = (-4.5, -6, -2.6), (4.5, 0.6, 2.6)  # where the board hangs on a wall: along it, into it and down (walk.standing). Before the wall is the room, behind it next to nothing
 WIDE = (-20, -20, -5), (20, 20, 4)  # with --steady, where only what has a surface takes memory: a house, a floor above and one below
 FEED = 1  # which version of docs/LIVE_FEED.md the page below keeps to
 UP = np.array([1, -1, -1])  # the world the walk is in has z down; who asks gets it with z up
@@ -114,6 +116,7 @@ class Coming:
 
 
 class Build:
+    into_room = None  # (4, 4): what takes the board's frame to the room's, once the first pose has told; the same where the board lies
     between, least = None, 1  # who hears of the laser's lines of the frames between those that the net is asked for; every so many frames at most it is
 
     def __init__(self, a):
@@ -182,6 +185,7 @@ class Build:
             try:
                 step, last = max(self.least, every(self.a.rate)), -np.inf
                 for shot in self.walk.shots(self.a.start, self.a.until, step if self.between is None else 1):
+                    self.put_upright(shot)
                     shot.beside = self.between is not None and shot.t - last < (step - 0.5) / 30
                     last = last if shot.beside else shot.t
                     first = first or (time.monotonic(), shot.t)
@@ -199,6 +203,29 @@ class Build:
         except Exception as e:
             self.broke(e)
         self.over = True
+
+    def put_upright(self, shot):
+        """Puts the pose of `shot` into the room's frame, in which down is down. The board's is that where the board lies, and nothing changes. Where it hangs on a wall the
+        room would lie on its side, the nets would be given pictures that do, and what is further than a room is high would be cut off: so there all is turned, and the room
+        reaches as far from a wall as from a table. That is told by the sensors with the first pose, before anything is in the room."""
+        if not shot.sure or self.alone:
+            return
+        if self.into_room is None:
+            self.into_room = np.eye(4)
+            if shot.down is not None and (R := standing(shot.down)) is not None:
+                self.into_room[:3, :3] = R
+                print(f"the board hangs: down is {np.round(shot.down, 2).tolist()} in its frame, and the room is put upright", flush=True)
+                self.stats["hangs"] = True
+                if wall := getattr(self.a, "wall", None):
+                    self.a.low, self.a.high = wall
+                    self.begin_anew()
+        if self.stats.get("hangs"):
+            shot.told, shot.pose = shot.pose, shot.pose @ self.into_room.T
+
+    def begin_anew(self):
+        """Another room, of the size that is asked for now, before there is anything in it."""
+        self.room = self.empty()
+        self.skin = Skin(self.room, self.skin.pictures)
 
     def broke(self, e):
         """What came till now is still a room."""
@@ -696,7 +723,7 @@ class Build:
 
     def where_pieces_lie(self):
         """Where the pieces of the cloud lie, m, z down."""
-        return {"low": list(self.a.low), "pieces": self.room.blocks, "side": BLOCK * self.a.voxel, "cube": self.a.voxel, "span": self.skin.span, "step": self.a.voxel / FINE}
+        return {"low": list((room := self.room).corner), "pieces": room.blocks, "side": BLOCK * self.a.voxel, "cube": self.a.voxel, "span": self.skin.span, "step": self.a.voxel / FINE}
 
     def card(self):
         """The memory of the card that has the room, MB: all of it; what this program uses: the room, the pictures for the colours, the solving; and what it could still take."""
@@ -731,22 +758,33 @@ class Build:
         shot = self.seen and self.seen[1]
         if not shot or not self.has_a_way(shot):
             return None
+        told = shot.pose if shot.told is None else shot.told
         if self.alone and shot.part not in self.inside:
-            return shot.pose, shot.part, None
-        return shot.pose, shot.part if self.alone else None, np.linalg.inv(shot.pose) @ self.mend.pose(shot.n, shot.pose) @ np.diag([*UP, 1.0])
+            return told, shot.part, None
+        return told, shot.part if self.alone else None, np.linalg.inv(told) @ self.mend.pose(shot.n, shot.pose) @ np.diag([*UP, 1.0])
 
     def cloud(self, have, most=6_000_000):
         """The version somebody has who takes this, <i8, and what they lack who have `have`: Skin.since."""
         version, body = self.skin.since(have, most)
         return np.array([version], "<i8").tobytes() + body
 
+    def held_back(self, mend, inside):
+        """The laser's points of the pictures held back, (n, 3), m, in the room."""
+        X = [Lines.world(s.line, self.walk.lens.K, mend.pose(s.n, s.pose)) for s, k in zip(self.held, self.within([s.n for s in self.held], inside)) if k and len(s.line)]
+        return np.concatenate(X) if X else np.zeros((0, 3))
+
+    def cut_off(self):
+        """What share of what the laser saw lies further out than the room reaches, and is not in it."""
+        X, low = self.held_back(self.mend, self.inside), np.array(self.room.corner)
+        return round(float(((X < low) | (X > low + np.array(self.room.dim) * self.room.size)).any(1).mean()), 3) if len(X) else 0.0
+
     def judge(self, room, mend, inside):
         """How far the laser's points of the pictures held back are from the surface of `room`, put together by `mend` of the legs `inside`."""
         P, _, _ = room.surface()
-        X = [Lines.world(s.line, self.walk.lens.K, mend.pose(s.n, s.pose)) for s, k in zip(self.held, self.within([s.n for s in self.held], inside)) if k and len(s.line)]
-        if not len(P) or not X:
+        X = self.held_back(mend, inside)
+        if not len(P) or not len(X):
             return {}
-        X = np.concatenate(X)[::5]
+        X = X[::5]
         d = cKDTree(P).query(X, distance_upper_bound=0.3, workers=-1)[0]
         near = np.isfinite(d)
         if not near.any():
@@ -799,7 +837,9 @@ class Build:
         top = (picture.shape[0] - h) // 2
         cv2.imwrite(str(out / "room.jpg"), cv2.resize(picture[top:top + h], (480, 360), interpolation=cv2.INTER_AREA))
         s["size_mm"] = (1000 * (np.quantile(P, 0.995, 0) - np.quantile(P, 0.005, 0))).round().tolist() if len(P) else None
-        s["took_s"], s["judged"] = round(took, 1), self.judge(self.room, self.mend, self.inside)
+        s["took_s"], s["judged"], s["cut_off"] = round(took, 1), self.judge(self.room, self.mend, self.inside), self.cut_off()
+        if s["cut_off"] > CUT_OFF:
+            print(f"! {100 * s['cut_off']:.0f} % of what the laser saw lies further out than the room reaches, and is left out: --low and --high say how far that is", flush=True)
         if self.alone and (out_of_it := set(self.legs) - self.inside):
             s["left_out"] = {"stretches": len(out_of_it), "seconds": round(sum(self.spent.get(k, 0) for k in out_of_it), 1)}
         if self.album:
@@ -872,7 +912,7 @@ def parser():
     p.add_argument("--until", type=float, metavar="S")
     p.add_argument("--voxel", type=float, default=0.015, metavar="M", help="the side of a cube; the points are a third of it apart")
     p.add_argument("--no-board", action="store_true", help="there was none anywhere: the way is in a world of its own, and in parts, each in another, that have yet to find together")
-    p.add_argument("--low", type=float, nargs=3, metavar=("X", "Y", "Z"), help="the room's corner in the board's frame, m, z down; with --no-board from where the camera began, x ahead")
+    p.add_argument("--low", type=float, nargs=3, metavar=("X", "Y", "Z"), help="the room's corner in the board's frame, m, z down; where the board hangs x along the wall, y into it; with --no-board from where the camera began, x ahead")
     p.add_argument("--high", type=float, nargs=3, metavar=("X", "Y", "Z"))
     p.add_argument("--pictures", type=int, default=420, help="full pictures kept on the card for the colours, 5 MB each")
     p.add_argument("--seen", action="store_true", help="leaves what label.py needs beside the room, some 0.3 GB for four minutes")
@@ -884,12 +924,19 @@ def parser():
     return p
 
 
+def sized(a):
+    """The arguments with how far the room reaches: who says it is heard, and the wide one of --steady is wide enough either way."""
+    a.wall = None if a.low or a.high or a.steady == "walk" else WALL
+    a.low, a.high = (x or y for x, y in zip((a.low, a.high), WIDE if a.steady == "walk" else LIMITS[a.no_board]))
+    return a
+
+
 def main():
     p = parser()
     a = p.parse_args()
     if not (a.calibrations if a.live else a.capture and a.way and a.walk):
         p.error("either --live with --calibrations, or CAPTURE with --way and --walk")
-    a.low, a.high = (x or y for x, y in zip((a.low, a.high), WIDE if a.steady == "walk" else LIMITS[a.no_board]))
+    sized(a)
     sys.stdout.reconfigure(encoding="utf-8")
     Path(a.out).mkdir(parents=True, exist_ok=True)
     if a.steady:

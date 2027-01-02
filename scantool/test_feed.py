@@ -178,11 +178,17 @@ def test_the_builder_says_where_the_way_lies_as_it_tells_the_newest_frame():
     b = object.__new__(build.Build)
     b.alone, b.seen, b.walk = False, None, Namespace(lens=Namespace(K=np.eye(3)))
     assert b.where_way_lies() is None
-    shot = Namespace(n=9, t=1.0, sure=True, part=0, pose=pose, line=np.zeros((0, 3)), unsure=2.0)
+    shot = Namespace(n=9, t=1.0, sure=True, part=0, pose=pose, told=None, line=np.zeros((0, 3)), unsure=2.0)
     b.seen, b.mend = (0.0, shot), Mend([7], [pose], [solved], [])
     P, part, by = b.where_way_lies()
     now = np.array(b.now()["pose"])
     assert part is None and np.allclose(np.linalg.inv(P @ by)[:3], now, atol=2e-5) and np.allclose(now[:, 3], np.linalg.inv(solved)[:3, 3] * [1, -1, -1], atol=1e-4)
+    # where the board hangs the room is turned, and the tracker is told where it lies in the frame that the tracker has
+    told, W = shot.pose, turn(0.4, [0, 0, 0])[:, [2, 0, 1, 3]]
+    shot.told, shot.pose, b.mend = told, told @ W.T, Mend([7], [told @ W.T], [solved @ W.T], [])
+    P, part, by = b.where_way_lies()
+    assert P is told and np.allclose(np.linalg.inv(P @ by)[:3], b.now()["pose"], atol=2e-5) and np.allclose(by @ np.diag([1, -1, -1, 1]) @ W, np.linalg.inv(pose) @ solved)
+    shot.told, shot.pose, b.mend = None, pose, Mend([7], [pose], [solved], [])
     # with no board: a part that has just begun is nobody's yet; one that lies apart lies nowhere; one that is in the room lies as a whole where that has it
     b.alone, b.leg, b.legs, b.inside, shot.part = True, 0, [], frozenset(), 0
     assert b.where_way_lies() is None and not b.now()["sure"]  # not even the first has begun

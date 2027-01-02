@@ -687,6 +687,21 @@ class Film:
                 yield walk.Shot(n, n * 0.25, im, self.poses[n], np.c_[u, v, z[v, u]].astype(float), True, im[..., ::-1].copy())
 
 
+class Hung(Film):
+    """The same walk, told in the frame of a board that hangs on a wall: `down` is down there."""
+
+    def __init__(self, told, down):
+        from walk import standing
+        super().__init__(told)
+        self.down, self.turn = np.array(down, float), np.eye(4)
+        self.turn[:3, :3] = standing(down)
+
+    def shots(self, start, until, every):
+        for shot in super().shots(start, until, every):
+            shot.pose, shot.down = shot.pose @ self.turn, self.down
+            yield shot
+
+
 class Cards:
     """A net that sees every depth a third too large, and the more so to the right."""
 
@@ -701,6 +716,88 @@ class Cards:
         depth = [self.box.seen(v[2] @ np.linalg.inv(s.pose) @ self.film.true[s.n], v[0].shape[1] // 2, v[0].shape[0] // 2, build.half(v[1]))[1] for v, (_, s, _) in zip(new, batch)]
         depth = np.stack(depth) * (1.3 + 0.1 * np.linspace(-1, 1, depth[0].shape[1]))
         self.answers.put((job, self.workers[0], (depth * 4000).round().astype("<u2"), np.full(depth.shape, 9, np.uint8)))
+
+
+def test_a_board_that_hangs_has_a_room_of_its_own_frame():
+    from walk import LIES, standing
+    for down in ([0, 0, 1], [0.3, -0.2, 0.9], [0, 0.5, 0.87]):
+        assert standing(down) is None, "it lies, on a book perhaps"
+    for down in ([0, 1, 0], [-1, 0, 0], [0.02, 0.99, -0.06], [0.7, 0.7, 0.1], [0, 0.8, 0.6], [0, 0, -1], [0.1, 0.2, -0.95]):
+        R, z = standing(down), np.array(down) / np.linalg.norm(down)
+        assert np.allclose(R @ R.T, np.eye(3)) and np.linalg.det(R) == pytest.approx(1) and np.allclose(R @ z, [0, 0, 1])
+        into = R @ [0, 0, 1]
+        assert abs(z[2]) > LIES or into[1] > 0.5 and abs(into[0]) < 1e-9, "the wall lies ahead along y"
+
+
+def test_poses_are_put_upright_where_the_board_hangs_and_left_alone_where_it_lies():
+    import build
+    from walk import Shot, standing
+    begun = []
+
+    def builder(**more):
+        b = object.__new__(build.Build)
+        b.__dict__.update(dict(alone=False, stats={}, a=Namespace(low=(-1, -1, -1), high=(1, 1, 1), wall=build.WALL), begin_anew=lambda: begun.append(b.a.low)) | more)
+        return b
+
+    def shot(down, sure=True):
+        return Shot(0, 0.0, None, looking([0.3, 0.2, -0.1], [1.0, 0.4, 0.2]), np.zeros((0, 3)), sure, down=None if down is None else np.array(down, float))
+    for down in (None, [0.1, 0, 0.99]):
+        b, s = builder(), shot(down)
+        P = s.pose
+        b.put_upright(s)
+        assert s.pose is P and s.told is None and not b.stats and not begun and np.array_equal(b.into_room, np.eye(4))
+    b = builder()
+    b.put_upright(shot([0, 1, 0], sure=False))
+    assert b.into_room is None, "before there is a pose nobody knows"
+    for k, down in enumerate(([0, 1, 0], [0.3, 0.9, 0], [0, 0, 1])):  # what the sensors say later changes nothing
+        s = shot(down)
+        P = s.pose
+        b.put_upright(s)
+        assert s.told is P and np.allclose(s.pose[:3, :3] @ standing([0, 1, 0]), P[:3, :3]) and np.allclose(s.pose[:3, 3], P[:3, 3])
+        assert begun == [build.WALL[0]] and b.stats == {"hangs": True} and b.a.high == build.WALL[1], k
+    begun.clear()
+    b = builder(a=Namespace(low=(-1, -1, -1), high=(1, 1, 1), wall=None))  # who says how large the room is is heard
+    b.put_upright(shot([0, 1, 0]))
+    assert b.stats and not begun and b.a.low == (-1, -1, -1)
+    b = builder(alone=True)
+    b.put_upright(s := shot([0, 1, 0]))
+    assert b.into_room is None and s.told is None
+    a = [build.parser().parse_args(["--farm", "", "--out", "", *more]) for more in ([], ["--low", "-1", "-1", "-1"], ["--steady"])]
+    assert [build.sized(x).wall for x in a] == [build.WALL, None, None] and a[0].low == build.LIMITS[False][0] and a[1].low == [-1, -1, -1] and a[2].high == build.WIDE[1]
+
+
+def test_what_lies_further_out_than_the_room_reaches_is_told():
+    import build
+    b = object.__new__(build.Build)
+    b.room, b.mend, b.inside = Namespace(corner=[-1.0, -1.0, -1.0], dim=[20, 20, 20], size=0.1), None, None
+    X = np.zeros((100, 3))
+    b.held_back = lambda mend, inside: X
+    assert b.cut_off() == 0
+    X[:7, 2], X[7:10, 0] = -1.2, 1.1
+    assert b.cut_off() == 0.1
+    b.held_back = lambda mend, inside: np.zeros((0, 3))
+    assert b.cut_off() == 0
+
+
+@cuda
+def test_a_room_with_its_board_on_a_wall_stands_upright():
+    """The box it begins with would cut it in two; the one for a wall does not."""
+    import json
+
+    import build
+    film, cards = Hung({"fx": 330.0, "fy": 330.0, "cx": 239.5, "cy": 179.5, "dist": [0.0] * 5, "width": 480, "height": 360}, [0.05, 0.99, -0.02]), Cards()
+    cards.film = film
+    with tempfile.TemporaryDirectory() as out, mock.patch.multiple(build, Walk=lambda *_: film, Farm=lambda *_: cards, cards=lambda *_: [], AGAIN_S=0.5):
+        a = Namespace(live=None, capture="", way="", walk="", farm="", out=out, rate=30, new=3, pace=1000.0, start=0, until=None, voxel=0.02, low=(-2, -2, -0.6), high=(2, 2, 0.3), wall=((-2, -2, -1.6), (2, 2, 1.6)), pictures=150, no_board=False, firm=True, seen=False)
+        b = film.built = build.Build(a)
+        b.run()
+        b.log.close()
+        s = json.loads((Path(out) / "room.json").read_text())
+    X = b.room.surface()[0]
+    assert np.quantile(np.abs(np.abs(X) - [1.5, 1.5, 1.2]).min(1), 0.95) < 0.02 and (np.ptp(X, 0) > [2.9, 2.9, 1.5]).all(), "its walls are where they are, and all there"
+    assert s["hangs"] and s["grid"]["low"] == [-2, -2, -1.6] and s["cut_off"] < 0.01 and not s.get("broken") and not s.get("unsettled")
+    told, _, by = b.where_way_lies()
+    assert np.allclose(told, film.poses[b.seen[1].n] @ film.turn) and np.allclose(np.linalg.inv(told @ by)[:3], b.now(-1)["pose"], atol=1e-4)
 
 
 @cuda

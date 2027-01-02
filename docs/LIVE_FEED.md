@@ -25,7 +25,8 @@ Behind both stand the same three:
 Ask the state two or three times a second, `/cloud` when the state's `version` is higher than what you have, `/now` up to thirty times a second. Keep one
 connection open for each. An answer takes 2 to 5 ms. When nobody answers, or the connection breaks off, keep what you have and ask again.
 
-**Frame and units.** Metres. The world is that of the board: x and y in the board's plane, **z up**, zero at its corner. With no board zero is where the camera
+**Frame and units.** Metres. The world is that of the board: x and y in the board's plane, **z up**, zero at its corner. Where the board hangs on a wall (`hangs`) zero is
+its corner still, z is up all the same, x goes along the wall and y from it into the room. With no board zero is where the camera
 was at first and x where it looked. This holds for all places in `/state` and `/now` and for `room.ply`. Only the grid of the cloud is the other way round,
 with **z down**; the third column of the table there says how to turn it. Angles do not occur; directions are unit vectors.
 
@@ -44,6 +45,7 @@ table may change at any time.
 | `camera`, `ahead`, `path` | The place of the phone in the newest frame that has a pose, where it looks, and the way it went, at most some 400 places. The way is mended while it is walked: take all of it anew each time |
 | `t`, `since` | Seconds of the film, now and when the first pose came. `t - since` is how long the walk goes |
 | `walked_m` | Metres walked, a hand's tremble left out |
+| `hangs` | True where the board hangs on a wall. It is known with the first pose; until then `grid` is that of a board that lies, and nothing is in it |
 | `frames`, `used`, `poor` | Frames that came; pictures in the room; pictures left out, for the laser told too little of them |
 | `behind_ms` | From a frame's coming to its being in the room, the median of the last sixty |
 | `drawn_ms` | How long ago the newest picture came that is in the points of `/cloud`. During the walk only |
