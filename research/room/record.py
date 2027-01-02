@@ -32,7 +32,8 @@ def way_of(told, out):
     T = np.array([j.get("t") or none[1] for j in r], float)
     how = np.array([j["pose"] for j in r])
     here = np.where((how == "map")[:, None], T, np.nan)
-    np.savez(out, ts=np.array([j["ts_ns"] for j in r], np.int64), R=R, T=here, how=how, believed_R=R, believed_T=T, sure_mm=np.array([np.nan if j.get("sure_mm") is None else j["sure_mm"] for j in r], float))
+    down = np.array([j.get("down") or none[1] for j in r], float)
+    np.savez(out, down=down, ts=np.array([j["ts_ns"] for j in r], np.int64), R=R, T=here, how=how, believed_R=R, believed_T=T, sure_mm=np.array([np.nan if j.get("sure_mm") is None else j["sure_mm"] for j in r], float))
 
 
 class All(Past):
@@ -133,7 +134,8 @@ def main():
     a = p.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     given = build.parser().parse_args([a.capture, "--way", a.way, "--walk", a.walk, "--farm", a.farm, "--out", a.out, "--rate", "30", "--pace", "1e6", "--start", str(a.only_part[0])])
-    given.until, (given.low, given.high) = a.only_part[1], build.LIMITS[False]
+    given.until = a.only_part[1]
+    build.sized(given)
     Path(a.out).mkdir(parents=True, exist_ok=True)
     b = Tape(given)
     try:

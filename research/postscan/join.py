@@ -254,6 +254,7 @@ def main():
 
     def colour(r):
         import cv2
+        import exposure
         import texture
         from views import Views
         va, vb = (_laid(Views.load(x.folder / "work"), x.folder) for x in (a, b))
@@ -266,8 +267,11 @@ def main():
         for side, v in ((a, va), (b, vb)):
             f = np.load(side.folder / "work" / "lamp.npz")
             lamps = [(texture.Lamp(p), white) for p, white in zip(np.atleast_2d(f["p"]), np.atleast_2d(f["white"]))]  # a phone's each
-            light += [lamps[n] for n in v.phone]
-        k = texture.Baker(J, texture.unwrap(J), 2048, Both([va, vb]), light, texture.card())
+            v.exposure = exposure.Exposure.load(side.folder / "work" / "exposure.npz", len(v))
+            light += [(lamps[n][0].lit(ms), lamps[n][1]) for n, ms in zip(v.phone, v.exposure.ms)]
+        both = Both([va, vb])
+        both.exposure = va.exposure + vb.exposure
+        k = texture.Baker(J, texture.unwrap(J), 2048, both, light, texture.card())
         texture.align_views(k, r)
         rgb, unseen = texture.bake(k, r)
         np.savez(job.work / "uv.npz", uv=k.uv)

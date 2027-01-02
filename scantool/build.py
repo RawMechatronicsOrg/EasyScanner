@@ -3,7 +3,7 @@
     python build.py --live http://127.0.0.1:8192 --calibrations FOLDER --farm FARM.json --out FOLDER
     python build.py CAPTURE --way WAY --walk WALK.json --farm FARM.json --out FOLDER
 
-The guide draws it from http://127.0.0.1:8772/state and /cloud meanwhile. The first takes what `easyscanner-host live --boardless ... --room --view 8192` sees and is what
+The guide draws it from http://127.0.0.1:8772/state and /cloud meanwhile; what else asks there, and for /now, may build on docs/LIVE_FEED.md. The first takes what `easyscanner-host live --boardless ... --room --view 8192` sees and is what
 `scantool.py` runs. The second is given a recorded walk, at the pace it was filmed at, with a way found before: WAY is what
 research/boardless/walk.py leaves or the host's boardless.jsonl, WALK the walk.json with the lens of that way. FARM names the cards:
 {"workers": [{"name": "...", "command": ["python", "worker.py", "HOME"]}, ...]}, see README.md.
@@ -33,11 +33,12 @@ from farm import Farm, Job, cards
 from fuse import Room
 from lines import Lines, put_right
 from live import Live
+from onphone import OnPhone
 from places import Places, upright
-from settle import Frame, Mend, Past, Ruler, again, trust
+from settle import APART_S, Frame, Mend, Past, Ruler, again, trust
 from skin import AWAY, BLOCK, FINE, Pictures, Skin
 from ties import believed
-from walk import SIZE, Lens, Walk, quarters, without_specks
+from walk import SIZE, UNTOLD, Lens, Walk, quarters, standing, without_specks
 
 from shared import ply
 
@@ -55,6 +56,12 @@ SOME = {False: 400, True: 100}  # frames put together anew at a time: by then th
 HELD = 10  # of so many pictures one is not used, but asked: its laser's points are held against the room
 # the room's corners, m: in the board's frame, or, with no board, where the camera began, for a room reaches behind it too: 125 million cubes of 11 bytes, 1.3 GB
 LIMITS = {False: ((-4, -4, -2.4), (4, 4, 1.2)), True: ((-4, -5, -2.4), (6, 5, 1.8))}
+FULL_TRIES = 10  # half a second apart
+CUT_OFF = 0.02  # of what the laser saw: if more lies outside it is said
+WALL = (-4.5, -6, -2.6), (4.5, 0.6, 2.6)  # where the board hangs on a wall: along it, into it and down (walk.standing). Before the wall is the room, behind it next to nothing
+WIDE = (-20, -20, -5), (20, 20, 4)  # with --steady, where only what has a surface takes memory: a house, a floor above and one below
+FEED = 1  # which version of docs/LIVE_FEED.md the page below keeps to
+UP = np.array([1, -1, -1])  # the world the walk is in has z down; who asks gets it with z up
 
 
 def where(P):
@@ -73,6 +80,11 @@ def poorer(now, was, same=True):
     """Whether what `judge` says of a new room is no reason to give up the one before: it is plainly worse, or there is nothing in it to be asked. `same`: at least
     what was asked of the one before was asked of it too."""
     return bool(was) and (not now or same and worse(now, was))
+
+
+def every(rate):
+    """Every so many of the 30 frames a second are `rate` a second. Between all of them and every other one there is nothing, and what the cards cannot do they are not to be asked for."""
+    return max(round(30 / rate), 1 if rate > 27 else 2)
 
 
 def moved(a, b, m, deg):
@@ -105,6 +117,9 @@ class Coming:
 
 
 class Build:
+    into_room = None  # (4, 4): what takes the board's frame to the room's, once the first pose has told; the same where the board lies
+    between, least = None, 1  # who hears of the laser's lines of the frames between those that the net is asked for; every so many frames at most it is
+
     def __init__(self, a):
         self.a, self.alone = a, a.no_board
         if self.alone:  # places are looked for all along then, beside a tracker that needs its processors
@@ -126,8 +141,13 @@ class Build:
         self.stood = None  # where the way was measured up to
         self.behind, self.path, self.over = deque(maxlen=60), [], False
         self.started, self.stopped = None, False
+        self.seen, self.newest_in, self.drawn = None, None, None  # the newest frame and when it came; when the newest in the room was filmed, and the newest of those that are drawn
         # the walk mended by places that are known again: what the tracker told stays as it was, `mend` says where that lies in the room
         self.places, self.past, self.next, self.leg = Places(self.full.K, self.room.device, self.alone, a.firm), Past(), None, 0
+        # what makes the finished room better are more of the laser's lines, not more pictures. So with --steady the frames between those that the net is asked for give theirs too:
+        # at once, or, with `end`, when the walk is over. And with --steady the net is asked only for what is kept: of the others nothing would go into the room
+        self.between = {"walk": self.past, "end": Past()}.get(steady := getattr(a, "steady", None))
+        self.least = int(np.ceil(30 * APART_S)) if steady == "walk" else 1
         self.doubt, self.told_at, self.begins = 0.0, 0.0, []
         # with no board: the tracker's map that each stretch of the way is in, and those that are in the room; of the others nobody knows yet where
         # they lie, and what is seen in them waits
@@ -164,7 +184,11 @@ class Build:
         def film():
             first = None
             try:
-                for shot in self.walk.shots(self.a.start, self.a.until, max(1, round(30 / self.a.rate))):
+                step, last = max(self.least, every(self.a.rate)), -np.inf
+                for shot in self.walk.shots(self.a.start, self.a.until, step if self.between is None else 1):
+                    self.put_upright(shot)
+                    shot.beside = self.between is not None and shot.t - last < (step - 0.5) / 30
+                    last = last if shot.beside else shot.t
                     first = first or (time.monotonic(), shot.t)
                     wait = first[0] + (shot.t - first[1]) / self.a.pace - time.monotonic()
                     if wait > 0 and not self.a.live:
@@ -181,6 +205,44 @@ class Build:
             self.broke(e)
         self.over = True
 
+    def put_upright(self, shot):
+        """Puts the pose of `shot` into the room's frame, in which down is down. The board's is that where the board lies, and nothing changes. Where it hangs on a wall the
+        room would lie on its side, the nets would be given pictures that do, and what is further than a room is high would be cut off: so there all is turned, and the room
+        reaches as far from a wall as from a table. That is told by the sensors with the first pose, before anything is in the room."""
+        if not shot.sure or self.alone:
+            return
+        if self.into_room is None:
+            self.into_room = np.eye(4)
+            if shot.down is None:
+                print("nobody says which way is down: the board is taken for lying", flush=True)
+            if shot.down is not None and (R := standing(shot.down)) is not None:
+                self.into_room[:3, :3] = R
+                print(f"the board hangs: down is {np.round(shot.down, 2).tolist()} in its frame, and the room is put upright", flush=True)
+                self.stats["hangs"], self.stats["from_board"] = True, R.round(6).tolist()
+                if wall := getattr(self.a, "wall", None):
+                    self.a.low, self.a.high = wall
+                    self.begin_anew()
+        if self.stats.get("hangs"):
+            shot.told, shot.pose = shot.pose, shot.pose @ self.into_room.T
+
+    def begin_anew(self):
+        """Another room, of the size that is asked for now, before there is anything in it. The one before gives its memory back first, so the card need not hold two; and where
+        that is full for a moment the walk does not end for it."""
+        old, pictures = self.room, self.skin.pictures
+        with self.skin.drawing:  # of a room that nobody has told anything nothing is drawn, so nobody misses what goes here
+            for name in ("far", "weight", "colour", "who"):
+                setattr(old, name, torch.empty(0, device=old.device))
+        for left in range(FULL_TRIES, -1, -1):
+            torch.cuda.empty_cache()
+            try:
+                self.room = self.empty(old.device)
+                break
+            except torch.OutOfMemoryError:
+                if not left:
+                    raise
+                time.sleep(0.5)
+        self.skin = Skin(self.room, pictures)
+
     def broke(self, e):
         """What came till now is still a room."""
         self.stats["broken"] = repr(e)
@@ -189,8 +251,14 @@ class Build:
     def jobs(self, ready, batch):
         anew = False
         while (got := ready.get()) is not None:
-            came, shot = got
+            came, shot = self.seen = got
             self.started = self.started or came
+            if shot.beside:
+                anew |= not shot.sure and shot.board and bool(self.path) and not self.alone
+                if shot.sure and not anew and self.path and (not self.alone or shot.part == self.leg):
+                    line = without_specks(shot.line, self.walk.lens) if self.alone else shot.line
+                    self.between.line(shot.n, shot.t, before(line[::2], self.walk.lens.K), shot.pose)
+                continue
             self.stats["frames"] += 1
             self.stats["t"] = shot.t
             if not shot.sure:
@@ -333,6 +401,7 @@ class Build:
 
     def there(self, f, came):
         """A picture that was filmed at `came` is in the room."""
+        self.newest_in = came
         self.behind.append(1000 * (time.monotonic() - came))
 
     def into(self, f, got, pose, stain):
@@ -640,9 +709,10 @@ class Build:
     def show(self):
         """What has changed drawn anew for the page."""
         while not self.stopped:
-            t = time.monotonic()
+            t, newest = time.monotonic(), self.newest_in
             try:
-                self.skin.update()
+                if not self.skin.update():  # else some of what has changed is not drawn yet
+                    self.drawn = newest
             except torch.OutOfMemoryError:  # the card is full for a moment; what was not drawn is at the end
                 torch.cuda.empty_cache()
             time.sleep(max(0.05, 0.7 - (time.monotonic() - t)))
@@ -650,30 +720,87 @@ class Build:
     def state(self):
         s = dict(self.stats, out=str(Path(self.a.out).resolve()), workers=[w.told() for w in self.farm.workers], points=self.skin.points, pictures=self.skin.pictures.count, version=self.skin.version, over=self.over and not self.farm.left(), waiting=len(self.farm.waiting), dropped=self.farm.dropped,
                  behind_ms=round(float(np.median(list(self.behind)))) if self.behind else None)
-        s["grid"] = {"low": list(self.a.low), "pieces": self.room.blocks, "side": BLOCK * self.a.voxel, "cube": self.a.voxel, "span": self.skin.span, "step": self.a.voxel / FINE}
+        s |= {"feed": FEED, "lens": {k: self.walk.told["lens"][k] for k in ("width", "height", "fx", "fy", "cx", "cy", "dist")}, "card": self.card()}
+        if (seldom := self.skin.seldom()) is not None:
+            s["seldom"] = seldom
+        if self.drawn is not None and not self.over:
+            s["drawn_ms"] = round(1000 * (time.monotonic() - self.drawn))
+        s["grid"] = self.where_pieces_lie()
         if self.path:
             way = [*self.path[:: max(1, len(self.path) // 400)], self.path[-1]]
             n = [n for n, _ in way]
             P = self.mend.poses(n, np.array([p for _, p in way]))
-            c = (where(P) * [1, -1, -1]).round(3)
-            s["camera"], s["ahead"], s["path"] = c[-1].tolist(), (P[-1, 2, :3] * [1, -1, -1]).tolist(), c[:-1][self.within(n[:-1], self.inside)].tolist()
+            c = (where(P) * UP).round(3)
+            s["camera"], s["ahead"], s["path"] = c[-1].tolist(), (P[-1, 2, :3] * UP).tolist(), c[:-1][self.within(n[:-1], self.inside)].tolist()
         if self.alone:
             s["apart"] = bool(self.legs) and self.leg not in self.inside
             s["stretches"] = {"joined": len(self.inside), "apart": len(set(self.legs) - self.inside)}
         return s
+
+    def where_pieces_lie(self):
+        """Where the pieces of the cloud lie, m, z down."""
+        return {"low": list((room := self.room).corner), "pieces": room.blocks, "side": BLOCK * self.a.voxel, "cube": self.a.voxel, "span": self.skin.span, "step": self.a.voxel / FINE}
+
+    def card(self):
+        """The memory of the card that has the room, MB: all of it; what this program uses: the room, the pictures for the colours, the solving; and what it could still take."""
+        dev = self.room.device
+        try:
+            (free, all_), own, held = torch.cuda.mem_get_info(dev), torch.cuda.memory_allocated(dev), torch.cuda.memory_reserved(dev)
+        except RuntimeError:  # a number to be looked at is not worth the room, whose last state is told before it is written
+            return None
+        return {"name": torch.cuda.get_device_name(dev), "mb": round(all_ / 1e6), "own_mb": round(own / 1e6), "free_mb": round((free + held - own) / 1e6)}
+
+    def has_a_way(self, shot):
+        """Whether the tracker is sure of `shot`, and it is in a part of the walk that has begun here."""
+        return bool(shot.sure and (not self.alone or self.legs and shot.part == self.leg))
+
+    def now(self, after=0, most=120):
+        """The newest frame, if it is later than number `after`: where the phone is in the room and what the laser's line lies on, m, z up; None: there is none."""
+        if not self.seen or self.seen[1].n <= after:
+            return None
+        came, shot = self.seen
+        s = {"n": shot.n, "t": round(shot.t, 3), "age_ms": round(1000 * (time.monotonic() - came)), "sure": self.has_a_way(shot)}
+        if not s["sure"]:  # lost, or in a part of the walk that has only just begun
+            return s
+        P, X = self.mend.pose(shot.n, shot.pose), before(shot.line[::max(1, len(shot.line) // most)], self.walk.lens.K)
+        s |= {"pose": (UP[:, None] * np.c_[P[:3, :3].T, where(P[None])[0]]).round(5).tolist(), "unsure_mm": round(float(shot.unsure), 2) if np.isfinite(shot.unsure) and shot.unsure != UNTOLD else None, "line": ((X - P[:3, 3]) @ P[:3, :3] * UP).round(3).tolist()}
+        if self.alone:
+            s["apart"] = shot.part not in self.inside
+        return s
+
+    def where_way_lies(self):
+        """Of the newest frame that the tracker is sure of: its pose as that told it, the part of the walk it is in (None: there is but one), and what takes a point of the room,
+        m, z up, to where the tracker has it, None where nobody knows that yet. Before there is one, None."""
+        shot = self.seen and self.seen[1]
+        if not shot or not self.has_a_way(shot):
+            return None
+        told = shot.pose if shot.told is None else shot.told
+        if self.alone and shot.part not in self.inside:
+            return told, shot.part, None
+        return told, shot.part if self.alone else None, np.linalg.inv(told) @ self.mend.pose(shot.n, shot.pose) @ np.diag([*UP, 1.0])
 
     def cloud(self, have, most=6_000_000):
         """The version somebody has who takes this, <i8, and what they lack who have `have`: Skin.since."""
         version, body = self.skin.since(have, most)
         return np.array([version], "<i8").tobytes() + body
 
+    def held_back(self, mend, inside):
+        """The laser's points of the pictures held back, (n, 3), m, in the room."""
+        X = [Lines.world(s.line, self.walk.lens.K, mend.pose(s.n, s.pose)) for s, k in zip(self.held, self.within([s.n for s in self.held], inside)) if k and len(s.line)]
+        return np.concatenate(X) if X else np.zeros((0, 3))
+
+    def cut_off(self):
+        """What share of what the laser saw lies further out than the room reaches, and is not in it."""
+        X, low = self.held_back(self.mend, self.inside), np.array(self.room.corner)
+        return round(float(((X < low) | (X > low + np.array(self.room.dim) * self.room.size)).any(1).mean()), 3) if len(X) else 0.0
+
     def judge(self, room, mend, inside):
         """How far the laser's points of the pictures held back are from the surface of `room`, put together by `mend` of the legs `inside`."""
         P, _, _ = room.surface()
-        X = [Lines.world(s.line, self.walk.lens.K, mend.pose(s.n, s.pose)) for s, k in zip(self.held, self.within([s.n for s in self.held], inside)) if k and len(s.line)]
-        if not len(P) or not X:
+        X = self.held_back(mend, inside)
+        if not len(P) or not len(X):
             return {}
-        X = np.concatenate(X)[::5]
+        X = X[::5]
         d = cKDTree(P).query(X, distance_upper_bound=0.3, workers=-1)[0]
         near = np.isfinite(d)
         if not near.any():
@@ -703,6 +830,8 @@ class Build:
         took = time.monotonic() - self.started
         watches.join()
         self.farm.end()  # its card is wanted, and has nothing more to do
+        if self.between not in (None, self.past):
+            self.past.lines = sorted([*self.past.lines, *self.between.lines], key=lambda a: a[1])
         try:
             self.settle()
         except Exception as e:  # what the walk left is a room too
@@ -711,14 +840,12 @@ class Build:
         self.stopped = True
         shows.join()
         # all once more: some pieces were drawn before the picture that shows them best was there
-        self.room.changed += 1
-        while self.skin.update(all_of_it=True):
-            pass
+        self.skin.finish()
         s, out = self.state(), Path(self.a.out)
         if self.album:  # who looks for things tells them in the order of room.ply, and the page has the points in that of room.bin
             self.skin.pieces = dict(sorted(self.skin.pieces.items(), key=lambda p: p[1][0]))
         P, C = self.skin.cloud()
-        ply.write(out / "room.ply", P * [1, -1, -1], C)
+        ply.write(out / "room.ply", P * UP, C)
         (out / "room.bin").write_bytes(self.cloud(-1, 1 << 62))
         picture, pose = self.skin.pictures.one()
         picture = np.rot90(picture, -quarters(pose))  # upright, and as wide as the list has them
@@ -726,7 +853,9 @@ class Build:
         top = (picture.shape[0] - h) // 2
         cv2.imwrite(str(out / "room.jpg"), cv2.resize(picture[top:top + h], (480, 360), interpolation=cv2.INTER_AREA))
         s["size_mm"] = (1000 * (np.quantile(P, 0.995, 0) - np.quantile(P, 0.005, 0))).round().tolist() if len(P) else None
-        s["took_s"], s["judged"] = round(took, 1), self.judge(self.room, self.mend, self.inside)
+        s["took_s"], s["judged"], s["cut_off"] = round(took, 1), self.judge(self.room, self.mend, self.inside), self.cut_off()
+        if s["cut_off"] > CUT_OFF:
+            print(f"! {100 * s['cut_off']:.0f} % of what the laser saw lies further out than the room reaches, and is left out: --low and --high say how far that is", flush=True)
         if self.alone and (out_of_it := set(self.legs) - self.inside):
             s["left_out"] = {"stretches": len(out_of_it), "seconds": round(sum(self.spent.get(k, 0) for k in out_of_it), 1)}
         if self.album:
@@ -760,6 +889,9 @@ def serve(build, port):
                 body, kind = json.dumps(build.state()).encode(), "application/json"
             elif path == "/cloud":
                 body, kind = build.cloud(int(query.partition("=")[2] or 0)), "application/octet-stream"
+            elif path == "/now":
+                now = build.now(int(query.partition("=")[2] or 0))
+                body, kind = json.dumps(now).encode() if now else b"", "application/json"
             else:
                 return self.send_error(404)
             self.send_response(200)
@@ -789,14 +921,14 @@ def parser():
     p.add_argument("--calibrations", help="with --live: the folder of the calibrations it runs with")
     p.add_argument("--farm", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--rate", type=float, default=15, help="pictures a second of the 30 filmed")
+    p.add_argument("--rate", type=float, default=15, help="pictures a second of the 30 filmed that the net is asked for; with --steady 10 at most, and of the others the laser's line is taken")
     p.add_argument("--new", type=int, default=3, help="new pictures in a job")
     p.add_argument("--pace", type=float, default=1.0, help="2: twice as fast as it was filmed")
     p.add_argument("--start", type=float, default=0.0, metavar="S")
     p.add_argument("--until", type=float, metavar="S")
     p.add_argument("--voxel", type=float, default=0.015, metavar="M", help="the side of a cube; the points are a third of it apart")
     p.add_argument("--no-board", action="store_true", help="there was none anywhere: the way is in a world of its own, and in parts, each in another, that have yet to find together")
-    p.add_argument("--low", type=float, nargs=3, metavar=("X", "Y", "Z"), help="the room's corner in the board's frame, m, z down; with --no-board from where the camera began, x ahead")
+    p.add_argument("--low", type=float, nargs=3, metavar=("X", "Y", "Z"), help="the room's corner in the board's frame, m, z down; where the board hangs x along the wall, y into it; with --no-board from where the camera began, x ahead")
     p.add_argument("--high", type=float, nargs=3, metavar=("X", "Y", "Z"))
     p.add_argument("--pictures", type=int, default=420, help="full pictures kept on the card for the colours, 5 MB each")
     p.add_argument("--seen", action="store_true", help="leaves what label.py needs beside the room, some 0.3 GB for four minutes")
@@ -808,12 +940,19 @@ def parser():
     return p
 
 
+def sized(a):
+    """The arguments with how far the room reaches: who says it is heard, and the wide one of --steady is wide enough either way."""
+    a.wall = None if a.low or a.high or a.steady == "walk" else WALL
+    a.low, a.high = (x or y for x, y in zip((a.low, a.high), WIDE if a.steady == "walk" else LIMITS[a.no_board]))
+    return a
+
+
 def main():
     p = parser()
     a = p.parse_args()
     if not (a.calibrations if a.live else a.capture and a.way and a.walk):
         p.error("either --live with --calibrations, or CAPTURE with --way and --walk")
-    a.low, a.high = a.low or LIMITS[a.no_board][0], a.high or LIMITS[a.no_board][1]
+    sized(a)
     sys.stdout.reconfigure(encoding="utf-8")
     Path(a.out).mkdir(parents=True, exist_ok=True)
     if a.steady:
@@ -821,6 +960,8 @@ def main():
     o = Build(a) if not a.steady else AtTheEnd(a) if a.steady == "end" else Steady(a)
     try:
         serve(o, a.port)
+        if a.live:
+            OnPhone(o, a.live).start()
         if a.live and a.led:
             threading.Thread(target=lambda: (sys.stdin.buffer.read(), o.walk.over.set()), daemon=True).start()
         o.run()

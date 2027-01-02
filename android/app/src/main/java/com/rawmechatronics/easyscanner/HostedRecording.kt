@@ -206,7 +206,8 @@ class HostedRecorder(
         if (c.state != "ready") throw RecordException(503, "camera is ${c.state}" + (c.lastError?.let { ": $it" } ?: ""))
         val profile = c.profile
         if (c.mode != "locked" || profile == null) throw RecordException(409, "no locked profile: POST /lock first")
-        // a recording rebuilds the camera's session: a white balance only frozen where the metering left it would not be kept
+        // a recording rebuilds the camera's session: what is only frozen where the metering left it would not be kept
+        if (profile.exposureFrozen) throw RecordException(409, "the locked exposure is frozen, not set by hand: this camera cannot keep it across the recording")
         if (profile.wbMode != "manual") throw RecordException(409, "the locked white balance is frozen, not set by hand: this camera cannot keep it across the recording")
         // the still profile's exposure where the body gives none: it must fit a frame, or the film would be slower than it says
         if (film.exposureNs == null && profile.exposureNs > 1_000_000_000L / film.fps) {

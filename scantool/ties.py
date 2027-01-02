@@ -5,7 +5,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from from_walk import off_line
-from places import MOVE
+from places import MOVE, SLIPS
 
 LONG_S, MANY, FITS = 20.0, 30, 3.0  # s before; matches; px that they may be off the way at the median: a place that is known again and does not fit is no tie yet
 
@@ -34,7 +34,8 @@ FAR_OFF, PLACES = 6.0, 2
 def believed(places, got):
     """Of what places.Places.solve gives (the frames' numbers, the tracker's poses, the mended) which pictures are to be believed. Where a way is further from the tracker's
     motion than its doubt allows, from one picture to the next or to the sixth after it, it falls apart into two; and a part that nobody knows again from the part the walk
-    began with, or from what is tied to that, stays with the tracker."""
+    began with, or from what is tied to that, stays with the tracker. With a board each of the tracker's maps is a part of its own, for what went wrong in the one
+    before is none of its business; it is known where it lies as the board has it."""
     n, told, new = got
     all_, links = {k.n: k for k in list(places.keys)}, dict(places.links)
     keys, part = [all_[i] for i in n.tolist()], np.zeros(len(n), int)
@@ -49,6 +50,8 @@ def believed(places, got):
     for i in np.flatnonzero(off[1] > FAR_OFF):  # it bends, a little from each to the next: from where that begins
         if not breaks[max(i - 6, 0):i + 6].any():
             breaks[i] = True
+    if not places.alone:
+        breaks |= leg[1:] != leg[:-1]
     if not breaks.any():
         return np.ones(len(n), bool)
     part[1:] = np.cumsum(breaks)
@@ -59,7 +62,17 @@ def believed(places, got):
             m = np.c_[np.zeros(len(m[0]), int), np.ones(len(m[0]), int), m[0], m[1]]
             if np.median(off_line(m, np.array([0, len(keys[i].q)]), np.concatenate([keys[i].q, keys[j].q]), new[[i, j], :3, :3], new[[i, j], :3, 3], places.focal)) < FITS:
                 known.setdefault((part[i], part[j]), []).append((i, j))
-    there, more = set(), {int(np.bincount(part[[k.t < keys[0].t + LONG_S for k in keys]]).argmax())}
+    first, surest = 0 if places.alone else places._begun(keys)[0], {}
+    begins = [k.t < keys[first].t + LONG_S and (places.alone or k.leg == keys[first].leg) for k in keys]
+    there, more = set(), {int(np.bincount(part[begins]).argmax())}
+    for tie in places.by_board(keys):  # of each part the one that is surest: later ones allow for much
+        p = int(part[tie[6]])
+        if p not in surest or tie[5] < surest[p][5]:
+            surest[p] = tie
+    for p, (i, j, turn, sure, move, near, k) in surest.items():
+        goes, far = new[j] @ np.linalg.inv(new[i]), FAR_OFF if k == 0 or leg[k - 1] != leg[k] else SLIPS  # what broke off within a map is heard with more care
+        if np.linalg.norm(goes[:3, 3] - move) < far * near and Rotation.from_matrix(goes[:3, :3] @ turn.T).magnitude() < far * sure:
+            more.add(p)
     while more:
         there |= more
         more = set()

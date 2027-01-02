@@ -59,10 +59,13 @@ class Head:
 
     def status(self):
         ms = {"median": 5.0, "p95": 7.0}         # as `second` in android/core/host/src/live.rs has it
-        return {"boardless": self.boardless | self.SAYS, "numbers": {}, "last_second": {"frames_received": 900, "frames": 30, "bytes": 2_500_000, "latency_ms": ms, "decode_ms": ms, "engine_ms": ms, "result_ms": None}, "engine_dir": str(self.folder / "c.engine"), "capture_dir": str(self.folder / "c")}
+        return {"boardless": self.boardless | self.SAYS, "numbers": {}, "last_second": {"frames_received": 900, "frames": 30, "bytes": 2_500_000, "latency_ms": ms, "decode_ms": ms, "engine_ms": ms, "result_ms": None, "strobe": {"flash": {"us": [300, 1200], "lit": [{"us": 300, "burnt": 0.004, "dark": 0.2}, {"us": 1200, "burnt": 0.31, "dark": 0.0}]}}}, "engine_dir": str(self.folder / "c.engine"), "capture_dir": str(self.folder / "c")}
 
     def end(self):
         self.ended = True
+
+
+AGREE = st.Guide.agree
 
 
 class Made(unittest.TestCase):
@@ -71,16 +74,27 @@ class Made(unittest.TestCase):
         self.at = Path(self.folder.name)
         (self.at / "engine.json").write_text(json.dumps(CONFIG))
         (self.at / "cal").mkdir()
-        self.a = Namespace(phone="http://127.0.0.1:9", strobe="http://127.0.0.1:9", config=str(self.at / "engine.json"), out=str(self.at / "now" / "run"), calibrations=str(self.at / "cal"), iso=None, boardless=True, board_s=None, voice=False, start=None, show=None, led_us=1500, laser_us=2500, gpy="none")
+        self.a = Namespace(phone="http://127.0.0.1:9", strobe="http://127.0.0.1:9", config=str(self.at / "engine.json"), out=str(self.at / "now" / "run"), calibrations=str(self.at / "cal"), iso=None, boardless=True, board_s=None, voice=False, start=None, show=None, led_us=1500, laser_us=2500, auto_flash=False, two_flashes=None, gpy="none")
         Path(self.a.out).mkdir(parents=True)
         for name in ("Eyes", "Bench", "Voice"):          # they would ask for a phone, and speak
             p = mock.patch.object(getattr(st, name), "start", lambda self: None)
             p.start()
             self.addCleanup(p.stop)
+        p = mock.patch.object(st.Guide, "agree", lambda self: self.warned.append(dict(self.ui)))       # somebody who says to go on
+        st.Guide.warned = self.warned = []
+        p.start()
+        self.addCleanup(p.stop)
         self.addCleanup(self.folder.cleanup)
 
     def guide(self, kind=st.Guide):
         return kind(self.a)
+
+    def dark_when_asked(self, g):
+        """The stream of the step before is ended first, then somebody is asked."""
+        order, g.run = [], mock.Mock(end=lambda: order.append("dark"))
+        with mock.patch.object(g, "agree", lambda: order.append(g.run)):
+            g.warn("laser")
+        self.assertEqual(order, ["dark", None])
 
 
 class Start(Made):
@@ -155,6 +169,128 @@ class Start(Made):
         self.assertEqual((g.ui["view"], g.ui["title"], bool(g.ui["checks"]), g.ui["error"]), ("trouble", "The phone does not answer", True, ""))
         g.trouble(KeyError("x"))
         self.assertEqual((g.ui["title"], g.ui["buttons"][0][0]), ("That did not work", "again"))
+
+
+class ByItsCode(Made):
+    """The board tells by a code beside it which one it is (../shared/boardcode.py)."""
+
+    OLD, NEW = CONFIG["board"], {"squares_x": 10, "squares_y": 13, "square_mm": 35.14, "marker_mm": 26.0, "dict": 5}
+    SAME = OLD | {"square_mm": 43.8, "marker_mm": 32.41}
+
+    def setUp(self):
+        super().setUp()
+        self.codes, self.asked = [], 0
+        p = mock.patch.object(st.boardcode, "read", self.read)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def read(self, picture):
+        self.asked += 1
+        return dict(self.codes.pop(0)) if self.codes and self.codes[0] else self.codes.pop(0) if self.codes else None
+
+    def calibrated(self):
+        (self.at / "cal/live_intrinsics.json").write_text(json.dumps({"rms_px": 0.26}))
+        (self.at / "cal/laser_plane.json").write_text(json.dumps({"rms_mm": 0.41}))
+
+    def see(self, g, b):
+        self.codes, g.look_at = [b], 0.0
+        return g.another_board(np.zeros((4, 4), np.uint8))
+
+    def test_the_settings_have_the_board_that_is_there(self):
+        g = self.guide()
+        self.assertEqual((self.see(g, None), self.see(g, self.OLD), g.another_board(None)), (False, False, False))
+        self.assertEqual(json.loads(Path(self.a.config).read_text()), CONFIG)
+        self.assertTrue(self.see(g, self.NEW))
+        told = json.loads(Path(self.a.config).read_text(encoding="utf8"))
+        self.assertEqual((told["board"], told["gate"]), (self.NEW, CONFIG["gate"]))             # the rest stays, and the engine gets this file
+        self.assertEqual((g.board, g.middle.tolist(), g.detector.getBoard().getChessboardSize()), (self.NEW, [175.7, 35.14 * 6.5], (10, 13)))
+        self.assertFalse(self.see(g, self.NEW))
+        self.assertEqual(self.guide().board, self.NEW)
+
+    def test_it_does_not_look_at_every_picture(self):
+        g, x = self.guide(), np.zeros((4, 4), np.uint8)
+        for _ in range(20):
+            g.another_board(x)
+        self.assertEqual(self.asked, 1)
+
+    def test_a_calibration_is_of_its_board(self):
+        g = self.guide()
+        self.calibrated()
+        self.assertTrue(g.calibrated()[0])                  # one of before, that does not say with which board
+        self.assertIn("8 × 10 squares of 45 mm", g.calibrated()[1])
+        self.see(g, self.SAME)                              # the same print, but its squares are smaller than was told
+        self.assertEqual((g.calibrated()[0], "43.8 mm. Calibrate once" in g.calibrated()[1], g.start_screen()["begin"][0]), (False, True, "calibrate"))
+        g.kept(board=g.board)
+        self.assertTrue(g.calibrated()[0])
+        self.see(g, self.NEW)
+        self.assertFalse(g.calibrated()[0])
+        self.see(g, self.SAME)
+        self.assertTrue(g.calibrated()[0])
+
+    def test_after_the_laser_it_is_known_with_which_board_it_was_calibrated(self):
+        def go(fail=None, end="next"):
+            g = self.guide()
+
+            def step(name):
+                def run():
+                    if name == fail:
+                        raise st.Stop(end)
+                    if name == "scan":
+                        raise KeyboardInterrupt
+                return run
+            for name in g.FLOWS["calibrate"]:
+                setattr(g, name, step(name))
+            g.a.start, g.home = "sharp", lambda: (_ for _ in ()).throw(KeyboardInterrupt())
+            with self.assertRaises(KeyboardInterrupt):
+                g.go()
+            return g.kept().get("board")
+        self.assertEqual((go("laser"), go("camera", "home"), go()), (None, None, self.OLD))
+
+    def begin(self, flow, *codes):
+        """A stream is begun, with these codes in its pictures one after the other. -> how many were begun, and with which board each"""
+        g, begun = self.guide(), []
+        g.flow, g.eyes.picture = flow, np.zeros((4, 4), np.uint8)
+        g.aim, g.close = lambda: None, lambda: None
+
+        class Run(Head):
+            def text(self):
+                return "strobe: flashing in step" if not test.codes else ""
+        test = self
+        self.codes = list(codes)
+
+        def live(a, *_):
+            begun.append(json.loads(Path(a.config).read_text(encoding="utf8"))["board"]["square_mm"])
+            return Run(self.at)
+
+        def frames(limit=None):
+            for _ in range(9):
+                g.look_at = 0.0
+                yield None
+        g.frames = frames
+        with mock.patch.object(st, "Live", live):
+            try:
+                g.start("scan")
+            except st.Trouble as e:
+                return begun, e.title
+        return begun, None
+
+    def test_a_stream_begins_again_with_the_board_that_is_there(self):
+        self.calibrated()
+        self.assertEqual(self.begin("calibrate", None, self.OLD, self.NEW, self.NEW), ([45, 35.14], None))
+
+    def test_no_scan_with_the_calibration_of_another_board(self):
+        self.calibrated()
+        self.assertEqual(self.begin("scan", None, self.NEW), ([45], "This is another board"))
+        self.guide().kept(board=self.SAME)
+        self.assertEqual(self.begin("scan", self.SAME, None), ([35.14, 43.8], None))
+
+    def test_another_guide_has_read_it(self):
+        g = self.guide()
+        self.see(self.guide(), self.NEW)
+        g.wish, g.shelf.look = "scan", lambda: None  # the list of scans is looked through beside, and writes into the folder that goes when this is over
+        with self.assertRaises(st.Stop):
+            g.home()
+        self.assertEqual(g.board, self.NEW)
 
 
 class Slips(Made):
@@ -297,8 +433,11 @@ class Scan(Made):
             self.assertIn("230 mm/s, the limit is 200", self.scan("world", fast).shown[-1]["small"])
 
     def test_what_the_stream_does_is_on_the_screen(self):
-        nums = dict(self.scan("world", [result()] * 5).shown[-1]["nums"])
+        shown = self.scan("world", [result()] * 5).shown[-1]
+        self.assertEqual(shown["alert"], "")
+        nums = dict(shown["nums"])
         self.assertEqual((nums["engine, ms"], nums["delay, ms"], nums["film, Mbit/s"]), ("5", "-", "20.0"))
+        self.assertEqual(nums["flash, ms (burnt out)"], "0.30 (0%), 1.20 (31%)")
         live = st.Live.__new__(st.Live)
         live.p, live.second, live.ask = Namespace(poll=lambda: None), {}, lambda line: Head(self.at).status()
         self.assertEqual(live.status()["last_second"]["frames"], 30)
@@ -465,6 +604,51 @@ class Phone(Made):
 
     def test_a_focus_left_by_another_guide_is_put_back(self):
         self.assertEqual(self.asked({"mode": "locked", "profile": {"focus_diopters": 0.7}})[0], [("POST", "/profile", {"focus_diopters": 2.0})])
+
+    def test_a_flash_that_is_not_to_stay_as_it_is_is_asked_for(self):
+        for auto, two, more in ((False, None, []), (True, None, ["--auto-flash"]), (True, 4.0, ["--auto-flash", "--two-flashes", "4"])):
+            g = self.guide()
+            g.a.auto_flash, g.a.two_flashes = auto, two
+            begun = []
+            with mock.patch.object(g, "aim"), mock.patch.object(g, "start", lambda name, *f, more=(): begun.append([*f, *more]) or (9.0, True)):
+                g.dark()
+            self.assertEqual(begun, [["a=1500", "d=2500", *more]])
+            # the laser's step leaves a stream without them: that is not a scan's
+            for args, same in (([], not more), (more, True)):
+                g.run = Namespace(p=Namespace(args=["wsl.exe", "-c", "exec host 'live' '--flash' 'd=2500' " + " ".join(f"'{x}'" for x in args)]))
+                self.assertEqual(g.lit_so(), same)
+            g.run = None
+            self.assertFalse(g.lit_so())
+
+    def test_before_the_leds_flicker_somebody_has_to_say_that_nobody_is_at_risk(self):
+        for rate, two, says in ((30, None, "30 times a second, and 15 times"), (30, 4.0, "15 times a second, all the time"), (15, None, "15 times a second, and 7 times"), (15, 4.0, "7 times a second, all the time")):
+            g = self.guide()
+            g.RATE, g.a.two_flashes = rate, two
+            begun = []
+            self.warned.clear()
+            with mock.patch.object(g, "aim"), mock.patch.object(st.time, "sleep"), mock.patch.object(g, "still_bright"), mock.patch.object(g, "start", lambda *f, more=(): begun.append(len(self.warned)) or (9.0, len(begun) > 1)):
+                g.dark()                    # begun twice, for it was too bright once
+            self.assertEqual((begun, len(self.warned)), ([1, 1], 1))
+            u = self.warned[0]
+            self.assertIn(says, u["text"])
+            self.assertIn("photosensitive epilepsy", u["text"])
+            self.assertEqual((u["path"][u["step"]], [b[0] for b in u["buttons"]]), ("Lights", ["next", "home"]))
+
+    def test_nothing_flashes_while_the_question_is_asked(self):
+        self.dark_when_asked(self.guide())
+
+    def test_the_warning_waits_for_the_word_and_another_word_leaves_the_step(self):
+        g = self.guide()
+        agree = AGREE.__get__(g)
+        g.wish = "next"
+        agree()
+        g.wish = "home"
+        self.assertRaises(st.Stop, agree)
+
+    def test_a_lamp_that_is_switched_on_is_on_the_screen(self):
+        for strobe in ({"flash": {"outshone": True}}, {"a": {"flash": {"outshone": False}}, "b": {"flash": {"outshone": True}}}):
+            self.assertTrue(st.Guide.outshone({"last_second": {"strobe": strobe}}) and st.Guide.outshone({"strobe": strobe}))
+        self.assertFalse(st.Guide.outshone({}) or st.Guide.outshone({"strobe": {"flash": {}, "a": None}}))
 
     def test_no_flash_and_a_bright_room_are_told_apart(self):
         for level, said in ((12.0, st.Trouble), (180.0, False)):
@@ -968,6 +1152,20 @@ class Choice(Pairs):
                 self.assertRaises(SystemExit, st.lead, None, p.parse_args([x for u in phones for x in ("--phone", u)] + rest))
 
 
+class CodeOfTwo(Pairs):
+    def test_two_phones_are_calibrated_again_for_another_board(self):
+        self.made()
+        g = self.pair()
+        self.answer(g)
+        self.assertTrue(g.calibrated()[0], g.calibrated()[1])
+        with mock.patch.object(st.boardcode, "read", lambda x: dict(ByItsCode.NEW)):
+            self.assertTrue(g.another_board(np.zeros((4, 4), np.uint8)))
+        self.assertEqual((g.calibrated()[0], "another board" in g.calibrated()[1]), (False, True))
+        g.kept(board=g.board)
+        self.assertTrue(g.calibrated()[0], g.calibrated()[1])
+        self.assertEqual((g.CALIBRATED in g.FLOWS["calibrate"], g.FLOWS["calibrate"].index(g.CALIBRATED)), (True, 4))
+
+
 class Twofold(Pairs):
     """What two say, as one word."""
 
@@ -1058,6 +1256,17 @@ class Twofold(Pairs):
                 clock[0] += 0.7
                 run.status()
         self.assertEqual(g.said, ["The flash waits. The right phone (2): the phone cannot read the board's clock."])
+
+    def test_a_lamp_that_comes_on_is_told_and_no_flash_waits_for_it(self):
+        g, clock = self.pair(), [100.0]
+        self.answer(g)
+        why = "the two phones are not joined, each goes by itself: the room outshines the flash in the pictures of phone b: darken it"
+        run = self.live(g, lambda line: self.host() | {"strobe": {"problem": why, "a": {"flash": {"outshone": False}}, "b": {"flash": {"outshone": True}}}})
+        with mock.patch.object(st.time, "monotonic", lambda: clock[0]):
+            for _ in range(20):
+                clock[0] += 0.7
+                run.status()
+        self.assertEqual(g.said, ["The two phones are not joined, each goes by itself: the room outshines the flash in the pictures of the right phone (2): darken it."])
 
     def test_nothing_that_joins_them_is_said_once_and_only_in_a_scan(self):
         for joint in (None, {"failed": "a panic"}, {"failed": ""}):
@@ -1309,6 +1518,9 @@ class ScanOfTwo(Pairs):
 
 
 class CalibrationOfTwo(Pairs):
+    def test_nothing_of_the_pair_flashes_while_the_question_is_asked(self):
+        self.dark_when_asked(self.pair())
+
     def test_both_maps_are_filled_and_the_prompt_goes_to_what_is_missing(self):
         g = self.pair()
         self.answer(g)
@@ -1425,7 +1637,10 @@ class CalibrationOfTwo(Pairs):
         self.answer(g)
         self.films(g, "one")
         said = {"a": "3 lines: go nearer", "b": "alike"}
-        g.run = mock.Mock(status=lambda: {"gone": {}, "eyes": {e: {"messages": {"plane": x}} for e, x in said.items()}, "capture_dir": str(self.at / "two")})
+
+        def start(*_):
+            g.run = mock.Mock(status=lambda: {"gone": {}, "eyes": {e: {"messages": {"plane": x}} for e, x in said.items()}, "capture_dir": str(self.at / "two")})
+            return 3.0, True
 
         def frames(limit=None):
             for k in range(3000):
@@ -1435,7 +1650,7 @@ class CalibrationOfTwo(Pairs):
                 yield result()
                 shown.append(g.ui)
 
-        with mock.patch.object(g, "start", lambda *a: (3.0, True)), mock.patch.object(g, "pause", lambda s: None), mock.patch.object(g, "frames", frames), mock.patch.object(st.time, "monotonic", lambda: clock[0]):
+        with mock.patch.object(g, "start", start), mock.patch.object(g, "pause", lambda s: None), mock.patch.object(g, "frames", frames), mock.patch.object(st.time, "monotonic", lambda: clock[0]):
             g.laser()
             self.assertEqual((shown[100]["title"], shown[600]["title"]), ("Nearer and further: different heights are needed", "Turn the phones: the lines are too much alike"))
             self.assertTrue(900 < len(shown) < 930, len(shown))

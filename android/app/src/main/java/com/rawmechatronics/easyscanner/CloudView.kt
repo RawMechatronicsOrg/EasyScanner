@@ -30,6 +30,10 @@ class CloudView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
 
     private val renderer = Renderer(resources.displayMetrics.density, ContextCompat.getColor(context, R.color.rwm_bg_canvas))
 
+    /** The view was turned, moved or zoomed by hand since it was last framed: a cloud that grows is not framed anew then. */
+    var turned = false
+        private set
+
     /** Both colourings are uploaded with the cloud, so switching only binds the other buffer. */
     var colouring = Colouring.HEIGHT
         set(value) {
@@ -62,7 +66,7 @@ class CloudView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
     private val scale = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         private var fx = 0f
         private var fy = 0f
-        override fun onScaleBegin(d: ScaleGestureDetector): Boolean { fx = d.focusX; fy = d.focusY; return true }
+        override fun onScaleBegin(d: ScaleGestureDetector): Boolean { fx = d.focusX; fy = d.focusY; turned = true; return true }
         override fun onScale(d: ScaleGestureDetector): Boolean {
             val dx = d.focusX - fx; val dy = d.focusY - fy
             fx = d.focusX; fy = d.focusY
@@ -75,6 +79,7 @@ class CloudView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
     private val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDoubleTap(e: MotionEvent): Boolean {
             queueEvent { renderer.reset() }
+            turned = false
             requestRender()
             return true
         }
@@ -94,6 +99,7 @@ class CloudView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
             MotionEvent.ACTION_MOVE -> if (orbiting && e.pointerCount == 1 && !scale.isInProgress) {
                 val dx = e.x - lastX; val dy = e.y - lastY
                 lastX = e.x; lastY = e.y
+                if (dx != 0f || dy != 0f) turned = true
                 queueEvent { renderer.orbit(dx / width, dy / height) }
                 requestRender()
             }

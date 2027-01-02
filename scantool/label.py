@@ -16,18 +16,20 @@ import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import torch
 from scipy.spatial import cKDTree
 
-from fuse import Room
 from names import sharpness
 from bodies import shape_of
 from planes import Scene, planes, shapes
 from settle import Ruler, _alike
 from skin import KIND
+from sums import CUBES, Grid, Sums, _Of, _steps
+from sums import SIDE as LONG
 from things import Picture, Things, bounds, write
 from walk import TURNS, Lens
 
@@ -63,6 +65,46 @@ class Album:
         return {n: jpg for _, n, jpg in self.best.values()}
 
 
+def cubes(room):
+    """What is known of a room's cubes, in pieces of 8 x 8 x 8, those left out that nobody looked at: the pieces' numbers, how far the surface is, the weights, (n, 512) halves."""
+    n, dim = [-(-a // LONG) for a in room.dim], torch.tensor(room.dim, device=room.device)
+    ids, steps, out = room.seen() if isinstance(room, Sums) else np.arange(np.prod(n), dtype=np.int64), torch.from_numpy(_steps(LONG)).to(room.device), []
+    for k in np.array_split(ids, len(ids) // 3000 + 1):
+        q = torch.from_numpy(np.stack([k // (n[1] * n[2]), k // n[2] % n[1], k % n[2]], -1)).to(room.device).long()[:, None] * LONG + steps
+        i = tuple(torch.minimum(q, dim - 1).unbind(-1))
+        weight = torch.where((q < dim).all(-1), room.weight[i].float(), 0.0)
+        some = weight.any(1)
+        out.append((k[some.cpu().numpy()], room.far[i][some].half().cpu(), weight[some].half().cpu()))
+    k, far, weight = zip(*out)
+    return np.concatenate(k), torch.cat(far), torch.cat(weight)
+
+
+class Left(Grid):
+    """The cubes as `keep` left them."""
+
+    def __init__(self, z, device):
+        self._grid(z["low"], float(z["size"]), z["dim"].tolist(), device)
+        a = {k: np.frombuffer(bytearray(zlib.decompress(z[k].tobytes())), np.float16) for k in ("far", "weight")}
+        if "pieces" in z:
+            self.ids, a = z["pieces"], {k: torch.from_numpy(x.reshape(-1, CUBES)) for k, x in a.items()}
+        else:  # of before 2026-12-31: all the cubes there are
+            self.ids, *a_ = cubes(SimpleNamespace(dim=self.dim, device=torch.device("cpu"), **{k: torch.from_numpy(x.reshape(self.dim)) for k, x in a.items()}))
+            a = dict(zip(a, a_))
+        self.row = torch.full((int(np.prod(self.n_pieces)),), len(self.ids), dtype=torch.int32, device=self.device)
+        self.row[torch.from_numpy(self.ids).to(self.device)] = torch.arange(len(self.ids), dtype=torch.int32, device=self.device)
+        self.a = [torch.cat([a[k], torch.full((1, CUBES), x, dtype=torch.float16)]).to(self.device) for k, x in (("far", 1.0), ("weight", 0.0))]  # the last: nobody looked
+        self.colour = _Of(self, lambda *k: torch.zeros((*k[0].shape, 3), device=self.device))  # nobody asks for it, but `surface` hands it out
+
+    def there(self):
+        return self.ids
+
+    def read(self, x, y, z):
+        ok = self._inside(x, y, z)
+        x, y, z = (torch.where(ok, i, 0) for i in (x, y, z))
+        row = torch.where(ok, self.row[self.piece(x // LONG, y // LONG, z // LONG)], len(self.ids)).long()
+        return tuple(a[row, (x % LONG * LONG + y % LONG) * LONG + z % LONG].float() for a in self.a)
+
+
 def keep(out, room, frames, pictures, mend, lines, held, lens):
     """Leaves seen.npz in `out`. `frames`: settle.Frame of the walk, `pictures`: {number: .jpg} of some of them; `lines`, `held`: the laser's lines that made
     the room and those that had no say in it, (n, t, points before the camera, pose); `lens`: as walk.json tells it."""
@@ -80,11 +122,11 @@ def keep(out, room, frames, pictures, mend, lines, held, lens):
         X = [np.c_[(a[2] - q[:3, 3]) @ q[:3, :3], np.full(len(a[2]), a[1]), a[2][:, 2]] for a, q in zip(some, Q)]
         return np.concatenate(X).astype(np.float32) if X else np.zeros((0, 5), np.float32)
     pack = lambda a: np.frombuffer(zlib.compress(a.cpu().numpy().tobytes(), 1), np.uint8)  # noqa: E731
-    jpg = [pictures[frames[k].n] for k in i]
+    jpg, (pieces, far, weight) = [pictures[frames[k].n] for k in i], cubes(room)
     np.savez(Path(out) / "seen.new.npz", n=[frames[k].n for k in i], t=[frames[k].t for k in i], K=[frames[k].K for k in i], pose=[P[k] for k in i], shape=[D[k].shape for k in i],
              turned=[int(np.argmin([np.abs(frames[k].upright[:3, :3] - T).sum() for T in TURNS])) for k in i], depth=np.concatenate([D[k].ravel() for k in i]) if i else np.zeros(0, "<u2"),
              jpg=np.frombuffer(b"".join(jpg), np.uint8), ends=np.cumsum([len(j) for j in jpg]), lens=json.dumps(lens), laser=laid(lines), held=laid(held),
-             low=room.corner, size=room.size, dim=room.dim, far=pack(room.far.half()), weight=pack(room.weight.half()))
+             low=room.corner, size=room.size, dim=room.dim, pieces=pieces, far=pack(far), weight=pack(weight))
     os.replace(Path(out) / "seen.new.npz", Path(out) / "seen.npz")
 
 
@@ -98,16 +140,6 @@ def points(folder):
         P.append(np.array(g["low"]) + np.array([a // (ny * nz), a // nz % ny, a % nz]) * g["side"] - g["cube"] + r["p"] / 65535 * g["span"])
         i += 8 + n * KIND.itemsize
     return np.concatenate(P).astype(np.float32) if P else np.zeros((0, 3), np.float32)
-
-
-def grid(z, device):
-    """The room's cubes again."""
-    r = Room.__new__(Room)
-    r.corner, r.size, r.device, r.dim = z["low"].tolist(), float(z["size"]), device, z["dim"].tolist()
-    r.low, r.band = torch.tensor(r.corner, dtype=torch.float32, device=device), 2.5 * r.size
-    r.far, r.weight = (torch.from_numpy(np.frombuffer(bytearray(zlib.decompress(z[k].tobytes())), np.float16).reshape(r.dim)).to(device).float() for k in ("far", "weight"))
-    r.colour, r.who = r.far[..., None].expand(*r.dim, 3), r.weight  # nobody asks for them, but `surface` hands them out
-    return r
 
 
 def named(z, P, eyes, nets, live, device, say):
@@ -166,15 +198,14 @@ def label(folder, nets=None, live=False, device="cuda:0", say=lambda share, left
     z = np.load(folder / "seen.npz")
     z = {k: z[k] for k in z.files}  # each once
     P, pose = points(folder), z["pose"].reshape(-1, 4, 4)
-    cubes = grid(z, device)
-    far = cubes.far[tuple(((torch.from_numpy(P[:: max(1, len(P) // 50_000)]).to(device) - cubes.low) / cubes.size).long().clamp_min(0).clamp_max(torch.tensor(cubes.dim, device=device) - 1).T)]
-    if len(P) and (far.abs() < 0.8).float().mean() < 0.9:  # a point lies within a cube of the surface, 0.4 of the band
+    room = Left(z, device)
+    if len(P) and (np.abs(room.at(P[:: max(1, len(P) // 50_000)])[0]) < 0.8).mean() < 0.9:  # a point lies within a cube of the surface, 0.4 of the band
         raise ValueError("seen.npz is not of this room")
     eyes = -np.einsum("nji,nj->ni", pose[:, :3, :3], pose[:, :3, 3])
     of, things = named(z, P, eyes, nets, live, device, say) if nets else (np.full(len(P), -1), [])
     torch.cuda.empty_cache()
     told = lambda a: (a[:, :3], a[:, 3], a[:, 4])  # noqa: E731
-    n = write(folder, of, shaped(things, P, of, Scene(cubes, told(z["laser"]), told(z["held"]), eyes)))
+    n = write(folder, of, shaped(things, P, of, Scene(room, told(z["laser"]), told(z["held"]), eyes)))
     r = json.loads((folder / "room.json").read_text(encoding="utf8")) | {"things": n}
     (folder / "room.new").write_text(json.dumps(r, indent=1))
     os.replace(folder / "room.new", folder / "room.json")

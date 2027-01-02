@@ -17,6 +17,7 @@ import pytest
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import places  # noqa: E402
 from places import FEWEST, Key, Places, beside, upright  # noqa: E402
 from settle import Frame, Mend, Past, Ruler, again, between  # noqa: E402
 
@@ -85,7 +86,7 @@ def apart(a, b):
 
 @cuda
 def test_a_place_seen_again_mends_the_way():
-    """Whether the tracker was unsure where it slipped, or not."""
+    """Whether the tracker was unsure where it slipped, or not; and the coarse rounds, which end early, leave nothing of it in that they would take out if they went on."""
     box, true, u, v = Box(), round_trip(), np.arange(0, W, 4), np.full(W // 4, H // 2)
     with ThreadPoolExecutor(4) as many:
         seen = list(many.map(box.seen, true))
@@ -107,6 +108,11 @@ def mended(true, seen, more):
     # what comes after is moved as the last
     late = looking([0.4, 0.3, 0.0], [1.5, 0.2, 0.1])
     assert np.abs(mend.pose(n[-1] + 50, late @ np.linalg.inv(true[-1]) @ told[-1]) - late @ np.linalg.inv(true[-1]) @ now[-1]).max() < 1e-9
+    for p.firm in (False, True):
+        with mock.patch.object(places, "ROUNDS", [(*r[:3], 2e-6) for r in places.ROUNDS]):
+            to_the_end = p.solve(Mend())[2]
+        early = p.solve(Mend())[2]
+        assert apart(early, true) < 0.012 and apart(early, to_the_end) < 0.002, (p.firm, apart(early, true), apart(early, to_the_end))
 
 
 @cuda
@@ -239,6 +245,69 @@ def test_the_way_does_not_hang_on_a_map_that_did_not_last():
     assert p._begun(p.keys[:8]) == list(range(1, 8)) and p._begun(p.keys[:1]) == [0]  # none has lasted yet
     p.firm = False
     assert p._begun(p.keys) == [0]
+
+
+LOST, FOUND = 24, 30  # pictures
+
+
+def lost_and_found(strays=None, nudged=None):
+    """The way is lost, goes on for some pictures in another map of the tracker, and then from the board in a third. `strays`: what the tracker has wrong in the middle of the
+    second map, where nothing else says how the one half of the pictures lies to the other. `nudged`: how a hand moved the board before the third."""
+    p, true = past_a_wall(n=100)
+    p.keys, middle = p.keys[:44], (LOST + FOUND) // 2
+    for i, k in enumerate(p.keys):
+        k.leg = int(i >= LOST) + int(i >= FOUND)
+        if strays is not None and middle <= i < FOUND:
+            k.pose = k.pose @ strays
+        if nudged is not None and i >= FOUND:
+            k.pose = k.pose @ nudged
+    p.links = {(x, y): v for (x, y), v in p.links.items() if y < 440 and (strays is None or not x < 10 * middle <= y)}
+    return p, true[:44]
+
+
+@pytest.mark.parametrize("firm", [False, True])
+def test_a_map_begun_at_the_board_lies_where_the_board_has_it(firm):
+    """And not where a short piece has it that lies between it and what was seen before, and went astray."""
+    p, true = lost_and_found(strays=turned(1, by=(0.03, 0.03, 0)))
+    p.firm = firm
+    assert apart(p.solve(Mend())[2][FOUND:], true[FOUND:]) < 0.03
+    with mock.patch.object(Places, "by_board", lambda self, keys: []):
+        assert apart(p.solve(Mend())[2][FOUND:], true[FOUND:]) > 0.05
+
+
+@pytest.mark.parametrize("firm", [False, True])
+def test_pictures_that_show_one_place_know_better_than_a_board_that_was_moved(firm):
+    p, true = lost_and_found(nudged=turned(8, by=(0.15, 0, 0)))
+    p.firm = firm
+    assert apart([k.pose for k in p.keys[FOUND:]], true[FOUND:]) > 0.1 and apart(p.solve(Mend())[2][FOUND:], true[FOUND:]) < 0.02
+
+
+def test_what_the_board_has_is_told_of_the_first_seconds_of_every_later_map():
+    p, _ = lost_and_found()
+    for k in p.keys[40:]:
+        k.t += places.BEGUN_S
+    ties = p.by_board(p.keys)
+    assert [t[:2] for t in ties] == [(0, i) for i in range(LOST, 40)]
+    for i, j, turn, sure, move, near, k in ties:
+        assert k == j and np.allclose(turn @ p.keys[i].pose[:3, :3], p.keys[j].pose[:3, :3]) and np.allclose(turn @ p.keys[i].pose[:3, 3] + move, p.keys[j].pose[:3, 3])
+    sure, near = [t[3] for t in ties], [t[5] for t in ties]
+    for x, least in ((sure, np.radians(places.BOARD[0])), (near, places.BOARD[1])):  # the longer the tracker went on alone the less it is sure of
+        assert x[0] == x[FOUND - LOST] == least and (np.diff(x[:FOUND - LOST]) > 0).all() and (np.diff(x[FOUND - LOST:]) > 0).all()
+    assert not p.by_board(p.keys[:LOST]) and not p.by_board([])
+    p.keys[0].leg = 3  # a map that did not last, before the one the way hangs on
+    assert p.by_board(p.keys)[0][:2] == (0, 1) and p.by_board(p.keys)[0][6] == 0
+    p.alone = True
+    assert not p.by_board(p.keys)
+
+
+def test_what_the_board_has_wrong_does_not_count_for_every_picture():
+    p, _ = lost_and_found()
+    board, n = p.by_board(p.keys), {1: FOUND - LOST, 2: len(p.keys) - FOUND}
+    ties = list(zip(*p._ties(p.keys)))[-len(board):]
+    assert len(board) == sum(n.values())
+    for (a, b, _, sure, _, near, k), (a2, b2, _, sure2, _, near2, off, _) in zip(board, ties):
+        many = (n[p.keys[k].leg] / places.SAY) ** 0.5
+        assert (a, b) == (a2, b2) and np.allclose([sure2, near2, off * near2], [many * sure, many * near, places.FIRM * near])
 
 
 # ── with no board: legs of the way, each in a world of its own ──
@@ -469,6 +538,44 @@ def test_what_the_tracker_lays_goes_from_the_film_to_the_places():
     assert abs(b.spent[0] - 0.8) < 1e-9 and abs(b.spent[1] - 0.5) < 1e-9  # a gap is no time in either
 
 
+def test_the_cards_are_not_asked_for_more_than_they_can_do():
+    import build
+    assert [build.every(rate) for rate in (30, 29, 22, 20, 15, 10, 7, 1)] == [1, 1, 2, 2, 2, 3, 4, 30]
+
+
+@pytest.mark.parametrize("how, alone", (("off", False), ("end", False), ("walk", False), ("walk", True)))
+def test_with_steady_every_line_is_taken_and_the_net_is_asked_only_for_what_is_kept(how, alone):
+    import walk
+    from lines import Lines
+    b, sent, asked = bare_build(), [], []
+    b.lines = Lines()
+    lens = walk.Lens({"fx": 330.0, "fy": 330.0, "cx": 239.5, "cy": 179.5, "dist": [0.0] * 5, "width": 480, "height": 360}, (480, 360))
+    line = np.c_[np.arange(480.0), np.full(480, 180.0), np.full(480, 1.5)]
+    away, back = {30, 31, 32}, 60  # lost for a moment; and the board begins the map anew, seen only between two pictures
+
+    def shots(start, until, step):
+        asked.append(step)
+        for n in range(0, 90, step):
+            yield walk.Shot(n, n / 30, None, looking([0.002 * n, 0, 0], [1.5, 0, 0]), line, n not in away and n != back - 1, b"", board=n == back - 1)
+    b.a, b.alone, b.walk = Namespace(new=1, rate=15, start=0, until=None, pace=1e9, live=None), alone, Namespace(lens=lens, shots=shots)
+    b.send = lambda batch: sent.append(batch[0][1])
+    if how != "off":
+        b.between = Past() if how == "end" else b.past
+    b.least = 3 if how == "walk" else 1
+    b.feed()
+    n, told = [s.n for s in sent], [a[0] for a in b.past.lines]
+    due = [i for i in range(0, 90, 3 if how == "walk" else 2) if i not in away]
+    assert asked == [2 if how == "off" else 1] and "broken" not in b.stats
+    assert len(b.held) == (3 if how == "walk" else 4) and set(told) >= set(n) and not set(told) & {s.n for s in b.held} and told == sorted(told)
+    assert set(due) == set(n) | {s.n for s in b.held}
+    rest = [i for i in range(90) if i % (3 if how == "walk" else 2) and i not in away and i != back - 1]
+    if how == "walk":  # they are there at once, each in its turn, and the time that passes is that of all frames
+        assert set(told) == set(n) | set(rest) and all(s.leg == (s.n >= back and not alone) for s in sent)
+        assert not alone or abs(b.spent[0] - 87 / 30) < 0.01
+    else:
+        assert told == n and (how == "off" or [a[0] for a in b.between.lines] == rest)
+
+
 def test_pictures_are_held_against_the_others_once_more_where_that_failed():
     import build
     b, came, linked = bare_build(), [["a", "b"], ["c"]], []
@@ -580,6 +687,21 @@ class Film:
                 yield walk.Shot(n, n * 0.25, im, self.poses[n], np.c_[u, v, z[v, u]].astype(float), True, im[..., ::-1].copy())
 
 
+class Hung(Film):
+    """The same walk, told in the frame of a board that hangs on a wall: `down` is down there."""
+
+    def __init__(self, told, down):
+        from walk import standing
+        super().__init__(told)
+        self.down, self.turn = np.array(down, float), np.eye(4)
+        self.turn[:3, :3] = standing(down)
+
+    def shots(self, start, until, every):
+        for shot in super().shots(start, until, every):
+            shot.pose, shot.down = shot.pose @ self.turn, self.down
+            yield shot
+
+
 class Cards:
     """A net that sees every depth a third too large, and the more so to the right."""
 
@@ -594,6 +716,99 @@ class Cards:
         depth = [self.box.seen(v[2] @ np.linalg.inv(s.pose) @ self.film.true[s.n], v[0].shape[1] // 2, v[0].shape[0] // 2, build.half(v[1]))[1] for v, (_, s, _) in zip(new, batch)]
         depth = np.stack(depth) * (1.3 + 0.1 * np.linspace(-1, 1, depth[0].shape[1]))
         self.answers.put((job, self.workers[0], (depth * 4000).round().astype("<u2"), np.full(depth.shape, 9, np.uint8)))
+
+
+def test_a_board_that_hangs_has_a_room_of_its_own_frame():
+    from walk import LIES, standing
+    for down in ([0, 0, 1], [0.3, -0.2, 0.9], [0, 0.5, 0.87]):
+        assert standing(down) is None, "it lies, on a book perhaps"
+    for down in ([0, 1, 0], [-1, 0, 0], [0.02, 0.99, -0.06], [0.7, 0.7, 0.1], [0, 0.8, 0.6], [0, 0, -1], [0.1, 0.2, -0.95]):
+        R, z = standing(down), np.array(down) / np.linalg.norm(down)
+        assert np.allclose(R @ R.T, np.eye(3)) and np.linalg.det(R) == pytest.approx(1) and np.allclose(R @ z, [0, 0, 1])
+        into = R @ [0, 0, 1]
+        assert abs(z[2]) > LIES or into[1] > 0.5 and abs(into[0]) < 1e-9, "the wall lies ahead along y"
+
+
+def test_poses_are_put_upright_where_the_board_hangs_and_left_alone_where_it_lies():
+    import build
+    from walk import Shot, standing
+    begun = []
+
+    def builder(**more):
+        b = object.__new__(build.Build)
+        b.__dict__.update(dict(alone=False, stats={}, a=Namespace(low=(-1, -1, -1), high=(1, 1, 1), wall=build.WALL), begin_anew=lambda: begun.append(b.a.low)) | more)
+        return b
+
+    def shot(down, sure=True):
+        return Shot(0, 0.0, None, looking([0.3, 0.2, -0.1], [1.0, 0.4, 0.2]), np.zeros((0, 3)), sure, down=None if down is None else np.array(down, float))
+    for down in (None, [0.1, 0, 0.99]):
+        b, s = builder(), shot(down)
+        P = s.pose
+        b.put_upright(s)
+        assert s.pose is P and s.told is None and not b.stats and not begun and np.array_equal(b.into_room, np.eye(4))
+    b = builder()
+    b.put_upright(shot([0, 1, 0], sure=False))
+    assert b.into_room is None, "before there is a pose nobody knows"
+    for k, down in enumerate(([0, 1, 0], [0.3, 0.9, 0], [0, 0, 1])):  # what the sensors say later changes nothing
+        s = shot(down)
+        P = s.pose
+        b.put_upright(s)
+        assert s.told is P and np.allclose(s.pose[:3, :3] @ standing([0, 1, 0]), P[:3, :3]) and np.allclose(s.pose[:3, 3], P[:3, 3])
+        assert begun == [build.WALL[0]] and b.stats == {"hangs": True, "from_board": standing([0, 1, 0]).round(6).tolist()} and b.a.high == build.WALL[1], k
+    begun.clear()
+    b = builder(a=Namespace(low=(-1, -1, -1), high=(1, 1, 1), wall=None))  # who says how large the room is is heard
+    b.put_upright(shot([0, 1, 0]))
+    assert b.stats and not begun and b.a.low == (-1, -1, -1)
+    b = builder(alone=True)
+    b.put_upright(s := shot([0, 1, 0]))
+    assert b.into_room is None and s.told is None
+    a = [build.parser().parse_args(["--farm", "", "--out", "", *more]) for more in ([], ["--low", "-1", "-1", "-1"], ["--steady"])]
+    assert [build.sized(x).wall for x in a] == [build.WALL, None, None] and a[0].low == build.LIMITS[False][0] and a[1].low == [-1, -1, -1] and a[2].high == build.WIDE[1]
+
+
+def test_what_lies_further_out_than_the_room_reaches_is_told():
+    import build
+    b = object.__new__(build.Build)
+    b.room, b.mend, b.inside = Namespace(corner=[-1.0, -1.0, -1.0], dim=[20, 20, 20], size=0.1), None, None
+    X = np.zeros((100, 3))
+    b.held_back = lambda mend, inside: X
+    assert b.cut_off() == 0
+    X[:7, 2], X[7:10, 0] = -1.2, 1.1
+    assert b.cut_off() == 0.1
+    b.held_back = lambda mend, inside: np.zeros((0, 3))
+    assert b.cut_off() == 0
+
+
+@cuda
+def test_a_room_with_its_board_on_a_wall_stands_upright():
+    """The box it begins with would cut it in two; the one for a wall does not."""
+    import json
+
+    import build
+    film, cards = Hung({"fx": 330.0, "fy": 330.0, "cx": 239.5, "cy": 179.5, "dist": [0.0] * 5, "width": 480, "height": 360}, [0.05, 0.99, -0.02]), Cards()
+    cards.film = film
+    with tempfile.TemporaryDirectory() as out, mock.patch.multiple(build, Walk=lambda *_: film, Farm=lambda *_: cards, cards=lambda *_: [], AGAIN_S=0.5):
+        a = Namespace(live=None, capture="", way="", walk="", farm="", out=out, rate=30, new=3, pace=1000.0, start=0, until=None, voxel=0.02, low=(-2, -2, -0.6), high=(2, 2, 0.3), wall=((-2, -2, -1.6), (2, 2, 1.6)), pictures=150, no_board=False, firm=True, seen=False)
+        b = film.built = build.Build(a)
+        first, empty, full = b.room, b.empty, [torch.OutOfMemoryError("for a moment")] * 2
+
+        def once_it_is_not_full(device=None):  # the card is full just then
+            if full:
+                raise full.pop()
+            return empty(device)
+        b.empty, broke = once_it_is_not_full, []
+        with mock.patch.object(threading, "excepthook", lambda x: broke.append(x.exc_value)):
+            b.run()
+        b.log.close()
+        s = json.loads((Path(out) / "room.json").read_text())
+    assert not broke, "who draws goes on drawing"
+    assert not full and not first.far.numel() and b.room is not first, "the first has given its memory back"
+    assert np.allclose(np.array(s["from_board"]) @ film.down / np.linalg.norm(film.down), [0, 0, 1], atol=1e-5)
+    X = b.room.surface()[0]
+    assert np.quantile(np.abs(np.abs(X) - [1.5, 1.5, 1.2]).min(1), 0.95) < 0.02 and (np.ptp(X, 0) > [2.9, 2.9, 1.5]).all(), "its walls are where they are, and all there"
+    assert s["hangs"] and s["grid"]["low"] == [-2, -2, -1.6] and s["cut_off"] < 0.01 and not s.get("broken") and not s.get("unsettled")
+    told, _, by = b.where_way_lies()
+    assert np.allclose(told, film.poses[b.seen[1].n] @ film.turn) and np.allclose(np.linalg.inv(told @ by)[:3], b.now(-1)["pose"], atol=1e-4)
 
 
 @cuda

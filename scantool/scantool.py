@@ -101,6 +101,30 @@ def ask(path):
         return r.read()
 
 
+class Line:
+    """A connection to build.py that stays: what several programs ask thirty times a second would take a port of this PC each time, and hold it for minutes."""
+
+    def __init__(self):
+        self.lock, self.c = threading.Lock(), None
+
+    def ask(self, path):
+        with self.lock:
+            if self.c and self.c.port != PORT:
+                self.c = None
+            for kept in (True, False) if self.c else (False,):  # one that was closed meanwhile is opened anew, once
+                self.c = self.c if kept else http.client.HTTPConnection("127.0.0.1", PORT, timeout=3)
+                try:
+                    self.c.request("GET", path)
+                    r = self.c.getresponse()
+                    b = r.read()
+                    return b if r.status == 200 else b""
+                except (OSError, http.client.HTTPException) as e:
+                    self.c.close()
+                    self.c = None
+                    if not kept or isinstance(e, TimeoutError):
+                        raise
+
+
 def end(p):
     """With what it started."""
     if p and p.poll() is None:
@@ -144,7 +168,7 @@ class Built:
 
 
 class ScanTool(room.Room):
-    LEADS, WISHES = {"tool"}, {"setup", "check", "things"}
+    LEADS, WISHES = {"tool"}, {"setup", "check", "things", "lens"}
     ORDER = STEPS = None
     FLOWS = {"scan": ("dark", "walk", "room"), "calibrate": ("sharp", "light", "camera", "laser", "walk", "room")}
     TITLES = strobed.Guide.TITLES | {"walk": "Walk", "room": "Room"}
@@ -154,11 +178,13 @@ class ScanTool(room.Room):
     built, listed, lost, asked, said, file = None, None, 0, 0.0, {}, None
     ran, back, till = False, FAR, 0.0  # whether the stream was begun for no board; m walked and it is said to go back, and till when that is said, s of the walk
     build = None  # build.py of the last walk, whatever room is looked at since
+    capture = None  # the film of the last walk
 
     def __init__(self, a, of=None):
         super().__init__(a, of)
         self.way = "without" if getattr(a, "no_board", False) or self.WAYS and self.kept().get("way") == "without" else "with"
         self.other = a.iso  # the ISO of the way that is not picked
+        self.line = Line()
 
     @property
     def alone(self):
@@ -199,9 +225,12 @@ class ScanTool(room.Room):
     def kit(self):
         return [*super().kit(), self.cards()]
 
+    def by_board(self, name):
+        return not self.alone
+
     def calibrated(self):
         ok, text = super().calibrated()
-        if not ok and self.way == "without":
+        if not ok and self.way == "without" and not self.of_another_board():
             return ok, "Not done yet. That needs the board once, at home. After it leave the focus and the laser on the phone as they are: the size comes from them."
         if ok and not Path(self.a.calibrations, "boardless.json").is_file():
             return False, "It does not tell how the phone’s sensors sit, and without that nobody can be followed through a room."
@@ -327,10 +356,13 @@ class ScanTool(room.Room):
         level, full, far = np.array(got).T
         return float(np.median(level)), float(np.median(full)), float(np.nanmedian(far)) if np.isfinite(far).any() else np.nan
 
+    def lamps_first(self):
+        return [] if self.alone else super().lamps_first()  # the brightness is looked for yet, and a flash that changes meanwhile hides it
+
     def expose(self):
         """With no board there was no white of a print to find the brightness by: what the person points at tells it. The stream begins anew
-        with another ISO where this one is plainly off."""
-        if not (self.alone and self.without):
+        with another ISO where this one is plainly off, and once it is found with the flash as the walk is to have it."""
+        if not (self.alone and self.without) or self.lamps() and self.lit_so():  # one with that flash began after it had been found
             return
         title, text = "Point at what you will scan", "From about a metre, the laser’s line on it. The camera’s brightness is found by what it sees."
         self.show("walk", title, text, view="range", say="Point the phone at what you will scan, from about a metre, and hold it there.")
@@ -346,6 +378,9 @@ class ScanTool(room.Room):
                 self.show(nums=[["brightness, of 255", f"{got[0]:.0f}"], ["to the line, m", number(got[2] / 1000, 2)], ["ISO", str(self.iso)]])
                 if off < 1.35 or off < 3.5 and got[1] <= room.DROWNED and (tries == 4 or left < 1.1):  # as near as the camera comes to it
                     self.kept(iso_no_board=self.iso, led_us_no_board=self.a.led_us)
+                    if self.lamps():
+                        self.show(title="Hold it there", alert="", small="once more, with the flash the walk has")
+                        self.lit_again(self.lamps())
                     return
                 if tries < 4 and left >= 1.1:
                     tries, self.iso = tries + 1, iso
@@ -359,10 +394,10 @@ class ScanTool(room.Room):
             if time.monotonic() > end:
                 raise Trouble("The brightness could not be found", "" if got else "No picture came.", ["Is what you point at about a metre away, and not black?", "Is another light on it than the flash?", "Do the LEDs point where the camera looks?"])
 
-    def lit_again(self):
+    def lit_again(self, more=()):
         """The stream anew, with the flashes in step: without them what is seen says nothing of the brightness."""
         for _ in range(4):
-            ratio, lit = self.start("room", f"a={self.a.led_us}", f"d={self.a.laser_us}")
+            ratio, lit = self.start("room", f"a={self.a.led_us}", f"d={self.a.laser_us}", more=more)
             if lit:
                 return
             self.still_bright(ratio)
@@ -382,7 +417,7 @@ class ScanTool(room.Room):
         self.folder = Path(self.a.out) / time.strftime("room-%Y%m%d-%H%M%S")
         self.folder.mkdir(parents=True, exist_ok=True)
         self.build = build = subprocess.Popen([self.a.gpy, str(HERE / "build.py"), "--led", "--live", f"http://127.0.0.1:{strobed.VIEW}", "--calibrations", str(self.a.calibrations), "--farm", str(self.a.farm),
-                                  "--out", str(self.folder), "--port", str(PORT), "--rate", str(self.rate()), *(["--no-board"] if self.alone else []), *(["--seen"] if self.a.names else []), *(["--steady", self.a.steady] if self.a.steady else []), *(["--firm"] if self.a.firm else [])],
+                                  "--out", str(self.folder), "--port", str(PORT), "--rate", str(self.rate()), *(["--no-board"] if self.alone else []), *(["--seen"] if self.a.names or self.a.seen else []), *(["--steady", self.a.steady] if self.a.steady else []), *(["--firm"] if self.a.firm else [])],
                                  stdin=subprocess.PIPE, stdout=open(self.folder / "build.log", "w", encoding="utf8"), stderr=subprocess.STDOUT)
         self.built = Built(self.folder, build)
         hold = "keep the phone still" if self.alone else "keep the phone over the board"
@@ -516,6 +551,9 @@ class ScanTool(room.Room):
         off, t, out, bare = r["judged"], r["t"] - r.get("since", 0), r.get("left_out") or {}, bool(r.get("no_board"))
         more = f"\n{n} stretch{'es' if n > 1 else ''} of the walk, {out.get('seconds') or 0:.0f} s, {'are' if n > 1 else 'is'} left out: nothing in {'them' if n > 1 else 'it'} was seen twice." if (n := out.get("stretches") or 0) else ""
         more += f"\nMade without a board, for reference and not for measuring: {TRUE_TO}." if bare else ""
+        size = r.get("room") or {}
+        more += "\nPart of what you saw lies further out than the room reaches, and is left out." if size.get("outside") or (r.get("cut_off") or 0) > 0.02 else ""
+        more += "\nThe graphics card was full: some of what you saw is missing." if size.get("full") else ""
         self.show("room", "The room is ready", ("It broke off before the walk was over: what there was till then is kept." if r.get("broken") else "It is as it was built during the walk: it could not be straightened. A wall seen twice, minutes apart, can stand there double." if r.get("unsettled") else "Built during the walk, then straightened by the places you came back to." if r.get("known_again") else "Built during the walk, then straightened by all the laser saw. No place was seen twice, so what the walk drifted is still in it.") + more, view="room", done=True, progress=None, no_board=bare,
                   nums=[["walk", f"{int(t) // 60}:{int(t) % 60:02d}"], ["walked, m", number(r.get("walked_m"), 1)], ["points", number(r["points"])], ["off the laser, mm", number(off.get("median_mm"), 0)], ["90% within, mm", number(off.get("p90_mm"), 0)], ["pictures used", number(r["used"])]],
                   buttons=self.next_steps(), say="The room is ready.")
@@ -526,14 +564,35 @@ class ScanTool(room.Room):
                     self.check()
                     time.sleep(0.1)
             except Stop as s:
-                if str(s) != "things":
+                if str(s) not in ("things", "lens"):
                     raise
-                self.things()
+                self.things() if str(s) == "things" else self.lens()
 
     def next_steps(self):
         """The buttons under a finished room."""
         named = self.a.names and (self.built.folder / "seen.npz").is_file() and "things" not in self.built.state()
-        return [*([["things", "Name the things", "What stands in the room. Takes minutes on this PC’s card."]] if named else []), ["folder", "Show in folder"], ["scan", "Walk another room"], ["home", "Back to the start"]]
+        film = self.capture and not (self.old or self.alone) and any(Path(self.capture).glob("video_*.mp4"))
+        return [*([["things", "Name the things", "What stands in the room. Takes minutes on this PC’s card."]] if named else []), ["folder", "Show in folder"], ["scan", "Walk another room"],
+                *([["lens", "Calibrate by this walk", "The lens and the laser for the next rooms, from all that this film shows, not from the board alone. Takes five to ten minutes on this PC’s processor."]] if film else []), ["home", "Back to the start"]]
+
+    def lens(self):
+        """The lens and the laser's plane anew from the film of this walk (calibrate.py): the next rooms have them. The one on the screen stays as it is."""
+        was = {k: self.ui[k] for k in ("title", "text")}
+        self.show(title="Calibrating by this walk", text="Where everything stands, and with it the lens; then where the laser’s plane must lie. If the film does not tell enough, it says what is missing, and nothing is changed.", buttons=[["home", "Stop, back to the start"]])
+        said, good = [], True
+        try:
+            for x in self.program(self.a.gpy, "-u", HERE / "calibrate.py", self.capture, "--calibrations", self.a.calibrations, "--out", self.a.calibrations):
+                note(x)
+                said.append(x)
+                self.show(small=x if len(x) < 90 else self.ui["small"])
+        except (OSError, subprocess.CalledProcessError) as e:
+            good, said = False, said or [str(e)]
+        lacks = [x[2:] for x in said if x.startswith("- ")]
+        self.capture = None if good else self.capture
+        self.show(**was, small="", error="" if good else "Not calibrated. " + " ".join(lacks or said[-1:]), buttons=self.next_steps())
+        if good:
+            self.show(text=f"{was['text']}\nThe lens and the laser are calibrated by this walk, for the next ones.")
+            self.voice.say("Calibrated.")
 
     def things(self):
         """What stands in the room (label.py): the page can colour it by that then."""
@@ -568,9 +627,11 @@ class ScanTool(room.Room):
             return None
         try:
             if path == "/room/state":
-                return json.dumps({"out": str(self.built.folder)} | self.built.state()).encode(), "application/json"
+                return json.dumps({"out": str(self.built.folder.resolve())} | (self.built.state() or ({"broken": "the program that builds it has ended"} if self.built.dead else {}))).encode(), "application/json"
             if path == "/room/cloud":
                 return self.built.cloud(asked.get("have", 0)), "application/octet-stream"
+            if path == "/room/now":
+                return b"" if self.built.done or self.built.dead else self.line.ask(f"/now?after={asked.get('after', 0)}"), "application/json"
             if path in ("/room/things", "/room/things.bin"):
                 f = self.built.folder / ("things.json" if path == "/room/things" else "things.bin")
                 return f.read_bytes() if f.is_file() else b"", "application/json" if path == "/room/things" else "application/octet-stream"
@@ -665,7 +726,10 @@ class Trial(ScanTool):
     MODES, WAYS = {}, {}
     FLOWS = {"scan": ("walk", "room"), "calibrate": ("walk", "room")}
 
-    def start(self, name, *flashes):
+    def warn(self, step, scan=False):
+        """Nothing flashes: it is a film."""
+
+    def start(self, name, *flashes, more=()):
         self.close()
         at = Path(self.a.out) / time.strftime("film-%Y%m%d-%H%M%S")
         at.mkdir(parents=True)

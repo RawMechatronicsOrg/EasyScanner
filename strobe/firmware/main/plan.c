@@ -13,13 +13,13 @@ static int64_t floor_div(int64_t a, int64_t b)
     return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q;
 }
 
-/* When channel c's pulse of frame n begins, `late_us` after the frame's moment. */
+/* The moment of frame n, and `late_us` more. */
 static int64_t start_of(const strobe_train_t *t, int64_t late_us, int64_t n)
 {
     return t->t0_us + floor_div(n * t->period_ns, 1000) + late_us;
 }
 
-/* The last frame channel c fires on whose pulse has begun by t_us. */
+/* The last frame channel c fires on whose moment, and `late_us` more, has come by t_us. */
 static int64_t frame_at(const strobe_train_t *t, const strobe_channel_t *c, int64_t late_us, int64_t t_us)
 {
     int64_t x = t_us - t->t0_us - late_us;
@@ -29,36 +29,55 @@ static int64_t frame_at(const strobe_train_t *t, const strobe_channel_t *c, int6
     return n - (past - floor_div(past, c->every) * c->every);
 }
 
-static bool used(const strobe_channel_t *c)
+static uint32_t longest_of(const uint32_t *width_us, int steps)
 {
-    return c->steady || c->width_us > 0;
+    uint32_t most = 0;
+    for (int i = 0; i < steps; i++) {
+        if (width_us[i] > most) most = width_us[i];
+    }
+    return most;
 }
 
-/* Whether one of the pulses `width_us` long, `late_us` after the frames c fires on, none begun before from_us, is on at t_us, and
- * when that next changes. */
-static bool pulse_at(const strobe_train_t *t, const strobe_channel_t *c, int64_t late_us, uint32_t width_us, int64_t from_us, int64_t t_us, int64_t *change)
+uint32_t strobe_longest(const strobe_channel_t *c)
+{
+    return c->steady ? 0 : longest_of(c->width_us, c->steps);
+}
+
+static bool used(const strobe_channel_t *c)
+{
+    return c->steady || strobe_longest(c) > 0;
+}
+
+/* Whether one of the pulses is on at t_us, and when that next changes: they are `width_us` long in turn, the longest begins `late_us`
+ * after the frames c fires on, the middles of the others are where its is, and none begins before from_us. */
+static bool pulse_at(const strobe_train_t *t, const strobe_channel_t *c, int64_t late_us, const uint32_t *width_us, int steps, int64_t from_us, int64_t t_us, int64_t *change)
 {
     *change = STROBE_NEVER;
-    int64_t n = frame_at(t, c, late_us, t_us);
-    int64_t start = start_of(t, late_us, n);
-    if (start >= from_us && t_us < start + width_us) {
-        int64_t end = start + width_us;
-        *change = end < t->until_us ? end : t->until_us;
-        return true;
+    uint32_t longest = longest_of(width_us, steps);
+    /* the pulse before this frame's has ended: none is longer than the time to the next (strobe_refuse) */
+    int64_t n = frame_at(t, c, late_us, t_us > from_us ? t_us : from_us);
+    int64_t turn = floor_div(n - c->phase, c->every);
+    int step = (int)(turn - floor_div(turn, steps) * steps);
+    /* this frame's may be over or have none, and so may all but one of a round */
+    for (int i = 0; i <= steps; i++, n += c->every, step = step + 1 < steps ? step + 1 : 0) {
+        uint32_t width = width_us[step];
+        if (width == 0) continue;
+        int64_t start = start_of(t, late_us, n) + (longest - width) / 2;
+        if (start < from_us || start + width <= t_us) continue;
+        if (start <= t_us) {
+            *change = start + width < t->until_us ? start + width : t->until_us;
+            return true;
+        }
+        if (start < t->until_us) *change = start;
+        return false;
     }
-    int64_t next = start_of(t, late_us, n + c->every);
-    if (next < from_us) {
-        /* the first one from from_us on */
-        next = start_of(t, late_us, frame_at(t, c, late_us, from_us - 1) + c->every);
-    }
-    if (next < t->until_us) *change = next;
     return false;
 }
 
 /* From the frame's moment to the pulse that keeps c's driver awake: the middles of the two are half a frame apart. */
 static int64_t keep_delay(const strobe_train_t *t, const strobe_channel_t *c)
 {
-    return c->delay_us + ((int64_t)c->width_us - c->keep_us) / 2 + t->period_ns / 2000;
+    return c->delay_us + ((int64_t)c->width_us[0] - c->keep_us) / 2 + t->period_ns / 2000;
 }
 
 /* Whether channel c is on at t_us, and when that next changes. */
@@ -68,14 +87,15 @@ static bool channel_at(const strobe_train_t *t, const strobe_channel_t *c, int64
     if (!used(c) || t_us >= t->until_us) return false;
     if (c->steady) {
         bool on = t_us >= t->from_us;
-        *change = on ? t->until_us : t->from_us;
+        /* it may be over before it begins */
+        *change = on || t->until_us < t->from_us ? t->until_us : t->from_us;
         return on;
     }
-    bool on = pulse_at(t, c, c->delay_us, c->width_us, t->from_us, t_us, change);
+    bool on = pulse_at(t, c, c->delay_us, c->width_us, c->steps, t->from_us, t_us, change);
     if (on || c->keep_us == 0) return on;
     /* the two never meet (strobe_refuse): the nearer change is the channel's */
     int64_t kept;
-    on = pulse_at(t, c, keep_delay(t, c), c->keep_us, t->keep_from_us, t_us, &kept);
+    on = pulse_at(t, c, keep_delay(t, c), &c->keep_us, 1, t->keep_from_us, t_us, &kept);
     if (on || kept < *change) *change = kept;
     return on;
 }
@@ -96,8 +116,8 @@ uint8_t strobe_keeping(const strobe_train_t *t, int64_t t_us)
     int64_t change;
     for (int i = 0; i < STROBE_CHANNELS; i++) {
         const strobe_channel_t *c = &t->ch[i];
-        if (c->steady || c->width_us == 0 || c->keep_us == 0 || t_us >= t->until_us) continue;
-        if (pulse_at(t, c, keep_delay(t, c), c->keep_us, t->keep_from_us, t_us, &change)) on |= (uint8_t)(1u << i);
+        if (c->steady || !used(c) || c->keep_us == 0 || t_us >= t->until_us) continue;
+        if (pulse_at(t, c, keep_delay(t, c), &c->keep_us, 1, t->keep_from_us, t_us, &change)) on |= (uint8_t)(1u << i);
     }
     return on;
 }
@@ -135,21 +155,36 @@ const char *strobe_refuse(const strobe_train_t *t, const strobe_limit_t limits[S
             continue;
         }
         if (c->every == 0 || c->phase >= c->every) return "every: 1 or more, phase: below every";
-        if (c->width_us > limits[i].max_width_us) return "the pulse is longer than this output takes";
-        uint64_t round_ns = (uint64_t)t->period_ns * c->every;
+        if (c->steps > STROBE_STEPS) return "a cycle of 8 widths at most";
+        uint32_t longest = strobe_longest(c);
+        if (longest > limits[i].max_width_us) return "the pulse is longer than this output takes";
+        uint64_t round_ns = (uint64_t)t->period_ns * c->every, sum_us = 0;
+        for (int k = 0; k < c->steps; k++) sum_us += c->width_us[k];
+        if (c->steps > 1 && (uint64_t)longest * 1000u > round_ns) return "a cycle's pulse is longer than the time to the next";
         if (c->keep_us > 0) {
             /* an LED has no driver to keep awake, and its light would be in the picture */
             if (!limits[i].steady_ok) return "keep: for the laser only";
             /* else the driver would sleep through the frames without a pulse all the same */
-            if (c->every != 1) return "keep: for a laser lit in every frame";
+            if (c->every != 1 || c->steps != 1) return "keep: for a laser lit alike in every frame";
             if (c->keep_us > STROBE_KEEP_MAX_US) return "keep: 2000 at most";
-            if ((uint64_t)(c->width_us + c->keep_us + 1000u) * 1000u > round_ns / 2) return "keep: no room between the pulses";
+            if ((uint64_t)(longest + c->keep_us + 1000u) * 1000u > round_ns / 2) return "keep: no room between the pulses";
         }
-        if ((uint64_t)c->width_us * 1000u * 1000u > round_ns * limits[i].max_duty_permille) {
+        if (sum_us * 1000u * 1000u > round_ns * c->steps * limits[i].max_duty_permille) {
             return "on for more of the time than this output takes";
         }
     }
     return any ? NULL : "no output asked for";
+}
+
+/* A whole number up to `max`, with nothing before it; *s is then behind it. */
+static bool whole(const char **s, unsigned long max, unsigned long *v)
+{
+    if (**s < '0' || **s > '9') return false;
+    char *end;
+    errno = 0;
+    *v = strtoul(*s, &end, 10);
+    *s = end;
+    return errno == 0 && *v <= max;
 }
 
 bool strobe_parse_channel(const char *s, strobe_channel_t *out)
@@ -160,24 +195,20 @@ bool strobe_parse_channel(const char *s, strobe_channel_t *out)
         *out = c;
         return true;
     }
-    unsigned long v[4] = { 0, 0, 1, 0 };
-    const unsigned long max[4] = { 1000000, 1000000, 1000, 999 };
-    int n = 0;
-    for (;;) {
-        if (n == 4 || *s < '0' || *s > '9') return false;
-        char *end;
-        errno = 0;
-        v[n] = strtoul(s, &end, 10);
-        if (errno != 0 || v[n] > max[n]) return false;
-        n++;
-        if (*end == '\0') break;
-        if (*end != ',') return false;
-        s = end + 1;
+    unsigned long width;
+    do {
+        if (c.steps > 0) s++;
+        if (c.steps == STROBE_STEPS || !whole(&s, 1000000, &width)) return false;
+        c.width_us[c.steps++] = (uint32_t)width;
+    } while (*s == '|');
+    unsigned long v[3] = { 0, 1, 0 };
+    const unsigned long max[3] = { 1000000, 1000, 999 };
+    for (int n = 0; *s != '\0'; n++) {
+        if (n == 3 || *s++ != ',' || !whole(&s, max[n], &v[n])) return false;
     }
-    c.width_us = (uint32_t)v[0];
-    c.delay_us = (uint32_t)v[1];
-    c.every = (uint16_t)v[2];
-    c.phase = (uint16_t)v[3];
+    c.delay_us = (uint32_t)v[0];
+    c.every = (uint16_t)v[1];
+    c.phase = (uint16_t)v[2];
     if (c.every == 0 || c.phase >= c.every) return false;
     *out = c;
     return true;

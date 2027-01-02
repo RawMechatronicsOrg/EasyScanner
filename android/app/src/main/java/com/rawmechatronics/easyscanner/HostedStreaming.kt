@@ -38,7 +38,7 @@ data class StreamFilm(
     /** Null: the locked profile's. */
     val exposureNs: Long? = null,
     val iso: Int? = null,
-    /** The phone draws the host's results: its `HELLO` accepts `RESULT` and `CLOUD`. */
+    /** The phone draws what the host makes: its `HELLO` accepts `RESULT`, `CLOUD`, `POSE`, `ROOM` and `PICTURE`. */
     val results: Boolean = true,
     /** The phone keeps the calibrations the host's engine saves: its `HELLO` accepts `CALIBRATION`. */
     val calibration: Boolean = false,
@@ -198,9 +198,11 @@ class HostedStreamer(
         if (c.state != "ready") throw StreamException(503, "camera is ${c.state}" + (c.lastError?.let { ": $it" } ?: ""))
         val profile = c.profile
         if (c.mode != "locked" || profile == null) throw StreamException(409, "no locked profile: POST /lock first")
-        // the encoder joins the camera's session: a white balance only frozen where the metering left it would not be kept
-        if (profile.wbMode != "manual") throw StreamException(409, "the locked white balance is frozen, not set by hand: this camera cannot keep it across the stream")
-        if (film.exposureNs == null && profile.exposureNs > 1_000_000_000L / film.fps) {
+        // what is only frozen the camera meters and freezes anew, for the encoder joins its session ([HostedStreamVideo.open]); by hand it takes none
+        if (profile.exposureFrozen && (film.exposureNs != null || film.iso != null)) {
+            throw StreamException(409, "this camera takes no exposure_ns and no iso: open the stream without them, it films with what it meters then")
+        }
+        if (!profile.exposureFrozen && film.exposureNs == null && profile.exposureNs > 1_000_000_000L / film.fps) {
             throw StreamException(409, "the locked exposure of ${profile.exposureNs / 1e6} ms does not fit a frame at ${film.fps} fps: send exposure_ns (and iso) for the stream")
         }
         val clock = film.clockUrl?.let(clockClient)
@@ -375,7 +377,7 @@ class HostedStreamer(
             try {
                 imu?.listen(film.imuHz)
                 val accepts = StreamProtocol.PHONE_ACCEPTS.filter {
-                    (film.results || (it != StreamProtocol.RESULT && it != StreamProtocol.CLOUD)) && (film.calibration || it != StreamProtocol.CALIBRATION)
+                    (film.results || it !in DRAWN) && (film.calibration || it != StreamProtocol.CALIBRATION)
                 }
                 // made for each connection: from the second one the encoder has given its format, and `camera.video_color` is in it
                 val hello = {
@@ -468,6 +470,9 @@ class HostedStreamer(
             when {
                 m is StreamMessage.Result -> screen.result(m)
                 m is StreamMessage.Cloud -> screen.cloud(m)
+                m is StreamMessage.Pose -> screen.pose(m)
+                m is StreamMessage.Room -> screen.room(m)
+                m is StreamMessage.Picture -> screen.picture(m)
                 m is StreamMessage.Json && m.type == StreamProtocol.STILL_REQUEST -> still(m)
                 m is StreamMessage.Json && m.type == StreamProtocol.CALIBRATION -> calibration(m)
                 m is StreamMessage.Json && m.type == StreamProtocol.MESSAGES -> screen.messages(m.text)
@@ -479,6 +484,7 @@ class HostedStreamer(
             val device = camera.device()
             device.remove("storage_free_bytes")
             return uplink.status(counters, screen.latencyMs(), feedFailure ?: video.failure, device)
+                .put("layer", screen.layer.status(System.nanoTime()) ?: JSONObject.NULL)
                 .also { s -> video.color()?.let { s.put("video_color", it) } }
                 .also { s -> clockLogger?.let { s.put("clock", clockJson(it)) } }
         }
@@ -603,6 +609,8 @@ class HostedStreamer(
         const val VERSION = 1
         val ROUTES = listOf("POST /stream/open", "POST /stream/close")
         const val CLOSED = "closed"
+        /** What a phone that shows nothing of the host's does not ask for. */
+        private val DRAWN = setOf(StreamProtocol.RESULT, StreamProtocol.CLOUD, StreamProtocol.POSE, StreamProtocol.ROOM, StreamProtocol.PICTURE)
         /** `video_timebase`, as [SensorClock] names it. */
         const val MONOTONIC = SensorClock.MONOTONIC
         const val SENSOR = SensorClock.SENSOR

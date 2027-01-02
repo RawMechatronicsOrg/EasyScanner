@@ -347,9 +347,13 @@ class HostedStreamTest {
         camera.mode = "metering"
         refused(409, "no locked profile")
         camera.mode = "locked"
-        camera.profile = camera.profile.copy(wbMode = "auto_locked")
-        refused(409, "white balance")
-        camera.profile = camera.profile.copy(wbMode = "manual", exposureNs = 50_000_000)
+        // a camera that holds only what it metered: it films with that, and takes nothing else
+        camera.profile = camera.profile.copy(exposureMode = "auto_locked", wbMode = "auto_locked")
+        refused(409, "takes no exposure_ns", """{"exposure_ns":20000000}""")
+        refused(409, "takes no exposure_ns", """{"iso":400}""")
+        open("{}")
+        call("POST", "/stream/close", "{}")
+        camera.profile = camera.profile.copy(exposureMode = "manual", wbMode = "manual", exposureNs = 50_000_000)
         refused(409, "does not fit a frame")
         // its own exposure fits: open
         open("""{"exposure_ns":20000000,"iso":400}""")
@@ -387,8 +391,8 @@ class HostedStreamTest {
         val o = open()
         assertTrue(o.isNull("imu"))
         assertEquals(0, noImu.opened!!.imuHz)
-        // a refused open left nothing open: only the four that went through were closed
-        assertEquals(4, video.closes.get())
+        // a refused open left nothing open: only the five that went through were closed
+        assertEquals(5, video.closes.get())
     }
 
     // ── a host on the stream ────────────────────────────────────────────────
@@ -416,7 +420,7 @@ class HostedStreamTest {
         val hello = host.hello(id)
         val h = hello.obj()
         // what the phone reads: results drawn, calibrations kept, as the open asked
-        assertEquals((64..74).toSet(), hello.accepts)
+        assertEquals((64..77).toSet(), hello.accepts)
         assertEquals("0.7.0", h.getString("app_version"))
         val device = h.getJSONObject("device")
         assertEquals("android", device.getString("platform"))
@@ -496,6 +500,26 @@ class HostedStreamTest {
         host.send(StreamMessage.Result(made[5], 2, floatArrayOf(1f, 2f)))
         host.send(StreamMessage.Cloud(made[5], floatArrayOf(1f, 2f, 3f), byteArrayOf(1)))
         val screen = node.streamScreen
+        // the room to lie over the picture is kept whether it is shown or not; STATUS says when it is
+        assertTrue(host.next<StreamMessage.Json>(StreamProtocol.STATUS).obj().isNull("layer"))
+        host.send(StreamMessage.Room(9, .27f, .02f, listOf(StreamMessage.Piece(4, FloatArray(3), ByteArray(80)))))
+        host.send(
+            StreamMessage.Pose(
+                made[5], StreamMessage.Pose.KNOWN, 9, 0, floatArrayOf(1f, 0f, 0f, 0f), FloatArray(3), FloatArray(3), FloatArray(3), 3f,
+                1440, 1080, floatArrayOf(1100f, 1100f, 719.5f, 539.5f), FloatArray(5), FloatArray(4), 0f,
+            ),
+        )
+        until("the room and the pose are there") { screen.layer.pieces.number == 9L && screen.layer.ahead.latest?.pose?.tsNs == made[5] }
+        screen.layer.show(RoomLook.MISSING, 90) { 0L }
+        assertEquals("what came before it was shown is not lost", made[5], screen.layer.ahead.latest!!.pose.tsNs)
+        val shown = screen.layer.ahead.at(made[5] + 100_000_000, screen.layer.pieces.number)
+        screen.layer.drawn(System.nanoTime(), 12.0, shown, 10, 90.0, 30.0)
+        var layer: JSONObject?
+        do {
+            layer = host.next<StreamMessage.Json>(StreamProtocol.STATUS).obj().optJSONObject("layer")
+        } while (layer == null)
+        assertEquals(listOf("missing", "room", 10, 1), listOf(layer.getString("look"), layer.getString("shown"), layer.getInt("dots"), layer.getInt("pieces")))
+        screen.layer.hide()
         until("the result and the cloud are on the screen") { screen.resultCount == 1L && screen.cloudCount == 1L }
         assertEquals(made[5], screen.results.latest()!!.timestampNs)
         assertTrue(screen.connected)
@@ -685,6 +709,7 @@ class HostedStreamTest {
         val hello = Host(o.getInt("port")).hello(o.getString("stream_id"))
         assertFalse(StreamProtocol.RESULT in hello.accepts)
         assertFalse(StreamProtocol.CLOUD in hello.accepts)
+        assertFalse(StreamProtocol.POSE in hello.accepts || StreamProtocol.ROOM in hello.accepts)
         assertFalse(StreamProtocol.CALIBRATION in hello.accepts)
         assertTrue(StreamProtocol.STILL_REQUEST in hello.accepts)
         call("POST", "/stream/close", "{}")

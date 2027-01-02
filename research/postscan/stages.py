@@ -157,9 +157,13 @@ def make_mesh(job, s, ground, faces=None):
     return mesh.Mesh.load(job.work / "mesh.npz")
 
 
-def make_model(cap, job, poses, stripes, s, ground, M, full=False, fill=False):
+def make_model(cap, job, poses, stripes, s, ground, M, full=False, fill=False, curve=None, weigh=False):
     """The mesh's colour, the .blend and the .glb; `full`: stereo first, and the mesh again with it; `fill`: the same, but only
-    where the laser did not reach, which is quick. -> the final mesh"""
+    where the laser did not reach, which is quick; `curve`: the camera's, a file, of a pair both cameras' (default: each capture's
+    own calibration, else found in the film where its flashes differ); `weigh`: colours by how well each pixel was lit, asked for
+    also where every flash was as long as the next. -> the final mesh"""
+    import curve as curve_
+    import exposure
     import gaps
     import texture
     from views import Views, prepare
@@ -198,12 +202,30 @@ def make_model(cap, job, poses, stripes, s, ground, M, full=False, fill=False):
     def colour(r):
         dv = texture.card()
         uv = texture.unwrap(M)
+        ms = cap.flash_ms()[V.frame]
+        several, ends = exposure.Exposure(ms).several, [exposure.film_ends(cap, k) for k in range(len(curves))]
+        bends, told = [c and exposure.Curve.load(c) for c in curves], [{} for _ in curves]  # each camera's
+        for k, c in enumerate(told):
+            if several and not bends[k]:  # then the film itself tells it
+                try:
+                    bends[k] = curve_.find(cap, c, k)
+                except ValueError as e:
+                    c["not_found"] = str(e)
+            if not bends[k] and (several or weigh):  # else all is as it was before there was any of this
+                bends[k] = exposure.Curve(ends=ends[k])
+        if any(told):
+            r["camera_curve"] = told if len(told) > 1 else told[0]
+        V.exposure = exposure.Exposure(ms, [bends[k] for k in V.phone], weigh or None)
+        r.update(V.exposure.report(V.pictures, [ends[k] for k in V.phone]))
         lamps = texture.find_lamps(cap, V, M, ground.height, r)
-        light = [lamps[k] for k in V.phone]
+        light = [(lamps[k][0].lit(x), lamps[k][1]) for k, x in zip(V.phone, V.exposure.ms)]
         b = texture.Baker(M, uv, 2048, V, light, dv)
         texture.match(b, r)
         lamps = [next((light[i] for i in np.where(V.phone == k)[0]), a) for k, a in enumerate(lamps)]
         np.savez(w / "lamp.npz", p=np.stack([a.p for a, _ in lamps]), white=np.stack([b for _, b in lamps]))
+        if V.exposure.weigh:
+            texture.weigh(b, r)
+        V.exposure.save(w / "exposure.npz")
         texture.align_views(b, r)
         rgb, unseen = texture.bake(b, r)
         if 3 * r["finest_real_pairs_per_mm"] > 1.15 * b.per_mm:  # the frames hold more than these texels can
@@ -214,7 +236,9 @@ def make_model(cap, job, poses, stripes, s, ground, M, full=False, fill=False):
         np.savez(w / "laid.npz", R=V.R, t=V.t)
         cv2.imwrite(str(job.out / "colour.png"), rgb[..., ::-1])
         cv2.imwrite(str(job.out / "guessed.png"), unseen)
-    job.step("colour", ["colour.png", "guessed.png", "work/uv.npz", "work/lamp.npz", "work/final.npz", "work/laid.npz"], colour, full or fill)
+    curves = [curve or exposure.found(cap, k) for k in range(len(cap.lens))]
+    on = [full or fill, [c and Path(c).read_text(encoding="utf8") for c in curves], weigh]
+    job.step("colour", ["colour.png", "guessed.png", "work/uv.npz", "work/lamp.npz", "work/final.npz", "work/laid.npz"], colour, on if any(curves) or weigh else full or fill)
     job.step("blender", ["model.blend", "model.glb"], lambda r: blender(job, r))
     return M
 

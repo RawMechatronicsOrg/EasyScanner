@@ -17,11 +17,13 @@
 #define STROBE_CHANNELS 4
 #define STROBE_NEVER    INT64_MAX
 #define STROBE_KEEP_MAX_US 2000
+#define STROBE_STEPS    8
 
 typedef struct {
     bool     steady;    /* on for as long as the train runs */
-    uint32_t width_us;  /* 0: the channel is not used */
-    uint32_t delay_us;  /* from the frame's moment to the pulse */
+    uint8_t  steps;     /* how many of width_us count */
+    uint32_t width_us[STROBE_STEPS]; /* each frame it fires on takes the next one, and after the last the first again. 0: dark in that frame; all 0: the channel is not used */
+    uint32_t delay_us;  /* from the frame's moment to the longest of its pulses; the middle of every shorter one is where that one's is */
     uint16_t every;     /* fires on the frames n with n % every == phase */
     uint16_t phase;
     uint32_t keep_us;   /* so long on once more half a frame after its pulse, to keep a laser's driver awake; 0: not. Only with every == 1 */
@@ -52,11 +54,14 @@ uint8_t strobe_keeping(const strobe_train_t *t, int64_t t_us);
 /* The first moment after t_us at which an output changes; STROBE_NEVER when none does. */
 int64_t strobe_next_edge(const strobe_train_t *t, int64_t t_us);
 
+/* The longest of a channel's pulses; 0 for one that is steady or not used. */
+uint32_t strobe_longest(const strobe_channel_t *c);
+
 /* The outputs of the channels that are steady, bit i for channel i. */
 uint8_t strobe_steady(const strobe_train_t *t);
 
 /* NULL when the train keeps within the limits, else why it does not. */
 const char *strobe_refuse(const strobe_train_t *t, const strobe_limit_t limits[STROBE_CHANNELS]);
 
-/* "steady", or "width[,delay[,every[,phase]]]" (us, us, frames, frames). False when it is neither. */
+/* "steady", or "width[|width]…[,delay[,every[,phase]]]" (us, us, frames, frames), STROBE_STEPS widths at most. False when it is neither. */
 bool strobe_parse_channel(const char *s, strobe_channel_t *out);

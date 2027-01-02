@@ -1,7 +1,11 @@
-"""What goes between the farm and a worker over a pipe: a header in JSON and bytes after it, each with its length before it."""
+"""What goes between the farm and a worker over a pipe: a header in JSON and bytes after it, each with its length before it. And a point of the room as it goes to who draws it."""
 
 import json
 import struct
+
+import numpy as np
+
+KIND = np.dtype([("p", "<u2", 3), ("n", "u1", 2), ("c", "u1", 3), ("who", "u1")])  # 12 bytes, docs/LIVE_FEED.md
 
 
 def send(pipe, head, body=b""):

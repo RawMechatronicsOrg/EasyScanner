@@ -27,13 +27,16 @@
 //! begins where the camera is, and the laser's line tells how large all is.
 //! What is told then is in the first map, or in a part of it with a number,
 //! and [`Boardless::part`] says where the parts laid so far are on the first.
+//!
+//! In a room that is known already its twin may be asked in every frame what the camera should see ([`Options::twin`]).
+//! What it says is in the log beside what was seen. Who has one is not in this repository's workspace: `android/twin`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 
 use easyscanner_engine::{FrameMeta, KIND_ACCEL, KIND_GYRO, PhotosStartArg, YuvFrame, cmd, ev, h, layer};
@@ -44,6 +47,7 @@ use easyscanner_track::image::{Grey, Mask};
 use easyscanner_track::inertia::{Accelerometer, Inertia};
 use easyscanner_track::mat::{median, percentile};
 use easyscanner_track::tracker::{Frame, How, Joined, Lit, Options as TrackOptions, Tracker};
+use easyscanner_track::twin::{Sight, Twin};
 use scan_algo::config::{self, BoardSpec, Config};
 use scan_algo::gate::{self, PointCounts, PointFate, Reject, Verdict};
 use scan_algo::geom::{Intrinsics, M3, Pose, V3, add, euler_xyz_deg, mat_mul, mat_t_vec, mat_vec, norm, scale, sub, transpose};
@@ -126,16 +130,46 @@ const HOME_MM: f64 = 30.0;
 /// 2026-12-27. What lies farther still was carried there …
 const FAR_MM: f64 = 400.0;
 const FAR_DEG: f64 = 10.0;
-/// … when so many frames in a row say so, …
+/// … when it is seen in so many frames in a row, however slowly they come: one or two are wrong now and then, and a map that is still followed, or a board
+/// that is not believed again in this walk, is not given up for a few …
 const HOME_FRAMES: usize = 10;
-/// … and it does not move in them against the map, by more than this, mm: that is a board in a hand.
+/// … or, where the way is lost and there is no map to give up, in so many over so long, s, which is ten at the camera's pace: a frame may take half a
+/// second then, and who walks by does not wait for ten of those …
+const LOST_FRAMES: usize = 3;
+const LOST_S: f64 = 0.28;
+/// … and it does not move in them against the map, by more than this, mm, or by the gyroscope where there is none: that is a board in a hand.
 const HOME_STILL_MM: f64 = 15.0;
+/// While the way is lost the first frame that shows the board is searched for the way, for the map is worth keeping, and those after it are not: the board
+/// says where the camera is, and the search is what the next frames are lost by. If it has said nothing after so long, s, the search goes on.
+const BOARD_SAYS_S: f64 = 1.0;
+/// What was not seen for so long, s, is seen anew. No frame takes that long, however far it is searched.
+const BREAK_S: f64 = 2.0;
 /// In a room the board gives poses for so long once the map is begun, s.
 const ROOM_BOARD_S: f64 = 12.0;
 /// With no board what a walk lacks to begin is looked for again each so many frames …
 const AGAIN: usize = 30;
 /// … and a motion sensor that has told nothing for so long, s, is one of these things.
 const QUIET_S: f64 = 2.0;
+
+/// What is seen in one frame after the other: in how many, since when, and when last, s.
+#[derive(Clone, Copy, Debug, Default)]
+struct Run {
+    frames: usize,
+    since: f64,
+    last: f64,
+}
+
+impl Run {
+    /// Seen at `t` as well; after a break it begins anew.
+    fn and(self, t: f64) -> Run {
+        if self.frames == 0 || t - self.last > BREAK_S { Run { frames: 1, since: t, last: t } } else { Run { frames: self.frames + 1, last: t, ..self } }
+    }
+
+    /// How long, s.
+    fn lasts(&self) -> f64 {
+        self.last - self.since
+    }
+}
 
 /// `boardless.json`.
 #[derive(Clone, Debug, Deserialize)]
@@ -187,6 +221,17 @@ impl Phone {
     }
 }
 
+/// Reads a room's twin from a file. A program that has something to ask, `android/twin`, puts it here before it runs this one.
+pub static OPEN_TWIN: OnceLock<fn(&Path) -> Result<Arc<dyn Sight>, String>> = OnceLock::new();
+
+/// The room's twin, in the board's frame.
+#[derive(Clone, Debug)]
+pub struct Room {
+    pub sight: Arc<dyn Sight>,
+    /// What it has hidden is not looked for. Else it is only asked and written down, and the poses are to the last bit what they are without it.
+    pub helps: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Options {
     /// `boardless.json`.
@@ -206,6 +251,7 @@ pub struct Options {
     /// Only so many of the known points are looked for in a picture, those that tell the most; 0: all. Else as many as suit the scan: 250 in a
     /// room, all at a table.
     pub best: Option<usize>,
+    pub twin: Option<Room>,
     /// Wait for the print's shape where a live run looks for it on the side: a replay is then the same every time.
     pub wait: bool,
 }
@@ -317,6 +363,11 @@ impl Boardless {
         }
     }
 
+    /// How far off what the last frame showed is, by the points found in it, mm.
+    pub fn far_mm(&self) -> Option<f64> {
+        self.follower.as_ref()?.far_mm
+    }
+
     /// The print's real shape, once found: where each corner is, by its number.
     pub fn shape(&self) -> Option<&Arc<Shape>> {
         self.follower.as_ref()?.shape.as_ref()
@@ -335,9 +386,13 @@ impl Boardless {
 
     /// With no board: the number of the part of the walk the last pose is in, 0 for the first map; which way is down in its frame; and
     /// where on the first map every part laid so far is, `x_map = r x_part + t`. They are all told each time, so who misses a frame misses
-    /// none.
+    /// none. In a room with a board it is which way is down alone, for the board may hang on a wall: in the board's frame, but for a part that is not laid on its map
+    /// yet, where it is in that part's.
     pub fn part(&self) -> Option<Value> {
-        let f = self.follower.as_ref().filter(|f| f.no_board)?;
+        let f = self.follower.as_ref().filter(|f| f.no_board || f.room)?;
+        if !f.no_board {
+            return f.down().map(|d| json!({"down": d}));
+        }
         Some(json!({"part": f.part, "down": f.down(), "laid": f.laid.iter().map(|j| json!({"part": j.part, "r": j.by.r, "t": j.by.t})).collect::<Vec<_>>()}))
     }
 
@@ -391,6 +446,10 @@ struct Follower {
     folder: PathBuf,
     cfg: Config,
     plane: Option<(V3, f64)>,
+    twin: Option<Room>,
+    /// The laser's plane its line is held against the twin by: the room's own, where there is one. And where it was seen in this frame.
+    sheet: Option<(V3, f64)>,
+    on_sheet: Vec<[f32; 2]>,
     /// Whether the engine's lens is the one the tracker was told of.
     lens_ok: bool,
     /// The camera clock's time that is 0 to the tracker, and how far the sensors' clock is ahead of it.
@@ -407,6 +466,9 @@ struct Follower {
     flash: Option<(i64, i64)>,
     /// The time of the last frame a flash was told of, ns.
     flash_ts: Option<i64>,
+    far_mm: Option<f64>,
+    /// The room lit the last frame, though a flash came in it.
+    by_room: bool,
     views: VecDeque<View>,
     new_views: usize,
     finding: Option<JoinHandle<Option<Shape>>>,
@@ -428,9 +490,10 @@ struct Follower {
     /// It was not, or there is none, and it is not looked at any more.
     alone: bool,
     /// Frames in a row in which the board was seen beside where the map has it, or while the way was lost; the least and the most
-    /// that was, mm; and those in which it lay too far from there.
-    beside: (usize, f64, f64),
+    /// that was, mm; those in which it lay too far from there; and those in which it was seen since the way was lost, in a row or not.
+    beside: (Run, f64, f64),
     carried: usize,
+    says: Run,
     /// Since when the map alone gives the pose, the board out of sight.
     away: Option<f64>,
     lost: bool,
@@ -519,6 +582,9 @@ impl Follower {
             folder: o.phone.parent().map(Path::to_path_buf).unwrap_or_default(),
             cfg: Config::default(),
             plane: None,
+            twin: o.twin.clone(),
+            sheet: None,
+            on_sheet: Vec::new(),
             lens_ok: false,
             base: None,
             ahead: 0,
@@ -530,6 +596,8 @@ impl Follower {
             last_t: None,
             flash: None,
             flash_ts: None,
+            far_mm: None,
+            by_room: false,
             views: VecDeque::new(),
             new_views: 0,
             finding: None,
@@ -543,8 +611,9 @@ impl Follower {
             began: None,
             walks: o.no_board,
             alone: o.no_board,
-            beside: (0, 0.0, 0.0),
+            beside: (Run::default(), 0.0, 0.0),
             carried: 0,
+            says: Run::default(),
             away: None,
             lost: false,
             map: (0, 0),
@@ -641,6 +710,7 @@ impl Follower {
         let id = &self.cfg.camera.id;
         let k = config::load_intrinsics(&self.dir, id).map(|f| f.intrinsics());
         let (before, lens) = (self.plane, self.phone.lens());
+        let own = self.twin.as_ref().and_then(|_| config::load_plane(&self.folder, id)).filter(|p| p.k.is_none_or(|k| k.same_model(&lens))).map(|p| (p.n, p.d));
         self.plane = if self.no_board {
             // what calibrates it for a room writes no lens with it; the engine's own, taken near the board, is worse. One that cannot be
             // read is being written, or was spoiled: that is no other plane
@@ -661,6 +731,7 @@ impl Follower {
             config::load_plane(&self.dir, id).filter(|p| k.is_some_and(|k| p.fits(&k))).map(|p| (p.n, p.d))
         };
         self.lens_ok = k.is_some_and(|k| k.same_model(&lens));
+        self.sheet = own.or(self.plane);
         self.why = None;
         if k.is_some() && !self.lens_ok {
             self.amiss(format!("the camera's calibration is another than the one of {PHONE_JSON}: run phone.py on the film of this one"));
@@ -707,7 +778,9 @@ impl Follower {
                 _ => TrackOptions::default(),
             };
             opt.best = self.best.unwrap_or(opt.best);
-            self.tracker = Some(self.pool.install(|| Tracker::new(cam, Some(Gyro::new(g.axes, g.late_s, g.bias)), acc, opt)));
+            let mut tracker = self.pool.install(|| Tracker::new(cam, Some(Gyro::new(g.axes, g.late_s, g.bias)), acc, opt));
+            tracker.twin = self.twin.as_ref().map(|t| Twin::new(t.sight.clone(), t.helps));
+            self.tracker = Some(tracker);
         }
         let Some(first) = ts.first() else { return };
         let base = *self.base.get_or_insert(first - self.ahead);
@@ -736,6 +809,8 @@ impl Follower {
             self.meta = *given;
         }
         self.frames += 1;
+        // of a frame that is not followed nothing is known
+        self.far_mm = None;
         // a guide may write the room's plane in the middle of a run
         if head[h::EVENTS] as u32 & (ev::INTRINSICS_SAVED | ev::PLANE_SAVED) != 0 || self.no_board && self.frames.is_multiple_of(AGAIN) {
             self.reload();
@@ -753,9 +828,10 @@ impl Follower {
             self.flash = None;
             self.note("the strobe lights no frame any more: they are taken as the room's light shows them".into());
         }
-        // of a frame it knows, it also says whether the laser was lit; one it knows and did not light is dark
-        let unsure = self.flash.is_some() && flash.is_none() && given.laser.is_none();
-        if self.flash.is_some() && flash.is_none() && !unsure {
+        // of a frame it knows, it also says whether the laser was lit; one it knows and did not light is dark, but where the room did
+        self.by_room = given.flash_ns == Some(0);
+        let unsure = self.flash.is_some() && flash.is_none() && given.laser.is_none() && !self.by_room;
+        if self.flash.is_some() && flash.is_none() && !unsure && !self.by_room {
             return None;
         }
         let meta = match self.flash.filter(|_| unsure) {
@@ -832,6 +908,14 @@ impl Follower {
             // in a room its own way of going on, `bridge`, does that
             tracker.opt.anew = if self.plane.is_some() && !self.room { ANEW } else { 0 };
         }
+        // `home` hears what the board says in this frame
+        let asked = self.walks && !self.alone && self.lost;
+        self.says = match (asked, &sure) {
+            (false, _) => Run::default(),
+            (true, None) => self.says,
+            (true, Some(_)) => self.says.and(t),
+        };
+        tracker.opt.search = !asked || sure.is_none() || self.says.frames == 1 || self.says.lasts() >= BOARD_SAYS_S;
         let grey = Grey { w: f.width, h: f.height, px: f.y.chunks(f.y_stride).take(f.height).flat_map(|r| &r[..f.width]).copied().collect() };
         let o = self.pool.install(|| tracker.step(Frame { t, readout, grey, stripe, laser }, board, None));
         #[cfg(test)]
@@ -847,6 +931,7 @@ impl Follower {
             (Some(p), None) if readout != 0.0 => tracker.moving(p, t, readout),
             _ => STILL,
         };
+        self.far_mm = Some(o.far_mm).filter(|v| *v > 0.0);
         let (points, known, _) = tracker.size();
         self.map = (points, known);
         self.lost = o.how == How::Lost;
@@ -927,6 +1012,7 @@ impl Follower {
                 Verdict::Reject(Reject::NoPose)
             }
         };
+        let against = if self.twin.is_some() && lit && !unsure { self.line_against_twin(f, readout, o.pose.is_some()) } else { Value::Null };
         let round = |v: f64, k: f64| if v.is_finite() { json!((v * k).round() / k) } else { Value::Null };
         // a first map begun again is another world than the one before
         let how = if self.no_board && o.how == How::Map && self.part > 0 { How::Apart } else { o.how };
@@ -944,8 +1030,11 @@ impl Follower {
             if o.how == How::Apart || self.no_board {
                 l.insert("part".into(), json!(self.part));
             }
-            if self.no_board {
+            if self.no_board || self.room {
                 l.insert("down".into(), json!(self.down()));
+            }
+            if self.twin.is_some() {
+                l.extend([("twin".into(), short(json!(o.twin))), ("twin_line".into(), against)]);
             }
         }
         self.say(&line);
@@ -995,7 +1084,7 @@ impl Follower {
     /// map begun anew. Where it lies far from there it was carried away, and it is not believed any more.
     fn home(&mut self, t: f64, seen: Option<Seen>, map: Option<Pose>) {
         let Some(b) = seen else {
-            (self.beside, self.carried) = ((0, 0.0, 0.0), 0);
+            (self.beside, self.carried) = Default::default();
             return;
         };
         let size = self.cfg.board;
@@ -1005,7 +1094,7 @@ impl Follower {
             _ => self.astray(&b.pose, FAR_MM, FAR_DEG, t),
         };
         if far {
-            (self.beside, self.carried) = ((0, 0.0, 0.0), self.carried + 1);
+            (self.beside, self.carried) = (Default::default(), self.carried + 1);
             if self.carried >= HOME_FRAMES {
                 self.alone = true;
                 self.say(&json!({"t_s": t, "event": "the board was carried away"}));
@@ -1014,12 +1103,17 @@ impl Follower {
             return;
         }
         let d = mm.unwrap_or(0.0);
-        let (n, lo, hi) = if self.beside.0 == 0 { (0, d, d) } else { self.beside };
-        let (lo, hi) = (lo.min(d), hi.max(d));
+        let (run, lo, hi) = (self.beside.0.and(t), self.beside.1, self.beside.2);
+        let (lo, hi) = if run.frames == 1 { (d, d) } else { (lo.min(d), hi.max(d)) };
+        // `turned_by_hand` had an earlier frame to go by in this one, and saw a turn that the gyroscope did not feel; one that has stopped feels nothing,
+        // and what was seen before that says nothing of now
+        let felt = self.tracker.as_ref().and_then(|k| k.gyro.as_ref()).is_some_and(|g| g.covers(t - MOVED_S, t));
+        let turns = felt && self.moved > 0 && self.turns.front().is_some_and(|q| t - q.0 >= MOVED_S);
         // near enough, or in a hand: begun to be counted again
-        self.beside = if map.is_some() && d < HOME_MM || hi - lo > HOME_STILL_MM { (0, 0.0, 0.0) } else { (n + 1, lo, hi) };
+        self.beside = if map.is_some() && d < HOME_MM || hi - lo > HOME_STILL_MM || map.is_none() && turns { Default::default() } else { (run, lo, hi) };
         self.carried = 0;
-        if self.beside.0 >= HOME_FRAMES {
+        let run = self.beside.0;
+        if run.frames >= HOME_FRAMES || map.is_none() && run.frames >= LOST_FRAMES && run.lasts() >= LOST_S {
             self.say(&json!({"t_s": t, "event": "on from the board", "off_mm": mm}));
             self.note(match mm {
                 Some(mm) => format!("the board was seen again {mm:.0} mm from where the map had it: the walk goes on from it"),
@@ -1065,6 +1159,18 @@ impl Follower {
             stripe::to_laser_plane(&px, &self.phone.lens(), n, d, |i, x| line.push(LinePoint { px: px[i], x, mass: mass.get(i).copied().unwrap_or(0.0) }));
         }
         line
+    }
+
+    /// The laser's line of this frame against the room's twin, by the pose the camera is believed to have. `placed`: it was looked for.
+    fn line_against_twin(&mut self, f: &YuvFrame, readout: f64, placed: bool) -> Value {
+        let Some((n, d)) = self.sheet else { return Value::Null };
+        let mut px = std::mem::take(&mut self.on_sheet);
+        if !placed && !self.laser.detect(f, &Roi::full(f.width, f.height), &self.laser_params(), &mut px) {
+            return Value::Null;
+        }
+        let mut line = Vec::with_capacity(px.len());
+        stripe::to_laser_plane(&px, &self.phone.lens(), n, d, |i, x| line.push(Lit { px: px[i].map(f64::from), x }));
+        self.tracker.as_ref().and_then(|t| t.line_against_twin(&line, readout)).map_or(Value::Null, |l| short(json!(l)))
     }
 
     fn laser_params(&self) -> LaserParams {
@@ -1141,7 +1247,7 @@ impl Follower {
         if let Some(t) = &mut self.tracker {
             t.forget();
         }
-        (self.beside, self.carried) = ((0, 0.0, 0.0), 0);
+        (self.beside, self.carried, self.says) = Default::default();
         (self.began, self.walks, self.alone, self.away, self.learnt, self.lost, self.anchor, self.good, self.map) = (None, self.no_board, self.no_board, None, 0.0, false, 0, 0, (0, 0));
         // the numbers go on, for who reads them knows only by them that it is another map
         self.gone = if self.counts[How::Map as usize] + self.counts[How::Apart as usize] > 0 { self.part + 1 } else { 0 };
@@ -1157,7 +1263,9 @@ impl Follower {
 
     /// Whether a hand turns the board seen at `t`: the gyroscope did not feel that turn.
     fn turned_by_hand(&mut self, seen: &Seen, t: f64) -> bool {
-        while self.turns.front().is_some_and(|q| t - q.0 > 2.0 * MOVED_S || q.0 >= t) {
+        // in a walk that is lost a frame may take longer than all that is looked back over at the camera's pace
+        let back = if self.walks { BREAK_S } else { 2.0 * MOVED_S };
+        while self.turns.front().is_some_and(|q| t - q.0 > back || q.0 >= t) {
             self.turns.pop_front();
         }
         self.turns.push_back((t, seen.pose.r, seen.turn_deg));
@@ -1314,7 +1422,7 @@ impl Follower {
     /// How fast it may, mm/s and deg/s.
     fn limits(&self) -> (f64, f64) {
         let g = &self.cfg.gate;
-        let most = if self.flash.is_some() { FLASHED } else { (0.0, 0.0) };
+        let most = if self.flash.is_some() && !self.by_room { FLASHED } else { (0.0, 0.0) };
         (g.max_speed_mm_s.max(most.0), g.max_turn_deg_s.max(most.1))
     }
 
@@ -1373,6 +1481,9 @@ impl Follower {
         };
         if !found {
             px.clear();
+        }
+        if self.twin.is_some() {
+            self.on_sheet.clone_from(&px);
         }
         let mut layers: [Vec<[f32; 2]>; 4] = Default::default();
         let mut counts = PointCounts::default();
@@ -1496,6 +1607,16 @@ impl Follower {
 /// How far off the middle of the laser's line is, mm; nan where there is none.
 fn depth(line: &[LinePoint]) -> f64 {
     if line.is_empty() { f64::NAN } else { median(&mut line.iter().map(|p| p.x[2]).collect::<Vec<_>>()) }
+}
+
+/// Numbers for the log: a ten thousandth is less than any of them is good for.
+fn short(v: Value) -> Value {
+    match v {
+        Value::Number(n) if n.is_f64() => json!((n.as_f64().unwrap_or(0.0) * 1e4).round() / 1e4),
+        Value::Array(a) => a.into_iter().map(short).collect(),
+        Value::Object(o) => o.into_iter().map(|(k, v)| (k, short(v))).collect(),
+        v => v,
+    }
 }
 
 /// Takes the engine's pose out of its result, and what was made by it. `accepted`: the share of the last frames, %; `corners`: those
@@ -1636,13 +1757,13 @@ mod tests {
         synth::pose(420.0 + s(15.0, 0.8, 0.0), 0.3 + s(0.16, 0.9, 0.0), s(0.2, 0.7, 1.0), 0.1 + s(0.08, 0.5, 2.0), [s(14.0, 0.6, 0.5), s(10.0, 0.8, 2.0)])
     }
 
-    /// What the gyroscope (rad/s) and the accelerometer (m/s2) of a phone on the way `at` tell at `t`.
-    fn felt(at: &dyn Fn(f64) -> Pose, t: f64) -> [V3; 2] {
+    /// What the gyroscope (rad/s) and the accelerometer (m/s2) of a phone on the way `at` tell at `t`; `falls`: what things fall by in the board's frame, mm/s2.
+    fn felt(at: &dyn Fn(f64) -> Pose, t: f64, falls: V3) -> [V3; 2] {
         let h = 2e-3;
         let place = |t: f64| add(at(t).camera_position(), mat_t_vec(&at(t).r, LEVER));
         let w = scale(log(&mat_mul(&at(t + h).r, &transpose(&at(t - h).r))), -0.5 / h);
         let a = scale(sub(add(place(t + h), place(t - h)), scale(place(t), 2.0)), 1.0 / (h * h));
-        let f = mat_vec(&at(t).r, sub(a, [0.0, 0.0, 9810.0]));
+        let f = mat_vec(&at(t).r, sub(a, falls));
         [mat_t_vec(&AXES, w), scale(mat_t_vec(&AXES, f), 1e-3)]
     }
 
@@ -1657,6 +1778,8 @@ mod tests {
         cfg: Value,
         /// The sensors have told up to here, s; `None`: there are none.
         sent: Option<f64>,
+        /// What things fall by in the board's frame, mm/s2.
+        falls: V3,
         /// How long a frame is read, ns, and what is told of it.
         skew: i64,
         meta: FrameMeta,
@@ -1706,13 +1829,14 @@ mod tests {
             Refiner::needs(&mut cfg);
             Rig {
                 engine: Engine::with_config(dir.clone(), &cfg.to_string()).unwrap(),
-                b: Boardless::new(&Options { phone: dir.join(PHONE_JSON), board_s, room: false, no_board: false, best: None, wait: true }, &dir, &cfg).unwrap(),
+                b: Boardless::new(&Options { phone: dir.join(PHONE_JSON), board_s, room: false, no_board: false, best: None, twin: None, wait: true }, &dir, &cfg).unwrap(),
                 fit: Refiner::new(When::End, &dir, &cfg).unwrap().unwrap(),
                 plain: Renderer::new(),
                 blocked: Renderer::with_block(BLOCK),
                 cfg,
                 dir,
                 sent: Some(-0.5),
+                falls: [0.0, 0.0, 9810.0],
                 skew: 0,
                 meta: FrameMeta::default(),
                 sees: true,
@@ -1795,7 +1919,7 @@ mod tests {
                 for (i, kind) in [KIND_GYRO, KIND_ACCEL].into_iter().enumerate() {
                     for k in 0..n {
                         let s = from + 0.005 * k as f64;
-                        self.b.imu(kind, &[T0 + (s * 1e9) as i64], &felt(&way, s)[i].map(|v| v as f32));
+                        self.b.imu(kind, &[T0 + (s * 1e9) as i64], &felt(&way, s, self.falls)[i].map(|v| v as f32));
                     }
                 }
                 self.sent = Some(from + 0.005 * n as f64);
@@ -2244,8 +2368,8 @@ mod tests {
         let mut r = Rig::new("limits", None);
         let f = r.f();
         (f.cfg.gate.max_speed_mm_s, f.cfg.gate.max_turn_deg_s) = (80.0, 15.0);
-        let mut last = |flash: bool, mm_s: f64, deg_s: f64| {
-            f.flash = flash.then_some((1, 300_000));
+        let mut last = |(flash, by_room): (bool, bool), mm_s: f64, deg_s: f64| {
+            (f.flash, f.by_room) = (flash.then_some((1, 300_000)), by_room);
             f.way.clear();
             f.good = 0;
             let said: Vec<_> = (0..30)
@@ -2256,16 +2380,19 @@ mod tests {
                 .collect();
             said[29]
         };
-        for (flash, mm_s, deg_s, want) in [
-            (false, 60.0, 0.0, Verdict::Accept),
-            (false, 150.0, 0.0, Verdict::Reject(Reject::Moving)),
-            (true, 150.0, 0.0, Verdict::Accept),
-            (true, 250.0, 0.0, Verdict::Reject(Reject::Moving)),
-            (false, 0.0, 30.0, Verdict::Reject(Reject::Turning)),
-            (true, 0.0, 30.0, Verdict::Accept),
-            (true, 0.0, 50.0, Verdict::Reject(Reject::Turning)),
+        let (none, flash, by_room) = ((false, false), (true, false), (true, true));
+        for (lit, mm_s, deg_s, want) in [
+            (none, 60.0, 0.0, Verdict::Accept),
+            (none, 150.0, 0.0, Verdict::Reject(Reject::Moving)),
+            (by_room, 60.0, 0.0, Verdict::Accept),
+            (by_room, 150.0, 0.0, Verdict::Reject(Reject::Moving)),
+            (flash, 150.0, 0.0, Verdict::Accept),
+            (flash, 250.0, 0.0, Verdict::Reject(Reject::Moving)),
+            (none, 0.0, 30.0, Verdict::Reject(Reject::Turning)),
+            (flash, 0.0, 30.0, Verdict::Accept),
+            (flash, 0.0, 50.0, Verdict::Reject(Reject::Turning)),
         ] {
-            assert_eq!(last(flash, mm_s, deg_s), want, "flash {flash}, {mm_s} mm/s, {deg_s} deg/s");
+            assert_eq!(last(lit, mm_s, deg_s), want, "flash, by the room {lit:?}, {mm_s} mm/s, {deg_s} deg/s");
         }
         assert_eq!(r.b.status()["limits"], json!([200.0, 40.0]));
     }
@@ -2312,6 +2439,45 @@ mod tests {
             r.next();
         }
         assert!(!r.f().stale && r.f().flash.is_some());
+    }
+
+    /// The room outshines the short one of two flashes, then both: such a frame is one the room exposed, read row after row, and it is
+    /// followed as that. What nothing lit is left out, and says nothing of how far off it is.
+    #[test]
+    fn a_frame_the_room_lit_is_followed_and_only_a_dark_one_is_left_out() {
+        let mut r = Rig::new("by-room", None);
+        let lit = FrameMeta { exposure_ns: Some(1_000_000), skew_ns: Some(29_650_000), duration_ns: Some(33_333_333), flash_at_ns: Some(1), flash_ns: Some(1_500_000), laser: Some(true) };
+        let by_room = FrameMeta { flash_at_ns: None, flash_ns: Some(0), ..lit };
+        r.meta = lit;
+        r.until(12.0, |f| f.shape.is_some());
+        r.block = true;
+        r.start("s");
+        r.next();
+        let (mut off, mut far, mut took) = (Vec::new(), 0, 0);
+        for i in 0..240 {
+            // more than three seconds without a flash at the end
+            let room = i >= 120 || i % 2 == 0;
+            (r.meta, r.skew) = if room { (by_room, 29_650_000) } else { (lit, 0) };
+            let before = r.f().counts;
+            let out = r.next();
+            assert_ne!(r.f().counts, before, "frame {i} is left out");
+            if i > 60 {
+                off.push(r.off(&out).unwrap_or(f64::INFINITY));
+                far += usize::from(r.b.far_mm().is_some_and(|mm| (150.0..900.0).contains(&mm)));
+                took += usize::from(room && out[h::GATE_REASON] == 0.0);
+            }
+        }
+        assert!(percentile(&mut off, 50.0) < 0.6 && percentile(&mut off, 100.0) < 1.5, "{:.2} mm off, {:.2} the most", percentile(&mut off, 50.0), percentile(&mut off, 100.0));
+        assert!(far > 170 && took > 100, "{far} {took}");
+        assert!(r.b.notes.iter().any(|n| n.contains("lights no frame any more")), "{:?}", r.b.notes);
+        for i in 0..20 {
+            // the first flash again
+            let dark = i % 2 == 1;
+            (r.meta, r.skew) = (if dark { FrameMeta { flash_at_ns: None, flash_ns: None, laser: Some(false), ..lit } } else { lit }, 0);
+            let before = r.f().counts;
+            r.next();
+            assert_eq!((r.f().counts == before, r.b.far_mm().is_none()), (dark, dark), "{i}");
+        }
     }
 
     fn carpet() -> Vec<u8> {
@@ -2375,7 +2541,7 @@ mod tests {
     #[test]
     fn a_walk_through_a_room_begins_at_the_board_and_asks_it_no_more() {
         let mut r = in_a_room("walk", 0, 0);
-        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, best: None, wait: true }, &r.dir, &r.cfg).unwrap();
+        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, best: None, twin: None, wait: true }, &r.dir, &r.cfg).unwrap();
         r.until(12.0, |f| f.began.is_some());
         let (from, mut by_board, mut line) = (r.t, 0, 0);
         while r.t < from + ROOM_BOARD_S + 3.0 {
@@ -2408,10 +2574,75 @@ mod tests {
         assert!(r.b.status()["moved"] == json!(0) && !r.b.notes.iter().any(|n| n.contains("moved by hand")), "{:?}", r.b.notes);
     }
 
+    /// The floor the board lies on, and nothing else.
+    #[derive(Debug)]
+    struct Floor;
+
+    impl Sight for Floor {
+        fn look(&self, eye: V3, rays: &[V3], seen: &mut Vec<Option<easyscanner_track::twin::Surface>>) {
+            seen.clear();
+            seen.extend(rays.iter().map(|r| Some(-eye[2] / r[2]).filter(|far| *far > 0.0).map(|far| easyscanner_track::twin::Surface { far, normal: [0.0, 0.0, -1.0], of: 7 })));
+        }
+    }
+
+    /// Who builds the room has to know whether the board lies or hangs on a wall. A table's scan does not ask.
+    #[test]
+    fn in_a_room_with_a_board_it_is_told_which_way_is_down_in_its_frame() {
+        for (name, falls) in [("lies", [0.0, 0.0, 9810.0]), ("hangs", [0.0, 9810.0, 0.0])] {
+            let mut r = Rig::new(name, None);
+            (r.room, r.falls) = (Some(carpet()), falls);
+            r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, best: None, twin: None, wait: true }, &r.dir, &r.cfg).unwrap();
+            r.until(14.0, |f| f.began.is_some());
+            let to = r.t + ROOM_BOARD_S + 1.0;
+            while r.t < to {
+                r.next();
+            }
+            let told = r.b.part().unwrap();
+            let down: V3 = serde_json::from_value(told["down"].clone()).unwrap();
+            assert!(norm(sub(down, scale(falls, 1.0 / 9810.0))) < 2f64.to_radians() && told.as_object().unwrap().len() == 1, "{name}: {told}");
+            r.b.follower = None;
+            let log = fs::read_to_string(r.dir.join(LOG_JSONL)).unwrap();
+            assert!(log.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|l| l["pose"] == json!("map")).all(|l| l["down"].is_array() && l.get("part").is_none()), "{name}");
+        }
+        assert!(Rig::new("lies-table", None).b.part().is_none());
+    }
+
+    #[test]
+    fn a_twin_is_asked_in_every_frame_of_a_walk_and_changes_nothing() {
+        let mut rigs = ["alone", "twin"].map(|name| {
+            let mut r = in_a_room(name, 0, 0);
+            let twin = (name == "twin").then(|| Room { sight: Arc::new(Floor), helps: false });
+            r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, best: None, twin, wait: true }, &r.dir, &r.cfg).unwrap();
+            r.until(12.0, |f| f.began.is_some());
+            r
+        });
+        let end = rigs[0].t + ROOM_BOARD_S + 2.0;
+        while rigs[0].t < end {
+            // but for how long the engine took
+            let of = |r: &mut Rig| r.next().iter().enumerate().filter(|(i, _)| !(h::T_TOTAL_MS..=h::T_LASER_MS).contains(i)).map(|(_, v)| v.to_bits()).collect::<Vec<_>>();
+            let [a, b] = rigs.each_mut().map(of);
+            assert!(a == b, "at {}: from {:?} on", rigs[0].t, a.iter().zip(&b).position(|(a, b)| a != b));
+        }
+        let log = |r: &mut Rig| -> Vec<Value> {
+            let path = r.dir.join(LOG_JSONL);
+            r.b.follower = None;
+            fs::read_to_string(path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).filter(|l: &Value| l["pose"] == json!("map")).collect()
+        };
+        let [alone, twin] = rigs.each_mut().map(log);
+        assert!(alone.len() > 40 && alone.len() == twin.len(), "{} {}", alone.len(), twin.len());
+        for (a, b) in alone.iter().zip(&twin) {
+            assert!(a.get("twin").is_none() && (&a["r"], &a["t"], &a["looked"]) == (&b["r"], &b["t"], &b["looked"]), "{a} {b}");
+            assert!(b["twin"]["looked"] == b["looked"] && b["twin"]["hidden"] == json!(0), "{b}");
+            // the laser's line lies on the floor
+            let wall = &b["twin_line"]["walls"][0];
+            assert!(wall["of"] == json!(7) && wall["mm"].as_f64().unwrap().abs() < 3.0, "{b}");
+        }
+    }
+
     /// A walk that left the board, which is covered, after a few seconds: too few to have learnt by, as on the film of 2026-12-27.
     fn walked_off(name: &str) -> Rig {
         let mut r = in_a_room(name, 0, 0);
-        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, best: None, wait: true }, &r.dir, &r.cfg).unwrap();
+        r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room: true, no_board: false, best: None, twin: None, wait: true }, &r.dir, &r.cfg).unwrap();
         r.until(12.0, |f| f.began.is_some());
         let from = r.t;
         while r.t < from + ROOM_BOARD_S + AWAY_S + 1.0 {
@@ -2451,6 +2682,250 @@ mod tests {
         }
     }
 
+    /// A walk that has left the board, which is out of sight; from here on the tracker tells what `map` makes of its pose, `None`: the way is lost.
+    fn walks_by(name: &str, map: impl Fn(f64, Pose) -> Option<Pose> + Send + 'static) -> Rig {
+        let mut r = walked_off(name);
+        r.f().forge = Some(Box::new(move |t, mut o| {
+            if o.how == How::Map {
+                o.pose = o.pose.and_then(|p| map(t, p));
+                o.how = if o.pose.is_some() { How::Map } else { How::Lost };
+            }
+            o
+        }));
+        (0..5).for_each(|_| drop(r.next()));
+        r
+    }
+
+    /// The next frame, so long, s, after the one before it.
+    fn after(r: &mut Rig, gap: f64) -> Vec<f32> {
+        r.t += gap - DT;
+        r.next()
+    }
+
+    fn on_from_the_board(r: &Rig) -> bool {
+        r.b.notes.iter().any(|n| n.contains("found again by the board") || n.contains("the board was seen again"))
+    }
+
+    /// Lost in a large map a frame takes long, and who walks by the board shows it for a moment: that is enough, however few frames it is.
+    #[test]
+    fn a_lost_way_goes_on_from_a_board_that_is_seen_for_a_moment() {
+        for gaps in [&[0.17][..], &[0.1, 0.17, 0.13]] {
+            let mut r = walks_by("moment", |_, _| None);
+            for i in 0..8 {
+                after(&mut r, gaps[i % gaps.len()]);
+            }
+            r.covered = false;
+            let (from, mut i) = (r.t, 0);
+            while r.t + gaps[i % gaps.len()] - DT < from + 0.6 {
+                after(&mut r, gaps[i % gaps.len()]);
+                i += 1;
+            }
+            assert!(on_from_the_board(&r) && !r.f().alone, "{gaps:?}: {i} frames: {:?}", r.b.notes);
+            let out = r.next();
+            assert!(r.off(&out).is_some_and(|d| d < 1.0), "{gaps:?}: {:?}", r.off(&out));
+        }
+    }
+
+    /// At the camera's pace it takes ten frames, and as many at any pace where there is a map to give up; a way that is lost goes on after fewer slow ones.
+    #[test]
+    fn at_the_camera_s_pace_the_board_is_believed_in_the_tenth_frame() {
+        let drifted = Some([0.0, 70.0, 0.0]);
+        for (gap, map, frames) in [(DT, None, 10), (DT, drifted, 10), (0.1, None, 4), (0.143, drifted, 10), (0.33, None, 3), (0.5, None, 3), (0.5, drifted, 10)] {
+            let mut r = walks_by("tenth", move |_, p| map.map(|d| Pose { t: add(p.t, d), ..p }));
+            r.covered = false;
+            let n = (1..30).find(|_| { after(&mut r, gap); on_from_the_board(&r) });
+            assert_eq!(n, Some(frames), "each {gap:.2} s, {map:?}: {:?}", r.b.notes);
+        }
+    }
+
+    /// One or two that are wrong decide nothing, at whatever pace they come, nor do some more within a moment.
+    #[test]
+    fn a_few_poses_of_the_board_decide_nothing() {
+        let mut r = walks_by("few", |_, _| None);
+        for (gap, most) in [(DT, 8), (0.1, 3), (0.17, 2), (0.27, 2), (0.5, 2)] {
+            for few in [1, 2, most, 1, 2, most] {
+                r.covered = false;
+                (0..few).for_each(|_| drop(after(&mut r, gap)));
+                r.covered = true;
+                after(&mut r, gap);
+                assert!(!on_from_the_board(&r) && !r.f().alone && r.f().lost, "{few} frames each {gap:.2} s: {:?}", r.b.notes);
+            }
+        }
+        // nor do those that lie so far apart that nobody knows what was between them
+        r.covered = false;
+        (0..6).for_each(|_| drop(after(&mut r, BREAK_S + 0.1)));
+        assert!(!on_from_the_board(&r) && !r.f().alone && r.f().lost, "{:?}", r.b.notes);
+    }
+
+    /// A board that somebody carries by moves against the map: it says nothing of where the camera is.
+    #[test]
+    fn a_board_in_a_hand_is_not_taken_at_any_pace() {
+        let mut r = walks_by("hand", |t, p| Some(Pose { t: add(p.t, [0.0, 40.0 + 120.0 * (t % 2.0), 0.0]), ..p }));
+        r.covered = false;
+        for gap in [DT, 0.1, 0.143] {
+            let end = r.t + 1.9;
+            while r.t < end {
+                after(&mut r, gap);
+            }
+            assert!(!on_from_the_board(&r) && !r.f().alone, "each {gap:.2} s: {:?}", r.b.notes);
+        }
+        // with no map to see it against the gyroscope tells
+        for gap in [DT, 1.0 / 15.0, 0.143, 0.25, 0.7] {
+            let mut r = in_a_hand("hand-lost");
+            let n = (1..=((20.0 / gap) as usize).min(40)).find(|_| { after(&mut r, gap); on_from_the_board(&r) });
+            assert!(n.is_none() && !r.f().alone, "each {gap:.2} s: in frame {n:?}");
+            r.turned = Box::new(|_| 0.0);
+            assert!((0..20).any(|_| { after(&mut r, gap); on_from_the_board(&r) }), "each {gap:.2} s: it lies still again");
+        }
+        // nor where only the frames that are searched take long
+        let mut r = in_a_hand("hand-searched");
+        let (from, mut gap) = (r.t, DT);
+        while r.t < from + 10.0 {
+            after(&mut r, gap);
+            assert!(!on_from_the_board(&r) && !r.f().alone, "after {:.2} s", r.t - from);
+            gap = if searches(&mut r) { 0.6 } else { DT };
+        }
+    }
+
+    /// The way is lost, and a hand turns the board to and fro in sight.
+    fn in_a_hand(name: &str) -> Rig {
+        let mut r = walks_by(name, |_, _| None);
+        (r.covered, r.turned) = (false, Box::new(|t: f64| 0.15 * (5.0 * t).sin()));
+        r
+    }
+
+    /// What was seen of a hand says nothing of a board that nobody can tell it of any more, or that was out of sight since: it is believed as soon as any other.
+    #[test]
+    fn a_board_that_a_hand_has_let_go_is_believed_as_any_other() {
+        for (deaf, gap, frames) in [(true, DT, 20), (true, 0.143, 5), (false, DT, 10)] {
+            let mut r = in_a_hand("let-go");
+            while r.f().moved < 2 {
+                assert!(!on_from_the_board(&r) && !r.f().alone);
+                r.next();
+            }
+            r.turned = Box::new(|_| 0.0);
+            if deaf {
+                // the sensors stop for good
+                r.sent = None;
+            } else {
+                r.covered = true;
+                after(&mut r, BREAK_S + 0.1);
+                r.covered = false;
+            }
+            assert!(r.f().moved > 0);
+            let n = (1..=frames).find(|_| { after(&mut r, gap); on_from_the_board(&r) });
+            assert!(if deaf { n.is_some() } else { n == Some(frames) }, "sensors stopped {deaf}, each {gap:.2} s: in frame {n:?}");
+        }
+    }
+
+    /// It is given up for the whole walk, so it takes as many frames as ever, however slowly they come.
+    #[test]
+    fn a_board_that_was_carried_away_is_given_up_after_ten_frames_and_not_before() {
+        for (gap, lost) in [(DT, false), (0.143, false), (0.143, true), (0.5, true)] {
+            let mut r = walks_by("far", move |_, p| (!lost).then_some(p));
+            (r.covered, r.turned) = (false, Box::new(|_| 0.5));
+            let n = (1..40).find(|_| { after(&mut r, gap); r.f().alone });
+            assert_eq!(n, Some(10), "each {gap:.2} s, lost {lost}: {:?}", r.b.notes);
+            assert!(!on_from_the_board(&r));
+        }
+    }
+
+    fn searches(r: &mut Rig) -> bool {
+        r.f().tracker.as_ref().unwrap().opt.search
+    }
+
+    /// The search is what makes a frame take long while the way is lost: it is left out where the board is about to say where the camera is, there alone, and
+    /// not for ever.
+    #[test]
+    fn a_lost_way_is_not_searched_for_in_a_frame_that_shows_the_board() {
+        let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let is = lost.clone();
+        let mut r = walks_by("search", move |_, p| (!is.load(std::sync::atomic::Ordering::Relaxed)).then_some(p));
+        r.covered = false;
+        for _ in 0..20 {
+            r.next();
+            assert!(!r.f().lost && searches(&mut r), "a way that is not lost is looked for as ever");
+        }
+        r.covered = true;
+        lost.store(true, std::sync::atomic::Ordering::Relaxed);
+        (0..3).for_each(|_| drop(r.next()));
+        assert!(r.f().lost && searches(&mut r), "the board is out of sight");
+        r.covered = false;
+        for i in 0..9 {
+            r.next();
+            assert!(r.f().lost && searches(&mut r) == (i == 0), "frame {i}");
+        }
+        r.next();
+        assert!(on_from_the_board(&r));
+        r.next();
+        assert!(searches(&mut r), "it is not lost any more");
+        // one that was carried away says nothing, and then it is searched again
+        let mut r = walks_by("search-far", |_, _| None);
+        (r.covered, r.turned) = (false, Box::new(|_| 0.5));
+        let mut n = 0;
+        while !r.f().alone {
+            r.next();
+            assert!(searches(&mut r) == (n == 0), "frame {n}");
+            n += 1;
+        }
+        r.next();
+        assert!(r.f().lost && searches(&mut r));
+        // and one that is seen now and then, too seldom in a row to be believed, keeps nobody from searching for long
+        for (gap, seen) in [(DT, 8), (1.0 / 15.0, 4), (0.143, 2)] {
+            let mut r = walks_by("search-now-and-then", |_, _| None);
+            let from = r.t;
+            for n in 0.. {
+                if r.t > from + 5.0 {
+                    break;
+                }
+                r.covered = n % (seen + 1) == seen;
+                after(&mut r, gap);
+                assert!(searches(&mut r) || r.t < from + BOARD_SAYS_S + 2.0 * gap, "{seen} in a row, each {gap:.2} s: at {:.2} s", r.t - from);
+            }
+            assert!(r.f().lost && !on_from_the_board(&r) && !r.f().alone);
+        }
+    }
+
+    /// A board that says now the one and now the other is soon searched beside, and each frame takes long again: once it lies still it is believed all the same.
+    #[test]
+    fn a_board_that_lies_still_at_last_is_believed_however_long_a_frame_is_searched() {
+        for slow in [0.2, 0.3, 0.4, 0.5, 1.0] {
+            let mut r = walks_by("still", |_, _| None);
+            let from = r.t;
+            (r.covered, r.turned) = (false, Box::new(move |t: f64| if t < from + 1.2 && ((t - from) * 30.0).round() as i64 % 8 < 4 { 0.5 } else { 0.0 }));
+            let (mut gap, mut searched) = (DT, 0);
+            while !on_from_the_board(&r) {
+                assert!(r.t < from + 1.2 + 5.0 * slow && !r.f().alone, "{slow} s: {searched} frames searched: {:?}", r.b.notes);
+                after(&mut r, gap);
+                gap = if searches(&mut r) { slow } else { DT };
+                searched += usize::from(gap == slow);
+            }
+            assert!(r.t > from + 1.2 && searched > 1, "{slow} s: {searched} frames searched");
+        }
+    }
+
+    /// Lost for longer than the sensors know where it is, and then all is in sight again, the board too: what was mapped so far is kept where the picture
+    /// tells the place.
+    #[test]
+    fn a_map_that_still_tells_the_place_is_not_given_up_for_the_board() {
+        for dark in [0.5, 3.5] {
+            let mut r = walked_off("dark");
+            let known = r.f().map.0;
+            r.dark = true;
+            let to = r.t + dark;
+            while r.t < to {
+                r.next();
+            }
+            assert!(r.f().lost);
+            (r.dark, r.covered) = (false, false);
+            let off = (0..20).map(|_| { let out = r.next(); r.off(&out) }).collect::<Vec<_>>();
+            assert!(off[4..].iter().all(|d| d.is_some_and(|d| d < 1.0)), "{dark} s: {off:?}");
+            let now = r.f().map.0;
+            // one begun anew has about half as many
+            assert!(!on_from_the_board(&r) && now > known * 3 / 4, "{dark} s: {known} points, then {now}: {:?}", r.b.notes);
+        }
+    }
+
     #[test]
     fn a_board_that_was_carried_away_is_not_believed_any_more() {
         let mut r = walked_off("carried");
@@ -2475,7 +2950,7 @@ mod tests {
         fs::rename(r.dir.join(PHONE_JSON), folder.join(PHONE_JSON)).unwrap();
         fs::remove_file(r.dir.join(config::PLANE_FILE)).unwrap();
         put_plane(&r, 1.0, json!(null));
-        r.b = Boardless::new(&Options { phone: folder.join(PHONE_JSON), board_s: None, room: true, no_board: true, best: None, wait: true }, &r.dir, &r.cfg).unwrap();
+        r.b = Boardless::new(&Options { phone: folder.join(PHONE_JSON), board_s: None, room: true, no_board: true, best: None, twin: None, wait: true }, &r.dir, &r.cfg).unwrap();
         r
     }
 
@@ -2587,7 +3062,7 @@ mod tests {
     fn in_a_room_only_the_best_points_are_looked_for_and_at_a_table_all() {
         for (i, (room, no_board, best, want)) in [(false, false, None, 0), (true, false, None, 250), (true, true, None, 250), (true, false, Some(0), 0), (false, false, Some(120), 120)].into_iter().enumerate() {
             let mut r = Rig::new(&format!("best{i}"), None);
-            r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room, no_board, best, wait: true }, &r.dir, &r.cfg).unwrap();
+            r.b = Boardless::new(&Options { phone: r.dir.join(PHONE_JSON), board_s: None, room, no_board, best, twin: None, wait: true }, &r.dir, &r.cfg).unwrap();
             r.next();
             assert_eq!(r.f().tracker.as_ref().expect("the sensors begin it").opt.best, want, "{room} {no_board} {best:?}");
         }
@@ -2598,7 +3073,7 @@ mod tests {
         let mut r = nowhere("planeless", true);
         let lacks = |r: &Rig| r.b.status()["why"].as_str().is_some_and(|w| w.contains("laser's plane is not known"));
         fs::remove_file(r.dir.join("room").join(config::PLANE_FILE)).unwrap();
-        r.b = Boardless::new(&Options { phone: r.dir.join("room").join(PHONE_JSON), board_s: None, room: true, no_board: true, best: None, wait: true }, &r.dir, &r.cfg).unwrap();
+        r.b = Boardless::new(&Options { phone: r.dir.join("room").join(PHONE_JSON), board_s: None, room: true, no_board: true, best: None, twin: None, wait: true }, &r.dir, &r.cfg).unwrap();
         assert!(lacks(&r) && r.b.status()["ready"] == json!(false) && r.b.status()["needs_board"] == json!(false), "{}", r.b.status());
         let k = truth_k();
         let lens = |fx: f64| json!({"fx": fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "dist": k.dist, "width": k.width, "height": k.height});

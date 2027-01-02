@@ -22,9 +22,10 @@ leaves the new calibrations on the phone in place of its own.
 | `size.py` | A box's length, width and height in a cloud: `size.py scan.ply scan_adjusted.ply --true LxWxH` |
 | `test_size.py` | `size.py` on boxes whose sizes are known |
 | `strobed.py`, `strobed.html`, `shelf.py` | A scan in a dark room by flashes ([strobe/](../../strobe/README.md)), guided on this PC's screen, http://127.0.0.1:8770: [below](#the-guided-scan) |
+| `window.py` | The switch for the [window](../../viewer/README.md) beside the page, a program of its own that draws the scan as it grows: a button in the page, `--window`. And the same program without a window, begun with every walk through a room: it draws the room for the phone's own screen |
 | `twophones.py` | The same with two phones on one mount: [below](#with-two-phones) |
 | `cover.py` | What a running scan has not reached yet, by its live points, for the guide |
-| `test_strobed.py` | The guide without a phone, on frames made up there |
+| `test_strobed.py`, `test_window.py` | The guide without a phone, on frames made up there; the window's switch without the window |
 | `room.py` | A walk through a room, the laser's plane calibrated from 0.7 to 1.6 m. By itself it leaves a film for [splat/](../splat/README.md); the guide's third mode, the [Scan Tool](../../scantool/README.md), stands on it and builds the room meanwhile |
 | `test_room.py` | The far plane on lines whose place is known |
 
@@ -40,6 +41,11 @@ python research/lines/strobed.py --phone http://PHONE:8080 --strobe http://BOARD
 
 The start screen says whether the phone, the flash controller and the calibration are there, and lists the scans in the folders
 beside `DIR`: size, number of points, a picture, a name to be changed by a click. What it keeps of them is in `.guide` there.
+**The board may carry a code** with its sizes as they were measured on the print (`charuco/make_board.py --code`, [../../README.md](../../README.md#charuco-boards)).
+The guide looks for it while the phone is held over the board at the beginning of a calibration and of a scan, from 35 cm or nearer. Where it tells of another board than
+`engine.json`, or of other sizes, it is written there, and the guide goes on with it. The camera and the laser are measured in squares of the board, so a calibration made with
+another one, or with sizes that were not true, does not do for a scan: the start screen then says so and offers to calibrate. Two codes in view that differ tell nothing.
+
 It asks how the scan is to go:
 
 - **Board-driven.** The board is turned with the object on it. While it turns, faster than twice what a scan allows, the scan waits.

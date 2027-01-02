@@ -41,7 +41,8 @@ sys.path += [str(Path(__file__).resolve().parents[1] / "boardless"), str(Path(__
 import cover  # noqa: E402
 import phone as sensors  # noqa: E402
 import shelf  # noqa: E402
-from shared import ply  # noqa: E402
+import window  # noqa: E402
+from shared import boardcode, ply  # noqa: E402
 
 CONTROL, VIEW = 8191, 8192
 # of the result's header (android/core/engine/src/frame_out.rs)
@@ -444,11 +445,13 @@ BLANK = {"screen": "step", "step": 0, "path": [], "title": "", "small": "", "ton
 class Guide:
     # what is gone through, by the steps' names: a scan as it is made each time, and with all that comes before it once
     FLOWS = {"scan": ("dark", "scan", "result"), "calibrate": ("sharp", "light", "camera", "laser", "scan", "result")}
+    CALIBRATED = "laser"             # the step after which there is a calibration, of the board that was in view
     TITLES = {"sharp": "Focus", "light": "Lights", "camera": "Camera", "laser": "Laser", "dark": "Lights", "scan": "Scan", "result": "Model"}
     MODES = MODES
     LEADS = {"board", "world"}      # the modes that are this guide's own
     WISHES = set()                  # what else than its steps a button may ask for
     HEADS = {1}                     # with how many phones it scans
+    RATE = 30                       # pictures a second, and flashes
     # how bright the print's white is to be, of 255, and the ISO tried first. A white thing stands nearer to the LEDs than the print and
     # is brighter, and the laser's line comes on top of it: brighter than this it drowns
     WHITE, ISO = 150, 200
@@ -470,11 +473,8 @@ class Guide:
             self.FLOWS, self.TITLES, self.MODES = {"scan": tuple(self.ORDER[after:]), "calibrate": tuple(self.ORDER)}, dict(zip(self.ORDER, self.STEPS)), {}
         self.a = a
         self.voice, self.eyes, self.bench, self.shelf = (of.voice, of.eyes, of.bench, of.shelf) if of else (Voice(a.voice), Eyes(a.phone), Bench(a), shelf.Shelf(Path(a.out).resolve().parent))
-        self.config = json.loads(Path(a.config).read_text(encoding="utf8"))
-        self.board = b = self.config["board"]
-        self.middle = np.array([b["squares_x"], b["squares_y"]]) * b["square_mm"] / 2
-        self.eyes.tall = 2 * self.middle[1]
-        self.detector = cv2.aruco.CharucoDetector(cv2.aruco.CharucoBoard((b["squares_x"], b["squares_y"]), b["square_mm"], b["marker_mm"], cv2.aruco.getPredefinedDictionary(b["dict"])))
+        self.look_at = 0.0               # when a code is looked for again
+        self.settle_on(json.loads(Path(a.config).read_text(encoding="utf8")))
         self.ui, self.flow, self.now, self.screens = dict(BLANK), "scan", "home", 0
         self.wish, self.reply, self.run, self.iso, self.focus, self.scans, self.without = None, None, None, a.iso, None, 0, False
         self.had = []                   # what the last scan's laser reached, for one that goes on with it (cover.py)
@@ -486,6 +486,45 @@ class Guide:
         self.traced = 0.0
         self.elsewhere = None                    # a scan that was opened and is another guide's to show
         self.phones = 2 if getattr(a, "second", None) and self.kept().get("phones") == 2 else 1      # with how many the person wants to scan
+
+    # ── the board ──
+
+    def settle_on(self, config):
+        """The engine's settings, and what follows from the board in them."""
+        self.config, self.board = config, config["board"]
+        b = self.board
+        self.middle = np.array([b["squares_x"], b["squares_y"]]) * b["square_mm"] / 2
+        self.eyes.tall = 2 * self.middle[1]
+        self.detector = cv2.aruco.CharucoDetector(cv2.aruco.CharucoBoard((b["squares_x"], b["squares_y"]), b["square_mm"], b["marker_mm"], cv2.aruco.getPredefinedDictionary(b["dict"])))
+
+    def board_name(self):
+        b = self.board
+        return f"{b['squares_x']} × {b['squares_y']} squares of {b['square_mm']:g} mm"
+
+    def another_board(self, picture, every=0.4):
+        """Whether the code beside the board in the picture (../shared/boardcode.py) tells of another board than the settings, or of other sizes. Then the settings
+        have that one from now on: the file the engine is given, for every guide."""
+        if picture is None or time.monotonic() < self.look_at:
+            return False
+        self.look_at = time.monotonic() + every
+        b = boardcode.read(picture)
+        if b is None or b == {k: self.board.get(k) for k in b}:
+            return False
+        note(f"board   {self.board_name()}, by the settings")
+        # `board_by_code`: of calibrations that do not say with which board they were made it is known now that they are of another
+        self.settle_on(self.config | {"board": b, "board_by_code": True})
+        note(f"board   {self.board_name()}, by its code")
+        f = Path(self.a.config)
+        f.with_suffix(".new").write_text(json.dumps(self.config, indent=2), encoding="utf8")
+        os.replace(f.with_suffix(".new"), f)
+        return True
+
+    def of_another_board(self):
+        """Why the calibration is not of this board; "" if it is. The camera and the laser are measured in squares of the board they were calibrated on."""
+        made = self.kept().get("board")
+        if made == self.board or made is None and not self.config.get("board_by_code"):
+            return ""
+        return f"It was made with another board, or with other sizes. This one has {self.board_name()}. Calibrate once with it."
 
     # ── what the screen shows ──
 
@@ -635,7 +674,8 @@ class Guide:
         lens, plane = (Path(self.a.calibrations, n) for n in ("live_intrinsics.json", "laser_plane.json"))
         try:
             l, p, t = json.loads(lens.read_text(encoding="utf8")), json.loads(plane.read_text(encoding="utf8")), datetime.fromtimestamp(plane.stat().st_mtime)
-            return True, f"{t.day} {t:%B}. Camera error {l['rms_px']:.2f} px, laser {p['rms_mm']:.2f} mm."
+            other = self.of_another_board()
+            return not other, other or f"{t.day} {t:%B}. Camera error {l['rms_px']:.2f} px, laser {p['rms_mm']:.2f} mm. Board: {self.board_name()}."
         except (OSError, ValueError, KeyError):
             return False, "Not done yet. The camera and the laser are set on the board first."
 
@@ -662,6 +702,7 @@ class Guide:
         self.close()
         self.dim, self.more, self.old = False, False, False      # `captures` stay: a scan opened from the other guide's list is in them already
         self.focus = None            # the next scan takes the lens's own
+        self.settle_on(json.loads(Path(self.a.config).read_text(encoding="utf8")))      # another guide may have read a board's code meanwhile
         self.eyes.show_cloud(b"")
         threading.Thread(target=self.shelf.look, daemon=True).start()
         self.bench.on = True
@@ -687,6 +728,9 @@ class Guide:
             x = self.eyes.picture
             if x is None:
                 continue
+            if self.another_board(x):
+                good = 0
+                self.show(small=f"By its code: {self.board_name()}.", say="I read the code of the board.")
             c = self.detector.detectBoard(cv2.cvtColor(x, cv2.COLOR_BGR2GRAY))[0]
             n = 0 if c is None else len(c)
             good = good + 1 if n >= 20 else 0
@@ -722,17 +766,50 @@ class Guide:
         return Trouble("The camera can’t see the flash", "The controller answers, but no flash shows up in the pictures. Check in this order:",
                        self.word("unlit"), self.run.text()[-500:] if self.run else "")
 
-    def start(self, name, *flashes):
+    def warn(self, step, scan=False):
+        """A screen of its own before the LEDs begin, each time: they flicker, and it goes on only once somebody says that nobody is at
+        risk. `scan`: with the options of a scan."""
+        self.close()                    # what the step before left on would flash behind the question
+        n = self.RATE
+        how = f"A short and a long flash take turns: that is a flicker of {n // 2} times a second, all the time." if scan and self.a.two_flashes else f"They flash {n} times a second, and {n // 2} times while the flash is timed, for some seconds at each start."
+        self.show(step, "The LEDs are about to flicker", f"{how} Such light can trigger a seizure in people with photosensitive epilepsy, also in somebody who has never had one.", view="warning",
+                  checks=["Nobody who may have it is in the room, or can come in or look in.", "Do not look into the LEDs, nor into the laser."], buttons=[["next", "Nobody is at risk, go on"], ["home", "Back to the start"]],
+                  say="The lights are about to flicker. Is anybody here who may have epilepsy? Then stop now.")
+        self.agree()
+
+    def agree(self):
+        """Until the person says to go on; anything else they say leaves the step."""
+        try:
+            while True:
+                self.check()
+                time.sleep(0.1)
+        except Stop as s:
+            if str(s) != "next":
+                raise
+
+    def lamps(self):
+        """How the flash goes in a scan where it is not to stay as it is: the host's options."""
+        return [*(["--auto-flash"] if self.a.auto_flash else []), *(["--two-flashes", f"{self.a.two_flashes:g}"] if self.a.two_flashes else [])]
+
+    def lit_so(self):
+        """Whether a stream runs with the laser and with the flash as a scan has it: the laser's step has it without the options."""
+        said = " ".join(map(str, self.run.p.args)) if self.run else ""
+        return "d=" in said and " ".join(f"'{x}'" for x in self.lamps()) in said
+
+    def start(self, name, *flashes, more=()):
         """A stream with the flashes in step; how many times the flash outshines the room, and whether the engine may go by it."""
         self.close()
         self.aim()
         self.iso = self.iso or self.bright() or self.ISO
-        self.run = Live(self.a, self.eyes, name, "--iso", str(self.iso), "--adjust", "live", *self.beside(name), *(x for f in flashes for x in ("--flash", f)))
+        self.run = Live(self.a, self.eyes, name, "--iso", str(self.iso), "--adjust", "live", *self.beside(name), *(x for f in flashes for x in ("--flash", f)), *more)
         self.show(text=self.word("catch"), alert="", progress=0.02)
         t, ratio = time.monotonic(), None
         for h in self.frames(75):
             log = self.run.text()
             self.show(progress=min(0.97, (time.monotonic() - t) / 14))
+            if self.by_board(name) and self.another_board(self.eyes.picture):
+                self.changed_board()
+                return self.start(name, *flashes)
             v = self.eyes.levels[-12:]
             if h is not None and len(v) == 12 and max(v) - min(v) > 4 and "in step" not in log:
                 lin = lambda x: (x / 255) ** 2.2  # noqa: E731
@@ -747,6 +824,16 @@ class Guide:
                 self.show(progress=None)
                 return ratio, "outshines" not in log
         raise self.unlit()
+
+    def by_board(self, name):
+        """Whether the stream `name` goes by the board at all."""
+        return True
+
+    def changed_board(self):
+        """In the middle of something another board turned up. A calibration goes on with it; a scan needs one that was made with it."""
+        if self.flow == "scan" and (other := self.of_another_board()):
+            self.close()
+            raise Trouble("This is another board", other, ["The start screen has “Calibrate and scan” now."])
 
     def bright(self):
         """The ISO found before, with a flash as long as this one."""
@@ -801,6 +888,7 @@ class Guide:
     def light(self):
         """The camera's brightness found, by the flash of the LEDs alone."""
         self.iso = self.iso or self.ISO
+        self.warn("light")
         self.lights_out("light", "Now turn off the lights. The flashes will do.")
         time.sleep(3)
         for i in range(12):
@@ -823,11 +911,12 @@ class Guide:
     def dark(self):
         """The room dark, the flashes and the laser in step: what a scan begins with."""
         self.close()
+        self.warn("dark", scan=True)
         self.show("dark", self.word("hold"), self.word("ready"))
         self.aim()
         self.lights_out("dark", "Turn off the lights.")
         for _ in range(12):
-            ratio, lit = self.start("scan", f"a={self.a.led_us}", f"d={self.a.laser_us}")
+            ratio, lit = self.start("scan", f"a={self.a.led_us}", f"d={self.a.laser_us}", more=self.lamps())
             self.dim = lit
             if lit:
                 self.show(title="Dark enough", text="", ratio=ratio)
@@ -974,6 +1063,7 @@ class Guide:
         time.sleep(2)
 
     def laser(self):
+        self.warn("laser")
         self.show("laser", "Clear the board", "Nothing on it: the laser’s line is to lie on the board itself. Do not look into the beam.", say="Now the laser. Take everything off the board and point the line at it. The laser is about to come on.")
         time.sleep(2)
         _, lit = self.start("scan", f"a={self.a.led_us}", f"d={self.a.laser_us}")
@@ -1067,6 +1157,17 @@ class Guide:
             return ["the board, for now", f"what lies around is being learnt, {seen}", False]
         return ["the board and what lies around" if self.mode == "board" else "everything in sight", f"{b.get('points') or 0} points held" + (f", {seen}" if self.mode == "board" else ", the board may leave the picture"), False]
 
+    @staticmethod
+    def outshone(s):
+        """Whether the host says that the room is brighter than the flash: of either phone, where there are two."""
+        x = (s.get("last_second") or {}).get("strobe") or s.get("strobe") or {}
+        return any(((e or {}).get("flash") or {}).get("outshone") for e in (x, x.get("a"), x.get("b")))
+
+    @staticmethod
+    def flashed(strobe):
+        """How long the last flashes were, and how much of the picture each burnt out."""
+        return ", ".join(f"{f['us'] / 1000:.2f} ({100 * f['burnt']:.0f}%)" for f in ((strobe or {}).get("flash") or {}).get("lit") or []) or "-"
+
     def numbers(self, h, s, b):
         """What is measured, for the screen: [name, value]."""
         n, x, fit = s.get("numbers") or {}, s.get("last_second") or {}, ((s.get("adjust") or {}).get("fit") or {})
@@ -1074,10 +1175,10 @@ class Guide:
         mid = lambda k: number((x.get(k) or {}).get("median"))  # noqa: E731
         return [["points", number(raw)], ["confirmed twice", number(sure)], ["frames accepted", f"{number(h[H['accept']])}%"], ["speed, mm/s", number(h[H["speed"]])], ["turn, deg/s", number(h[H["turn"]], 1)], ["distance, mm", number(h[H["distance"]])],
                 ["corners", number(h[H["corners"]])], ["corner error, px", number(h[H["rms"]], 2)], ["line, px", number(h[H["laser"]])], ["points held", f"{b.get('points') or 0}" + (f" / {b['looked']}" if b.get("looked") else "") if b else "-"], ["tracker, ms", number(b.get("ms"), 1)],
-                ["engine, ms", mid("engine_ms")], ["delay, ms", mid("result_ms")], ["film, Mbit/s", number(x.get("bytes", 0) * 8e-6, 1)], ["passes apart, mm", number(fit.get("visits_apart_after_mm"), 2)]]
+                ["engine, ms", mid("engine_ms")], ["delay, ms", mid("result_ms")], ["film, Mbit/s", number(x.get("bytes", 0) * 8e-6, 1)], ["flash, ms (burnt out)", self.flashed(x.get("strobe"))], ["passes apart, mm", number(fit.get("visits_apart_after_mm"), 2)]]
 
     def scan(self):
-        if not self.run or "d=" not in " ".join(map(str, self.run.p.args)):
+        if not self.lit_so():
             self.dark()
         self.eyes.kept, self.eyes.dots = False, b""
         more = self.more             # until this one is there: broken off and begun again it still goes on with the others
@@ -1209,6 +1310,7 @@ class Guide:
                 elif seen:
                     way = "Looking for what was missed. Go on."
                 self.show(tone=tone, title=title, small=small, text=way if tone in ("ok", "slow", "board") else "", scan=stage | {"sides": sides, "to": to}, holds=None if asking else self.held(h, b, free, stuck), progress=sum(sides) / 8,
+                          alert="Is a lamp on? It is brighter than the flash" if self.outshone(s) else "",
                           nums=[] if asking else [*([["still to scan, cm²", number(cov.missed)]] if cov and cov.missed is not None else []), *self.numbers(h, s, b)],
                           buttons=[["stay", "Go on from here", "Keep the board in view until its new place is learnt."], ["turn", "Switch to board-driven", "Then the board may be turned at will."], ["next", "Finish scan"]] if asking else [["next", "Finish scan"]])
                 whole = whole + 1 if seen and not asking and (not cov or cov.done(now, since)) else 0
@@ -1446,6 +1548,9 @@ class Guide:
                         except Stop as s:
                             if str(s) != "next":
                                 raise
+                        else:
+                            if step == self.CALIBRATED:
+                                self.kept(board=self.board)
                 self.pause(0.2)
             except Stop as s:
                 w = str(s)
@@ -1475,6 +1580,8 @@ class Guide:
 
 class Stage:
     """Who leads now, for the page: the guide of the two modes at the table, or the scan tool's."""
+
+    window = None          # the one beside the page (window.py)
 
     def __init__(self, guide):
         self.guide = self.first = guide
@@ -1549,7 +1656,7 @@ def serve(stage, port):
                 last, lines = LOG.since(asked.get("l", 0))
                 with e.lock:
                     j = {"n": e.n, "size": e.size, "cloud": e.cloud, "solid": e.solids, "ui": guide.ui, "muted": guide.voice.muted, "live": e.live, "lit": guide.run is not None, "dim": guide.dim, "mode": guide.of if guide.old else guide.mode, "l": last, "log": lines,
-                         "board": [guide.board["squares_x"], guide.board["squares_y"], guide.board["square_mm"]]}
+                         "board": [guide.board["squares_x"], guide.board["squares_y"], guide.board["square_mm"]], "window": stage.window and stage.window.told()}
                     if e.n != n:
                         j.update(jpg=base64.b64encode(e.jpg).decode(), draw=base64.b64encode(e.draw).decode())
                     j.update(guide.second(asked))
@@ -1587,6 +1694,9 @@ def serve(stage, port):
                 guide.shelf.note(which, name=" ".join(body.split())[:60])
             elif what == "do" and which == "mute":
                 guide.voice.muted = not guide.voice.muted
+            elif what == "do" and which == "window":
+                if stage.window:
+                    stage.window.toggle()
             elif what == "do" and which in ("stay", "turn"):
                 guide.reply = which
             elif what == "do" and which in ("folder", "blender", "report"):
@@ -1632,14 +1742,20 @@ def parser(about):
     p.add_argument("--firm", action="store_true", help="the scan tool: where nothing is known again the way keeps to the tracker's (part of --steady)")
     p.add_argument("--names", metavar="HOME", help="the scan tool: the models that name what stands in a room, ../../scantool/README.md")
     p.add_argument("--names-live", action="store_true", help="with --names: without the slowest of them")
+    p.add_argument("--seen", action="store_true", help="the scan tool: keeps beside each room what a splat of it (../splat/on_cloud.py) and label.py need, some 0.3 GB; --names does so too")
     p.add_argument("--from", dest="start", help="a step to begin with")
     p.add_argument("--mode", choices=MODES, help="the one picked on the start screen (default: the last)")
     p.add_argument("--no-board", action="store_true", help="the scan tool: no board anywhere, the laser gives the size (default: the way picked last)")
     p.add_argument("--voice", action="store_true", help="it speaks from the start; else once it is switched on in the page")
     p.add_argument("--open", action="store_true", help="opens the page in the browser once it is there")
+    p.add_argument("--window", nargs="?", const="stay", choices=("stay", "scan"), help="a walk or a scan is shown in a window beside the page too, ../../viewer/README.md, which stays with what was made; `scan`: it closes when that is over (default: by the button in the page)")
+    p.add_argument("--viewer", help="the program that draws the window (default: where cargo left it in ../../viewer)")
+    p.add_argument("--ffmpeg", help="the FFmpeg with NVIDIA's encoder (h264_nvenc) that sends the room's model to the phone's own screen (default: the one on the PATH)")
     p.add_argument("--iso", type=int, help="the first tried")
     p.add_argument("--show", help="a cloud to begin with, .ply")
     p.add_argument("--led-us", type=int, default=300, help="how long the LEDs light the table: with more the laser's line drowns on a white thing; a room has 2000")
+    p.add_argument("--auto-flash", action="store_true", help="in a scan --led-us is only what it begins with: how long the LEDs flash is found from the pictures and the distance")
+    p.add_argument("--two-flashes", type=float, metavar="N", help="a short and a long flash in turn, the long one N times as long (try 4): for a thing both white and black. It flickers 15 times a second, a danger for people with photosensitive epilepsy")
     p.add_argument("--laser-us", type=int, default=2500)
     p.add_argument("--readout-ns", type=int, default=29_650_000, help="a Galaxy A23's")
     p.add_argument("--readout-ns-b", type=int, help="the second phone's (default: as the first's)")
@@ -1664,7 +1780,10 @@ def lead(kind, a):
     for d in (a.out, a.calibrations):
         Path(d).mkdir(parents=True, exist_ok=True)
     stage = Stage(kind(a))
+    stage.window = window.Window(a.window, window.built(a.viewer), a.port, VIEW, Path(a.out) / "window.log", note)
     serve(stage, a.port)
+    stage.window.watch(stage)
+    window.ForPhone(window.built(a.viewer), window.encoder(a.ffmpeg), a.port, VIEW, Path(a.out) / "phone.log", note).watch(stage)
     if a.open:
         webbrowser.open(f"http://127.0.0.1:{a.port}")
     try:

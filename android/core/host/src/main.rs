@@ -100,7 +100,18 @@ every frame.
   --best <n>         with --boardless: only the n best of the known points are
                      looked for in a picture, 0 for all (default: 250 with
                      --room, where the time is short, else all)
+  --twin <file>      with --boardless: a model of the room, its things.json or
+                     room.ply, is asked in every frame what the camera should
+                     see, and boardless.jsonl says how that agrees with what it
+                     does. The poses stay as they are. The board lies where it
+                     lay when the room was built. This program has no such
+                     model of its own: build android/twin
+  --twin-helps       and what the room hides is not looked for
   --view <port>      what is seen, for a program on this PC (docs/REMOTE.md)
+  --flash            with a log of a run with a strobe: how much of each picture
+                     its flash burnt out or left black, and how long a flash
+                     live's --auto-flash would have asked for: flash.jsonl and a
+                     line that sums it up
   --pace             with a log: each frame no sooner than it came to the
                      camera, and one let go when the next is there before its
                      turn, as a live run does: whether this PC keeps up
@@ -141,7 +152,19 @@ EXPORT_PLY <file>, … or its code), run by the host.
   --flash <o>=<us>[/<n>]
                      the pulse of an output, again for more: a, b, c LEDs, d
                      the laser; every n-th frame. Those not given stay dark.
-                     Default a=2000 b=2000 c=2000 d=1500/2
+                     Default a=2000 b=2000 c=2000 d=1500/2. Up to eight lengths
+                     with | between them (in quotes) come one after the other,
+                     0 for a frame without: a=300|1200, or light from three
+                     sides in turn with a=900|0|0 b=0|900|0 c=0|0|900
+  --auto-flash       the LEDs' pulses are what it begins with: how long they
+                     are is found from the pictures and the distance on the
+                     way, so that no more than 2 % of a picture is burnt out
+                     and the camera's motion does not smear it
+  --two-flashes <n>  a short flash (that of --flash) and one n times as long in
+                     turn, 4 to begin with: the short one for what is bright,
+                     the long one for what is dark. With --auto-flash up to n
+                     times. It flickers at half the frame rate: a danger for
+                     people with photosensitive epilepsy
   --no-measure       do not measure the flash's moment in the picture first
   --readout-ns <n>   from the first row of the shutter to the last, for the
                      engine and the strobe, in place of what the phone
@@ -176,7 +199,8 @@ live and serve:
   --quiet            no line a second
   --adjust <when>    as replay's; live also sends the phone the fitted
                      cloud's preview in place of the engine's
-  --boardless <file>, --board-s <s>, --room, --no-board, --best <n>
+  --boardless <file>, --board-s <s>, --room, --no-board, --best <n>,
+  --twin <file>, --twin-helps
                      as replay's; with --no-board live wants --script none,
                      for its steps need the board
 
@@ -210,6 +234,8 @@ end the scan, the other goes on. An engine command goes to both engines.
                      a's and b's; b's is a's where it is not given
   --flash <o>=<us>   as live's; the laser goes with every flash. Default a=300
                      b=300 c=300 d=2500
+  --auto-flash, --two-flashes <n>
+                     as live's: neither phone gets more light than suits it
   --no-measure       do not measure the flash's moment in the pictures first
   --script <steps>   scan (the default) or none: only commands typed
   --boardless        carry the scan on where the board is out of sight, by
@@ -265,7 +291,8 @@ impl log::Log for StderrLog {
     fn flush(&self) {}
 }
 
-fn main() -> ExitCode {
+/// `android/twin` runs it too.
+pub fn main() -> ExitCode {
     let level = match std::env::var("EASYSCANNER_LOG").as_deref() {
         Ok("error") => log::LevelFilter::Error,
         Ok("info") => log::LevelFilter::Info,
@@ -432,6 +459,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         boardless: None,
         pace: false,
         view: None,
+        flash: false,
     };
     let (mut out, mut trial) = (None, Trial::default());
     let mut it = args.iter();
@@ -464,9 +492,12 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--boardless" => o.boardless = Some(boardless(value("--boardless")?, true)),
             "--board-s" => trial.board_s = Some(number("--board-s", value("--board-s")?)?),
             "--pace" => o.pace = true,
+            "--flash" => o.flash = true,
             "--room" => trial.room = true,
             "--no-board" => trial.no_board = true,
             "--best" => trial.best = Some(number("--best", value("--best")?)?),
+            "--twin" => trial.twin = Some(value("--twin")?),
+            "--twin-helps" => trial.twin_helps = true,
             "--view" => o.view = Some(number("--view", value("--view")?)?),
             s if s.starts_with("--") => return Err(format!("no option {s}")),
             s if capture.is_none() => capture = Some(PathBuf::from(s)),
@@ -529,7 +560,7 @@ fn record_options(args: &[String]) -> Result<RecordOptions, String> {
 }
 
 fn boardless(phone: String, wait: bool) -> boardless::Options {
-    boardless::Options { phone: PathBuf::from(phone), board_s: None, room: false, no_board: false, best: None, wait }
+    boardless::Options { phone: PathBuf::from(phone), board_s: None, room: false, no_board: false, best: None, twin: None, wait }
 }
 
 /// What is given with `--boardless`, before it or after.
@@ -539,6 +570,8 @@ struct Trial {
     room: bool,
     no_board: bool,
     best: Option<usize>,
+    twin: Option<String>,
+    twin_helps: bool,
 }
 
 impl Trial {
@@ -549,6 +582,8 @@ impl Trial {
                 Trial { room: true, .. } => Err("--room is for a --boardless".into()),
                 Trial { board_s: Some(_), .. } => Err("--board-s is for a --boardless".into()),
                 Trial { best: Some(_), .. } => Err("--best is for a --boardless".into()),
+                Trial { twin: Some(_), .. } => Err("--twin is for a --boardless".into()),
+                Trial { twin_helps: true, .. } => Err("--twin-helps is for a --twin".into()),
                 _ => Ok(()),
             };
         };
@@ -561,6 +596,15 @@ impl Trial {
         if let Some(s) = self.board_s.filter(|s| !(s.is_finite() && *s > 0.0)) {
             return Err(format!("--board-s {s}: a time above 0"));
         }
+        o.twin = match &self.twin {
+            None if self.twin_helps => return Err("--twin-helps is for a --twin".into()),
+            None => None,
+            Some(_) if self.no_board => return Err("--twin is in the board's frame, and by --no-board there is none".into()),
+            Some(file) => {
+                let open = boardless::OPEN_TWIN.get().ok_or("--twin: this program has no model of a room to ask; android/twin/README.md says which one has")?;
+                Some(boardless::Room { sight: open(std::path::Path::new(file))?, helps: self.twin_helps })
+            }
+        };
         (o.board_s, o.room, o.no_board, o.best) = (self.board_s, self.room, self.no_board, self.best);
         Ok(())
     }
@@ -585,6 +629,8 @@ fn common(a: &str, value: &mut dyn FnMut(&str) -> Result<String, String>, o: &mu
         "--room" => trial.room = true,
         "--no-board" => trial.no_board = true,
         "--best" => trial.best = Some(number("--best", value("--best")?)?),
+        "--twin" => trial.twin = Some(value("--twin")?),
+        "--twin-helps" => trial.twin_helps = true,
         "--config" => {
             let p = value("--config")?;
             let text = std::fs::read_to_string(&p).map_err(|e| format!("{p}: {e}"))?;
@@ -608,6 +654,7 @@ fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions),
     let mut o = LiveOptions::new(PathBuf::new());
     let mut h = HostedOptions { lock: None, open: json!({}), seconds: None, stdin: true, control: None, view: None };
     let (mut strobe, mut pulses, mut measure) = (None::<String>, Vec::new(), true);
+    let (mut auto, mut two) = (false, None);
     let mut trial = Trial::default();
     let mut out = false;
     let mut it = args.iter();
@@ -643,6 +690,8 @@ fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions),
             "--strobe" => strobe = Some(value("--strobe")?),
             "--flash" => pulses.push(strobe::Pulse::parse(&value("--flash")?).map_err(|e| format!("--flash {e}"))?),
             "--no-measure" => measure = false,
+            "--auto-flash" => auto = true,
+            "--two-flashes" => two = Some(number("--two-flashes", value("--two-flashes")?)?),
             "--calibrations" => o.calibrations = Some(PathBuf::from(value("--calibrations")?)),
             "--readout-ns" => o.readout_ns = Some(number("--readout-ns", value("--readout-ns")?)?),
             "--control" => h.control = Some(number("--control", value("--control")?)?),
@@ -667,17 +716,10 @@ fn live_options(args: &[String]) -> Result<(String, LiveOptions, HostedOptions),
     trial.of(&mut o.boardless)?;
     match strobe {
         Some(url) => {
-            let mut s = strobe::Options::new(&url);
-            s.measure = measure;
-            if !pulses.is_empty() {
-                if pulses.iter().enumerate().any(|(i, p)| pulses[..i].iter().any(|q| q.output == p.output)) {
-                    return Err("--flash: one pulse an output".into());
-                }
-                s.pulses = pulses;
-            }
-            o.strobe = Some(s);
+            let s = strobe::Options { measure, ..strobe::Options::new(&url) };
+            o.strobe = Some(s.with(pulses, auto, two)?);
         }
-        None if !pulses.is_empty() || !measure => return Err("--flash and --no-measure are for a --strobe".into()),
+        None if !pulses.is_empty() || !measure || auto || two.is_some() => return Err("--flash, --auto-flash, --two-flashes and --no-measure are for a --strobe".into()),
         None => {}
     }
     Ok((phone.ok_or("which phone? http://<ip>[:<port>]")?, o, h))
@@ -732,12 +774,13 @@ fn pair_boardless(wait: bool) -> boardless::Options {
 fn pair_options(args: &[String]) -> Result<([String; 2], pair::Options), String> {
     let mut phones: Vec<String> = Vec::new();
     let (mut strobe, mut pulses, mut measure) = (None::<String>, Vec::new(), true);
+    let (mut auto, mut two) = (false, None);
     let (mut trial, mut out, mut calibrations) = (Trial::default(), None, None);
-    let pulse = |output, width_us| strobe::Pulse { output, width_us, every: 1, phase: 0 };
+    let pulse = |output, us| strobe::Pulse { output, widths: strobe::Widths::one(us), every: 1, phase: 0 };
     let mut o = pair::Options {
         out: PathBuf::new(),
         calibrations: PathBuf::new(),
-        strobe: strobe::Options { url: String::new(), pulses: vec![pulse('a', 300), pulse('b', 300), pulse('c', 300), pulse('d', 2500)], measure: true },
+        strobe: strobe::Options { url: String::new(), pulses: vec![pulse('a', 300), pulse('b', 300), pulse('c', 300), pulse('d', 2500)], measure: true, auto: false, two: None },
         lock: None,
         open: json!({}),
         fps: None,
@@ -766,6 +809,8 @@ fn pair_options(args: &[String]) -> Result<([String; 2], pair::Options), String>
             "--strobe" => strobe = Some(value("--strobe")?),
             "--flash" => pulses.push(strobe::Pulse::parse(&value("--flash")?).map_err(|e| format!("--flash {e}"))?),
             "--no-measure" => measure = false,
+            "--auto-flash" => auto = true,
+            "--two-flashes" => two = Some(number("--two-flashes", value("--two-flashes")?)?),
             "--lock" => {
                 o.lock.get_or_insert_with(|| json!({}));
             }
@@ -808,12 +853,7 @@ fn pair_options(args: &[String]) -> Result<([String; 2], pair::Options), String>
         }
     }
     trial.of(&mut o.boardless)?;
-    if !pulses.is_empty() {
-        if pulses.iter().enumerate().any(|(i, p)| pulses[..i].iter().any(|q| q.output == p.output)) {
-            return Err("--flash: one pulse an output".into());
-        }
-        o.strobe.pulses = pulses;
-    }
+    o.strobe = o.strobe.with(pulses, auto, two)?;
     (o.strobe.url, o.strobe.measure) = (strobe.ok_or("--strobe: the board whose flashes the two phones share")?, measure);
     o.out = out.ok_or("--out: where the capture goes")?;
     o.calibrations = calibrations.ok_or("--calibrations: the folder whose two/ is the pair's")?;
@@ -934,6 +974,10 @@ mod tests {
                 ("--room", "--room is for"),
                 ("--board-s 5", "--board-s is for"),
                 ("--best 5", "--best is for"),
+                ("--twin r", "--twin is for"),
+                ("--boardless b --twin-helps", "--twin-helps is for"),
+                ("--boardless b --room --no-board --twin r", "--no-board"),
+                ("--boardless b --room --twin r --twin-helps", "android/twin"),
             ] {
                 assert!(given(of, wrong).unwrap_err().contains(why), "{of} {wrong}");
             }

@@ -25,7 +25,10 @@ use easyscanner_stream::message::Json;
 use serde_json::{Value, json};
 
 use crate::rig::{A, B, EYES};
-use crate::strobe::{AGAIN_NS, Board, Conductor, Core, DOUBT_NS, LASER, Light, Line, Moment, Options, Pulse, Reply, Runner, SPARE_NS, Shutter, Train, held};
+use crate::flash::{Levels, Luma, Want};
+use crate::strobe::{
+    AGAIN_NS, ANSWER, Board, Conductor, Core, DOUBT_NS, KEEP_RAN_NS, LASER, Lamps, Light, Line, Moment, Options, Pulse, Reply, Runner, SPARE_NS, Shutter, Train, brightness, by_room, held, lit_for, shown,
+};
 
 /// A row is closed for so long between two frames: 33.0 of 33.32 ms are open on the A23.
 pub const GAP_NS: i64 = 320_000;
@@ -39,10 +42,6 @@ const STALE_NS: f64 = 3_000_000_000.0;
 /// The driver of a cheap laser module sleeps after 41 ms without its supply, and shows no light in the first millisecond with it.
 const DARK_NS: f64 = 40_000_000.0;
 const KEEP_US: u32 = 500;
-/// The trains kept to tell the frames by: four seconds of them.
-const TRAINS: usize = 8;
-/// A frame waits so long for the board's answer to a train that may have lit it.
-const ANSWER: Duration = Duration::from_millis(50);
 
 /// The highest whole frame rate, 30 at most, at which one flash fits both shutters whatever their phases (strobe/two.py).
 /// `readouts` in ns, `pulse_us` the longest pulse.
@@ -79,8 +78,9 @@ impl Who {
 }
 
 /// A train the board ran, on its clock, ns: the moments as they are asked for.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Ran {
+    pulses: Vec<Pulse>,
     /// The middle of flash number `n0`, and how far apart they are.
     t0: f64,
     n0: i64,
@@ -101,6 +101,11 @@ impl Ran {
     fn middle(&self, n: i64) -> f64 {
         self.t0 + (n - self.n0) as f64 * self.period
     }
+
+    /// Half of the longest pulse of flash `n`; `None` where it has none.
+    fn half(&self, n: i64) -> Option<f64> {
+        self.pulses.iter().map(|p| p.width(n)).max().filter(|us| *us > 0).map(|us| us as f64 * 500.0)
+    }
 }
 
 /// A train on its way to the board.
@@ -120,13 +125,15 @@ enum Seen {
     /// Not known, or not whole.
     Doubt,
     None,
-    /// Flash number `n`, its middle asked for at `at`.
-    One { n: i64, at: f64 },
+    /// Flash number `n` of the `i`-th train kept, its middle asked for at `at`.
+    One { i: usize, n: i64, at: f64 },
 }
 
 /// Without a clock or a network of its own, as [`Core`]; [`PairStrobe`] is the thread.
 pub struct Pair {
+    /// As they are to be now.
     pulses: Vec<Pulse>,
+    lamps: Lamps,
     eyes: [Core; 2],
     there: [bool; 2],
     /// Both were there and ready once: from then on one alone is lit too.
@@ -155,10 +162,13 @@ pub struct Pair {
 }
 
 impl Pair {
-    pub fn new(pulses: &[Pulse], measure: bool, keeps: bool) -> Pair {
+    /// `most_us`: an LED's longest pulse, as the board has it.
+    pub fn new(o: &Options, most_us: u32, keeps: bool) -> Pair {
+        let lamps = Lamps::new(o, most_us);
         Pair {
-            pulses: pulses.to_vec(),
-            eyes: [Core::new(pulses, measure), Core::new(pulses, measure)],
+            pulses: lamps.pulses(),
+            lamps,
+            eyes: [Core::lit(o, most_us), Core::lit(o, most_us)],
             there: [true; 2],
             begun: false,
             keeps,
@@ -256,7 +266,29 @@ impl Pair {
     }
 
     fn longest_ns(&self) -> i64 {
-        self.pulses.iter().map(|p| p.width_us as i64 * 1000).max().unwrap_or(0)
+        self.pulses.iter().map(|p| p.longest() as i64 * 1000).max().unwrap_or(0)
+    }
+
+    /// The LEDs' pulses as the pictures of whoever is lit ask for them: neither phone gets more than suits it.
+    fn regulate(&mut self, who: Who, due: bool) {
+        let of = match who {
+            Who::Both => vec![A, B],
+            Who::Alone(e) => vec![e],
+            Who::Measure(_) => return,
+        };
+        let eyes = &self.eyes;
+        let lead = &eyes[who.leads()];
+        let (Some((newest, line)), true) = (lead.frames.seen.back().zip(lead.ready().ok()).map(|(f, r)| (f.1, r.0)), of.iter().all(|&e| eyes[e].lit)) else { return };
+        // each on its own camera's clock
+        let want = |two: Option<f64>, most: f64| of.iter().filter_map(|&e| eyes[e].light.want(eyes[e].frames.seen.back()?.1, two, most)).reduce(Want::both);
+        // the laser's pulse has to fit as well, and no LED's needs to be longer. Without one, what the last train left room for
+        let laser = self.pulses.iter().filter(|p| !p.is_led()).map(|p| p.longest() as f64).reduce(f64::max);
+        let open_us = laser.or(self.overlap_ns.map(|ns| (ns - SPARE_NS as f64) / 1000.0)).unwrap_or(self.longest_ns() as f64 / 1000.0);
+        let Some(w) = self.lamps.turn(want, open_us, line.period, newest, due) else { return };
+        self.pulses = self.lamps.pulses();
+        let light = json!({"a": eyes[A].light.describe(), "b": eyes[B].light.describe()});
+        self.said.push((None, None, self.lamps.told(&w, light)));
+        self.eyes.iter_mut().for_each(|e| e.pulses.clone_from(&self.pulses));
     }
 
     /// The flashes are numbered on from those of the last train: whosever frames it counted, and wherever in them the flash was.
@@ -359,7 +391,6 @@ impl Pair {
         if opens < first.at + doubt || self.sent.is_some_and(|s| over > s.since) {
             return Seen::Doubt;
         }
-        let half = |n: i64| self.pulses.iter().filter(|p| p.fires(n)).map(|p| p.width_us as f64 * 500.0).reduce(f64::max);
         let mut seen = Seen::None;
         // when the last flash of the trains before may have ended
         let mut dark = first.at;
@@ -368,7 +399,7 @@ impl Pair {
             let from = r.number(opens).floor() as i64 - 1;
             let to = r.number(over).ceil() as i64 + 1;
             for n in from..=to {
-                let (Some(h), at) = (half(n), r.middle(n)) else { continue };
+                let (Some(h), at) = (r.half(n), r.middle(n)) else { continue };
                 let (begins, ends) = (at - h, at + h);
                 if ends <= opens || begins >= over || begins < r.at - doubt || begins > next + doubt || begins > r.until {
                     continue;
@@ -380,11 +411,11 @@ impl Pair {
                 if !sure || !whole || seen != Seen::None {
                     return Seen::Doubt;
                 }
-                seen = Seen::One { n, at };
+                seen = Seen::One { i, n, at };
             }
             // its last flash
             let n = r.number(next.min(r.until) + doubt).floor() as i64;
-            if let Some(ends) = (n - 100..=n + 1).rev().filter_map(|n| Some((r.middle(n) - half(n)?, r.middle(n) + half(n)?))).find(|f| f.0 < next.min(r.until) + doubt) {
+            if let Some(ends) = (n - 100..=n + 1).rev().filter_map(|n| Some((r.middle(n) - r.half(n)?, r.middle(n) + r.half(n)?))).find(|f| f.0 < next.min(r.until) + doubt) {
                 dark = dark.max(ends.1);
             }
         }
@@ -410,17 +441,17 @@ impl Pair {
     /// why.
     fn lit(&mut self, eye: usize, ts_ns: i64, meta: &mut FrameMeta) -> Option<(i64, f64)> {
         let laser = self.pulses.iter().find(|p| !p.is_led()).copied();
-        let (n, at) = match self.saw(eye, ts_ns) {
+        let (i, n, at) = match self.saw(eye, ts_ns) {
             Seen::Doubt => return None,
             Seen::None => {
                 meta.laser = laser.map(|_| false);
                 return None;
             }
-            Seen::One { n, at } => (n, at),
+            Seen::One { i, n, at } => (i, n, at),
         };
         meta.laser = laser.map(|p| p.fires(n));
         let c = &self.eyes[eye];
-        let long = self.pulses.iter().filter(|p| p.is_led() && p.fires(n)).map(|p| p.width_us).max().filter(|_| c.lit)?;
+        let long = lit_for(&self.ran[i].pulses, n).filter(|_| c.lit)?;
         meta.flash_at_ns = Some(c.fit()?.to_camera_ns(at - c.trim_ns as f64).round() as i64 - ts_ns);
         meta.flash_ns = Some(long as i64 * 1000);
         Some((n, at))
@@ -456,15 +487,34 @@ impl Pair {
             return None;
         }
         let why = if self.pulses.iter().any(Pulse::is_led) {
-            let dim: Vec<&str> = [A, B].into_iter().filter(|&e| !self.eyes[e].lit).map(|e| EYES[e]).collect();
+            // as measured at the start, or as the pictures have shown since
+            let dim: Vec<&str> = [A, B].into_iter().filter(|&e| !self.eyes[e].lit || self.eyes[e].light.is_outshone()).map(|e| EYES[e]).collect();
             if dim.is_empty() {
                 return None;
             }
-            format!("the room outshines the flash in the pictures of phone {}: darken it, or give the LEDs longer pulses (--flash)", dim.join(" and "))
+            // how long a regulated one is nobody gives
+            let or = if self.lamps.auto() { "" } else { ", or give the LEDs longer pulses (--flash)" };
+            format!("the room outshines the flash in the pictures of phone {}: darken it{or}", dim.join(" and "))
         } else {
             "no LED flashes, the room exposes the pictures: give one a pulse (--flash a=300)".into()
         };
         Some(format!("the two phones are not joined, each goes by itself: {why}"))
+    }
+
+    /// How bright the picture of a frame is that a flash lit ([`Pair::light`]). Where the room lit it and not that flash, `meta` says that,
+    /// and the frame goes by itself, as any that the room exposes.
+    pub fn shows(&mut self, eye: usize, ts_ns: i64, meta: &mut FrameMeta, m: Moment, l: &Levels) -> Moment {
+        let (Some(n), Some(ns)) = (m.n, meta.flash_ns) else { return m };
+        let (by_flash, told) = shown(&mut self.eyes[eye].light, &self.lamps, ts_ns, n, (ns / 1000) as u32, l);
+        if let Some((text, mut line)) = told {
+            line["not_joined"] = json!(self.unjoined());
+            self.said.push((Some(eye), Some(format!("phone {}: {text}", EYES[eye])), line));
+        }
+        if by_flash {
+            return m;
+        }
+        by_room(meta, l);
+        Moment { n: None, t_ns: self.middle(eye, ts_ns) }
     }
 
     /// Whether [`Pair::picture`] has a use for the frame.
@@ -493,9 +543,16 @@ impl Pair {
             (None, _, Some(_)) => "running",
             _ => "waiting",
         };
+        let flash = self.lamps.describe();
+        // the two share the pair's lamps: what each core has of its own is what it began with
+        let eye = |e: usize| {
+            let mut d = self.eyes[e].describe();
+            d["flash"]["us"] = flash["us"].clone();
+            d
+        };
         json!({
             "state": state, "problem": self.problem.clone().or_else(|| self.unjoined()), "by": self.who.map(Who::name), "overlap_ms": self.overlap_ns.map(|o| round2(o / 1e6)),
-            "a": self.eyes[A].describe(), "b": self.eyes[B].describe(),
+            "flash": flash, "a": eye(A), "b": eye(B),
         })
     }
 
@@ -567,7 +624,9 @@ impl Conductor for Pair {
             Who::Both => r.made == made,
             w => r.made[w.leads()] == made[w.leads()],
         };
-        if self.running.is_some_and(|r| r.who == who && same(&r) && since - r.since < AGAIN_NS as f64) {
+        let due = !self.running.is_some_and(|r| r.who == who && same(&r) && since - r.since < AGAIN_NS as f64);
+        self.regulate(who, due);
+        if !due && self.ran.back().is_some_and(|r| r.pulses == self.pulses) {
             return None;
         }
         let t = match who {
@@ -597,8 +656,8 @@ impl Conductor for Pair {
 
     fn keep_us(&mut self, t: &Train) -> Option<u32> {
         let (p, _) = t.pulses.iter().find(|(p, _)| p.output == LASER)?;
-        let dark_ns = p.every as f64 * t.period_ns as f64 - p.width_us as f64 * 1000.0;
-        if dark_ns <= DARK_NS || p.every != 1 {
+        let dark_ns = p.every as f64 * t.period_ns as f64 - p.longest() as f64 * 1000.0;
+        if dark_ns <= DARK_NS || p.every != 1 || p.widths.steps().len() != 1 {
             return None;
         }
         if !self.keeps && !self.told_keep {
@@ -629,20 +688,21 @@ impl Conductor for Pair {
         }
         let Some((p, delay)) = t.pulses.first() else { return };
         let ran = Ran {
-            t0: (t.t0_us + *delay as i64) as f64 * 1000.0 + p.width_us as f64 * 500.0,
+            pulses: t.pulses.iter().map(|p| p.0).collect(),
+            t0: (t.t0_us + *delay as i64) as f64 * 1000.0 + p.longest() as f64 * 500.0,
             n0: s.n0,
             period: t.period_ns as f64,
             at: r.now_us as f64 * 1000.0,
             until: r.until_us as f64 * 1000.0,
             boot: t.boot,
         };
-        if let Some(l) = self.last.filter(|l| l.boot != t.boot) {
+        if let Some(l) = self.last.as_ref().filter(|l| l.boot != t.boot) {
             self.over = l.boot;
             self.ran.clear();
         }
         self.highest = self.highest.max(ran.number(ran.until).ceil() as i64);
-        self.ran.push_back(ran);
-        if self.ran.len() > TRAINS {
+        self.ran.push_back(ran.clone());
+        while self.ran.get(1).is_some_and(|r| ran.at - r.at > KEEP_RAN_NS as f64) {
             self.ran.pop_front();
         }
         self.last = Some(ran);
@@ -669,7 +729,10 @@ pub struct PairStrobe {
 
 impl PairStrobe {
     pub fn start(board: Board, o: &Options) -> Result<PairStrobe, String> {
-        let core = Arc::new(Mutex::new(Pair::new(&o.pulses, o.measure, board.keeps)));
+        let (o, most_us, told) = board.fit(o, true);
+        let mut core = Pair::new(&o, most_us, board.keeps);
+        core.said = told.into_iter().map(|(text, line)| (None, Some(text), line)).collect();
+        let core = Arc::new(Mutex::new(core));
         let runner = Runner::start(board, core.clone())?;
         Ok(PairStrobe { core, runner })
     }
@@ -721,19 +784,29 @@ impl Light for Side {
         held(&self.strobe.core).status(self.eye, s);
     }
 
-    fn decoded(&self, ts_ns: i64, rows: &dyn Fn() -> Vec<f32>, meta: &mut FrameMeta) -> Option<Moment> {
+    fn decoded(&self, ts_ns: i64, luma: Luma, meta: &mut FrameMeta) -> Option<Moment> {
         let t = std::time::Instant::now();
         while held(&self.strobe.core).waits(self.eye, ts_ns) && t.elapsed() < ANSWER {
             std::thread::sleep(Duration::from_millis(2));
         }
         let mut core = held(&self.strobe.core);
         if core.wants(self.eye, ts_ns) {
-            core.picture(self.eye, ts_ns, &rows());
+            core.picture(self.eye, ts_ns, &brightness(luma));
         }
         let m = core.light(self.eye, ts_ns, meta);
         drop(core);
+        let m = if m.n.is_some() {
+            let levels = Levels::of(luma);
+            held(&self.strobe.core).shows(self.eye, ts_ns, meta, m, &levels)
+        } else {
+            m
+        };
         (self.heard)(self.eye, ts_ns, m);
         Some(m)
+    }
+
+    fn seen(&self, ts_ns: i64, far_mm: Option<f64>, px_s: Option<f64>, width: usize) {
+        held(&self.strobe.core).eyes[self.eye].light.seen(ts_ns, far_mm, px_s, width);
     }
 
     fn describe(&self) -> Value {
@@ -779,10 +852,11 @@ mod tests {
             let last = (to_us - t.t0_us) * 1000 / t.period_ns as i64 + 1;
             for n in first..=last {
                 for (p, delay) in &t.pulses {
-                    let start = t.t0_us + n * t.period_ns as i64 / 1000 + *delay as i64;
-                    if p.fires(n) && start > self.shown_us && start <= to_us && start >= from && start < until {
-                        self.pulses.push((p.output, start, start + p.width_us as i64));
-                        self.dark_us = self.dark_us.max(start + p.width_us as i64);
+                    let width = p.width(n) as i64;
+                    let start = t.t0_us + n * t.period_ns as i64 / 1000 + *delay as i64 + (p.longest() as i64 - width) / 2;
+                    if width > 0 && start > self.shown_us && start <= to_us && start >= from && start < until {
+                        self.pulses.push((p.output, start, start + width));
+                        self.dark_us = self.dark_us.max(start + width);
                     }
                 }
             }
@@ -858,11 +932,13 @@ mod tests {
         room: f64,
         /// The board starts anew at this time, s, its clock with it.
         restarts: Option<f64>,
+        /// The flash that would suit each phone's pictures, us, where they are looked at.
+        suits_us: [Option<f64>; 2],
     }
 
     impl World {
         fn new(phones: [Phone; 2], seed: u64) -> World {
-            World { phones, board: TheBoard::default(), random: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, told: Vec::new(), said: Vec::new(), problems: Vec::new(), may_cut: false, room: 12.0, restarts: None }
+            World { phones, board: TheBoard::default(), random: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, told: Vec::new(), said: Vec::new(), problems: Vec::new(), may_cut: false, room: 12.0, restarts: None, suits_us: [None; 2] }
         }
 
         fn uniform(&mut self) -> f64 {
@@ -971,7 +1047,12 @@ mod tests {
                             c.picture(eye, ts, &p);
                         }
                         let mut m = self.meta(eye);
-                        let when = c.light(eye, ts, &mut m);
+                        let mut when = c.light(eye, ts, &mut m);
+                        if let (Some(_), Some(suits_us)) = (when.n, self.suits_us[eye]) {
+                            // a plain wall, at 180 of 255 with the flash that suits this phone
+                            let v = (255.0 * ((180.0f64 / 255.0).powi(2) * m.flash_ns.unwrap() as f64 / 1000.0 / suits_us).min(1.0).sqrt()).round() as u8;
+                            when = c.shows(eye, ts, &mut m, when, &Levels::of(Luma { w: 64, h: 48, y: &[v; 64 * 48], limited: false }));
+                        }
                         self.told.push((eye, ts, m, when));
                     }
                     Event::Exchanges(eye) => {
@@ -1078,6 +1159,7 @@ mod tests {
                 assert!(edge >= 0.0 || self.may_cut, "{}'s frame at {ts}: the laser {edge} us from the edge", EYES[*eye]);
                 t.cut += usize::from(edge < 0.0);
                 t.least_ns = t.least_ns.min(edge * 1000.0);
+                assert_eq!(m.flash_ns, Some((b - a) * 1000), "{}'s frame at {ts}", EYES[*eye]);
                 let at = p.camera_ns((a + b) as f64 * 500.0) + LED_LATE_NS as f64 - *ts as f64;
                 t.worst_ns = t.worst_ns.max((at - m.flash_at_ns.unwrap() as f64).abs());
                 assert!(*flashes.entry(n).or_insert(a) == a, "flash {n} is two");
@@ -1134,6 +1216,10 @@ mod tests {
         s.iter().map(|s| Pulse::parse(s).unwrap()).collect()
     }
 
+    fn fixed(s: &[&str], measure: bool) -> Options {
+        Options { measure, ..Options::new("") }.with(pulses(s), false, None).unwrap()
+    }
+
     #[test]
     fn the_highest_rate_is_two_pys() {
         let ms = |x: f64| (x * 1e6) as i64;
@@ -1151,7 +1237,7 @@ mod tests {
             for k in 0..16 {
                 let clocks = [(k as f64 - 8.0) * 7e-6, (7.0 - k as f64) * 8e-6];
                 let mut w = World::new(phones(fps, readouts, k as f64 / 16.0, 0.0, clocks), k + 1);
-                let mut c = Pair::new(&pulses(&["a=300", laser]), true, true);
+                let mut c = Pair::new(&fixed(&["a=300", laser], true), 2500, true);
                 w.play(&mut c, 80.0);
                 let t = w.check();
                 assert!(w.problems.iter().all(|p| p.contains("waiting") || p.contains("reading")), "{:?}", w.problems);
@@ -1184,7 +1270,7 @@ mod tests {
                 let clocks = [(seed as f64 - 20.0) * 3e-6, (seed as f64 * 7.0 % 40.0 - 20.0) * 3e-6];
                 let mut w = World::new(phones(15.0, [29.65, 29.65], 0.5, 0.0, clocks), seed);
                 w.may_cut = true;
-                let mut c = Pair::new(&pulses(&["a=300", &format!("d={width}")]), true, true);
+                let mut c = Pair::new(&fixed(&["a=300", &format!("d={width}")], true), 2500, true);
                 w.play(&mut c, 80.0);
                 let t = w.check();
                 inside = inside.min(t.least_ns / 1e6);
@@ -1200,12 +1286,63 @@ mod tests {
         assert!(least[0].1 > 0.1 && least[1].1 > 0.4 && least.iter().all(|l| l.2 == 0), "{least:?}");
     }
 
+    /// One phone near and the other far off: the flash is the near one's, and every frame of both is told how long its own was
+    /// (`check`), while it changes and with a short and a long one in turn; and goes on so when the board starts anew.
+    #[test]
+    fn a_flash_that_is_regulated_burns_neither_phones_picture_out() {
+        for (two, suits_us, restarts) in [(None, [250.0, 900.0], None), (None, [1200.0, 400.0], None), (Some(4.0), [250.0, 900.0], None), (Some(4.0), [250.0, 900.0], Some(30.0))] {
+            let mut w = World::new(phones(14.0, [29.65, 29.65], 0.4, 60.0, [30e-6, -20e-6]), 11);
+            w.suits_us = suits_us.map(Some);
+            w.restarts = restarts;
+            let o = Options::new("").with(pulses(&["a=700", "d=2500"]), true, two).unwrap();
+            w.play(&mut Pair::new(&o, 2500, true), 60.0);
+            let t = w.check();
+            let last: Vec<f64> = w.told.iter().rev().filter_map(|x| x.2.flash_ns).take(60).map(|ns| ns as f64 / 1000.0).collect();
+            let (least, most) = last.iter().fold((f64::INFINITY, 0.0f64), |(a, b), us| (a.min(*us), b.max(*us)));
+            let suits = suits_us[A].min(suits_us[B]);
+            eprintln!("{two:?}, {suits_us:?}: {least} to {most} us, {:?} of {:?} frames told lit, {} trains", t.lit, t.frames, w.board.trains);
+            assert!((0.8..1.25).contains(&(least / suits)) && most / suits < if two.is_some() { 2.0 } else { 1.25 }, "{least} {most}");
+            // a board that starts anew is followed after some seconds
+            let share = if restarts.is_some() { 80 } else { 94 };
+            assert!(t.lit.iter().zip(t.frames).all(|(l, f)| *l * 100 >= f * share), "{t:?}");
+        }
+    }
+
+    /// A lamp is on in what one phone sees, far too bright by the shortest flash there is: that phone's frames go by themselves, as any the
+    /// room exposes, and the other's stay with the flash. One flash that stays as it is goes by what was measured at the start.
+    #[test]
+    fn a_frame_the_room_lit_is_of_no_flash_and_keeps_its_moment() {
+        for auto in [true, false] {
+            let mut w = World::new(phones(14.0, [29.65, 29.65], 0.4, 0.0, [0.0; 2]), 11);
+            w.suits_us = [Some(20.0), Some(900.0)];
+            let o = Options::new("").with(pulses(&["a=300", "d=2500"]), auto, None).unwrap();
+            let mut c = Pair::new(&o, 2500, true);
+            w.play(&mut c, 60.0);
+            w.check();
+            let last = |e: usize| w.told.iter().rev().filter(move |x| x.0 == e).take(200).collect::<Vec<_>>();
+            let lit = [A, B].map(|e| last(e).iter().filter(|x| x.3.n.is_some() && x.2.flash_ns.is_some()).count());
+            assert!(if auto { lit[A] == 0 } else { lit[A] > 180 } && lit[B] > 180, "{auto}: {lit:?}");
+            assert!(last(A).iter().all(|x| x.3.t_ns.is_some()));
+            // and the status says so: why the two are not joined, and how long the flash is by now
+            let (d, said) = (c.describe(), w.said.iter().rfind(|s| s.0 == Some(A) && s.2["what"] == "outshone"));
+            assert_eq!(said.is_some(), auto);
+            assert!([A, B].iter().all(|&e| d[EYES[e]]["flash"]["us"] == d["flash"]["us"]) && (d["flash"]["us"] != json!([300])) == auto, "{d}");
+            if let Some(s) = said {
+                let problem = d["problem"].as_str().unwrap_or("none");
+                assert!(problem.contains("not joined") && problem.contains("pictures of phone a: darken it") && !problem.contains("longer pulses"), "{problem}");
+                assert!(s.2["not_joined"] == problem && s.1.as_ref().unwrap().contains("is a lamp on"), "{s:?}");
+            } else {
+                assert!(d["problem"].is_null(), "{d}");
+            }
+        }
+    }
+
     /// The cameras' periods 500 ppm apart: in four minutes the phase goes round, and the flash from one overlap to the other.
     #[test]
     fn the_phase_goes_round_and_no_frame_is_told_of_a_wrong_flash() {
         for (fps, readouts, laser, ppm) in [(15.0, [29.65, 29.65], "d=1500", 500.0), (15.0, [29.65, 29.65], "d=2500", 500.0), (14.0, [29.65, 29.65], "d=2500", -500.0), (15.0, [29.65, 15.0], "d=2500", 500.0), (19.0, [29.65, 15.0], "d=2500", -500.0), (15.0, [15.0, 29.65], "d=2500", -500.0)] {
             let mut w = World::new(phones(fps, readouts, 0.3, ppm, [60e-6, -20e-6]), 7);
-            let mut c = Pair::new(&pulses(&["a=300", laser]), true, true);
+            let mut c = Pair::new(&fixed(&["a=300", laser], true), 2500, true);
             w.play(&mut c, 260.0);
             let t = w.check();
             let moved = w.said.iter().filter(|s| s.2["what"] == "moved").count();
@@ -1230,7 +1367,7 @@ mod tests {
             let mut ph = phones(15.0, [29.65, 29.65], 0.6, 80.0, [20e-6, -30e-6]);
             ph[eye].away = (40.0, 55.0);
             let mut w = World::new(ph, 3);
-            let mut c = Pair::new(&pulses(&["a=300", "d=1500"]), true, true);
+            let mut c = Pair::new(&fixed(&["a=300", "d=1500"], true), 2500, true);
             w.play(&mut c, 90.0);
             let t = w.check();
             let by: Vec<&str> = w.said.iter().filter(|s| s.2["what"] == "running").map(|s| s.2["by"].as_str().unwrap()).collect();
@@ -1247,7 +1384,7 @@ mod tests {
     #[test]
     fn phases_that_leave_no_overlap_are_said_with_the_rate_that_would_do() {
         let mut w = World::new(phones(30.0, [29.65, 29.65], 0.5, 0.0, [0.0; 2]), 5);
-        let mut c = Pair::new(&pulses(&["a=300", "d=2500"]), false, true);
+        let mut c = Pair::new(&fixed(&["a=300", "d=2500"], false), 2500, true);
         w.play(&mut c, 15.0);
         let why = w.problems.last().unwrap();
         assert!(why.contains("0.0 ms at most") && why.contains("at 15 frames a second"), "{why}");
@@ -1260,10 +1397,10 @@ mod tests {
         let mut ph = phones(15.0, [29.65, 29.65], 0.5, 0.0, [0.0; 2]);
         ph[B].shutter.exposure_ns = 20_000_000;
         let mut w = World::new(ph, 5);
-        let mut c = Pair::new(&pulses(&["a=300"]), false, true);
+        let mut c = Pair::new(&fixed(&["a=300"], false), 2500, true);
         w.play(&mut c, 12.0);
         assert!(w.problems.last().unwrap().contains("exposed for 66.3 and 20.0 ms, read out in 29.6 and 29.6"), "{:?}", w.problems.last());
-        let mut c = Pair::new(&pulses(&["a=300"]), false, true);
+        let mut c = Pair::new(&fixed(&["a=300"], false), 2500, true);
         for n in 0..30 {
             for e in [A, B] {
                 c.frame(e, w.phones[e].frame_ns(n), &w.meta(e));
@@ -1285,10 +1422,10 @@ mod tests {
             t.train().unwrap()
         };
         let slow = train(66_666_667, "d=2500");
-        let mut c = Pair::new(&pulses(&["a=300", "d=2500"]), false, true);
+        let mut c = Pair::new(&fixed(&["a=300", "d=2500"], false), 2500, true);
         assert_eq!((c.keep_us(&slow), c.keep_us(&train(33_333_333, "d=2500"))), (Some(KEEP_US), None));
         assert!(c.said().is_empty());
-        let mut c = Pair::new(&pulses(&["a=300", "d=2500"]), false, false);
+        let mut c = Pair::new(&fixed(&["a=300", "d=2500"], false), 2500, false);
         assert_eq!((c.keep_us(&slow), c.keep_us(&slow)), (None, None));
         let said = c.said();
         assert!(said.len() == 1 && said[0].1.as_ref().unwrap().contains("dark for 64 ms"), "{said:?}");
@@ -1297,7 +1434,7 @@ mod tests {
     #[test]
     fn a_board_that_fails_or_is_another_is_claimed_nothing_of() {
         let mut w = World::new(phones(15.0, [29.65, 15.0], 0.2, 0.0, [0.0; 2]), 9);
-        let mut c = Pair::new(&pulses(&["a=300", "d=1500"]), false, true);
+        let mut c = Pair::new(&fixed(&["a=300", "d=1500"], false), 2500, true);
         w.play(&mut c, 20.0);
         let (eye, ts, ..) = *w.told.iter().rev().find(|t| t.3.n.is_some()).unwrap();
         let told = |c: &mut Pair| {
@@ -1323,7 +1460,7 @@ mod tests {
             }
             let mut w = World::new(ph, 21);
             w.restarts = Some(restarts);
-            let mut c = Pair::new(&pulses(&["a=300", "d=2500"]), true, true);
+            let mut c = Pair::new(&fixed(&["a=300", "d=2500"], true), 2500, true);
             w.play(&mut c, 100.0);
             // that the numbers grow, each of one flash, is asserted there
             w.check();
@@ -1353,7 +1490,7 @@ mod tests {
         for (room, flash, why) in [(170.0, &["a=300", "d=1500"][..], "the room outshines the flash in the pictures of phone a and b"), (12.0, &["d=2500"][..], "no LED flashes")] {
             let mut w = World::new(phones(15.0, [29.65, 15.0], 0.4, 0.0, [0.0; 2]), 4);
             w.room = room;
-            let mut c = Pair::new(&pulses(flash), true, true);
+            let mut c = Pair::new(&fixed(flash, true), 2500, true);
             w.play(&mut c, 60.0);
             let after = &w.told[w.told.len() - 200..];
             assert!(after.iter().all(|t| t.3.n.is_none() && t.3.t_ns.is_some() && t.2.flash_at_ns.is_none()), "{why}");

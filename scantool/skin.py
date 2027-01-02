@@ -12,12 +12,12 @@ import numpy as np
 import torch
 
 from fuse import BLOCK, NOBODY
+from wire import KIND
 
 FINE = 3  # points along a cube
 COARSE = 16  # px of the full picture averaged for its brightness: about a cube, 1 m away
 OF_EACH = 8  # pictures asked for a piece
 AWAY = np.array([[1.0, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, -1e6], [0, 0, 0, 1]])  # the pose of a picture that is not to be asked: it has all of the room behind it
-KIND = np.dtype([("p", "<u2", 3), ("n", "u1", 2), ("c", "u1", 3), ("who", "u1")])  # 12 bytes, as the page reads it
 
 
 def packed(n):
@@ -25,6 +25,21 @@ def packed(n):
     n = n / n.abs().sum(1, keepdim=True).clamp_min(1e-9)
     xy = torch.where(n[:, 2:] < 0, (1 - n[:, [1, 0]].abs()) * torch.where(n[:, :2] < 0, -1.0, 1.0), n[:, :2])
     return ((xy * 0.5 + 0.5) * 255).round().clamp(0, 255).byte()
+
+
+def apart(P, most):
+    """Which `most` of the pictures taken from P (n, 4, 4) stay, in turn: again and again one of the two that show the same best goes, that which has another near it. So what was seen once
+    keeps its pictures, however long ago that was."""
+    ahead, eye = P[:, 2, :3], -np.einsum("nji,nj->ni", P[:, :3, :3], P[:, :3, 3])
+    far = np.linalg.norm(eye[:, None] + 1.2 * ahead[:, None] - eye - 1.2 * ahead, axis=2) + np.linalg.norm(eye[:, None] - eye, axis=2)  # of what they look at, and of where from
+    far[np.diag_indices(len(P))], gone = np.inf, []
+    far[P[:, 2, 3] < AWAY[2, 3] / 2] += 1e3  # of those that nobody knows yet where they belong there is nothing to be said
+    for _ in range(len(P) - most):
+        i, j = np.unravel_index(np.argmin(far), far.shape)
+        k = i if np.partition(far[i], 1)[1] < np.partition(far[j], 1)[1] else j
+        far[k], far[:, k] = np.inf, np.inf
+        gone.append(k)
+    return np.setdiff1d(np.arange(len(P)), gone).tolist()
 
 
 class Pictures:
@@ -37,28 +52,28 @@ class Pictures:
         self.depth = torch.zeros((most, *depth_shape), device=device)
         self.R, self.t = torch.zeros((most, 3, 3), device=device), torch.zeros((most, 3), device=device)
         self.w, self.h = w, h
-        self.n = []  # of each its frame's number
+        self.n, self.P = [], np.zeros((most, 4, 4))  # of each its frame's number, and its pose once more, on the processor
 
     def put(self, rgb, K, depth, K_depth, pose, n=0):
-        """`rgb` (h, w, 3) bytes; `depth` (h, w) m, 0 where the picture is not to be asked. Every other of the older ones makes room."""
+        """`rgb` (h, w, 3) bytes; `depth` (h, w) m, 0 where the picture is not to be asked. Those that others can stand for best make room."""
         with self.lock:
             self._put(rgb, K, depth, K_depth, pose)
             self.n.append(n)
 
     def _put(self, rgb, K, depth, K_depth, pose):
         if self.count == self.most:
-            stay = torch.cat([torch.arange(0, self.most * 2 // 3, 2), torch.arange(self.most * 2 // 3, self.most)])
-            for a in (self.full, self.rough, self.depth, self.R, self.t):
-                for i, j in enumerate(stay.tolist()):  # in place: a copy of all would not fit
+            stay = apart(self.P, self.most * 2 // 3)
+            for a in (self.full, self.rough, self.depth, self.R, self.t, self.P):
+                for i, j in enumerate(stay):  # in place: a copy of all would not fit
                     if i != j:
                         a[i] = a[j]
-            self.count, self.n = len(stay), [self.n[j] for j in stay.tolist()]
+            self.count, self.n = len(stay), [self.n[j] for j in stay]
         i, dev = self.count, self.full.device
         x = torch.from_numpy(rgb).to(dev).permute(2, 0, 1)
         self.full[i] = x
         self.rough[i] = torch.nn.functional.avg_pool2d(x[None].float(), COARSE)[0]
         self.depth[i] = torch.from_numpy(depth).to(dev)
-        P = torch.tensor(np.asarray(pose), dtype=torch.float32, device=dev)
+        self.P[i], P = pose, torch.tensor(np.asarray(pose), dtype=torch.float32, device=dev)
         self.R[i], self.t[i] = P[:3, :3], P[:3, 3]
         self.K, self.K_depth = (torch.tensor(np.asarray(k), dtype=torch.float32, device=dev) for k in (K, K_depth))
         self.count += 1
@@ -66,7 +81,7 @@ class Pictures:
     def move(self, poses, depths=None):
         """`poses` (as many as there are, 4, 4): where they were taken from after all; `depths`: {frame's number: what was found for it}."""
         with self.lock:
-            P = torch.tensor(np.asarray(poses), dtype=torch.float32, device=self.full.device)
+            self.P[:len(poses)], P = poses, torch.tensor(np.asarray(poses), dtype=torch.float32, device=self.full.device)
             self.R[:len(P)], self.t[:len(P)] = P[:, :3, :3], P[:, :3, 3]
             for i, n in enumerate(self.n):
                 if depths and n in depths:
@@ -137,6 +152,7 @@ class Skin:
         self.room, self.pictures, self.lock, self.drawing = room, pictures, threading.Lock(), threading.Lock()
         self.dim = room.blocks
         self.pieces, self.version, self.points = {}, 0, 0  # number of a piece: (version, bytes)
+        self.weight = {}  # and how well its surface was seen: the weight of its cubes, at the mean
         dev = room.device
         # a fine point's place among the cubes about it, one more than a piece on each side
         at = (torch.arange(BLOCK * FINE + 1, device=dev) + 0.5) / FINE - 0.5 + 1
@@ -162,7 +178,8 @@ class Skin:
         ax = [x.clamp(0, n - 1) for x, n in zip(ax, r.dim)]
         g = ax[0][:, :, None, None], ax[1][:, None, :, None], ax[2][:, None, None, :]
         far = r.far[g].float()
-        some = ((r.weight[g] > least) & there[0][:, :, None, None] & there[1][:, None, :, None] & there[2][:, None, None, :]).float()
+        weight = r.weight[g]
+        some = ((weight > least) & there[0][:, :, None, None] & there[1][:, None, :, None] & there[2][:, None, None, :]).float()
         who = r.who[g]
         has = (who != NOBODY).float()
         F, S = self._between(far), self._between(some) > 0.999
@@ -183,7 +200,7 @@ class Skin:
             X.append((p + 0.5) / FINE), N.append(G[k]), at.append(i)
         X, N, at = torch.cat(X), torch.nn.functional.normalize(torch.cat(N), dim=1), torch.cat(at)
         if not len(X):
-            return at[:, 0], X, N, X, at[:, 0]
+            return at[:, 0], X, N, X, at[:, 0], at[:, 0]
         piece, k = at[:, 0], tuple(at.T)
         world = r.low + (b[piece] * BLOCK + X) * r.size
         count = torch.bincount(piece, minlength=len(ids)).clamp_min(1)[:, None]
@@ -191,12 +208,22 @@ class Skin:
         more, _ = self.pictures.detail(world, N, piece, mean(world), torch.nn.functional.normalize(mean(N), dim=1))
         c = (C[k] / H[k][:, None].clamp_min(1e-3)) * more
         cube = (at[:, 1:] // FINE + 1).T
-        return piece, X, N, c, who[(piece, *cube)]
+        return piece, X, N, c, who[(piece, *cube)], weight[(piece, *cube)]
 
     def update(self, most=256, least=2.0, all_of_it=False):
         """Draws again what has changed most; -> how many pieces are left that have changed."""
         with self.drawing:
             return self._update(most, least, all_of_it)
+
+    def finish(self):
+        """All there is drawn once more."""
+        with self.drawing:
+            some = self.room.drawn() if hasattr(self.room, "drawn") else slice(None)  # a room that is mostly air says where there is something: to look through the air takes minutes
+            self.room.changed.view(-1)[some] += 1
+            if self.pieces:  # and what was drawn once and may be gone since
+                self.room.changed.view(-1)[torch.tensor(list(self.pieces), device=self.room.device)] += 1
+        while self.update(all_of_it=True):
+            pass
 
     def turn_to(self, room, before=lambda: None):
         """Another room is drawn from now on, the pieces of the one before anew or not at all; `before` is done while nothing is drawn."""
@@ -209,24 +236,35 @@ class Skin:
     def _update(self, most, least, all_of_it):
         changed = self.room.changed.flatten()
         ids = torch.nonzero(changed > (0 if all_of_it else 40))[:, 0]
+        if not len(ids):  # split would give one part all the same, and a room that gave its memory back has nothing to look at
+            return 0
         left = max(0, len(ids) - most)
         if left:
             ids = ids[changed[ids].topk(most).indices]
         changed[ids] = 0
         for part in ids.split(48):
-            piece, X, N, c, who = self._draw(part, least)
-            r = np.empty(len(X), KIND)
-            r["p"] = ((X + 1) / (BLOCK + 2) * 65535).round().clamp(0, 65535).int().cpu().numpy()
-            r["n"], r["c"], r["who"] = packed(N).cpu().numpy(), c.clamp(0, 255).byte().cpu().numpy(), who.cpu().numpy()
-            o = np.argsort(piece.cpu().numpy(), kind="stable")
-            r, n = r[o], np.bincount(piece.cpu().numpy(), minlength=len(part))
+            piece, X, N, c, who, weight = self._draw(part, least)
+            # as KIND has them, and behind it how well each was seen and its piece: so the card is asked once
+            p = ((X + 1) / (BLOCK + 2) * 65535).round().clamp(0, 65535).int().to(torch.uint16)
+            r = torch.cat([p.view(torch.uint8), packed(N), c.clamp(0, 255).byte(), who.byte()[:, None], weight.clamp(0, 255).byte()[:, None], piece.int()[:, None].view(torch.uint8)], 1).cpu().numpy()
+            piece, weight, r = r[:, KIND.itemsize + 1:].copy().view("<i4")[:, 0], r[:, KIND.itemsize], r[:, :KIND.itemsize].copy().view(KIND)[:, 0]
+            r, n = r[np.argsort(piece, kind="stable")], np.bincount(piece, minlength=len(part))
+            weight = np.bincount(piece, weight, len(part)) / np.maximum(n, 1)
             ends = np.cumsum(n)
             with self.lock:
+                self.weight |= zip(part.tolist(), weight.tolist())
                 for i, a, b in zip(part.tolist(), ends - n, ends):
                     self.version += 1
                     self.points += int(b - a) - len(self.pieces.get(i, (0, b""))[1]) // KIND.itemsize
                     self.pieces[i] = self.version, r[a:b].tobytes()
         return left
+
+    def seldom(self):
+        """The pieces that were seen little, or None where the room does not say what that is."""
+        if (little := getattr(self.room, "little", None)) is None:
+            return None
+        with self.lock:
+            return [i for i, (_, b) in self.pieces.items() if b and self.weight[i] < little]
 
     def since(self, version, most=6_000_000):
         """What a page that has all up to `version` lacks: the version it has then, and (number, points, points' bytes) one after

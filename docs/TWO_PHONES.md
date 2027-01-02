@@ -100,8 +100,10 @@ the pair gets. Before anything is installed, over USB:
     adb shell dumpsys sensorservice | grep -aiE "gyroscope|accelerometer"
 
 The two phones need not be of one model: each has its lens, its readout and its
-exposure of its own. The two the old scanner was tried with do not do: neither
-the Galaxy M31 nor the A12 has manual exposure, and the A12 has no gyroscope.
+exposure of its own. Of the two the old scanner was tried with the Galaxy A12 has
+no gyroscope and does not do. The Galaxy M31 may: it takes no ISO by hand and
+holds only what it has metered ([HOSTED.md](HOSTED.md#post-lock)), so it has to be
+locked in the dark for its shutter to stay open. That is not tried with a flash.
 
 **What to look for.** The slower readout of the two decides. An A23 beside a quick
 phone still films at 17 to 21 frames a second; two quick ones, 15 ms or less each,
@@ -206,7 +208,7 @@ two/b/  live_intrinsics.json  laser_plane.json  boardless.json
 |---|---|
 | `flash` | `eye`, `ts_ns` (its camera's clock), `n`: the number of the flash that lit it, the same for both phones' frames of one moment; `t_ns`: that moment on a's camera clock. Only frames whose flash is known |
 | `frame` | `eye`, `ts_ns`, `t_ns`: a frame without a known flash, and the middle of its exposure on a's camera clock |
-| `strobe` | `what` it did: `measured` or `not measured` (of one `eye`); `running` with `by` (`"ab"`, `"a"`, `"b"`), `period_ns`, `overlap_ms`, `trim_us` and `lit` of a and of b, and the `laser` (`every`, `phase`, counted by `n`), and `not_joined`: why the two go each by itself (the room outshines the LEDs, or none is lit: then the frames of one flash are not of one moment), or `null`; `moved`: the flash went to the shutters' other overlap; `no keep`: the board cannot keep the laser's driver awake |
+| `strobe` | `what` it did: `measured` or `not measured` (of one `eye`); `running` with `by` (`"ab"`, `"a"`, `"b"`), `period_ns`, `overlap_ms`, `trim_us` and `lit` of a and of b, and the `laser` (`every`, `phase`, counted by `n`), and `not_joined`: why the two go each by itself (the room outshines the LEDs, or none is lit: then the frames of one flash are not of one moment), or `null`; `outshone` (of one `eye`): [as with one phone](STREAM.md), with the `not_joined` that comes of it; `moved`: the flash went to the shutters' other overlap; `no keep`: the board cannot keep the laser's driver awake |
 | `gone`, `back` | `eye`, `why`: a phone dropped out, or is there again; `t_ns`: the latest flash before it |
 | `cmd` | `name`, `arg`: a command given to both engines |
 

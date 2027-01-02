@@ -155,7 +155,9 @@ What the open camera is and can do.
 | `lens` | `main`, `ultra_wide`, `tele` or `unknown`, by the focal length on a 35 mm frame (under 20 mm ultra-wide, over 40 mm tele). A camera of several lenses that the phone switches between is `main` |
 | `equivalent_focal_mm` | That focal length, 0.1 mm; `null` when the camera does not say enough |
 | `sensor_orientation` | 0, 90, 180 or 270: Android's `SENSOR_ORIENTATION`, the clockwise turn that makes the sensor-native image upright in the phone's natural orientation. Stills, preview and film are all sensor-native: the host turns them |
-| `manual_sensor` | Exposure time and ISO can be set. A camera without it cannot be locked |
+| `manual_sensor` | The camera promises that exposure time and ISO can be set. One without it can be locked only with `exposure_by_trial` |
+| `exposure_by_trial` | Added within version 1. The camera does not promise it, but lists auto exposure as something that can be off, and both ranges: the first [lock](#post-lock) tries it. Absent on a phone from before it, which refuses such a camera |
+| `exposure_by_hand` | Added with it. Whether exposure time and ISO can be set, `manual_sensor` or as the trial came out; `null` until there was one. `false` with `exposure_by_trial`: the camera locks on what it meters, and takes no `exposure_ns` and no `iso` |
 | `focus_fixed` | The lens does not move (closest focus 0 dpt): its focus is 0 everywhere and is never checked |
 | `focus_min_diopters` | The closest focus, diopters (1/m) |
 | `iso_range`, `exposure_range_ns` | `[min, max]`, or `null` when the camera does not say |
@@ -244,12 +246,13 @@ balance. A host locks before it shoots anything it will measure.
 
 ```json
 {"exposure_ns": 4000000, "iso": 200, "focus_diopters": 2.22, "focus_fixed": false,
- "wb_mode": "manual", "wb_gains": [1.92, 1.0, 1.0, 1.71], "torch": false}
+ "exposure_mode": "manual", "wb_mode": "manual", "wb_gains": [1.92, 1.0, 1.0, 1.71], "torch": false}
 ```
 
 | Key | Meaning |
 |---|---|
 | `exposure_ns`, `iso` | Exposure time and sensitivity |
+| `exposure_mode` | Added within version 1; absent is `manual`: both are set by hand. `auto_locked`: the camera takes neither by hand; both are what auto exposure came to when it was frozen |
 | `focus_diopters` | The lens distance, diopters; 0 and meaningless with `focus_fixed` |
 | `focus_fixed` | As in `/capabilities` |
 | `wb_mode` | `manual`: the white balance the lock measured, set by hand from then on (`wb_gains`: R, G even, G odd, B). `auto_locked`: the camera takes no gains by hand; the white balance is frozen where the metering left it, and `wb_gains` is `null` |
@@ -275,6 +278,20 @@ many frames in the dark as in good light: the metered exposure is at most a
 with the `exposure_ns` hint). It freezes exposure time, ISO, focus distance
 and white balance, and waits until a frame is on the new profile, up to 3 s.
 
+A camera with `exposure_by_trial` is tried at its first lock, which takes two to three seconds longer: the phone sets by hand
+what it metered, then a quarter of that ISO, then the first again, then a quarter of that exposure, then more red and blue,
+and looks at its own preview each time. What it reports is not enough: the Galaxy M31 repeats the ISO it is asked for and leaves
+it where it was. If the pictures bear it out the camera is locked by hand like any other (Galaxy A12). If not, or where they
+cannot tell (too dark, burnt out, or the light changed meanwhile), the phone meters again and freezes what auto exposure came to
+(`exposure_mode` `auto_locked`), and the white balance likewise; a hint is then refused. What was found is kept on the phone
+until its system is updated; where the pictures could not tell nothing is, and the next lock tries again.
+`research/pair/phone_check.py --exposure` looks at the same from the PC.
+
+What is only frozen does not outlive the camera's session. A [stream](#stream-post-streamopen-post-streamclose) begins a new one: the
+phone meters and freezes anew before it answers, so the light has to be the film's by then, and after the stream it is back in
+`metering`: lock again. A camera that is taken away in the middle of such a stream does not go on when it comes back: close the
+stream, lock, open another.
+
 `200`:
 
 ```json
@@ -287,7 +304,7 @@ A refused lock leaves the camera as it was.
 |---|---|
 | `400` | The body is not a JSON object; both hints; a hint that is not a positive number |
 | `409` | A recording is filming; a stream is open |
-| `503` | The camera is not ready; it has no manual exposure; it focuses by itself but takes no distance by hand; another operation is under way (`busy: …`); autofocus did not finish within 4 s (the text adds the AF state of the lock's latest frame in Camera2's words, such as `active_scan`, and how many of its frames came); no frame; not settled within 3 s |
+| `503` | The camera is not ready; it has no manual exposure; a hint for one that takes none by hand; it focuses by itself but takes no distance by hand; another operation is under way (`busy: …`); autofocus did not finish within 4 s (the text adds the AF state of the lock's latest frame in Camera2's words, such as `active_scan`, and how many of its frames came); no frame; not settled within 3 s |
 
 ### `POST /profile`
 
@@ -301,7 +318,8 @@ profile the patch must carry `exposure_ns`, `iso` and, unless `focus_fixed`,
 Answer as `/lock`. Refused: `400` an unknown key, a value of the wrong kind
 (`exposure_ns` or `iso` not a positive number, `focus_diopters` not a
 number, `torch` not a boolean), or no saved profile and an incomplete patch;
-`409` filming, or a stream is open; `503` not ready, busy, not settled within 3 s.
+`409` filming, or a stream is open; `503` not ready, busy, not settled within 3 s,
+or `exposure_ns` or `iso` for a camera that takes none by hand.
 
 ### `POST /unlock`
 
@@ -314,7 +332,7 @@ null, "profile_fingerprint": null}`. `409` while filming or while a stream is op
 Another app that opens the camera takes it: `state` becomes `error`, every
 still on its way fails, and the phone opens the camera again once it is free
 (after 1 s, then doubling up to 30 s), locked on the profile it had. A white
-balance that was only frozen (`auto_locked`) cannot be put back without
+balance or an exposure that was only frozen (`auto_locked`) cannot be put back without
 metering: such a camera comes back `metering`, shots answer `409`, and the
 host must lock again.
 
@@ -437,6 +455,94 @@ timestamp; measure on stills and film.
 Code: `HostedApi.preview()`, `HostedCamera2.onPreviewImage`, `HostedPreview`
 (the JPEGs are compressed off the camera's thread, one at a time).
 
+## The room over the picture
+
+While a PC streams from the phone and builds a room of it (the
+[Scan Tool](../scantool/README.md)), the hosted screen has a button, "Show
+what is scanned over the picture". It is off until somebody presses it. Then
+what the phone sees fills the screen, in one of three looks:
+
+- **3D model**, the look at first: where the room is scanned the phone shows
+  its model, drawn by a game engine on the PC from where the phone is, as far as
+  the screen goes, above and below what the camera sees too. Where nothing is scanned yet the camera's own
+  picture shows, grey and dim. So the real room turns into its model as one walks.
+- **What is missing**: the camera's picture as it is, and over all that is
+  not scanned yet an orange wash with a bright rim. This is also what the first look shows
+  while no model comes.
+- **What is scanned**: the camera's picture, and an even wash over what is there.
+
+"Look" goes from one to the next, and the phone keeps the choice; "Close" or
+Android's back goes to the page. The PC does all of it too:
+`phone.py layer model|missing|tint|off` ([REMOTE.md](REMOTE.md)).
+
+**The model comes from the PC as a film.** The [window's program](../viewer/README.md#on-the-phones-screen)
+hears of every pose that goes to the phone, draws the room from there with its graphics card, an eighth wider on
+every side, and sends it as H.264 ([`PICTURE`](STREAM.md#picture-77)). A
+picture is 230 to 300 ms old by its camera's frame when it is seen, and the hand has gone on. So each says from
+where it was drawn, how much of it is covered and how far away all of it is: the phone turns it
+by its own gyroscope to where it looks now, and shifts what is near more than what is
+far. It needs the program built, an FFmpeg with NVIDIA's encoder on the PC, and a phone that decodes
+H.264. Where one of these is missing, or no picture has come for half a second, the
+orange look takes over within 0.3 s, large words say why for some seconds, and the model comes
+back by itself.
+
+**What the other two are made of.** The PC sends the room thinned to a dot every 2 cm and
+where each frame was taken from ([`ROOM`, `POSE`](STREAM.md#pose-75)). Those
+poses are 100 to 200 ms old when they come. The phone turns the newest on by
+its own gyroscope to the moment of the picture its camera has just given,
+moves it on as fast as the PC says it goes, and draws the dots as the lens
+sees them from there. Near dots hide far ones. A surface that is seen from behind hides
+what lies behind it and counts as missing: that side was not scanned. What
+nobody has scanned and stands before something that was is shown as scanned; the phone
+cannot know that it is there.
+
+**Nothing in it flashes or jumps.** All that lies over the picture goes through
+one gate: it comes and goes within 0.3 s, comes only once the phone's place has been known for
+half a second, and turns from the one to the other no more than twice a
+second, however often the tracker loses its way and finds it. A loss of less than a quarter of a
+second is none. A picture that comes and goes faster is a danger for people with
+photosensitive epilepsy. New parts come in over half a second and more. A guess that
+was a little off is put right within 0.1 s; when the PC has mended the way,
+the layer glides to its new place within half a second; where the phone turns out to be somewhere
+else altogether, the layer goes where it was and comes in anew where it is. Where a light flashes
+for another time in every other frame ([strobe](../strobe/README.md)), only
+the brighter pictures are shown: all of them would blink fifteen times a
+second.
+
+**When it cannot say**, the layer fades within 0.3 s, the picture stays, and
+large words say why:
+
+| Words | |
+|---|---|
+| Waiting for the room | No pose has come yet, or nothing of a room |
+| Lost: point at what is scanned | The tracker does not know where the phone is |
+| Not joined to the room yet | It knows its way, but not where in the room that lies (a walk with no board) |
+| The PC is behind | The newest pose is older than half a second |
+| The camera has stopped | It gave no picture for a second and a half |
+| The PC is not connected | |
+| No 3D model from the PC. Orange: not scanned yet | The model was asked for, and no picture of it came for some seconds |
+| This phone cannot show the 3D model. … | Its decoder or its graphics driver does not take it |
+| Too warm for the 3D model. … | At `severe`, and for a minute after |
+
+**The scan comes first.** The layer takes the camera's small picture, which
+goes to the preview anyway, on the preview's own thread; the film, its
+encoder and its times are not touched. It draws when the camera gives a
+picture, 30 times a second at most, and only what is in view; where a phone is slow it takes
+fewer dots, or draws the model coarser. At Android's thermal state `severe` the model goes, and
+what is missing is shown until the phone has been cooler for a minute; at
+`critical` all of it goes away by itself, and the page says so: there the map of
+the room goes on, a small view one can turn ([`CLOUD`](STREAM.md#cloud-68)).
+What it costs is in
+[LATENCY.md](LATENCY.md#experiment-9-the-room-over-the-picture-2026-12-31) and, for the model, [below it](LATENCY.md#experiment-10-the-engines-model-on-the-phones-screen-2026-12-31).
+
+It asks for no permission. It needs OpenGL ES 3. A phone
+without a gyroscope shows it too, less well: it turns the pose on by what the
+PC says of its last turn.
+
+Code: `app/RoomPose.kt` (the pose moved on), `app/RoomPieces.kt` (the pieces),
+`app/RoomLayer.kt`, `app/RoomFilm.kt` (the model's film, decoded), `app/RoomView.kt` (the drawing), `HostedActivity`,
+`HostedCamera2.pictures`.
+
 ## Tilt: `GET /tilt`
 
 How the phone lies, from its latest sensor readings.
@@ -525,7 +631,7 @@ A refused open keeps nothing.
 |---|---|
 | `400` | A bad body or value; `exposure_ns` longer than a frame (`1e9 / fps`); `clock` not an [acceptable URL](#the-reference) |
 | `404` | This app cannot record at all |
-| `409` | Another recording is open; a stream is open; `rec_id` exists; no locked profile; `wb_mode` not `manual` (the camera session is rebuilt, and a white balance only frozen would not survive it); the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 on a phone without a gyroscope or accelerometer |
+| `409` | Another recording is open; a stream is open; `rec_id` exists; no locked profile; `wb_mode` or `exposure_mode` not `manual` (the camera session is rebuilt, and what is only frozen would not survive it); the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 on a phone without a gyroscope or accelerometer |
 | `502` | The clock reference did not answer the open's exchange |
 | `503` | The camera is not ready; no encoder takes the sensor's aspect at `fps`; the camera refuses video next to full-size stills; the phone cannot film on the sensor clock (`record_refusal`) |
 | `507` | The recording cannot be written |
@@ -677,8 +783,8 @@ The camera feeds the encoder only while a host is connected. Answer `200`:
 |---|---|
 | `400` | A bad body or value; `exposure_ns` longer than a frame |
 | `404` | The phone cannot stream (`stream` is `null`; the text says why) |
-| `409` | A stream is open already (its id in the text); a recording is open; a scan of the app's own is open; no locked profile; `wb_mode` not `manual`; the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 without a gyroscope or an accelerometer |
-| `503` | The camera is not ready, or busy with another operation; no encoder takes the sensor's aspect at `fps` within `max_long_side`; the camera refuses video next to full-size stills; the stream port cannot be opened |
+| `409` | A stream is open already (its id in the text); a recording is open; a scan of the app's own is open; no locked profile; `exposure_mode` not `manual` and `exposure_ns` or `iso` sent; the locked exposure is longer than a frame and no `exposure_ns` was sent; `imu_hz` above 0 without a gyroscope or an accelerometer |
+| `503` | The camera is not ready, or busy with another operation; no encoder takes the sensor's aspect at `fps` within `max_long_side`; the camera refuses video next to full-size stills; an exposure that is only frozen could not be metered anew, or does not fit a frame at `fps`; the stream port cannot be opened |
 
 A stream with no host connected for 60 s is closed as `/stream/close`
 closes it, without `END`.
@@ -1093,4 +1199,5 @@ update the host first.
 | IMU files | `app/ImuFiles.kt`, `app/ImuSource.kt`, `core/algo/src/imu_record.rs` |
 | Clock exchanges | `app/ClockClient.kt` (`ClockClient`, `ClockExchange`, `LocalAddress`), `app/ClockLog.kt` (`ClockLog`, `ClockLogger`) |
 | The mode's service and screen | `app/HostedService.kt`, `app/HostedActivity.kt` |
+| The room over the picture | `app/RoomPose.kt`, `app/RoomPieces.kt`, `app/RoomLayer.kt`, `app/RoomView.kt` |
 | The app's calibration | `core/algo/src/config.rs`, `core/algo/src/geom.rs` |

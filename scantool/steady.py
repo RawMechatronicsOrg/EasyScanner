@@ -35,6 +35,8 @@ WAY_S, PAUSES = 15.0, 3.0  # the way is solved again so often while places are k
 # longer the longer the walk is
 END_S = 30.0  # after the walk the loop has so long; then the room is as it is: all that was seen is in it, and what is left would make it a little better at most
 TOGETHER_S = 120.0  # and so long to put it together from nothing
+FOUR_MINUTES = 2500  # pictures that a walk of so long leaves: a longer one has as much longer for both
+OUTSIDE = 0.1  # of a picture's surface: more of it outside the room is worth a word
 
 
 def aside(stream):
@@ -56,22 +58,38 @@ def patiently(what):
 class AtTheEnd(build.Build):
     """While you walk as ever; when the walk is over the room is put together as sums, beside the one that is seen."""
 
+    WHOLE = True  # only a room with all that was seen takes the place of the one before
+    loop = None
+
     def __init__(self, a):
+        self.told = set()  # what was said once already
         a.firm = True
         super().__init__(a)
 
     def settle(self):
+        try:
+            self.finish()
+        finally:
+            self.tidy()
+
+    def finish(self):
         super().settle()
-        self.tidy()
 
     def tidy(self):
+        """The last that is done to the room: nothing can be taken out of it after that."""
         if isinstance(self.room, Sums):
+            self.tried(lambda: patiently(self.room.ease))
             self.stats["specks"] = self.tried(self.room.tidy)
 
     def together(self, mend, inside, got):
         best, was = self.best(mend, got), self.tried(lambda: self.judge(self.room, self.mend, self.inside))
         self.stats["judged_before"] = was
-        if new := self.tried(lambda: self.of_sums(best, inside)):
+        new = self.tried(lambda: self.of_sums(best, inside))
+        if new and self.WHOLE and (new[0].f.lacks.any() or new[0].l.lacks.any()):  # the judge does not see it: the laser's lines come first, and it asks along them
+            print("! the card is too full for all of the room as sums", flush=True)
+            new = None
+            torch.cuda.empty_cache()
+        if new:
             loop, depths = new
             now, self.stats["settled"] = self.tried(lambda: self.judge(loop.room, best, inside)), sum(p is not None for p in loop.puts)
             if not build.poorer(now, was, inside is None or inside >= self.inside):
@@ -82,11 +100,25 @@ class AtTheEnd(build.Build):
             self.stats["unsettled"] = f"it came out worse: {now}"
         self.put_back()
         if not new:
-            print("! the room was not put together as sums: it is as build.py does it", flush=True)
+            print("! the room was not put together as sums: it is tried as build.py does it", flush=True)  # which wants all of the room on the card: a wide one stays as it was seen
             self.stats["fell_back"] = True
             self.empty = lambda device=None: build.Build.empty(self, device)
             torch.cuda.empty_cache()
             super().together(mend, inside, got)
+
+    def state(self):
+        s = super().state()
+        if isinstance(self.room, Sums) and self.loop:
+            outside, full = (sum(bool(k) for k in x) for x in zip(*[(p.outside > OUTSIDE, p.lacks) for p in list(self.loop.puts) if p] or [(0, 0)]))
+            s["room"] = {"mb": round(self.room.bytes() / 1e6), "outside": outside, "full": full}
+            for k, n, word in (("outside", outside, "lies outside the room and is left out: --low and --high say how large it is"), ("full", full, "is left out, for the card is full: the room that is there stays")):
+                if n and k not in self.told:
+                    self.told.add(k)
+                    print(f"! at {s['t']:.0f} s: some of what is seen {word}", flush=True)
+        return s
+
+    def so_long(self, s):
+        return s * max(1.0, len(self.past.frames) / FOUR_MINUTES)
 
     def place(self):
         """A room to put together what the walk has shown."""
@@ -113,13 +145,15 @@ class AtTheEnd(build.Build):
         while patiently(one):
             depths.update({f.n: f.lying(d, f.stain()) for f, d in ((loop.frames[i], d) for i, d in loop.new) if d is not None and f.n in of})
             self.stats["finishing"] = round(max(self.stats.get("finishing", 0.0), 1 - loop.waiting() / len(frames)), 2)
-            if time.monotonic() - began > TOGETHER_S:
+            if time.monotonic() - began > self.so_long(TOGETHER_S):
                 raise TimeoutError("it takes too long")
         return loop, depths
 
 
 class Steady(AtTheEnd):
     """One room from the first picture on."""
+
+    WHOLE = False  # there is no other: what found no space on the card is left out, and that is said
 
     def __init__(self, a):
         super().__init__(a)
@@ -136,6 +170,9 @@ class Steady(AtTheEnd):
 
     def empty(self, device=None):
         return Sums(self.a.low, self.a.high, self.a.voxel, device or self.room.device)
+
+    def begin_anew(self):
+        raise RuntimeError("the loop holds on to its room: --steady has the wide one, which does for a board on a wall too")
 
     # ── the live path ──
 
@@ -406,7 +443,7 @@ class Steady(AtTheEnd):
             if not patiently(one):
                 return
 
-    def settle(self):
+    def finish(self):
         """The walk is over: the loop goes on till it rests, by all that is known then. Where other legs of the way belong into the room than did till now, or anything goes wrong,
         it is put together from nothing."""
         if self.steps:
@@ -421,11 +458,10 @@ class Steady(AtTheEnd):
             if self.unknown():  # should nothing come of the other either, this one is to be whole
                 self.tried(lambda: patiently(self.lay_again))
             self.together(mend, inside, got)
-        self.tidy()
 
     def at_last(self, mend, got):
         """-> whether the room is finished, and not plainly worse than it was: that is for the laser's held-back points to say."""
-        end, before = time.monotonic() + END_S, self.mend
+        end, before = time.monotonic() + self.so_long(END_S), self.mend
         if self.unknown():
             patiently(self.lay_again)
         was = self.judge(self.room, before, self.inside)
@@ -441,7 +477,7 @@ class Steady(AtTheEnd):
             self.stats["unsettled"] = f"it came out worse: {now}"
             self.mend = before
             self.loop.aim(before)
-            self.rest(time.monotonic() + END_S)
+            self.rest(time.monotonic() + self.so_long(END_S))
             return not build.poorer(self.judge(self.room, before, self.inside), was)
         if got:
             self.tried(lambda: self.stand(got))  # where it fails the room stands as it stood, and is whole
@@ -462,7 +498,9 @@ class Steady(AtTheEnd):
         the sensors of all of the walk have it. While you walk each new way was laid where the room stood."""
         began = time.monotonic()
         M = np.linalg.inv(got[2][0]) @ self.mend.poses(got[0][:1], got[1][:1])[0]  # x where it should be = M @ x where it is
-        X = np.array([[x, y, z, 1] for x, y, z in itertools.product(*zip(self.a.low, self.a.high))])
+        if (box := self.room.bounds()) is None:
+            return
+        X = np.array([[x, y, z, 1] for x, y, z in itertools.product(*zip(*box))])
         if np.linalg.norm((X @ M.T - X)[:, :3], axis=1).max() < self.a.voxel:
             return
         by = np.linalg.inv(M)

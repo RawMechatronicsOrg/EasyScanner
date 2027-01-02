@@ -604,6 +604,22 @@ results were when drawn (`result_latency_ms`). `StreamResults.kt` maps a
 `RESULT` into the app's `FrameResult` whatever the host's `header_len`, and
 holds the hosted screen's state (`StreamScreen`).
 
+**The room over the picture.** While the PC builds a room, a button lays what
+is scanned of it over the camera's picture, as large as the screen: its model as
+an engine on the PC draws it, or a wash over what is missing or over what is there
+([HOSTED.md](../docs/HOSTED.md#the-room-over-the-picture)). The PC's `ROOM`
+and `POSE` go into a `RoomLayer`, shown or not, and its `PICTURE`s, a film,
+through `RoomFilm`, which is Android's decoder, onto a texture. `RoomPieces` keeps the newest
+of every piece and packs what lies together for the graphics chip, on a thread
+of its own; `RoomAhead` moves the newest pose on to the picture's moment by
+the gyroscope (`GyroTrack`) and takes the jumps out of it; `Cover` keeps all
+of it from flickering; `RoomView` draws
+with OpenGL ES 3, once for each of the camera's small pictures
+(`RoomPictures`, copied on the preview's thread). All but `RoomView` and `RoomFilm` run in
+JVM tests (`RoomPoseTest`, `RoomPiecesTest`, `RoomLayerTest`). To try it
+without a scan: `easyscanner-probe hosted … --trial FILE`
+([research/ar](../research/ar/README.md)).
+
 The protocol under it:
 `StreamProtocol.kt` (every message, the reader, the `HELLO`s),
 `StreamQueue.kt` (the send queue: at most 150 ms of video waits, pings go
@@ -731,7 +747,9 @@ locks with that one fixed and the phone picks the other as bright; `--save-video
 (Annex B). A line a second, a summary at the end, and in `--out`:
 `frames.csv` (a row a frame), `imu.csv`, `clock.jsonl` (the exchanges, as a
 capture's), `status.jsonl`, `hello.json` (the phone's `HELLO`, the open and
-close answers) and `summary.json`. `cargo test -p easyscanner-probe` runs it
+close answers) and `summary.json`. `--trial FILE` gives a phone that draws a
+room over its picture a room and a way through it, as the live host does
+(`src/trial.rs`; `research/ar/trial.py` writes the files). `cargo test -p easyscanner-probe` runs it
 against a phone made in the test, both ways.
 
 First runs (2026-12-21, Galaxy A23, Wi-Fi, a dark scene locked at 30 ms and
@@ -1447,6 +1465,11 @@ it: [docs/REMOTE.md](../docs/REMOTE.md#a-walk-with-no-board).
 In a room only the 250 best of the known points are looked for in a picture, for there the time is short
 ([why](../research/boardless/README.md#points-made-by-the-laser-and-only-the-best-points-2026-12-30)); at a table all are. `--best <n>` sets another number, 0 all.
 `boardless.jsonl` and the control port say of each frame how many were looked for (`looked`) and how many more should have been in the picture (`left`).
+
+`--twin <file>` asks a model of a room that is known already, in every frame, what the camera should see: which points something
+hides, and where the laser's line should fall. `boardless.jsonl` says how that agrees with what is seen (`twin`, `twin_line`), and the poses stay to the last bit what they
+are; with `--twin-helps` what is hidden is not looked for either. The host built here has no such model and says so: it is the one of [`twin/`](twin/README.md), a
+workspace of its own, so that nothing else here fetches the engine under it.
 
 `replay --view <port>` gives a program on the PC what is seen, as a live run does ([docs/REMOTE.md](../docs/REMOTE.md)). `replay --pace` gives the
 frames as the camera did and lets go those that come too fast: whether the PC

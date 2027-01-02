@@ -68,7 +68,8 @@ the encoder 17. What changed (commits on this branch):
   `STATUS`'s device block and `dumpsys thermalservice` before and after each
   run. The encoder's times did not follow the status: controls at moderate
   and at severe gave the same 71–74 ms at 1440x1080.
-- **What is not measured here:** the host's decode, its engine and the
+- **What is not measured here:** the host's decode (measured since,
+  [below](#the-hosts-decoder-2026-12-31)), its engine and the
   result's way back (STREAM.md, "the result back"), and any scene but the
   dark fabric, where the noise of ISO 2700 makes every P frame nearly as big
   as a key frame.
@@ -310,6 +311,121 @@ Two of the encoder's vendor keys, at 960x720, 10 ms and 10 Mbit/s:
 `vbvdelay` 33 gave 83 / 95 and `slice.spacing` 10000 84 / 96, the two
 controls 85 / 99 and 85 / 102: within the runs' spread, dropped.
 
+## Experiment 9: the room over the picture (2026-12-31)
+
+The hosted screen lays what is scanned over the camera's picture
+([HOSTED.md](HOSTED.md#the-room-over-the-picture)). For that the camera's
+small picture is copied 30 times a second and not ten: on the preview's
+thread, where experiment 1 put it, each plane in one move. Two phones other
+than the A23: a Galaxy M31 (Exynos 9611, 1080x2340) and a Galaxy A12
+(Helio P35, 720x1600, no gyroscope), both with Android 12, on the battery, on Wi-Fi, a lamp and a
+ceiling before the lens. `easyscanner-probe hosted … --lock --max-long-side
+1440 --trial FILE`: 1440x1080 HEVC at 30 fps and 20 Mbit/s going up, a room and its
+poses coming down.
+
+**What it costs the film.** One stream on each phone with the layer on and off in turns, ten minutes by
+30 s on the M31, five by 20 s on the A12, a made-up room of 213 600 dots; 1.5 s about each change left out. ms,
+median / p95 / p99:
+
+| | M31, on | off (the page with its preview) | A12, on | off |
+|---|---|---|---|---|
+| Frames, missing | 8081, 0 | 8108, 0 | 4102, 0 | 3596, 0 |
+| Between two frames' `ts_ns`, p1 / median / p99 | 33.28 / 33.33 / 33.37 | 33.28 / 33.33 / 33.37 | 33.06 / 33.07 / 33.07 | 33.06 / 33.07 / 33.07 |
+| Readout end → capture result | 32 / 42 / 48 | 33 / 45 / 60 | 25 / 30 / 34 | 24 / 31 / 37 |
+| Readout end → encoder output | 33 / 40 / 44 | 33 / 43 / 52 | 48 / 53 / 57 | 47 / 54 / 59 |
+| Exposure start → arrival | 95 / 110 / 123 | 95 / 113 / 128 | 110 / 150 / 180 | 110 / 150 / 183 |
+
+Nothing of it reaches the film. The tail is even a little shorter with the
+layer: then the page below makes no JPEG of the preview.
+
+**Five minutes at once**, camera, encoder, Wi-Fi and drawing, the room of a recorded walk as it grew to 192 000
+dots; medians over the seconds of each second's median / p95, ms:
+
+| | M31 | A12 |
+|---|---|---|
+| Pictures a second, the least in any second | 30.0, 29 | 29.7, 27 (20 in its first) |
+| A picture's drawing, until the chip is done | 18 / 28 | 30 / 34 |
+| From a pose's coming to its being drawn | 33 / 48 | 30 / 46 |
+| How far a pose was moved on | 100 / 133 | 99 / 165 |
+| The camera's picture, how old when drawn | 99 / 112 | 110 / 119 |
+| Film frames, missing | 8994, 0 | 9069, 0 |
+| Battery, °C; Android's thermal state | 37.2 → 37.5; `none` | 32.7 → 33.4; `none`, `light` after 1 min, `moderate` after 2½ |
+
+- The A12 is at its limit. Begun cool it drew all five minutes; begun warm, at
+  `moderate`, it reached `severe` after a minute and a half, the layer went
+  away by itself, and the film went on without a hole.
+- The M31's column was measured before the layer's edge was softened a second
+  time; with that a picture takes 19 / 30 there, over one minute. The A12's
+  has it.
+- Of a picture's time most is not the dots. With 1000 of them in place of
+  40 000 it is still 14 ms on the M31: the phones keep their clocks down
+  while there is little to do. On the A12 10 ms go for putting the camera's
+  picture onto the chip.
+- At first the pieces were packed on the thread that draws: 19 pictures a
+  second on the A12. On a thread of their own, and with only as many dots as
+  the small picture they are drawn into can show, it is 30.
+- **Not measured: the A23**, which streams at `moderate` to `severe` with no
+  layer at all.
+
+## Experiment 10: the engine's model on the phone's screen (2026-12-31)
+
+The same screen shows the room as an engine draws it on the PC
+([HOSTED.md](HOSTED.md#the-room-over-the-picture)): for each pose that goes to
+the phone a picture of 1632x768 (A12: 1680x768) with its cover and its depth
+below it, H.264 at 6 Mbit/s at most, comes down while the film goes up. The two phones of
+experiment 9, on their batteries, lying on a desk; the way and the room of a recorded
+walk (`easyscanner-probe … --trial --view`, `viewer/tape.py`), for decoding and
+tracking a fixed 60 ms; the PC a Ryzen 7 9700X with an RTX 5060 Ti.
+
+**On the PC**, from a pose's coming to the drawing program, median / 95 %, ms, over
+the ten-second stretches of five minutes: drawn 9 to 12 / 12 to 16, laid out
+18 to 22 / 23 to 30, encoded 22 to 28 / 28 to 37. FFmpeg behind two pipes gives a
+single picture back in 2 to 4 ms. In those minutes the card was busy 9 %
+of the time at the median against 1 % at rest, its encoder 5 %, and held 0.3 GB more. A
+net that ran on the same card without a pause worked out 22.0 pictures a second beside it and
+22.6 alone (15 and 17 stretches of 5 s in turns), 3 % fewer. Beside a real scan it was not measured.
+
+**On a card that a net keeps busy the film began late**: in three goes some 12, 17 and
+23 s after the stream had, and the first pictures were
+2 to 3 s old, for they had queued behind the encoder's start. Of what waits only the
+newest is encoded now. After that it was tried once: the film began after 3.2 s.
+
+**On the phone**, five minutes, medians over the seconds of each second's median / 95 %, ms:
+
+| | M31 | A12, while the model was shown (84 s) |
+|---|---|---|
+| Pictures a second, the least in any second | 30.0, 28 | 30.0, 24 |
+| Different ones of the engine's among them | 22 | 24 |
+| A picture's drawing, until the chip is done | 17 / 27 | 26 / 29 |
+| From an engine's picture's coming to its being drawn | 42 / 61 | 57 / 84 |
+| From its frame's `POSE`'s coming to that | 67 / 91 | 87 / 119 |
+| From the camera's frame to that | 254 / 273 | 265 / 328 |
+| Film frames, missing | 8995, 0 | 9069, 0 |
+| Battery, °C; Android's thermal state | 33.4 → 34.0; `none` | 31.4 → 32.5; `light` at the start, `moderate` after 40 s, `severe` after 110 |
+
+- The A12 let the model go at `severe`, as it is to, and drew what is missing for the
+  rest, 30 a second; the film lost nothing. It had been in use on and off for half an hour before.
+- The panel's own delay is not in any of it.
+- **The film, model on and off in turns**, three times 40 s each: M31 3579 frames and
+  3579, none missing, exposure to arrival 102 / 139 / 175 ms (median / p95 / p99)
+  with it, 100 / 135 / 165 without; A12 3612 and 3610, none missing, 107 / 144 / 170
+  with, 110 / 148 / 178 without.
+- The M31's decoder (`OMX.Exynos.avc.dec`) took 9 ms at the mean, by Android's own count, for a picture of 1296x960.
+- **How well it lies.** The M31's screen was filmed for 34 s with the walk's own
+  frames and gyroscope in the place of its camera's (a build that is not in the
+  repository). Of 57 moments the grey part said which frame of the camera was on the screen,
+  and 454 patches of the model were looked for in that frame: 7 px off at the median, 13 at
+  75 %, 34 at 95 %, of 1440, wrong finds among them; 1 px on the mean, so it does not
+  lag behind.
+- At the screen's full 1080x2257 a picture took the M31 39 ms, 23 a second. It is drawn at 720 across
+  now, and 540 on a phone that is still too slow: the A12 went from 34 to 27 ms.
+- **WSL's relay held every picture back for 46 ms**: it sends the last part of a
+  request only when those before are acknowledged, and Linux takes 40 ms for that.
+  The host acknowledges at once now: 0.4 ms for 25 kB there and back. The room's
+  pieces came the same slow way. The five minutes above were run against a stand-in for the host
+  on Windows, without the relay.
+- **Not measured: the A23, and any live walk.**
+
 ## Also seen
 
 - The hosted node already holds `WIFI_MODE_FULL_LOW_LATENCY`
@@ -343,6 +459,63 @@ tail is Wi-Fi stalls of up to ~100 ms, rare, not the half-second ones of
 the short runs above, and the phone holds steady. On this dark, noisy
 scene (ISO 2702) the frames at 960x720 were larger than at 1440x1080
 (92 kB against 74 kB at the median): vbr spends the whole 20 Mbit/s.
+
+## The host's decoder (2026-12-31)
+
+What comes after the arrival. The host's live decoder is an `ffmpeg` child,
+FFmpeg 6.1 in WSL (`core/host/src/decode.rs`). A frame came out of it a frame
+interval after it was decoded. Where it waited, timed from outside with the
+host's own call, medians in ms, the A23's HEVC at 1440x1080:
+
+| | 30 a second | 15 a second |
+|---|---|---|
+| Unit written → frame decoded and filtered (`showinfo`'s line) | 15 | 17 |
+| → its first byte out | **33.4** | **66.8** |
+| → its last byte out | 0.7 | 0.8 |
+
+It was the encoder: raw frames go through one too, `rawvideo`, and FFmpeg
+runs that on threads of its own unless told otherwise (the `-threads 1` in
+front of the input is the decoder's). Its frame threads take a frame, look
+whether one is finished, find this one is not, and hand it out when the next
+goes in. One goes out for each that comes in, so an encoder that is two or
+three frames behind once stays there. With `-threads 1` for the output the
+33.4 and 66.8 ms are 0.2.
+
+Two recorded films (a walk through a room, 30 Mbit/s, and a scan on a table,
+20 Mbit/s), their units fed at the camera's pace for 20 s, from a unit's going
+in to its frame's coming out, ms, median / 95 % / longest. "Loaded": a busy
+loop on every one of WSL's 7 threads.
+
+| | one stream, 30 a second | two, 30 | one, 15 | two, 15 |
+|---|---|---|---|---|
+| Walk, before | 51 / 58 / 73 | 50 / 60 / 94 | 86 / 98 / 105 | 84 / 89 / 126 |
+| **Walk, now** | **15 / 22 / 47** | **16 / 39 / 72** | **16 / 27 / 47** | **16 / 20 / 45** |
+| Table, before | 47 / 51 / 60 | 49 / 54 / 64 | 81 / 85 / 110 | 82 / 87 / 95 |
+| **Table, now** | **13 / 17 / 36** | **14 / 20 / 41** | **15 / 21 / 41** | **14 / 19 / 39** |
+| Walk loaded, before | 54 / 259 / 297 | 98 / 480 / 600 | 98 / 115 / 154 | 97 / 115 / 135 |
+| **Walk loaded, now** | **18 / 28 / 73** | **30 / 597 / 723** | **20 / 27 / 85** | **38 / 65 / 121** |
+| Table loaded, before | 120 / 154 / 220 | 101 / 543 / 785 | 95 / 116 / 167 | 101 / 283 / 380 |
+| **Table loaded, now** | **19 / 33 / 73** | **24 / 212 / 301** | **20 / 30 / 69** | **32 / 113 / 283** |
+
+- Processor time is what it was: 16 to 23 ms a frame before, 15 to 21 now.
+- The table's 120 ms are the encoder three frames behind for most of the
+  stream and to its end. Now no frame waits as the next unit comes, unless the
+  decoding itself is behind, and then it catches up.
+- What is left is the decoding, on one thread: more of them would each hold a
+  frame back. Where the PC is so busy that a frame takes that thread more
+  than its 33 ms, units pile up, at most 30, and then are left out to the next
+  key frame, as before. Twelve runs of two streams at 30 with every core busy
+  and other work beside: units left out in 3 of 6 before and in 2 of 6 now.
+- The frames are the same to the last bit: 2160 of the two films, full size
+  and scaled, as the replay's, and 2900 of streams with units missing,
+  garbled, cut short, swapped, doubled and of another colour range, H.264 and
+  HEVC, as before.
+- The IMU does not come too late for the frames that now come sooner. As a
+  frame arrives, the gyroscope's samples reach 21 ms and more (median 39.5) past
+  the end of its readout (385 places in 23 captures).
+
+Again: `cargo run --release -p easyscanner-host --example decode-latency --
+<capture> --fps 30 --streams 2`.
 
 ## Next things worth trying
 

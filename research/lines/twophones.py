@@ -282,7 +282,9 @@ class Pair(st.Guide):
     """The guide with two phones. `at`: which of them the frame, the request or the word at hand is of."""
 
     HEADS = {2}
+    RATE = 15
     FLOWS = {"scan": ("dark", "scan", "result"), "calibrate": ("sharp", "light", "camera", "laser", "mount", "scan", "result")}
+    CALIBRATED = "mount"
     TITLES = st.Guide.TITLES | {"camera": "Cameras", "mount": "Mount"}
 
     def __init__(self, a, of):
@@ -443,7 +445,7 @@ class Pair(st.Guide):
             self.problem = text and (text, now, False)
         elif not self.problem[2] and now - self.problem[1] >= HICCUP:
             self.problem = text, self.problem[1], True
-            self.tell("The flash waits. " + self.named(text[0].upper() + text[1:]) + ".")
+            self.tell(("" if self.outshone(s) else "The flash waits. ") + self.named(text[0].upper() + text[1:]) + ".")
         says = [((s.get("eyes") or {}).get(e) or {}).get("boardless") or {} for e in EYES]
         self.lost = {i for i, b in enumerate(says) if b.get("pose") == "lost" and not b.get("why")}
         joint = s.get("joint") or {}
@@ -533,6 +535,8 @@ class Pair(st.Guide):
         if not made:
             return False, "Not done yet for two phones. Both cameras, the laser and how the phones sit in the mount are found on the board first, in one go."
         p, lenses, t = made
+        if other := self.of_another_board():
+            return False, other
         try:
             days, whose = (datetime.now().date() - t.date()).days, [p[e].get("phone_number") for e in EYES]
             said = f"{t.day} {t:%B}, {'today' if days < 1 else 'yesterday' if days == 1 else f'{days} days ago'}. Camera errors {lenses[0]['rms_px']:.2f} and {lenses[1]['rms_px']:.2f} px, the cameras {p['baseline_mm']:.1f} mm apart, known to {p['sure']['shift_mm']:.2f} mm."
@@ -597,19 +601,22 @@ class Pair(st.Guide):
         self.without = all(told)
         return ["--boardless", *(["--board-s", str(self.a.board_s)] if self.a.board_s else [])] if self.without else []
 
-    def start(self, name, *flashes):
+    def start(self, name, *flashes, more=()):
         """As with one phone. A flash is measured for the one and then for the other: it takes twice as long."""
         self.close()
         self.aim()
         k = self.kept() if self.kept().get("led_us") == self.a.led_us else {}
         self.isos = [iso or k.get(x) or self.ISO for iso, x in zip(self.isos, ("iso", "iso_b"))]
         self.begun, self.waved = time.monotonic(), False
-        self.run = Both(self, name, Path(self.a.calibrations).parent if name.startswith("scan") else self.new, "--iso", str(self.isos[0]), "--iso-b", str(self.isos[1]), "--adjust", "live", *self.beside(name), *(x for f in flashes for x in ("--flash", f)))
+        self.run = Both(self, name, Path(self.a.calibrations).parent if name.startswith("scan") else self.new, "--iso", str(self.isos[0]), "--iso-b", str(self.isos[1]), "--adjust", "live", *self.beside(name), *(x for f in flashes for x in ("--flash", f)), *more)
         self.show(text="Catching the flash for the one phone, then for the other. Hold them over the board and keep still for half a minute.", alert="", progress=0.02)
         ratio, lin = [None, None], lambda x: (x / 255) ** 2.2
         for h in self.frames(120):
             log, i = self.run.text(), self.at
             self.show(progress=min(0.97, (time.monotonic() - self.begun) / 32))
+            if self.another_board(self.two[i].picture):
+                self.changed_board()
+                return self.start(name, *flashes)
             v = self.two[i].levels[-12:]
             if h is not None and len(v) == 12 and max(v) - min(v) > 4 and "in step" not in log:
                 ratio[i] = (lin(max(v)) - lin(min(v))) / max(lin(min(v)), 1e-5)
@@ -647,6 +654,9 @@ class Pair(st.Guide):
             i, x = self.at, self.two[self.at].picture
             if x is None:
                 continue
+            if self.another_board(x):
+                row = [0, 0]
+                self.show(small=f"By its code: {self.board_name()}.", say="I read the code of the board.")
             c = self.detector.detectBoard(cv2.cvtColor(x, cv2.COLOR_BGR2GRAY))[0]
             n[i] = 0 if c is None else len(c)
             row[i] = row[i] + 1 if n[i] >= 20 else 0
@@ -663,6 +673,7 @@ class Pair(st.Guide):
 
     def light(self):
         """Each camera's brightness found, by the flash of the LEDs alone."""
+        self.warn("light")
         self.lights_out("light", "Now turn off the lights. The flashes will do.")
         self.pause(3)
         for i in range(12):
@@ -746,6 +757,7 @@ class Pair(st.Guide):
         films = [f for f in (self.kept().get("films") or [])[:1] if Path(f).is_dir()]
         if not films or not all((self.new / "two" / e / "live_intrinsics.json").is_file() for e in EYES):
             raise Missing("The cameras come before the laser", "The film of the board for the two cameras is not there.", ["Calibrate from the start: it is one go."])
+        self.warn("laser")
         self.show("laser", "Clear the board", "Nothing on it: the laser’s line is to lie on the board itself. Do not look into the beam.", say="Now the laser. Take everything off the board and point the line at it. The laser is about to come on.")
         self.pause(2)
         _, lit = self.start("plane", f"a={self.a.led_us}", f"d={self.a.laser_us}")
@@ -884,4 +896,5 @@ class Pair(st.Guide):
         two = lambda k, d=0: " / ".join(number(x[H[k]] if x is not None else None, d) for x in last)  # noqa: E731
         each = {"frames accepted": re.sub(r"(\d+)", r"\1%", two("accept")), "distance, mm": two("distance"), "corners": two("corners"), "corner error, px": two("rms", 2), "line, px": two("laser"), "points held": " / ".join(str(e.get("points", "-")) for e in eyes), "tracker, ms": " / ".join(number(e.get("ms"), 1) for e in eyes)}
         lit = s.get("strobe") or {}
+        each["flash, ms (burnt out)"] = " / ".join(self.flashed(lit.get(e)) for e in EYES)
         return [[k, each.get(k, v)] for k, v in rows] + ([["both open, ms", number(lit["overlap_ms"], 1)]] if lit.get("overlap_ms") is not None else [])

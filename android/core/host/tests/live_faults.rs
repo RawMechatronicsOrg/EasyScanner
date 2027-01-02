@@ -861,6 +861,7 @@ fn a_streams_clock_fit_is_its_replays() {
         boardless: None,
         pace: false,
         view: None,
+        flash: false,
     };
     let r = replay::run(&o).unwrap();
     assert_eq!(r.clock, [live], "{}", r.capture);

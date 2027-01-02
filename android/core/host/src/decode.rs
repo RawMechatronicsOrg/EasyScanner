@@ -7,12 +7,13 @@
 //! unit as a cluster of one block, its NAL units behind their lengths, the
 //! block's time the unit's number. FFmpeg's Matroska demuxer hands each block
 //! to the decoder as one packet, whole as soon as its bytes are in, so the
-//! demuxer probes nothing and no parser cuts the units anew. FFmpeg 6.1
-//! decodes and filters each unit as it comes, but writes a frame out only
-//! when a later one has gone through its filters: normally the next one, so
-//! a frame comes out about one frame interval after its unit went in. On a
-//! loaded machine it can fall a frame or more further behind, and stays
-//! there for the rest of the stream (`tests/live_decode.rs`, `round_trip`).
+//! demuxer probes nothing and no parser cuts the units anew. A frame comes
+//! out as soon as it is decoded and waits for no later unit
+//! (`tests/live_decode.rs`; the times are in docs/LATENCY.md, "The host's
+//! decoder"). That takes `-threads 1` for the output as well: FFmpeg's
+//! `rawvideo` encoder otherwise works on threads of its own and hands a frame
+//! out only as the next one goes in, one for one: about a frame interval late,
+//! and once it is further behind, on a loaded machine, it stays there.
 //!
 //! A frame is matched back to the unit it was decoded from by the time the
 //! decoder gives it, which is the unit's number (FFmpeg's `showinfo`, read
@@ -294,12 +295,19 @@ impl LiveDecoder {
         // the phone's bytes reach FFmpeg's demuxer through the pipe and nothing else
         cmd.args(["-protocol_whitelist", "pipe", "-f", "matroska", "-i", "pipe:0", "-map", "0:v:0", "-fps_mode", "passthrough"]);
         let scale = scale.map(|(w, h)| format!("scale={w}:{h}:flags=area,")).unwrap_or_default();
-        // as the replay: decoded as it is, only a full-range stream says so in its format
-        cmd.args(["-vf", &format!("{scale}format=pix_fmts=yuv420p|yuvj420p,showinfo")]);
+        // as the replay: decoded as it is, only a full-range stream says so in its format; the log without the checksums
+        // of every frame, which nobody reads (a millisecond or two for 1440 x 1080)
+        cmd.args(["-vf", &format!("{scale}format=pix_fmts=yuv420p|yuvj420p,showinfo=checksum=0")]);
         // the frames out on the units' own time base: on the frame rate FFmpeg guesses, units 1 ms apart
         // would share times, and its muxer would log each as invalid, which is no error of the decoder's
         // (FFmpeg 6.1 warns that `-1` is deprecated for `demux`, which 6.0 and older do not take: logged only)
         cmd.args(["-enc_time_base:v", "-1"]);
+        // each frame out as soon as it is there: the `-threads` above is the decoder's alone, and the `rawvideo` encoder
+        // on threads of its own gives a frame only when a later one goes in
+        cmd.args(["-threads:v", "1"]);
+        // … and as large as `showinfo` said: after a new size in the middle FFmpeg would scale each to the first one's size
+        // (`-autoscale 0` is FFmpeg 6 alone: later ones take the 0 for the output's name)
+        cmd.args(["-noautoscale:v"]);
         cmd.args(["-f", "rawvideo", "-flush_packets", "1", "pipe:1"]);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("ffmpeg: {e}"))?;

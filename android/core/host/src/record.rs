@@ -308,6 +308,7 @@ pub fn run_with(o: &RecordOptions, mut phone: Phone, clock: &ClockServer) -> Res
             boardless: None,
             pace: false,
             view: None,
+            flash: false,
         };
         s.replay = Some(replay::run(&r)?);
     }

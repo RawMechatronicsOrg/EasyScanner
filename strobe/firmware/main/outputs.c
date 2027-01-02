@@ -20,6 +20,8 @@
 #define SOONEST_US 5
 /* Edges this close to now are switched now. */
 #define SLACK_US   2
+/* A new train's first pulse may have been due this long ago. */
+#define BACK_US    1000
 /* An interrupt may lengthen a pulse by this without the rest after it costing the next one. */
 #define LATE_US    200
 
@@ -89,9 +91,10 @@ static IRAM_ATTR void pins(uint8_t on, int64_t now)
             s.pulses[i]++;
             s_rose[i] = now;
         } else {
-            /* within one train strobe_refuse sees to the share of the time; from one to the next, this */
-            int64_t share = OUTPUT_LIMITS[i].max_duty_permille;
-            s_rested[i] = now + (now - s_rose[i]) * (1000 - share) / share - LATE_US;
+            /* within one train strobe_refuse sees to the share of the time; from one to the next, this: a pulse that came before the
+             * rest after the one before it was over adds to that */
+            int64_t from = s_rested[i] > s_rose[i] ? s_rested[i] : s_rose[i];
+            s_rested[i] = from + (now - s_rose[i]) * 1000 / OUTPUT_LIMITS[i].max_duty_permille - LATE_US;
         }
     }
     s_on = on;
@@ -107,6 +110,9 @@ static IRAM_ATTR void begin(const strobe_train_t *t, int64_t now)
     if (s.train.from_us < now) s.train.from_us = now;
     /* asked for again just before that pulse was due, the laser's driver still gets it, or it would sleep through the next flash */
     s.train.keep_from_us = s.train.from_us;
+    /* the new train may have the pulse due just now a little earlier than the old one, and then before now: it is on for what is
+     * left of it, not lost */
+    s.train.from_us -= BACK_US;
     if (s.train.from_us < earliest) s.train.from_us = earliest;
     s.running = true;
     s_has_pending = false;
@@ -120,16 +126,19 @@ static IRAM_ATTR void step(void)
     uint8_t was = s_on, on = s.running ? strobe_level(&s.train, now + SLACK_US) : 0;
     /* a pulse without light costs the flash after it nothing: a new train need not wait half a frame from it */
     if ((was & ~steady & ~s_keeping) && !(on & ~steady)) s_dark = now;
+    /* what ends now is off before a new train begins, which has to know how long that output rests */
+    pins(was & on, now);
     if (s_has_pending && !(on & ~steady)) {
         begin(&s_pending, now);
-        /* a steady output stays on from one train to the next */
-        uint8_t kept = on & strobe_steady(&s.train);
+        /* a steady output stays on from one train to the next, unless that one is over already: no edge would switch it off */
+        uint8_t kept = now + SLACK_US < s.train.until_us ? on & strobe_steady(&s.train) : 0;
         on = strobe_level(&s.train, now + SLACK_US) | kept;
     }
     pins(on, now);
     s_keeping = s.running ? strobe_keeping(&s.train, now + SLACK_US) : 0;
     int64_t next = s.running ? strobe_next_edge(&s.train, now + SLACK_US) : STROBE_NEVER;
     if (next == STROBE_NEVER) {
+        pins(0, now); /* nothing would switch it off later */
         s.running = false;
         s_due = STROBE_NEVER;
         gptimer_set_alarm_action(s_timer, NULL);

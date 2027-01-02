@@ -654,15 +654,19 @@ impl Run {
     }
 }
 
+/// The frame rate at which the longest pulse fits both shutters, whatever their phases.
+fn rate(readout_ns: [Option<i64>; 2], strobe: &strobe::Options) -> u32 {
+    fastest(readout_ns.map(|r| r.unwrap_or(READOUT_NS)), strobe.longest())
+}
+
 /// `easyscanner-host pair`: both phones, in hosted mode, stream to this PC until it is asked to end or both are over.
 pub fn run(phones: [&str; 2], o: &Options) -> Result<Summary, String> {
-    if o.strobe.pulses.iter().any(|p| !p.is_led() && p.every != 1) {
+    if o.strobe.pulses.iter().any(|p| !p.is_led() && (p.every != 1 || p.widths.steps().len() > 1)) {
         return Err("--flash: a pair's laser goes with every flash, for the board keeps its driver awake only then".into());
     }
     let two = o.calibrations.join(TWO);
     let own = EYES.map(|e| two.join(e));
     let follow = [follow(&o.boardless, &own[A])?, follow(&o.boardless, &own[B])?];
-    let longest = o.strobe.pulses.iter().map(|p| p.width_us).max().unwrap_or(0);
     let fps = o.fps.unwrap_or_else(|| {
         for ((e, r), flag) in EYES.iter().zip(o.readout_ns).zip(["--readout-ns", "--readout-ns-b"]) {
             if r.is_none() {
@@ -672,7 +676,7 @@ pub fn run(phones: [&str; 2], o: &Options) -> Result<Summary, String> {
                 );
             }
         }
-        fastest(o.readout_ns.map(|r| r.unwrap_or(READOUT_NS)), longest)
+        rate(o.readout_ns, &o.strobe)
     });
     let config = paced(o.config.as_ref(), fps);
     if o.boardless.is_none() {
@@ -1170,6 +1174,7 @@ pub fn replay(o: &ReplayOptions) -> Result<ReplaySummary, String> {
             boardless: follow(&o.boardless, &told)?,
             pace: false,
             view: None,
+            flash: false,
         });
     }
     let ran: Vec<Result<replay::Summary, String>> = std::thread::scope(|s| {
@@ -1221,6 +1226,16 @@ mod tests {
         v["schema"] = json!("other");
         assert!(rig(&v, of).is_err());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Without a laser, whose pulse is longer than either: by the long one of two flashes, as the board can give it.
+    #[test]
+    fn the_frame_rate_is_that_of_the_longest_pulse() {
+        let of = |flash: &[&str], two| rate([None; 2], &strobe::Options::new("").with(flash.iter().map(|p| strobe::Pulse::parse(p).unwrap()).collect(), false, two).unwrap());
+        let alone = |us| fastest([READOUT_NS; 2], us);
+        assert!(alone(300) > alone(1200));
+        assert_eq!((of(&["a=300"], None), of(&["a=300"], Some(4.0)), of(&["a=300", "d=2500"], Some(4.0))), (alone(300), alone(1200), alone(2500)));
+        assert_eq!(of(&["a=2000"], Some(20.0)), alone(2500));
     }
 
     #[test]

@@ -59,6 +59,7 @@ use crate::annexb::{self, Codec, ParamSets, Picture};
 use crate::boardless::{self, Boardless, Parts};
 use crate::capture::{CalibrationInfo, Clocks, Device, ImuInfo, RecordInfo, Writer as CaptureApp};
 use crate::decode::{self, Decoded, Feed, LiveDecoder};
+use crate::flash::{self, Luma};
 use crate::hosted::Phone;
 use crate::refine::{Refiner, When};
 use crate::replay::{Step, base_name, object, unused, unused_export};
@@ -475,6 +476,8 @@ struct Shared {
     strobe: OnceLock<Box<dyn Light>>,
     /// Set once somebody looks.
     view: Arc<View>,
+    /// Held from taking pieces of the room until they are queued: an older one of a number is not to come after a newer.
+    of_room: Mutex<()>,
     readout_ns: Option<i64>,
     calibrations: Option<PathBuf>,
     /// What the engine was configured with at the start.
@@ -523,6 +526,19 @@ impl Shared {
         lock(&self.sender).as_ref().is_some_and(|s| s.accepts(t))
     }
 
+    /// A little more of the room to a phone that draws it: one message at a time, and none while enough is on its way
+    /// ([`link::ROOM_ON_ITS_WAY`]). Asked with every frame and every finished clock exchange.
+    fn more_of_room(&self, seen: Option<&easyscanner_stream::message::Pose>) {
+        let Some(tx) = lock(&self.sender).clone() else { return };
+        let _one = lock(&self.of_room);
+        if tx.accepts(ty::ROOM)
+            && let left @ 1.. = tx.room_left()
+            && let Some(r) = self.view.next_of_room(left, seen)
+        {
+            tx.send(Message::Room(r));
+        }
+    }
+
     fn input(&self, i: Input) {
         let _ = lock(&self.input).send(i);
     }
@@ -547,8 +563,8 @@ impl Shared {
                     self.ask_key_frame("a frame did not decode");
                 }
                 let Some(mut fed) = fed else { return };
-                let rows = || strobe::brightness(d.w, d.h, &d.planes, d.colour.range == Range::Limited);
-                let flash = self.strobe.get().and_then(|s| s.decoded(fed.ts_ns, &rows, &mut fed.meta));
+                let luma = Luma { w: d.w, h: d.h, y: &d.planes, limited: d.colour.range == Range::Limited };
+                let flash = self.strobe.get().and_then(|s| s.decoded(fed.ts_ns, luma, &mut fed.meta));
                 let now_us = self.clock.now_us();
                 {
                     let mut st = lock(&self.stats);
@@ -857,6 +873,7 @@ impl Stream {
             seen: Mutex::new(Seen::default()),
             strobe: OnceLock::new(),
             view: Arc::default(),
+            of_room: Mutex::new(()),
             readout_ns: o.readout_ns,
             calibrations: o.calibrations.clone(),
             config: cfg,
@@ -1309,6 +1326,8 @@ impl Ingest {
             Input::Link(n, link, addr) => {
                 self.begin(n);
                 if n == self.current {
+                    let to = link.sender();
+                    self.sh.view.phone_is_new(move |p| to.picture(p));
                     *lock(&self.sh.sender) = Some(link.sender());
                     self.log("peer", json!({"connection": self.connections, "address": addr}));
                     self.link = Some(link);
@@ -1392,6 +1411,7 @@ impl Ingest {
                     self.note(e);
                 }
                 self.exchanges.push(Exchange::from(&d));
+                self.sh.more_of_room(None);
             }
             Message::Status(s) => {
                 if let Some(d) = s.i64("imu_dropped") {
@@ -1401,6 +1421,8 @@ impl Ingest {
                     self.boot_mm = Some(self.boot_mm.map_or((b, b), |(lo, hi)| (lo.min(b), hi.max(b))));
                 }
                 self.queue_ms = s.get("queue_ms").and_then(Value::as_f64);
+                // what it draws over its picture; an app that knows nothing of that has no such key
+                self.sh.view.draws_room(s.get("layer").unwrap_or(&Value::Null));
                 if let Some(b) = self.sh.strobe.get() {
                     b.status(&s);
                 }
@@ -1625,7 +1647,7 @@ impl Ingest {
                 "frames_received": st.received, "frames_decoded": st.decoded, "frames_processed": st.processed,
                 "latency_ms": if fit.is_some() { json!({"arrival": spread_json(arrival), "result": spread_json(result)}) } else { Value::Null },
                 "engine_ms": engine.map(|s| round2(s.median)),
-                "capture_id": self.sh.capture_id, "writing": true,
+                "capture_id": self.sh.capture_id, "writing": true, "room": self.sh.view.has_room(),
                 "clock": fit.map(|f| json!({"rms_us": f.rms_us.round(), "min_rtt_us": f.min_rtt_us.round()})),
                 "decode_ms": spread_json(decode), "frames_skipped": st.skipped, "frames_written": st.written,
                 "key_frames_asked": st.key_frames_asked,
@@ -1668,7 +1690,9 @@ impl Ingest {
             s.said()
         });
         for (text, line) in said.into_iter().flatten() {
-            eprintln!("strobe: {text}");
+            if !text.is_empty() {
+                eprintln!("strobe: {text}");
+            }
             self.log("strobe", line);
         }
         if let Some(p) = seen["strobe"]["problem"].as_str().filter(|_| self.print && self.ticks.is_multiple_of(5)) {
@@ -1875,6 +1899,8 @@ struct Driver<'a> {
     pending: BTreeMap<String, Option<PathBuf>>,
     /// Whose preview the phone has (the fit's, or the engine's), and which.
     preview_serial: (bool, u64),
+    /// How the phone's gyroscope lies to its camera and how late it tells, where that was calibrated.
+    gyro: Option<([f32; 4], f32)>,
     at: usize,
     r: EngineReport,
 }
@@ -1894,6 +1920,7 @@ fn run_engine(sh: &Shared, e: Engine, follow: Option<Boardless>, refine: Option<
         stills_asked: 0,
         pending: BTreeMap::new(),
         preview_serial: (false, 0),
+        gyro: gyro(sh),
         at: 0,
         r: EngineReport { steps, ..EngineReport::default() },
     };
@@ -1922,6 +1949,13 @@ fn run_engine(sh: &Shared, e: Engine, follow: Option<Boardless>, refine: Option<
     }
     d.close();
     d.r
+}
+
+/// The gyroscope's axes and its delay on the frames' `ts_ns`, as the engine's folder has them (`imu_calib.json`).
+fn gyro(sh: &Shared) -> Option<([f32; 4], f32)> {
+    let camera = &sh.config["camera"];
+    let c = scan_algo::imu::load_imu_calib(&sh.engine_dir, camera["id"].as_str()?, camera["timestamp_source"].as_str()?)?;
+    Some((c.q_ci_wxyz.map(|v| v as f32), c.offset_ms as f32))
 }
 
 impl Driver<'_> {
@@ -1968,13 +2002,23 @@ impl Driver<'_> {
         self.e.clear_events();
         self.r.processed += 1;
         self.followed(&f.frame(), &r, &mut out);
+        if let Some(s) = self.sh.strobe.get() {
+            let (far, px_s) = flash::sight(&out, self.follow.as_ref());
+            s.seen(r.ts_ns, far, px_s, r.f.w);
+        }
         lock(&self.sh.seen).header = out[..h::LEN].to_vec();
         if self.sh.view.asked() {
             self.sh.view.frame(r.ts_ns, (r.f.w, r.f.h), r.f.planes.clone(), r.f.colour, &out, self.follow.as_ref().and_then(Boardless::part));
         }
         let kept = (self.refine.is_some() || self.tap.is_some()).then(|| out.clone());
+        let part = self.follow.as_ref().and_then(Boardless::part).and_then(|p| p["part"].as_i64());
+        let pose = self.sh.view.pose(r.ts_ns, &out[..h::LEN], part, self.gyro);
         let sent = self.sh.send(Message::Result(FrameOut { ts_ns: r.ts_ns, header_len: h::LEN as u32, floats: out }));
         let sent_us = self.sh.clock.now_us();
+        if let Some(p) = pose {
+            self.sh.send(Message::Pose(p));
+            self.sh.more_of_room(Some(&p));
+        }
         let doubt = self.follow.as_mut().and_then(Boardless::doubt);
         let mut parts = self.follow.as_mut().map(Boardless::parts).unwrap_or_default();
         if let (Some(t), Some(out)) = (&mut self.tap, &kept) {
@@ -2004,15 +2048,20 @@ impl Driver<'_> {
                 ((false, n), levels)
             }
         };
-        let mut cloud = false;
+        let mut dots = None;
         if serial != self.preview_serial {
             self.preview_serial = serial;
-            let dots: Vec<Dot> = levels.iter().enumerate().flat_map(|(l, v)| v.iter().map(move |p| Dot { p: *p, level: l as u8 })).collect();
+            let own: Vec<Dot> = levels.iter().enumerate().flat_map(|(l, v)| v.iter().map(move |p| Dot { p: *p, level: l as u8 })).collect();
             if self.sh.view.asked() {
-                self.sh.view.cloud(dots.iter().flat_map(|d| [d.p[0], d.p[1], d.p[2], d.level as f32]).collect());
+                self.sh.view.cloud(own.iter().flat_map(|d| [d.p[0], d.p[1], d.p[2], d.level as f32]).collect());
             }
-            cloud = self.sh.send(Message::Cloud(Cloud { ts_ns: r.ts_ns, dots }));
+            dots = Some(own);
         }
+        // the map of a room, from who builds it, in place of the engine's preview; it waits while the phone is away
+        if self.sh.view.gives_clouds() {
+            dots = if self.sh.accepts(ty::CLOUD) { self.sh.view.take_cloud() } else { None };
+        }
+        let cloud = dots.is_some_and(|dots| self.sh.send(Message::Cloud(Cloud { ts_ns: r.ts_ns, dots })));
         {
             let mut st = lock(&self.sh.stats);
             st.processed += 1;
@@ -2039,6 +2088,9 @@ impl Driver<'_> {
         ] {
             if events & flag != 0 {
                 self.calibration(name);
+                if flag == ev::IMU_CALIB_SAVED {
+                    self.gyro = gyro(self.sh);
+                }
             }
         }
         // the script: the step under way done?

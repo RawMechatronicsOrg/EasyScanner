@@ -46,7 +46,7 @@ use easyscanner_host::sha256;
 use easyscanner_stream::clock::done;
 use easyscanner_stream::framing::{Reader, Writer};
 use easyscanner_stream::hello::{self, Expect, Hello};
-use easyscanner_stream::message::{ClockPing, Frame, ImuSample, Json, Message, Side, Still};
+use easyscanner_stream::message::{ClockPing, Frame, ImuSample, Json, Message, Picture, Piece, Pose as RoomPose, Room, Side, Still};
 use scan_algo::config::{self, IntrinsicsFile};
 use scan_algo::geom::{M3, Pose, V3, add, dot, mat_mul, mat_t_vec, mat_vec, norm, quat_from_mat, scale, sub, transpose};
 use scan_algo::imu::q_log;
@@ -224,6 +224,11 @@ struct Got {
     header_lens: Vec<u32>,
     /// Each `CLOUD`: its frame, dots, the highest level.
     clouds: Vec<(i64, usize, u8)>,
+    poses: Vec<RoomPose>,
+    /// The numbers of the room's pieces, and their dots, as they came.
+    pieces: Vec<(i32, usize)>,
+    /// Each `PICTURE`: its number, its frame, whether it can stand by itself, its bytes.
+    pictures: Vec<(u32, i64, bool, usize)>,
     still_requests: Vec<String>,
     key_frames: u64,
     messages: u64,
@@ -281,6 +286,9 @@ impl Conn {
                             let top = c.dots.iter().map(|d| d.level).max().unwrap_or(0);
                             g.clouds.push((c.ts_ns, c.dots.len(), top));
                         }
+                        Message::Pose(p) => g.poses.push(p),
+                        Message::Picture(p) => g.pictures.push((p.number, p.ts_ns, p.is_key(), p.data.len())),
+                        Message::Room(r) => g.pieces.extend(r.pieces.iter().map(|p| (p.number, p.dots.len()))),
                         Message::StillRequest(s) => {
                             let id = s.str("id").unwrap().to_string();
                             g.still_requests.push(id.clone());
@@ -385,7 +393,7 @@ fn imu_header() -> Value {
 
 fn phone_hello(camera_id: &str, calibration: bool) -> Json {
     // the phone takes the host's calibrations when it leads, or when a hosted open asks for them
-    let accepts: &[u8] = if calibration { &[64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74] } else { &[64, 65, 66, 67, 68, 69, 70, 71, 73, 74] };
+    let accepts: &[u8] = if calibration { &[64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74] } else { &[64, 65, 66, 67, 68, 69, 70, 71, 73, 74, 75, 76, 77] };
     let mut extra = Map::new();
     extra.insert("device".into(), json!({"platform": "android", "manufacturer": "synth", "model": "streamer", "sdk": 34}));
     extra.insert("video".into(), json!({"encoder": "libx264", "prepend_header_requested": true, "low_latency": false}));
@@ -419,6 +427,8 @@ struct Plan {
     clock: Option<String>,
     /// The film of [`walk`], and what the sensors feel on that way.
     walk: bool,
+    /// The phone draws the room over its picture, and says so in its `STATUS`.
+    draws: bool,
 }
 
 /// The phone streams the film: frames at 30 a second on its camera clock,
@@ -492,6 +502,9 @@ fn stream_phone(plan: &Plan, mut connect: impl FnMut() -> (TcpStream, Reader<Buf
                             "queue_ms": 0, "bytes_sent": 0, "imu_dropped": 0, "prepend_header_seen": !plan.bare_keys,
                             "boot_minus_mono_ns": BOOT_MINUS_MONO, "stills_sent": got.lock().unwrap().stills_sent.len(),
                             "results": 0, "result_latency_ms": null, "encoder_failure": null, "device": {"battery_pct": 80}});
+            if plan.draws {
+                st["layer"] = json!({"look": "model", "film": {"key": false, "ahead_ms": 80.0}});
+            }
             if let Some((_, exchanges)) = &mut strobe {
                 st["clock"] = json!({"exchanges": std::mem::take(exchanges), "failed": 0, "last_error": null});
             }
@@ -1004,11 +1017,65 @@ fn hosted_a_scan_goes_on_without_the_board() {
     let cfg = out.join("engine.json");
     fs::write(&cfg, json!({"gate": {"max_speed_mm_s": 200, "max_turn_deg_s": 40}, "volume": {"height_mm": 90}}).to_string()).unwrap();
 
-    let fake = FakeHosted::start(Plan { end: true, walk: true, ..Plan::default() });
+    // who builds a room beside it: the room is the board's own frame, z up, and its pieces are wherever
+    let view = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let builder = thread::spawn(move || {
+        let mut c = Client::new(format!("127.0.0.1:{view}").parse().unwrap(), format!("127.0.0.1:{view}"));
+        let mut post = |path: &str, body: &[u8]| {
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                match c.request("POST", path, Some(body), Duration::from_secs(2)) {
+                    Ok(r) => return assert_eq!(r.status, 200, "{path}: {}", r.error_text()),
+                    Err(e) => assert!(Instant::now() < until, "{path}: {e}"),
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let k = truth_k();
+        let lens = json!({"width": W, "height": H, "fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "dist": k.dist});
+        post("/mend", json!({"room": 9, "mended": 0, "part": null, "by": [[1, 0, 0, 0.0], [0, -1, 0, 0.0], [0, 0, -1, 0.0]], "lens": lens}).to_string().as_bytes());
+        let pieces = (0..60).map(|i| Piece { number: i, low: [i as f32 * 0.24, 0.0, 0.0], dots: vec![[i as u8; 8]; 150] }).collect();
+        let mut body = Vec::new();
+        Message::Room(Room { room: 9, side: 0.27, apart: 0.02, pieces }).write_payload(&mut body);
+        post("/room", &body);
+        post("/cloud", &[1.0f32, 2.0, 3.0, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+    });
+    // and who draws it as the phone would see it: a picture for each pose, as large as one of the engine's is
+    let painter = thread::spawn(move || {
+        let mut c = Client::new(format!("127.0.0.1:{view}").parse().unwrap(), format!("127.0.0.1:{view}"));
+        let (mut n, mut after, mut told) = (0u32, 0i64, Vec::new());
+        let until = Instant::now() + Duration::from_secs(120);
+        while Instant::now() < until {
+            let Ok(r) = c.request("GET", &format!("/eye?after={after}"), None, Duration::from_secs(2)) else {
+                if n > 0 {
+                    break; // the host has ended
+                }
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            };
+            let e = r.json().unwrap();
+            let Some(ts) = e["pose"]["ts_ns"].as_i64().filter(|t| *t != after) else { continue };
+            after = ts;
+            if e["pose"]["known"] != json!(true) {
+                continue;
+            }
+            assert!(e["film"] == json!(true) && e["pose"]["room"] == 9 && e["ahead_ms"] == 80.0, "{e}");
+            n += 1;
+            let mut b = Vec::new();
+            Message::Picture(Picture { flags: u32::from(e["key"] == json!(true)), number: n, ts_ns: ts, room: 9, data: vec![7; 20_000], ..Picture::default() }).write_payload(&mut b);
+            if let Ok(r) = c.request("POST", "/picture", Some(&b), Duration::from_secs(2)) {
+                told.push(r.json().unwrap()["sent"] == json!(true));
+            }
+        }
+        told
+    });
+    let fake = FakeHosted::start(Plan { end: true, walk: true, draws: true, ..Plan::default() });
     let text = finish(host(&[
         "live", &fake.url, "--out", out.to_str().unwrap(), "--lock", "--script", "scan", "--seconds", "60", "--no-stdin", "--config", cfg.to_str().unwrap(),
-        "--calibrations", cal.to_str().unwrap(), "--boardless", phone.to_str().unwrap(), "--board-s", "4",
+        "--calibrations", cal.to_str().unwrap(), "--boardless", phone.to_str().unwrap(), "--board-s", "4", "--view", &view.to_string(),
     ]));
+    builder.join().unwrap();
+    let painted = painter.join().unwrap();
     assert!(text.contains("outcome done"), "{text}");
     let said = text.lines().find(|l| l.contains("boardless: ") && l.contains("without it")).unwrap_or_else(|| panic!("{text}"));
     eprintln!("{said}");
@@ -1026,6 +1093,33 @@ fn hosted_a_scan_goes_on_without_the_board() {
     assert!(worst < 2.5, "the camera {worst:.2} mm off");
     let last = got.results.iter().rev().take(30).filter(|(_, o)| o[h::DETECTED] == 1.0).count();
     assert!(last > 25, "{last} of the last 30 with a pose");
+    // the same poses in the room, for the phone draws it: each with its frame's time, unknown while the map is not there yet, and how fast the hand goes
+    let known: Vec<&RoomPose> = got.poses.iter().filter(|p| p.flags & RoomPose::KNOWN != 0).collect();
+    assert!(known.len() > 60 && got.poses.len() >= known.len() && got.poses.iter().all(|p| p.room == 9 && p.size == [W as u32, H as u32]), "{} of {}", known.len(), got.poses.len());
+    let (mut off, mut slow) = (Vec::new(), Vec::new());
+    for p in &known {
+        let i = got.sent.iter().position(|t| *t == p.ts_ns).expect("a frame that was sent");
+        let t = i as f64 * FRAME_NS as f64 * 1e-9;
+        let up = |v: V3| [v[0] / 1000.0, -v[1] / 1000.0, -v[2] / 1000.0];
+        off.push(norm(sub(up(way(t).camera_position()), p.place.map(|v| v as f64))));
+        let go = scale(sub(up(way(t).camera_position()), up(way(t - 1.0 / 30.0).camera_position())), 30.0);
+        slow.push(norm(sub(go, p.going.map(|v| v as f64))));
+    }
+    off.sort_by(f64::total_cmp);
+    slow.sort_by(f64::total_cmp);
+    eprintln!("{} poses in the room, {:.2} mm off at the worst; the speed {:.1} mm/s off at the median", known.len(), 1000.0 * off[off.len() - 1], 1000.0 * slow[slow.len() / 2]);
+    assert!(off[off.len() - 1] < 0.0025 && slow[slow.len() / 2] < 0.012);
+    // the engine's pictures: the first can stand by itself, none is missing after it, each is of a frame whose pose went before
+    let went = painted.iter().filter(|s| **s).count();
+    eprintln!("{went} of {} pictures of the room went to the phone", painted.len());
+    assert!(went > 60 && got.pictures.len() == went && got.pictures[0].2 && got.pictures.windows(2).all(|w| w[1].0 == w[0].0 + 1), "{went} went, {} came", got.pictures.len());
+    assert!(got.pictures.iter().all(|p| p.3 == 20_000 && got.poses.iter().any(|q| q.ts_ns == p.1)));
+    // every piece of the room once, and the map in place of the engine's own preview
+    let mut pieces = got.pieces.clone();
+    pieces.sort();
+    assert_eq!(pieces, (0..60).map(|i| (i, 150)).collect::<Vec<_>>());
+    assert_eq!(got.clouds.iter().filter(|c| (c.1, c.2) == (1, 2)).count(), 1);
+    assert_eq!((got.clouds.last().unwrap().1, got.clouds.last().unwrap().2), (1, 2), "the engine's preview goes no more");
     // the fitted cloud has their points, the engine's own files are as ever
     let (_, engine) = the_capture(&out);
     assert!(lines(&engine.join("boardless.jsonl")).iter().filter(|l| l["pose"] == "map").count() >= by_map);
@@ -1047,6 +1141,7 @@ fn hosted_the_host_connects_again_and_ends_the_stream() {
     let s = fake.state.lock().unwrap();
     let got = s.got.as_ref().expect("the phone streamed");
     assert_eq!(got.host_end.as_deref(), Some("done"), "the host's END");
+    assert!(got.poses.is_empty() && got.pieces.is_empty(), "a phone that draws no room gets nothing of one");
     let (capture, _) = the_capture(&out);
     let cap = Capture::open(&capture).unwrap();
     assert!(cap.complete(), "{:?}", cap.notes);
@@ -1064,7 +1159,7 @@ fn hosted_the_laser_is_woken_again_after_a_hole_in_the_film() {
     if !ready() {
         return;
     }
-    let (board, asked) = board();
+    let (board, asked) = board(false);
     // 2.7 s without a frame: the board has gone dark by itself, and the laser's driver has gone to sleep
     let fake = FakeHosted::start(Plan { frames: Some(300), lost: 110..190, ..Plan::default() });
     let out = root("strobe-hole");
@@ -1082,8 +1177,8 @@ fn hosted_the_laser_is_woken_again_after_a_hole_in_the_film() {
 }
 
 /// A strobe's board on the synthetic camera's own clock, 5 s ahead of it,
-/// so that a train can be held against the frames to the microsecond.
-fn board() -> (Server, Arc<Mutex<Vec<(i64, String)>>>) {
+/// so that a train can be held against the frames to the microsecond. `cycle`: its firmware knows flashes of different lengths in turn.
+fn board(cycle: bool) -> (Server, Arc<Mutex<Vec<(i64, String)>>>) {
     let asked: Arc<Mutex<Vec<(i64, String)>>> = Arc::default();
     let log = asked.clone();
     let start = Instant::now();
@@ -1097,7 +1192,11 @@ fn board() -> (Server, Arc<Mutex<Vec<(i64, String)>>>) {
             log.lock().unwrap().push((now, format!("{}?{}", r.path, q.join("&"))));
         }
         let hold = r.query("hold_ms").and_then(|h| h.parse::<i64>().ok()).unwrap_or(0);
-        Answer::json(200, &json!({"device": "easyscanner-strobe", "version": 1, "boot": 77, "now_us": now, "until_us": now + hold * 1000}))
+        let mut state = json!({"device": "easyscanner-strobe", "version": 1, "boot": 77, "now_us": now, "until_us": now + hold * 1000});
+        if cycle {
+            state["cycle"] = json!(8);
+        }
+        Answer::json(200, &state)
     };
     (Server::start(TcpListener::bind("127.0.0.1:0").unwrap(), Arc::new(handler)).unwrap(), asked)
 }
@@ -1107,7 +1206,7 @@ fn hosted_a_strobe_is_run_in_step_with_the_frames() {
     if !ready() {
         return;
     }
-    let (board, asked) = board();
+    let (board, asked) = board(false);
     let fake = FakeHosted::start(Plan { frames: Some(330), ..Plan::default() });
     let out = root("strobe");
     let strobe = format!("http://{}", board.addr());
@@ -1164,4 +1263,59 @@ fn hosted_a_strobe_is_run_in_step_with_the_frames() {
     }
     eprintln!("{} lit frames, the pulses at most {worst:.0} us off the middle of the window; {} trains", lit.len(), trains.len());
     assert!(worst < 1000.0, "{worst} us");
+}
+
+/// A short and a long flash in turn, on a board that knows cycles and on one that does not: each frame's record has the length the board
+/// was told for that very frame. And where their lengths are to be found from the pictures of a film that is as bright whatever flashes,
+/// it is the room that lights it: that is said, and no frame has a flash any more, but each is told to be the room's. A long one longer
+/// than the board gives makes the short one shorter, and that is said too.
+#[test]
+fn hosted_each_frame_has_the_length_of_its_own_flash() {
+    if !ready() {
+        return;
+    }
+    for (name, cycle, options) in [("strobe-two", true, &["a=300|1200"][..]), ("strobe-one", false, &["a=300|1200"]), ("strobe-lamp", true, &["a=1200", "--two-flashes", "4", "--auto-flash"])] {
+        let (board, asked) = board(cycle);
+        let fake = FakeHosted::start(Plan { frames: Some(330), ..Plan::default() });
+        let (out, url) = (root(name), format!("http://{}", board.addr()));
+        let mut args = vec!["live", &fake.url, "--out", out.to_str().unwrap(), "--lock", "--script", "none", "--seconds", "11", "--no-stdin", "--strobe", &url, "--no-measure", "--readout-ns", "29000000", "--flash", "d=2500", "--flash"];
+        args.extend(options);
+        let text = finish(host(&args));
+        assert!(text.contains("outcome done"), "{text}");
+        let (capture, _) = the_capture(&out);
+        let st = lines(&capture.join("stream.jsonl"));
+        let told = |what: &str| st.iter().any(|l| l["k"] == "strobe" && l["what"] == what);
+        let lamp = name == "strobe-lamp";
+        assert_eq!((told("warning"), told("no cycle"), told("outshone"), told("shorter")), (true, !cycle, lamp, lamp), "{st:?}");
+        let run: Value = serde_json::from_str(&fs::read_to_string(capture.join("run.json")).unwrap()).unwrap();
+        let xs = run["stream"]["last_status"]["clock"]["exchanges"].as_array().unwrap().clone();
+        let x = xs.iter().min_by_key(|x| x["t4_ns"].as_i64().unwrap() - x["t1_ns"].as_i64().unwrap()).unwrap();
+        let ahead_us = x["t2_us"].as_i64().unwrap() as f64 - (x["t1_ns"].as_i64().unwrap() + x["t4_ns"].as_i64().unwrap()) as f64 / 2000.0;
+        let asked = asked.lock().unwrap();
+        let trains: Vec<&(i64, String)> = asked.iter().filter(|a| a.1.contains("&a=")).collect();
+        let of = |t: &str, k: &str| -> String { t.split(['?', '&']).find_map(|p| p.strip_prefix(&format!("{k}="))).unwrap().to_string() };
+        let mut seen = BTreeMap::<i64, usize>::new();
+        let frames: Vec<Value> = lines(&capture.join("engine.jsonl")).into_iter().filter(|l| l["k"] == "frame").collect();
+        let by_room = frames.iter().filter(|f| f["meta"]["flash_ns"] == 0 && f["meta"]["flash_at_ns"].is_null()).count();
+        assert!(if lamp { by_room > 80 } else { by_room == 0 }, "{name}: {by_room} of {}", frames.len());
+        for f in frames.iter().filter(|f| f["meta"]["flash_ns"].as_i64().is_some_and(|ns| ns > 0)) {
+            // the middle of the time every row is open, on the board's clock, and the train it ran then
+            let at = f["ts_ns"].as_i64().unwrap() as f64 / 1000.0 + ahead_us + 31_000.0;
+            let t = &trains.iter().rev().find(|t| (t.0 as f64) < at).unwrap().1;
+            let (t0, period): (f64, f64) = (of(t, "t0_us").parse().unwrap(), of(t, "period_ns").parse::<f64>().unwrap() / 1000.0);
+            let a = of(t, "a");
+            let widths: Vec<i64> = a.split(',').next().unwrap().split('|').map(|w| w.parse().unwrap()).collect();
+            let step = ((at - 31_000.0 - t0) / period).round() as i64;
+            let us = widths[step.rem_euclid(widths.len() as i64) as usize];
+            assert_eq!(f["meta"]["flash_ns"], json!(us * 1000), "{f} by {t}");
+            *seen.entry(us).or_default() += 1;
+        }
+        let of_us = |us: i64| seen.get(&us).copied().unwrap_or(0);
+        eprintln!("{name}: frames by the length of their flash, us: {seen:?}; {} trains", trains.len());
+        match name {
+            "strobe-two" => assert!(of_us(300) > 40 && of_us(1200) > 40 && seen.len() == 2, "{seen:?}"),
+            "strobe-one" => assert!(of_us(1200) > 80 && seen.len() == 1, "{seen:?}"),
+            _ => assert!(seen.values().sum::<usize>() < 40, "{seen:?}"),
+        }
+    }
 }

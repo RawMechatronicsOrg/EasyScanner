@@ -263,7 +263,7 @@ fn hosted_the_probe_opens_the_stream_and_measures_it() {
     let http = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", http.local_addr().unwrap());
     let phone = thread::spawn(move || hosted_phone(http));
-    let o = Options { seconds: 2.0, out: out("hosted"), echo_results: true, save_video: true, quiet: true };
+    let o = Options { seconds: 2.0, out: out("hosted"), echo_results: true, save_video: true, quiet: true, trial: None, view: None };
     let mut open = Map::new();
     open.insert("bitrate".into(), json!(5_000_000));
     let h = Hosted { url, lock: Some(json!({"exposure_ns": EXPOSURE_NS})), close_first: false, open };
@@ -299,7 +299,7 @@ fn hosted_the_probe_opens_the_stream_and_measures_it() {
 fn phone_led_the_phone_connects_and_its_commands_are_answered() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr: SocketAddr = listener.local_addr().unwrap();
-    let o = Options { seconds: 1.5, out: out("serve"), echo_results: false, save_video: false, quiet: true };
+    let o = Options { seconds: 1.5, out: out("serve"), echo_results: false, save_video: false, quiet: true, trial: None, view: None };
     let probe = {
         let o = o.clone();
         thread::spawn(move || serve_on(&o, listener))

@@ -29,11 +29,12 @@ for i, (name, rate) in enumerate((("one", 12.0), ("two", 0.0))):
 def guide(tmp_path, monkeypatch):
     for name in ("Eyes", "Bench", "Voice"):  # they would ask for a phone, and speak
         monkeypatch.setattr(getattr(st, name), "start", lambda self: None)
+    monkeypatch.setattr(st.Guide, "agree", lambda self: None)  # somebody who says to go on
     (tmp_path / "engine.json").write_text(json.dumps(CONFIG))
     (tmp_path / "cal").mkdir()
     (tmp_path / "out").mkdir()
     a = Namespace(phone="http://127.0.0.1:9", strobe="http://127.0.0.1:9", config=str(tmp_path / "engine.json"), out=str(tmp_path / "out"), calibrations=str(tmp_path / "cal"), iso=None, boardless=True, board_s=None, voice=False, start=None, show=None,
-                  led_us=1500, laser_us=2500, bitrate=None, gpy=sys.executable, farm=str(tmp_path / "farm.json"), mode=None, names=None, names_live=False, steady=False, firm=False)
+                  led_us=1500, laser_us=2500, auto_flash=False, two_flashes=None, bitrate=None, gpy=sys.executable, farm=str(tmp_path / "farm.json"), mode=None, names=None, names_live=False, seen=False, steady=False, firm=False)
     return st.Guide(a)
 
 
@@ -235,6 +236,65 @@ def test_the_page_gets_the_room_through_the_guide(guide, tmp_path):
         s.server_close()
 
 
+def test_what_the_guide_says_of_a_room_whose_builder_does_not_answer(guide, tmp_path, monkeypatch):
+    """docs/LIVE_FEED.md: its name alone, and nothing for the others; and that it has ended, once it has."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Builder(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            came.append(self.client_address)
+            super().setup()
+
+        def do_GET(self):
+            b = {"/state": json.dumps({"out": str(folder.resolve()), "version": 5}), "/cloud?have=2": "the cloud", "/now?after=7": '{"n": 8}', "/now?after=8": ""}[self.path].encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def log_message(self, *_):
+            pass
+
+    folder, ended, came = tmp_path / "out" / "room-2", [], []
+    folder.mkdir()
+    g = scantool.ScanTool(scantool.settings(guide.a), of=guide)
+    asked = lambda what, **k: g.answer(f"/room/{what}", k)[0]  # noqa: E731
+    assert g.answer("/room/state", {}) is None  # no room yet: a 404
+    g.built = scantool.Built(folder, Namespace(poll=lambda: ended[0] if ended else None))
+    s = ThreadingHTTPServer(("127.0.0.1", 0), Builder)
+    s.daemon_threads = True
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    monkeypatch.setattr(scantool, "PORT", s.server_port)
+    try:
+        assert json.loads(asked("state")) == {"out": str(folder.resolve()), "version": 5}
+        assert asked("cloud", have=2) == b"the cloud" and json.loads(asked("now", after=7)) == {"n": 8} and asked("now", after=8) == b""
+        # the newest frame is asked for thirty times a second by each program: all of it goes over one connection, and one that was closed is opened anew
+        n = len(came)
+        for _ in range(20):
+            assert asked("now", after=8) == b""
+        assert len(came) == n
+        g.line.c.sock.shutdown(socket.SHUT_RDWR)
+        assert json.loads(asked("now", after=7)) == {"n": 8} and len(came) == n + 1
+    finally:
+        g.line.c.close()
+        s.shutdown()
+        s.server_close()
+    # the name the builder told, though the folder was given shorter: another name would be another room, and what is seen of this one would go
+    monkeypatch.chdir(tmp_path)
+    g.built.folder = Path("out", "room-2")
+    assert json.loads(asked("state")) == {"out": str(folder.resolve())} and asked("cloud", have=2) == asked("now", after=7) == b""
+    ended.append(1)
+    g.line = None  # nobody waits for one that has ended
+    said = json.loads(asked("state"))
+    assert said.keys() == {"out", "broken"} and said["broken"] and asked("now", after=7) == b""
+    # a finished room has no newest frame, and is not broken for having nobody at it
+    left(tmp_path, "room-3")
+    g.built = scantool.Built(tmp_path / "out" / "room-3")
+    assert "broken" not in json.loads(asked("state")) and asked("now") == b""
+
+
 # ── the walk, with a build.py and a host that are none ──
 
 BUILDER = """
@@ -298,7 +358,7 @@ def walk(guide, tmp_path, monkeypatch):
     g.mode, g.flow = "tool", "scan"
     monkeypatch.setattr(g, "told", lambda file: True)
 
-    def start(name, *flashes):
+    def start(name, *flashes, more=()):
         g.streams.append((g.beside(name), g.iso))
         g.run = Head()
         g.run.folder = tmp_path
@@ -347,6 +407,42 @@ def test_a_walk_leaves_a_room_and_nothing_running(walk):
         walk.room()
     assert far and 0 < far[0] <= 1 and walk.ui["progress"] is None and "straightened by" in walk.ui["text"]
     assert ["walk", "0:10"] in walk.ui["nums"] and walk.build.wait(5) == 0 and walk.run is None
+
+
+CALIBRATE = """
+import sys
+print("  12 s  400 pictures of the film looked at")
+if "video_0001.mp4" in str(sorted(__import__("pathlib").Path(sys.argv[1]).iterdir())) and sys.argv[2:4] == ["--calibrations", sys.argv[5]] and not sys.argv[1].endswith("short"):
+    print("Written to there")
+else:
+    print("\\nNot good enough, and nothing was changed. What is missing:\\n- The board is hardly in the film.")
+    sys.exit(1)
+"""
+
+
+@pytest.mark.parametrize("short", [False, True])
+def test_the_next_rooms_can_be_calibrated_by_a_walk(walk, short):
+    (walk.tmp / "how").write_text("well")
+    (walk.tmp / "calibrate.py").write_text(CALIBRATE)
+    shown(walk, "Steady", lambda: (time.sleep(0.5), setattr(walk, "wish", "next")))
+    walk.walk()
+    walk.capture = walk.tmp / ("film-short" if short else "film")
+    walk.capture.mkdir()
+    (walk.capture / "video_0001.mp4").write_bytes(b"")
+    seen = []
+
+    def after():
+        seen.append(walk.ui)
+        walk.wish = "lens"
+        while not (walk.ui["error"] or "are calibrated" in walk.ui["text"]):
+            time.sleep(0.02)
+        walk.wish = "home"
+    shown(walk, "The room is ready", after)
+    with pytest.raises(st.Stop, match="home"):
+        walk.room()
+    offered = lambda ui: "lens" in [b[0] for b in ui["buttons"]]  # noqa: E731
+    assert offered(seen[0]) and walk.ui["title"] == "The room is ready"
+    assert (walk.ui["error"] == "Not calibrated. The board is hardly in the film." and offered(walk.ui)) if short else (not walk.ui["error"] and not offered(walk.ui))
 
 
 def test_a_room_that_could_not_be_straightened_says_so(walk):
@@ -601,10 +697,10 @@ def test_a_brightness_that_cannot_be_had_is_said(bare):
 def test_a_flash_out_of_step_is_no_brightness(bare, monkeypatch):
     bare.run, bare.without, bare.iso, told, begin = Head(), True, 100, [], bare.start
     monkeypatch.setattr(bare, "still_bright", told.append)
-    monkeypatch.setattr(bare, "start", lambda *a: (begin(*a)[0], len(bare.streams) > 2))
+    monkeypatch.setattr(bare, "start", lambda *a, **k: (begin(*a, **k)[0], len(bare.streams) > 2))
     bare.expose()
     assert [iso for _, iso in bare.streams] == [400] * 3 and len(told) == 2 and bare.kept()["iso_no_board"] == 400
-    monkeypatch.setattr(bare, "start", lambda *a: (begin(*a)[0], False))
+    monkeypatch.setattr(bare, "start", lambda *a, **k: (begin(*a, **k)[0], False))
     bare.iso = 100
     with pytest.raises(st.Trouble, match="dark enough"):
         bare.expose()
@@ -698,7 +794,21 @@ def test_a_room_of_the_list_says_which_way_it_was_made(walk):
         assert walk.ui["no_board"] is says and ("Made without a board" in walk.ui["text"]) is says and ("1 stretch of the walk, 7 s, is left out: nothing in it was seen twice." in walk.ui["text"]) is says
 
 
-@pytest.mark.parametrize("said, passed", [([], []), (["--steady"], ["--steady", "walk"]), (["--steady", "end", "--firm"], ["--steady", "end", "--firm"])])
+@pytest.mark.parametrize("room, says", [({}, ""), ({"mb": 200, "outside": 0, "full": 0}, ""), ({"mb": 200, "outside": 3, "full": 0}, "further out"), ({"mb": 200, "outside": 0, "full": 7}, "card was full")])
+def test_a_room_says_what_is_missing_in_it(walk, room, says):
+    at, _ = left(walk.tmp, "room-1")
+    (at / "room.json").write_text(json.dumps(json.loads((at / "room.json").read_text()) | ({"room": room} if room else {})))
+    walk.shelf.look()
+    walk.open("room-1")
+    walk.wish = None
+    shown(walk, "The room is ready", lambda: setattr(walk, "wish", "home"))
+    with pytest.raises(st.Stop, match="home"):
+        walk.room()
+    assert [w for w in ("further out", "card was full") if w in walk.ui["text"]] == ([says] if says else [])
+
+
+@pytest.mark.parametrize("said, passed", [([], []), (["--steady"], ["--steady", "walk"]), (["--steady", "end", "--firm"], ["--steady", "end", "--firm"]),
+                                          (["--seen"], ["--seen"]), (["--names", "HOME"], ["--seen"])])
 def test_the_guide_hands_the_builder_s_switches_on(walk, monkeypatch, said, passed):
     told = []
 
@@ -706,10 +816,66 @@ def test_the_guide_hands_the_builder_s_switches_on(walk, monkeypatch, said, pass
         told.extend(line)
         raise OSError("enough")
     a = st.parser("").parse_args(["--phone", "x", "--strobe", "x", "--config", "x", "--out", "x", "--calibrations", "x", *said])
-    walk.a.steady, walk.a.firm, walk.without, walk.build = a.steady, a.firm, True, None
+    walk.a.steady, walk.a.firm, walk.a.seen, walk.a.names, walk.without, walk.build = a.steady, a.firm, a.seen, a.names, True, None
     monkeypatch.setattr(walk, "rate", lambda: 10)
     monkeypatch.setattr(scantool.subprocess, "Popen", begun)
     with pytest.raises(OSError, match="enough"):
         walk.wake()
-    assert [x for x in told if x in ("--steady", "--firm", "walk", "end")] == passed
+    assert [x for x in told if x in ("--steady", "--firm", "--seen", "walk", "end")] == passed
     assert Path(told[1]).name == "build.py" and Path(told[1]).is_file()
+
+
+def test_a_walk_that_was_filmed_warns_of_no_flicker_and_one_with_the_leds_does(guide, monkeypatch):
+    asked = []
+    monkeypatch.setattr(st.Guide, "agree", lambda self: asked.append(self.ui["title"]))
+    scantool.ScanTool.warn(guide, "walk")
+    scantool.Trial.warn(guide, "walk")
+    assert asked == ["The LEDs are about to flicker"]
+
+
+LAMPS = ["--auto-flash", "--two-flashes", "4"]
+
+
+def regulated(g, monkeypatch):
+    """A flash that finds its own length is a quarter as long here as the one asked for. -> each stream's ISO and options"""
+    told, begin = [], g.start
+
+    def start(name, *flashes, more=()):
+        done = begin(name, *flashes)
+        g.run.p.args = ["d=", *(f"'{x}'" for x in more)]
+        told.append((g.iso, list(more)))
+        return done
+
+    monkeypatch.setattr(g, "start", start)
+    g.a.auto_flash, g.a.two_flashes = True, 4.0
+    g.shade = lambda: min(255, 120 * (g.iso * (0.25 if len(g.run.p.args) > 1 else 1) / 400) ** (1 / 2.2))
+    return told
+
+
+def test_the_brightness_is_found_by_a_flash_that_stays_and_the_walk_has_the_other(bare, monkeypatch):
+    told, bare.iso = regulated(bare, monkeypatch), 100
+    shown(bare, "Steady", lambda: setattr(bare, "wish", "next"))
+    bare.walk()
+    assert told == [(100, []), (400, []), (400, LAMPS)] and bare.kept()["iso_no_board"] == 400
+    # begun again after something else went wrong: the stream runs as the walk wants it, and its brightness was found
+    bare.now, bare.run = "walk", Head()
+    bare.run.p.args = ["d=", *(f"'{x}'" for x in LAMPS)]
+    assert bare.walks()
+    bare.expose()
+    assert len(told) == 3 and bare.iso == 400
+    # the laser's step leaves one that will not do
+    bare.run = Head()
+    assert not bare.walks()
+
+
+def test_on_the_board_the_walk_begins_with_the_flash_as_it_is_to_be(walk, monkeypatch):
+    (walk.tmp / "how").write_text("well")
+    told, walk.iso = regulated(walk, monkeypatch), 400  # found on the print, by the flash that stays
+    shown(walk, "Steady", lambda: setattr(walk, "wish", "next"))
+    walk.walk()
+    assert told == [(400, LAMPS)]
+
+
+def test_how_long_the_last_flashes_were_is_among_the_numbers(bare):
+    second = {"strobe": {"flash": {"lit": [{"us": 300, "burnt": 0.004, "dark": 0.2}]}}}
+    assert dict(bare.numbers(np.zeros(78, np.float32), {"last_second": second}, {}))["flash, ms (burnt out)"] == "0.30 (0%)"

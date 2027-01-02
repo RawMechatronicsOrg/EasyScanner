@@ -14,7 +14,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use easyscanner_engine::synth::{FRAME_NS, H, Renderer, W, truth_k, viewpoints};
@@ -48,11 +48,16 @@ fn encode(codec: Codec, n: usize) -> Vec<(Vec<u8>, bool)> {
 
 /// [`encode`] with more of libx264's parameters (`:`-separated, after the others).
 fn encode_with(codec: Codec, n: usize, x264: &str) -> Vec<(Vec<u8>, bool)> {
+    encode_sized(codec, n, x264, (W, H))
+}
+
+/// [`encode_with`], the pictures scaled to `size` first.
+fn encode_sized(codec: Codec, n: usize, x264: &str, size: (usize, usize)) -> Vec<(Vec<u8>, bool)> {
     let r = Renderer::new();
     let views = viewpoints(n);
     let mut c = Command::new("ffmpeg");
     c.args(["-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{W}x{H}"), "-r", "30", "-i", "-"]);
-    c.args(["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"]);
+    c.args(["-vf", &format!("scale={}:{}:out_color_matrix=bt709:out_range=tv,format=yuv420p", size.0, size.1)]);
     match codec {
         Codec::Avc => c.args(["-c:v", "libx264", "-preset", "fast", "-b:v", "12M", "-bf", "0", "-g", "10", "-x264-params", &format!("aud=1:scenecut=0{x264}")]),
         Codec::Hevc => c.args(["-c:v", "libx265", "-preset", "fast", "-b:v", "12M", "-x265-params", "aud=1:bframes=0:keyint=10:min-keyint=10:scenecut=0:open-gop=0:log-level=error"]),
@@ -214,11 +219,8 @@ fn round_trip(codec: Codec, name: &str) {
         sorted[sorted.len() * 95 / 100],
         sorted[sorted.len() - 1]
     );
-    // no bound on these: FFmpeg 6.1 decodes and filters each unit as it comes but writes a frame out only when a
-    // later one has gone through its filters, normally the next one (about one interval, the median above); on a
-    // loaded machine it falls one or more frames further behind for the rest of the stream (traced with every core
-    // busy: showinfo in step with the units, the raw frames on stdout two, once three, frames behind), so a median
-    // under 80 ms failed there, and so would any bound in frames
+    // no bound on these, which a loaded machine stretches: that no frame waits for the next unit is tested without a
+    // clock (`no_frame_waits_for_the_next_unit`)
 }
 
 #[test]
@@ -237,6 +239,54 @@ fn hevc_decoded_live_is_the_replays_film() {
         return;
     }
     round_trip(Codec::Hevc, "hevc");
+}
+
+/// Each unit is fed only when the frame of the one before it is out, to two
+/// decoders at once as two phones have: a frame waits for no later unit.
+/// Without `-threads 1` for FFmpeg's `rawvideo` encoder it does, and the
+/// first frame never comes (`decode.rs`).
+fn no_frame_waits_for_the_next_unit(codec: Codec, name: &str) {
+    let units = encode(codec, 20);
+    let config = ParamSets::from_annexb(codec, &units[0].0).unwrap().config_record(codec).unwrap();
+    std::thread::scope(|s| {
+        for n in 0..2 {
+            let (units, config) = (&units, &config);
+            s.spawn(move || {
+                let (tx, frames) = mpsc::channel();
+                let mut d = LiveDecoder::start(codec, config, (W as u32, H as u32), None, Colour::FILM_DEFAULT, move |e| {
+                    if let Event::Frame(f) = e {
+                        let _ = tx.send(f.k);
+                    }
+                })
+                .unwrap();
+                for (i, (u, key)) in units.iter().enumerate() {
+                    assert_eq!(d.feed(u, *key), Feed::Fed(i as u64));
+                    // long enough for any machine: a frame that waits for a unit waits for ever
+                    let k = frames.recv_timeout(Duration::from_secs(20));
+                    assert_eq!(k, Ok(i as u64), "{name}, decoder {n}: the frame of unit {i} did not come by itself");
+                }
+                assert_eq!(d.finish(|_| {}), "ffmpeg ended");
+            });
+        }
+    });
+}
+
+#[test]
+fn no_h264_frame_waits_for_the_next_unit() {
+    if !encoder_available("libx264") {
+        eprintln!("SKIPPED: needs ffmpeg with libx264 on the PATH");
+        return;
+    }
+    no_frame_waits_for_the_next_unit(Codec::Avc, "h264");
+}
+
+#[test]
+fn no_hevc_frame_waits_for_the_next_unit() {
+    if !encoder_available("libx265") {
+        eprintln!("SKIPPED: needs ffmpeg with libx265 on the PATH");
+        return;
+    }
+    no_frame_waits_for_the_next_unit(Codec::Hevc, "hevc");
 }
 
 /// A unit that does not decode (here garbled after its slice header,
@@ -314,6 +364,26 @@ fn units_that_start_no_picture_move_no_frame() {
             Some(i) => assert!(frames[k].is_some(), "unit {i} gave no frame"),
             None => {}
         }
+    }
+}
+
+/// A stream whose pictures change their size in the middle, and back: each
+/// frame has its own unit's size and is the one its part of the stream gives
+/// alone. (FFmpeg left to itself scales every later frame to the first one's
+/// size, behind `showinfo`: the frames read were then pieces of others, and
+/// the decoder stood still.)
+#[test]
+fn a_new_size_in_the_middle_moves_no_frame() {
+    if !encoder_available("libx264") {
+        eprintln!("SKIPPED: needs ffmpeg with libx264 on the PATH");
+        return;
+    }
+    let (large, small) = (encode(Codec::Avc, 10), encode_sized(Codec::Avc, 10, "", (W / 2, H / 2)));
+    let alone = [&large, &small, &large].map(|u| decode_live(Codec::Avc, u, None, Duration::ZERO).0).concat();
+    assert_eq!(alone.iter().map(|f| f.as_ref().map(|f| f.w)).collect::<Vec<_>>(), [[Some(W); 10], [Some(W / 2); 10], [Some(W); 10]].concat());
+    let (frames, _) = decode_live(Codec::Avc, &[large.clone(), small, large].concat(), None, Duration::ZERO);
+    for (k, (got, own)) in frames.iter().zip(&alone).enumerate() {
+        assert!(got == own, "unit {k}: another unit's frame, or none");
     }
 }
 

@@ -16,6 +16,12 @@
 //! when the flash was ([`edge`]). [`Core`] measures that once, corrects by
 //! it, measures again, and goes on with the pulses asked for.
 //!
+//! An output's pulses may take different lengths in turn ([`Widths`]): the
+//! board goes through them by itself, and what a frame was lit with follows
+//! from its number. How long they are may also be found on the way, from the
+//! pictures ([`crate::flash`]): then the board is told of others at once, and
+//! every frame goes by what the board ran when it was taken.
+//!
 //! [`Core`] does all of it without a clock or a network of its own;
 //! [`Strobe`] is the thread that carries its trains to the board.
 
@@ -33,6 +39,7 @@ use easyscanner_stream::message::Json;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::flash::{Dial, Levels, Luma, Regulator, Want};
 use crate::hosted;
 use crate::http::Client;
 
@@ -78,39 +85,123 @@ const WAKE: Duration = Duration::from_millis(60);
 const AWAKE: Duration = Duration::from_millis(HOLD_MS as u64 - 100);
 /// A frame whose pulse the board was told anew within this of may have lost it.
 pub(crate) const DOUBT_NS: i64 = 1_000_000;
+/// What the board ran is kept for so long, for frames that come late; a frame waits so long for its answer to a train that may have
+/// lit it.
+pub(crate) const KEEP_RAN_NS: i64 = 4_000_000_000;
+pub(crate) const ANSWER: Duration = Duration::from_millis(50);
 
-/// One output's pulses: `width_us` long on the frames `n` with `n % every == phase`.
+/// So many lengths a cycle has at most (strobe/firmware/main/plan.h).
+const STEPS: usize = 8;
+/// An LED's longest pulse where the board does not say, us, and its share of the time.
+const LED_MOST_US: u32 = 2500;
+const LED_SHARE: f64 = 0.1;
+
+/// How long an output's pulses are, us, one after the other and then from the first again; 0: none in that frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Widths {
+    us: [u32; STEPS],
+    steps: u8,
+}
+
+impl Widths {
+    /// `None` for none, for more than eight, and where all are 0.
+    pub fn of(us: &[u32]) -> Option<Widths> {
+        let mut w = Widths { us: [0; STEPS], steps: us.len() as u8 };
+        w.us.get_mut(..us.len())?.copy_from_slice(us);
+        (w.longest() > 0).then_some(w)
+    }
+
+    pub fn one(us: u32) -> Widths {
+        let mut w = Widths { us: [0; STEPS], steps: 1 };
+        w.us[0] = us;
+        w
+    }
+
+    pub fn steps(&self) -> &[u32] {
+        &self.us[..self.steps as usize]
+    }
+
+    pub fn longest(&self) -> u32 {
+        self.steps().iter().copied().max().unwrap_or(0)
+    }
+
+    fn times(&self, by: f64) -> Widths {
+        Widths { us: self.us.map(|us| (us as f64 * by).round() as u32), ..*self }
+    }
+}
+
+/// As the board reads them: `300|1200`.
+impl std::fmt::Display for Widths {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, us) in self.steps().iter().enumerate() {
+            write!(f, "{}{us}", if i > 0 { "|" } else { "" })?;
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for Widths {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self}")
+    }
+}
+
+/// One output's pulses, on the frames `n` with `n % every == phase`; of different lengths, their middles are where the longest's is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pulse {
     pub output: char,
-    pub width_us: u32,
+    pub widths: Widths,
     pub every: u32,
     pub phase: u32,
 }
 
 impl Pulse {
-    /// `a=2000`, `d=1500/2` (every second frame), `d=1500/2+1` (the others).
+    /// `a=2000`, `d=1500/2` (every second frame), `d=1500/2+1` (the others), `a=300|1200|0` (a cycle of three).
     pub fn parse(s: &str) -> Result<Pulse, String> {
-        let bad = || format!("{s:?}: an output and its pulse, as a=2000 or d=1500/2 (us, every how many frames)");
+        let bad = || format!("{s:?}: an output and its pulse, as a=2000, d=1500/2 (us, every how many frames) or a=300|1200 (one after the other, eight at most, 0: none)");
         let (o, rest) = s.split_once('=').ok_or_else(bad)?;
         let output = o.chars().next().filter(|c| o.len() == 1 && OUTPUTS.contains(c)).ok_or_else(bad)?;
         let (width, rate) = rest.split_once('/').unwrap_or((rest, "1"));
         let (every, phase) = rate.split_once('+').unwrap_or((rate, "0"));
         let n = |t: &str| t.parse::<u32>().map_err(|_| bad());
-        let p = Pulse { output, width_us: n(width)?, every: n(every)?, phase: n(phase)? };
-        if p.width_us == 0 || !(1..=100).contains(&p.every) || p.phase >= p.every {
+        let widths = Widths::of(&width.split('|').map(n).collect::<Result<Vec<_>, _>>()?).ok_or_else(bad)?;
+        let p = Pulse { output, widths, every: n(every)?, phase: n(phase)? };
+        if !(1..=100).contains(&p.every) || p.phase >= p.every {
             return Err(bad());
         }
         Ok(p)
     }
 
+    /// How long its pulse in frame `n` is, us; 0: it has none.
+    pub(crate) fn width(&self, n: i64) -> u32 {
+        let (every, past) = (self.every as i64, n - self.phase as i64);
+        if past.rem_euclid(every) != 0 {
+            return 0;
+        }
+        self.widths.us[past.div_euclid(every).rem_euclid(self.widths.steps as i64) as usize]
+    }
+
     pub(crate) fn fires(&self, n: i64) -> bool {
-        n.rem_euclid(self.every as i64) == self.phase as i64
+        self.width(n) > 0
+    }
+
+    pub(crate) fn longest(&self) -> u32 {
+        self.widths.longest()
+    }
+
+    /// After so many frames it begins again.
+    fn round(&self) -> i64 {
+        self.every as i64 * self.widths.steps as i64
     }
 
     pub(crate) fn is_led(&self) -> bool {
         self.output != LASER
     }
+}
+
+/// How long the LEDs light frame `n`, us, the longest of them; `None`: none does.
+pub(crate) fn lit_for(pulses: &[Pulse], n: i64) -> Option<u32> {
+    pulses.iter().filter(|p| p.is_led()).map(|p| p.width(n)).max().filter(|us| *us > 0)
 }
 
 #[derive(Clone, Debug)]
@@ -120,14 +211,186 @@ pub struct Options {
     pub pulses: Vec<Pulse>,
     /// Measure the flash's moment in the picture first.
     pub measure: bool,
+    /// The LEDs' pulses are only what it begins with: how long they are is found from the pictures.
+    pub auto: bool,
+    /// A short and a long flash in turn, the long one so many times as long, or, with `auto`, up to so many.
+    pub two: Option<f64>,
 }
 
 impl Options {
     /// Every LED in every frame, the laser in every second one: an output
     /// with nothing on it does no harm, as the measurement tells.
     pub fn new(url: &str) -> Options {
-        let led = |output| Pulse { output, width_us: 2000, every: 1, phase: 0 };
-        Options { url: url.into(), pulses: vec![led('a'), led('b'), led('c'), Pulse { output: LASER, width_us: 1500, every: 2, phase: 0 }], measure: true }
+        let pulse = |output, us, every| Pulse { output, widths: Widths::one(us), every, phase: 0 };
+        Options { url: url.into(), pulses: vec![pulse('a', 2000, 1), pulse('b', 2000, 1), pulse('c', 2000, 1), pulse(LASER, 1500, 2)], measure: true, auto: false, two: None }
+    }
+
+    /// `--flash`, `--auto-flash` and `--two-flashes`, as they are given: what does not go together is told.
+    pub fn with(mut self, pulses: Vec<Pulse>, auto: bool, two: Option<f64>) -> Result<Options, String> {
+        if pulses.iter().enumerate().any(|(i, p)| pulses[..i].iter().any(|q| q.output == p.output)) {
+            return Err("--flash: one pulse an output".into());
+        }
+        if !pulses.is_empty() {
+            self.pulses = pulses;
+        }
+        (self.auto, self.two) = (auto, two);
+        let mut leds = self.pulses.iter().filter(|p| p.is_led()).peekable();
+        if (auto || two.is_some()) && leds.peek().is_none() {
+            return Err("--auto-flash and --two-flashes are for LEDs, and no --flash is of one".into());
+        }
+        if two.is_some() && leds.any(|p| p.widths.steps().len() > 1) {
+            return Err("--two-flashes makes a cycle of its own: give each LED one length".into());
+        }
+        if two.is_some_and(|t| !(1.0..=20.0).contains(&t)) {
+            return Err("--two-flashes: how many times as long the long one is, 1 to 20".into());
+        }
+        Ok(self)
+    }
+
+    fn led_us(&self) -> u32 {
+        self.pulses.iter().filter(|p| p.is_led()).map(Pulse::longest).max().unwrap_or(0)
+    }
+
+    /// The LEDs' first length, us, or the short one's and the long one's, where the board lets a pulse be `most_us` long: the long one is as
+    /// many times as long as was asked for, and the short one shorter where that takes it.
+    fn first_us(&self, most_us: u32) -> [u32; 2] {
+        let led = self.led_us().min(most_us);
+        let Some(times) = self.two else { return [led; 2] };
+        let short = led.min((most_us as f64 / times) as u32);
+        [short, (short as f64 * times).round() as u32]
+    }
+
+    /// The longest pulse of any output, us, the long one of two flashes with them.
+    pub(crate) fn longest(&self) -> u32 {
+        self.pulses.iter().map(Pulse::longest).max().unwrap_or(0).max(self.first_us(LED_MOST_US)[1])
+    }
+
+    /// What is to be told where the short one of two flashes is not what was asked for.
+    fn shorter(&self, most_us: u32) -> Option<(String, Value)> {
+        let (times, [short, long], asked) = (self.two?, self.first_us(most_us), self.led_us());
+        (short < asked).then(|| {
+            let text = format!("the short flash begins with {short} us and not with {asked}: the long one is to be {times} times as long, and this board lights an LED for {most_us} us at most");
+            (text, json!({"what": "shorter", "us": [short, long], "asked_us": asked}))
+        })
+    }
+
+    /// A laser in every second frame would always meet the same one of two flashes: it is lit in two frames in a row and not in the
+    /// next two. In every frame it meets both.
+    fn laser_in_both(mut self) -> Options {
+        if self.two.is_some() {
+            for p in self.pulses.iter_mut().filter(|p| !p.is_led() && p.every == 2 && p.widths.steps().len() == 1) {
+                let us = p.longest();
+                *p = Pulse { widths: Widths::of(&[us, us, 0, 0]).unwrap_or(p.widths), every: 1, phase: 0, ..*p };
+            }
+        }
+        self
+    }
+
+    /// What is to be told before anything flashes, for one phone or for two that share the flash.
+    fn warning(&self, pair: bool) -> Option<String> {
+        if !self.pulses.iter().any(Pulse::is_led) {
+            return None;
+        }
+        let turns = self.two.is_some() || self.pulses.iter().any(|p| p.is_led() && (p.widths.steps().len() > 1 || p.every > 1));
+        let how = match (turns, pair, self.measure) {
+            (true, false, _) => "of different lengths in turn, so that it flickers at half the frame rate or less: 15 times a second at 30 frames",
+            (true, true, _) => "of different lengths in turn, so that it flickers at half the frame rate or less: 7 times a second at 15 frames",
+            (false, true, true) => "once a frame, about 15 times a second, and half as often while their moment is measured",
+            (false, true, false) => "once a frame, about 15 times a second",
+            (false, false, true) => "once a frame, and at first, for some seconds while their moment is measured, in every second one: 15 times a second at 30 frames",
+            (false, false, false) => "once a frame, 30 times a second at 30 frames",
+        };
+        Some(format!("WARNING: the LEDs flash {how}. That can trigger a seizure in people with photosensitive epilepsy, around 15 times a second most of all: nobody who may have it may be in the room"))
+    }
+
+    /// As a board can do it whose firmware knows no cycles: one flash, and what is told of that.
+    fn without_cycles(&self) -> (Options, Option<String>) {
+        let mut o = self.clone();
+        o.two = None;
+        o.pulses.iter_mut().for_each(|p| p.widths = Widths::one(p.longest()));
+        let told = (o.two != self.two || o.pulses != self.pulses).then(|| {
+            "this board's firmware is too old for flashes of different lengths in turn: it goes on with one (strobe/README.md, \"Firmware\", has the update)".to_string()
+        });
+        (o, told)
+    }
+}
+
+/// The LEDs' pulses as they are now, where they do not stay as they were given.
+pub(crate) struct Lamps {
+    given: Vec<Pulse>,
+    two: Option<f64>,
+    auto: bool,
+    /// The board lets an LED's pulse be so long.
+    most_us: u32,
+    dial: Dial,
+}
+
+impl Lamps {
+    pub(crate) fn new(o: &Options, most_us: u32) -> Lamps {
+        Lamps { given: o.pulses.clone(), two: o.two, auto: o.auto, most_us, dial: Dial::new(o.first_us(most_us)) }
+    }
+
+    /// The outputs' pulses, as the dial has them.
+    pub(crate) fn pulses(&self) -> Vec<Pulse> {
+        let [short, long] = self.dial.us;
+        let first = self.given.iter().filter(|p| p.is_led()).map(Pulse::longest).max().unwrap_or(0).max(1);
+        // outputs of different lengths stay so to each other
+        let turned = |p: &Pulse| match self.two {
+            Some(_) => Widths::of(&[short, long]).map_or(p.widths, |w| w.times(p.longest() as f64 / first as f64)),
+            None if self.auto => p.widths.times(short as f64 / first as f64),
+            None => p.widths,
+        };
+        self.given.iter().map(|p| if p.is_led() { Pulse { widths: turned(p), ..*p } } else { *p }).collect()
+    }
+
+    /// Whether the pulses are others from now on. `want`: what the pictures ask for, for flashes of so many us at most and with the
+    /// second of two so many times as long; `open_us`: every row is open for so long.
+    pub(crate) fn turn(&mut self, want: impl Fn(Option<f64>, f64) -> Option<Want>, open_us: f64, period_ns: f64, now_ns: i64, due: bool) -> Option<Want> {
+        if !self.auto {
+            return None;
+        }
+        let most = open_us.min(self.most_us as f64).min(LED_SHARE * period_ns / 1000.0).max(crate::flash::LEAST_US as f64);
+        want(self.two, most).filter(|w| self.dial.turn(w, now_ns, due))
+    }
+
+    /// Whether the pictures decide how long the pulses are.
+    pub(crate) fn auto(&self) -> bool {
+        self.auto
+    }
+
+    /// Whether the LEDs have more than one length, in turn or in time.
+    fn varies(&self) -> bool {
+        self.auto || self.two.is_some() || self.given.iter().any(|p| p.is_led() && p.widths.steps().len() > 1)
+    }
+
+    /// The longest one an LED has now; and that it may get, where every row is open for `open_us`.
+    pub(crate) fn longest(&self) -> u32 {
+        self.dial.us[1].max(self.dial.us[0])
+    }
+
+    fn reach(&self, open_us: f64) -> f64 {
+        if self.auto { open_us.min(self.most_us as f64) } else { self.longest() as f64 }
+    }
+
+    /// Of flash `n`: the how manieth of the LEDs' cycle is it, what share of the one that is regulated, and from which side does it
+    /// come? Two in turn come from the same.
+    pub(crate) fn part(&self, n: i64) -> (usize, f64, usize) {
+        let leds = || self.given.iter().filter(|p| p.is_led());
+        let round = leds().fold(1, |m, p| lcm(m, p.round() * if self.two.is_some() { 2 } else { 1 }));
+        // of two each is what it is for: the short one is regulated, and the long one says "no more than" of it
+        let share = if self.two.is_some() { 1.0 } else { lit_for(&self.given, n).unwrap_or(0) as f64 / leds().map(Pulse::longest).max().unwrap_or(0).max(1) as f64 };
+        let step = n.rem_euclid(round) as usize;
+        (step, share, if self.two.is_some() { 0 } else { step })
+    }
+
+    pub(crate) fn describe(&self) -> Value {
+        let us = &self.dial.us[..if self.two.is_some() { 2 } else { 1 }];
+        json!({"us": us, "auto": self.auto})
+    }
+
+    /// For the log.
+    pub(crate) fn told(&self, w: &Want, light: Value) -> Value {
+        json!({"what": "flash", "us": self.describe()["us"], "by": w.by, "of": light})
     }
 }
 
@@ -226,7 +489,7 @@ pub struct Train {
     /// The moment of a frame every output counts from, µs of the board's clock.
     pub t0_us: i64,
     pub period_ns: u32,
-    /// Each pulse with its delay from the frame's moment, µs.
+    /// Each pulse with the delay of its longest from the frame's moment, µs.
     pub pulses: Vec<(Pulse, u32)>,
     /// The state of [`Core`] it was made from, and the board's clock it is on.
     made: u64,
@@ -238,7 +501,7 @@ impl Train {
     fn path(&self, owner: u32) -> String {
         let mut s = format!("/strobe?owner={owner}&t0_us={}&period_ns={}&hold_ms={HOLD_MS}", self.t0_us, self.period_ns);
         for (p, delay) in &self.pulses {
-            let _ = write!(s, "&{}={},{},{},{}", p.output, p.width_us, delay, p.every, p.phase);
+            let _ = write!(s, "&{}={},{},{},{}", p.output, p.widths, delay, p.every, p.phase);
         }
         s
     }
@@ -312,8 +575,22 @@ struct Running {
     until_ns: i64,
 }
 
+/// Pulses the board was given: a train of other ones is on its way since the frame of this time was the newest.
+#[derive(Clone, Copy)]
+struct Sent {
+    newest_ns: i64,
+    other: bool,
+}
+
 pub struct Core {
-    pulses: Vec<Pulse>,
+    /// As they are to be now.
+    pub(crate) pulses: Vec<Pulse>,
+    lamps: Lamps,
+    /// What the pictures ask for.
+    pub(crate) light: Regulator,
+    /// The pulses the board ran, each from when on, on the camera clock: the last ones still.
+    ran: VecDeque<(i64, Vec<Pulse>)>,
+    sent: Option<Sent>,
     pub(crate) frames: Frames,
     pub(crate) shutter: Option<Shutter>,
     exchanges: Vec<Exchange>,
@@ -339,10 +616,21 @@ pub struct Core {
 }
 
 impl Core {
+    /// Pulses that stay as they are.
     pub fn new(pulses: &[Pulse], measure: bool) -> Core {
-        let measure = measure && pulses.iter().any(Pulse::is_led);
+        Core::lit(&Options { url: String::new(), pulses: pulses.to_vec(), measure, auto: false, two: None }, LED_MOST_US)
+    }
+
+    /// `most_us`: an LED's longest pulse, as the board has it.
+    pub(crate) fn lit(o: &Options, most_us: u32) -> Core {
+        let measure = o.measure && o.pulses.iter().any(Pulse::is_led);
+        let lamps = Lamps::new(o, most_us);
         Core {
-            pulses: pulses.to_vec(),
+            pulses: lamps.pulses(),
+            lamps,
+            light: Regulator::default(),
+            ran: VecDeque::new(),
+            sent: None,
             frames: Frames::default(),
             shutter: None,
             exchanges: Vec::new(),
@@ -420,11 +708,27 @@ impl Core {
     /// something is missing ([`Core::describe`] says what).
     pub fn next(&mut self) -> Option<Train> {
         let newest = self.frames.seen.back()?.1;
-        if self.running.is_some_and(|r| r.made == self.state && newest - r.sent_ns < AGAIN_NS) {
+        let due = self.running.is_none_or(|r| r.made != self.state || newest - r.sent_ns >= AGAIN_NS);
+        if self.lit
+            && self.measured()
+            && let (Some(line), Some(s)) = (self.frames.line(), self.shutter)
+        {
+            let open_us = (s.exposure_ns - s.skew_ns - SPARE_NS) as f64 / 1000.0;
+            let light = &self.light;
+            if let Some(w) = self.lamps.turn(|two, most| light.want(newest, two, most), open_us, line.period, newest, due) {
+                self.pulses = self.lamps.pulses();
+                self.said.push((String::new(), self.lamps.told(&w, self.light.describe())));
+            }
+        }
+        let other = self.measured() && self.ran.back().is_some_and(|r| r.1 != self.pulses);
+        if !due && !other {
             return None;
         }
         let r = self.train();
         self.problem = r.as_ref().err().cloned();
+        if r.is_ok() {
+            self.sent = Some(Sent { newest_ns: newest, other });
+        }
         r.ok()
     }
 
@@ -449,7 +753,7 @@ impl Core {
 
     pub(crate) fn train(&self) -> Result<Train, String> {
         let (line, s, fit) = self.ready()?;
-        let longest = self.pulses.iter().map(|p| p.width_us as i64 * 1000).max().unwrap_or(0);
+        let longest = self.longest_ns();
         if s.exposure_ns - s.skew_ns < longest + SPARE_NS {
             return Err(format!(
                 "an exposure of {:.1} ms with a readout of {:.1} ms leaves {:.1} ms in which every row is open: too little for a {:.1} ms pulse; expose for {:.0} ms",
@@ -464,20 +768,20 @@ impl Core {
             Stage::Run => (self.aim_ns.unwrap_or(s.middle_ns()), self.pulses.clone()),
             Stage::Measure { full, .. } => {
                 let leds = self.pulses.iter().filter(|p| p.is_led());
-                let pulses = leds.map(|p| Pulse { width_us: p.width_us.min(MEASURE_US), every: 2, phase: 0, ..*p }).collect();
+                let pulses = leds.map(|p| Pulse { widths: Widths::one(p.longest().min(MEASURE_US)), every: 2, phase: 0, ..*p }).collect();
                 (if full.is_none() { s.middle_ns() } else { s.skew_ns / 2 }, pulses)
             }
         };
         let pulses: Vec<(Pulse, u32)> = pulses
             .into_iter()
             .map(|p| {
-                let delay = (middle_ns + self.trim_ns) as f64 / 1000.0 - p.width_us as f64 / 2.0;
+                let delay = (middle_ns + self.trim_ns) as f64 / 1000.0 - p.longest() as f64 / 2.0;
                 // a trim that large is no trim: the measurement was of something else
                 if delay < 0.0 { Err(format!("the flash would have to come {:.1} ms before its frame", -delay / 1000.0)) } else { Ok((p, delay.round() as u32)) }
             })
             .collect::<Result<_, _>>()?;
-        // counted from a frame whose number every output's rate divides
-        let round = pulses.iter().fold(1, |m, (p, _)| lcm(m, p.every as i64));
+        // counted from a frame whose number every output's rate and cycle divide
+        let round = pulses.iter().fold(1, |m, (p, _)| lcm(m, p.round()));
         let n = (line.n0 + self.offset).div_euclid(round) * round - self.offset;
         Ok(Train {
             t0_us: (fit.to_ref_ns(line.time_ns(n)) / 1000.0).round() as i64,
@@ -488,8 +792,18 @@ impl Core {
         })
     }
 
+    fn longest_ns(&self) -> i64 {
+        self.pulses.iter().map(|p| p.longest() as i64 * 1000).max().unwrap_or(0)
+    }
+
+    /// From a frame's timestamp to the middle of its flash, as the clocks have it.
+    fn flash_ns(&self) -> Option<i64> {
+        Some(self.aim_ns.unwrap_or(self.shutter?.middle_ns()) + self.trim_ns)
+    }
+
     /// The board runs `t`.
     pub fn posted(&mut self, t: &Train, r: &Reply) {
+        self.sent = None;
         let (Some(fit), Some(line)) = (self.fit(), self.frames.line()) else { return };
         if t.boot != Some(r.boot) || fit.boot != t.boot {
             // another clock than the one the train was made for
@@ -498,46 +812,70 @@ impl Core {
             return;
         }
         let now_ns = fit.to_camera_ns(r.now_us as f64 * 1000.0) as i64;
+        let pulses: Vec<Pulse> = t.pulses.iter().map(|p| p.0).collect();
+        let longest = |of: &[Pulse]| of.iter().map(|p| p.longest() as i64 * 500).max().unwrap_or(0);
         let from_ns = match self.running {
             Some(o) if o.made == t.made && o.until_ns > now_ns => {
-                // a pulse due just now may have been moved to before now, and is lost
-                if let Some(s) = self.shutter {
-                    let longest = self.pulses.iter().map(|p| p.width_us as i64 * 500).max().unwrap_or(0);
-                    let at = self.aim_ns.unwrap_or(s.middle_ns()) + self.trim_ns;
+                // a pulse due just now may be cut short or lost, as the new train has it before now, or be of the old one still
+                if let Some(at) = self.flash_ns() {
+                    let half = longest(&pulses).max(self.ran.back().map_or(0, |r| longest(&r.1)));
                     let n = line.number(now_ns - at);
-                    if (now_ns - line.time_ns(n) - at).abs() < longest + DOUBT_NS {
+                    if (now_ns - line.time_ns(n) - at).abs() < half + DOUBT_NS {
                         self.doubts.push_back(n);
-                        if self.doubts.len() > 8 {
-                            self.doubts.pop_front();
-                        }
                     }
                 }
                 o.from_ns
             }
             // the board lets half a frame pass first, and a frame begun before that has no pulse
-            _ => now_ns + (1.5 * line.period) as i64,
+            _ => {
+                self.ran.clear();
+                now_ns + (1.5 * line.period) as i64
+            }
         };
+        if self.ran.back().is_none_or(|r| r.1 != pulses) {
+            self.ran.push_back((now_ns, pulses));
+        }
+        // no frame is told of so late, and no more than one of a train is in doubt
+        while self.ran.get(1).is_some_and(|r| now_ns - r.0 > KEEP_RAN_NS) {
+            self.ran.pop_front();
+        }
+        while self.doubts.front().is_some_and(|n| now_ns - line.time_ns(*n) > KEEP_RAN_NS) {
+            self.doubts.pop_front();
+        }
         let until_ns = fit.to_camera_ns(r.until_us as f64 * 1000.0) as i64 - line.period as i64;
         let first = self.running.is_none_or(|o| o.made != t.made);
         self.running = Some(Running { made: t.made, sent_ns: line.t, from_ns, until_ns });
         if first && matches!(self.stage, Stage::Run) && t.made == self.state {
             let laser = self.pulses.iter().find(|p| !p.is_led()).map(|p| {
                 let n = line.number(from_ns) + 1;
-                let n = (n..n + p.every as i64).find(|&n| p.fires(n + self.offset)).unwrap_or(n);
+                let n = (n..n + p.round()).find(|&n| p.fires(n + self.offset)).unwrap_or(n);
                 json!({"ts_ns": line.time_ns(n), "every": p.every})
             });
+            let pulses: Value = self.pulses.iter().map(|p| (p.output.to_string(), json!(p.widths.steps()))).collect::<serde_json::Map<_, _>>().into();
             let mut text = format!("flashing in step: a frame every {:.4} ms, clock good to {:.2} ms", line.period / 1e6, fit.min_rtt_us / 2000.0);
             if self.pulses.iter().any(|p| !p.is_led()) && !(self.lit && self.pulses.iter().any(Pulse::is_led)) {
                 text += "; no LED lights the laser's frames, so the line is placed by the shutter, up to 10 ms from its flash: hold still";
             }
-            self.said.push((text, json!({"what": "running", "period_ns": line.period, "trim_us": self.trim_ns / 1000, "lit": self.lit, "laser": laser})));
+            self.said.push((text, json!({"what": "running", "period_ns": line.period, "trim_us": self.trim_ns / 1000, "lit": self.lit, "laser": laser, "pulses": pulses})));
         }
     }
 
     /// The board did not answer, or refused: what it does now is not known.
     pub fn failed(&mut self, why: String) {
+        self.sent = None;
         self.running = None;
         self.problem = Some(why);
+    }
+
+    /// Other pulses are on their way to the board, and may have lit this frame: its answer will tell.
+    pub(crate) fn waits(&self, ts_ns: i64) -> bool {
+        self.sent.is_some_and(|s| s.other && ts_ns > s.newest_ns)
+    }
+
+    /// The pulses the board ran as the frame at `ts_ns` was lit.
+    fn lit_by(&self, ts_ns: i64) -> Option<&[Pulse]> {
+        let at = ts_ns + self.flash_ns()?;
+        self.ran.iter().rev().find(|r| r.0 <= at).or(self.ran.front()).map(|r| &r.1[..]).filter(|_| !self.waits(ts_ns))
     }
 
     /// The number of the flash of the frame at `ts_ns`, when it was taken under a train.
@@ -550,14 +888,29 @@ impl Core {
     /// What the strobe did in the frame at `ts_ns`, added to `meta`.
     pub fn light(&self, ts_ns: i64, meta: &mut FrameMeta) {
         let (Some(n), Some(s)) = (self.under(ts_ns), self.shutter) else { return };
-        let running = matches!(self.stage, Stage::Run);
-        if let Some(laser) = self.pulses.iter().find(|p| !p.is_led()) {
-            meta.laser = Some(running && laser.fires(n));
+        if !self.measured() {
+            meta.laser = self.pulses.iter().any(|p| !p.is_led()).then_some(false);
+            return;
         }
-        if running && self.lit && let Some(long) = self.pulses.iter().filter(|p| p.is_led() && p.fires(n)).map(|p| p.width_us).max() {
+        let Some(pulses) = self.lit_by(ts_ns) else { return };
+        if let Some(laser) = pulses.iter().find(|p| !p.is_led()) {
+            meta.laser = Some(laser.fires(n));
+        }
+        if self.lit && let Some(us) = lit_for(pulses, n) {
             meta.flash_at_ns = Some(self.aim_ns.unwrap_or(s.middle_ns()));
-            meta.flash_ns = Some(long as i64 * 1000);
+            meta.flash_ns = Some(us as i64 * 1000);
         }
+    }
+
+    /// How bright the picture of a frame is whose flash is known ([`Core::light`]). Where the room lit it rather than that flash, `meta`
+    /// says that ([`by_room`]).
+    pub fn shows(&mut self, ts_ns: i64, meta: &mut FrameMeta, l: &Levels) {
+        let (Some(n), Some(ns)) = (self.under(ts_ns), meta.flash_ns) else { return };
+        let told = shown(&mut self.light, &self.lamps, ts_ns, n, (ns / 1000) as u32, l);
+        if !told.0 {
+            by_room(meta, l);
+        }
+        self.said.extend(told.1);
     }
 
     /// Whether [`Core::picture`] has a use for the frame at `ts_ns`.
@@ -575,10 +928,12 @@ impl Core {
         }
         let (nth, light) = (*nth, rows.light());
         let Some((all, level)) = full.take() else {
-            // a pulse is longer than the one measured with: does it outshine the room over the whole exposure?
-            let gain = |p: &Pulse| p.width_us as f64 / p.width_us.min(MEASURE_US) as f64;
-            let gain = self.pulses.iter().filter(|p| p.is_led()).map(gain).fold(1.0, f64::max);
-            self.lit = median(&light) * gain > median(&rows.mean(false)).max(MIN_LIGHT);
+            // does the longest pulse there may be outshine the room over the whole exposure? Each shorter one is judged by its own picture
+            let us = self.pulses.iter().filter(|p| p.is_led()).map(|p| p.longest().min(MEASURE_US)).max().unwrap_or(1).max(1);
+            let (added, room) = (median(&light), median(&rows.mean(false)));
+            let open_us = (s.exposure_ns - s.skew_ns - SPARE_NS) as f64 / 1000.0;
+            self.lit = added * self.lamps.reach(open_us) / us as f64 > room.max(MIN_LIGHT);
+            self.light.room_was(ts_ns, us, room, added);
             *full = Some((light, median(&rows.mean(true))));
             *rows = Rows::default();
             self.state += 1;
@@ -601,7 +956,7 @@ impl Core {
                 }
                 let ms = |ns: i64| ns as f64 / 1e6;
                 let steady = if steady { "" } else { ": NOT steady, is something moving, or does the light flicker?" };
-                let long = self.pulses.iter().filter(|p| p.is_led()).map(|p| p.width_us.min(MEASURE_US)).max().unwrap_or(0) as f64 / 1000.0;
+                let long = self.pulses.iter().filter(|p| p.is_led()).map(|p| p.longest().min(MEASURE_US)).max().unwrap_or(0) as f64 / 1000.0;
                 let bright = if level > 230.0 { ": burnt out, take a lower --iso" } else { "" };
                 let text = format!(
                     "the flash's moment measured {} times: {:+.2} ms from what the clocks say, the last time {:+.2} ms from the one before{steady}; lit for {long} ms the picture is at {level:.0} of 255{bright}{room}",
@@ -628,12 +983,41 @@ impl Core {
             (None, Stage::Run, Some(_)) => "running",
             _ => "waiting",
         };
+        let mut flash = self.lamps.describe();
+        if let (Some(o), Value::Object(l)) = (flash.as_object_mut(), self.light.describe()) {
+            o.extend(l);
+        }
         json!({
-            "state": state, "problem": self.problem, "trim_us": self.trim_ns / 1000,
+            "state": state, "problem": self.problem, "trim_us": self.trim_ns / 1000, "flash": flash,
             "period_ns": self.frames.line().map(|l| l.period.round()),
             "clock": fit.map(|f| json!({"rms_us": f.rms_us.round(), "min_rtt_us": f.min_rtt_us.round(), "drift_ppm": (f.drift * 1e7).round() / 10.0})),
         })
     }
+}
+
+/// The room lit the frame and not the flash that came in it: exposed for as long as the shutter was open, as any without a flash. A black
+/// one is left as one that nothing lit.
+pub(crate) fn by_room(meta: &mut FrameMeta, l: &Levels) {
+    (meta.flash_at_ns, meta.flash_ns) = (None, (!l.black()).then_some(0));
+}
+
+/// The picture of a frame that flash `n` of `us` was to light: whether it did and not the room, and what there is to tell of that.
+pub(crate) fn shown(light: &mut Regulator, lamps: &Lamps, ts_ns: i64, n: i64, us: u32, l: &Levels) -> (bool, Option<(String, Value)>) {
+    let (step, share, side) = lamps.part(n);
+    light.picture(ts_ns, us, share, step, side, l);
+    if !lamps.varies() {
+        // one flash that stays as it is: whether it outshines the room was measured before the scan, for all of it
+        return (true, None);
+    }
+    let told = light.outshone(ts_ns, lamps.longest(), lamps.auto()).map(|is| {
+        let text = if is {
+            format!("the room outshines the flash, which is at {} us: is a lamp on? The frames count as lit by the room, until it is dark again", lamps.longest())
+        } else {
+            "the flash outshines the room again".to_string()
+        };
+        (text, json!({"what": "outshone", "is": is, "us": lamps.longest()}))
+    });
+    (light.outshines(ts_ns, us, lamps.auto()), told)
 }
 
 fn lcm(a: i64, b: i64) -> i64 {
@@ -685,9 +1069,8 @@ pub(crate) fn edge(all: &[f64], light: &[f64]) -> Result<f64, String> {
     Ok((above[above.len() - 1].0 + below[0].0 + 1) as f64 / 2.0)
 }
 
-/// The mean brightness of each row of a `w` × `h` luma plane, from every
-/// fourth pixel, 0 for black and 255 for white; `limited`: the plane has them at 16 and 235.
-pub fn brightness(w: usize, h: usize, y: &[u8], limited: bool) -> Vec<f32> {
+/// The mean brightness of each row of a luma plane, from every fourth pixel, 0 for black and 255 for white.
+pub fn brightness(Luma { w, h, y, limited }: Luma) -> Vec<f32> {
     let n = w.div_ceil(4).max(1) as f32;
     let level = |v: f32| if limited { (v - 16.0) * 255.0 / 219.0 } else { v };
     y.chunks_exact(w.max(1)).take(h).map(|r| level(r.iter().step_by(4).map(|&v| v as u32).sum::<u32>() as f32 / n)).collect()
@@ -701,24 +1084,39 @@ pub struct Board {
     owner: u32,
     /// It can keep the laser's driver awake between two pulses that are far apart (`keep`).
     pub(crate) keeps: bool,
+    /// It goes through a cycle of lengths (`cycle`), and an LED's pulse may be so long.
+    cycles: bool,
+    led_most_us: u32,
 }
 
 impl Board {
     /// Finds the board at `url` and makes sure it is one.
     pub fn find(url: &str) -> Result<Board, String> {
         let (addr, host) = hosted::resolve(url, 80)?;
-        let mut b = Board { client: Client::new(addr, host), addr, owner: clock::RefClock::new().boot, keeps: false };
+        let mut b = Board { client: Client::new(addr, host), addr, owner: clock::RefClock::new().boot, keeps: false, cycles: false, led_most_us: LED_MOST_US };
         let v = b.ask("GET", "/strobe")?;
         if v.get("device").and_then(Value::as_str) != Some("easyscanner-strobe") {
             return Err(format!("{addr} answers, but is no easyscanner-strobe"));
         }
         b.keeps = v.get("keep").and_then(Value::as_bool) == Some(true);
+        b.cycles = v.get("cycle").and_then(Value::as_u64).is_some_and(|n| n >= STEPS as u64);
+        b.led_most_us = v["outputs"]["a"]["max_width_us"].as_u64().map_or(LED_MOST_US, |us| us as u32);
         Ok(b)
     }
 
     /// Its clock, as the phone is given it.
     pub fn clock_url(&self) -> String {
         format!("http://{}/clock", self.addr)
+    }
+
+    /// What it is to run of what was asked for, how long an LED's pulse may be, and what a person is told of it.
+    /// `pair`: two phones share it.
+    pub(crate) fn fit(&self, o: &Options, pair: bool) -> (Options, u32, Vec<(String, Value)>) {
+        let (o, less) = if self.cycles { (o.clone().laser_in_both(), None) } else { o.without_cycles() };
+        let mut told: Vec<(String, Value)> = o.warning(pair).map(|w| (w, json!({"what": "warning"}))).into_iter().collect();
+        told.extend(less.map(|t| (t, json!({"what": "no cycle"}))));
+        told.extend(o.shorter(self.led_most_us));
+        (o, self.led_most_us, told)
     }
 
     fn ask(&mut self, method: &str, path: &str) -> Result<Value, String> {
@@ -833,9 +1231,11 @@ pub trait Light: Send + Sync {
     fn frame(&self, ts_ns: i64, meta: &FrameMeta);
     /// A `STATUS` of the phone's.
     fn status(&self, s: &Json);
-    /// The frame is decoded: what the light did in it is added to `meta`; `rows` gives the mean brightness of its rows, should
-    /// that be wanted. When the frame was, where two phones have to know that of each other's.
-    fn decoded(&self, ts_ns: i64, rows: &dyn Fn() -> Vec<f32>, meta: &mut FrameMeta) -> Option<Moment>;
+    /// The frame is decoded: what the light did in it is added to `meta`. When the frame was, where two phones have to know that of
+    /// each other's.
+    fn decoded(&self, ts_ns: i64, luma: Luma, meta: &mut FrameMeta) -> Option<Moment>;
+    /// What the tracker says of the frame: how far off what it sees is, mm, and how fast the picture goes, px/s of a frame `width` wide.
+    fn seen(&self, _ts_ns: i64, _far_mm: Option<f64>, _px_s: Option<f64>, _width: usize) {}
     fn describe(&self) -> Value;
     /// What there is to tell since the last time: for a person, and for the log.
     fn said(&self) -> Vec<(String, Value)>;
@@ -861,7 +1261,10 @@ pub struct Strobe {
 
 impl Strobe {
     pub fn start(board: Board, o: &Options) -> Result<Strobe, String> {
-        let core = Arc::new(Mutex::new(Core::new(&o.pulses, o.measure)));
+        let (o, most_us, told) = board.fit(o, false);
+        let mut core = Core::lit(&o, most_us);
+        core.said = told;
+        let core = Arc::new(Mutex::new(core));
         let runner = Runner::start(board, core.clone())?;
         Ok(Strobe { core, runner })
     }
@@ -885,13 +1288,26 @@ impl Light for Strobe {
         self.core().status(s);
     }
 
-    fn decoded(&self, ts_ns: i64, rows: &dyn Fn() -> Vec<f32>, meta: &mut FrameMeta) -> Option<Moment> {
+    fn decoded(&self, ts_ns: i64, luma: Luma, meta: &mut FrameMeta) -> Option<Moment> {
+        let t = Instant::now();
+        while self.core().waits(ts_ns) && t.elapsed() < ANSWER {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         let mut core = self.core();
         if core.wants(ts_ns) {
-            core.picture(ts_ns, &rows());
+            core.picture(ts_ns, &brightness(luma));
         }
         core.light(ts_ns, meta);
+        drop(core);
+        if meta.flash_ns.is_some() {
+            let levels = Levels::of(luma);
+            self.core().shows(ts_ns, meta, &levels);
+        }
         None
+    }
+
+    fn seen(&self, ts_ns: i64, far_mm: Option<f64>, px_s: Option<f64>, width: usize) {
+        self.core().light.seen(ts_ns, far_mm, px_s, width);
     }
 
     fn describe(&self) -> Value {
@@ -912,31 +1328,31 @@ pub(crate) fn held<C>(m: &Mutex<C>) -> MutexGuard<'_, C> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A phone, a board and a scene, each on its own clock.
-    struct World {
+    pub(crate) struct World {
         /// The board's clock: this far ahead of the camera's, and this much faster.
-        ahead_ns: f64,
-        drift: f64,
+        pub(crate) ahead_ns: f64,
+        pub(crate) drift: f64,
         /// One way of an exchange takes this much longer, and an LED lights this late.
-        lopsided_ns: i64,
-        led_late_ns: i64,
-        period_ns: f64,
-        shutter: Shutter,
+        pub(crate) lopsided_ns: i64,
+        pub(crate) led_late_ns: i64,
+        pub(crate) period_ns: f64,
+        pub(crate) shutter: Shutter,
         /// The room's light and the flash's, and the noise of a row, levels.
-        room: f64,
-        flash: f64,
-        noise: f64,
-        random: u64,
+        pub(crate) room: f64,
+        pub(crate) flash: f64,
+        pub(crate) noise: f64,
+        pub(crate) random: u64,
         /// What the board runs, and what it ran before, from which moment on.
-        trains: Vec<(i64, Train)>,
-        boot: i64,
+        pub(crate) trains: Vec<(i64, Train)>,
+        pub(crate) boot: i64,
     }
 
     impl World {
-        fn new() -> World {
+        pub(crate) fn new() -> World {
             World {
                 ahead_ns: 7.5e12,
                 drift: 40e-6,
@@ -953,38 +1369,38 @@ mod tests {
             }
         }
 
-        fn uniform(&mut self) -> f64 {
+        pub(crate) fn uniform(&mut self) -> f64 {
             self.random ^= self.random << 13;
             self.random ^= self.random >> 7;
             self.random ^= self.random << 17;
             (self.random >> 11) as f64 / (1u64 << 53) as f64
         }
 
-        fn board_us(&self, cam_ns: f64) -> i64 {
+        pub(crate) fn board_us(&self, cam_ns: f64) -> i64 {
             ((cam_ns * (1.0 + self.drift) + self.ahead_ns) / 1000.0).floor() as i64
         }
 
-        fn camera_ns(&self, board_us: f64) -> f64 {
+        pub(crate) fn camera_ns(&self, board_us: f64) -> f64 {
             (board_us * 1000.0 - self.ahead_ns) / (1.0 + self.drift)
         }
 
-        fn frame_ns(&self, n: i64) -> i64 {
+        pub(crate) fn frame_ns(&self, n: i64) -> i64 {
             874_488_056_665_222 + (n as f64 * self.period_ns).round() as i64
         }
 
-        fn meta(&self) -> FrameMeta {
+        pub(crate) fn meta(&self) -> FrameMeta {
             FrameMeta { exposure_ns: Some(self.shutter.exposure_ns), skew_ns: Some(self.shutter.skew_ns), duration_ns: Some(33_333_333), ..FrameMeta::default() }
         }
 
         /// An exchange begun at camera time `t`: some milliseconds, now and then many.
-        fn exchange(&mut self, t: i64) -> Exchange {
+        pub(crate) fn exchange(&mut self, t: i64) -> Exchange {
             let wait = |r: f64| (900_000.0 + if r > 0.8 { 9e6 * r } else { 1.5e6 * r }) as i64;
             let (out, back) = (wait(self.uniform()) + self.lopsided_ns, wait(self.uniform()));
             let t2 = self.board_us((t + out) as f64);
             Exchange { t1_ns: t, t2_us: t2, t3_us: t2 + 200, t4_ns: t + out + 200_000 + back, boot: Some(self.boot) }
         }
 
-        fn run(&mut self, t: Train, cam_ns: i64) -> Reply {
+        pub(crate) fn run(&mut self, t: Train, cam_ns: i64) -> Reply {
             let now_us = self.board_us(cam_ns as f64);
             self.trains.push((now_us, t));
             Reply { boot: self.boot, now_us, until_us: now_us + HOLD_MS as i64 * 1000 }
@@ -993,7 +1409,7 @@ mod tests {
         /// The pulses of `output` near camera time `cam_ns`: their middles, on the camera clock, with their lengths. A train is run
         /// from when it was given to when the next is, and none of its pulses that would have begun before that: so one due
         /// just then is lost when the new train has it a little earlier than the old.
-        fn pulses(&self, output: char, cam_ns: i64) -> Vec<(f64, f64)> {
+        pub(crate) fn pulses(&self, output: char, cam_ns: i64) -> Vec<(f64, f64)> {
             let at = self.board_us(cam_ns as f64);
             let first = self.trains.iter().rposition(|(_, t)| t.boot != Some(self.boot)).map_or(0, |i| i + 1);
             let trains = &self.trains[first..];
@@ -1006,17 +1422,16 @@ mod tests {
                 let n = (at - t.t0_us) * 1000 / t.period_ns as i64;
                 all.extend(
                     (n - 4..n + 5)
-                        .filter(|&n| p.fires(n))
-                        .map(|n| t.t0_us + n * t.period_ns as i64 / 1000 + *delay as i64)
-                        .filter(|start| (*since..until).contains(start))
-                        .map(|start| (self.camera_ns(start as f64 + p.width_us as f64 / 2.0) + self.led_late_ns as f64, p.width_us as f64 * 1000.0)),
+                        .map(|n| (t.t0_us + n * t.period_ns as i64 / 1000 + *delay as i64 + (p.longest() - p.width(n)) as i64 / 2, p.width(n)))
+                        .filter(|(start, us)| *us > 0 && (*since..until).contains(start))
+                        .map(|(start, us)| (self.camera_ns(start as f64 + us as f64 / 2.0) + self.led_late_ns as f64, us as f64 * 1000.0)),
                 );
             }
             all
         }
 
         /// The rows of the frame at `ts`: each lit by the room for its exposure and by the flashes that fall in it.
-        fn picture(&mut self, ts: i64, rows: usize) -> Vec<f32> {
+        pub(crate) fn picture(&mut self, ts: i64, rows: usize) -> Vec<f32> {
             let flashes = self.pulses('a', ts);
             (0..rows)
                 .map(|y| {
@@ -1266,19 +1681,69 @@ mod tests {
 
     #[test]
     fn pulses_are_read_as_they_are_written() {
-        assert_eq!(Pulse::parse("a=2000"), Ok(Pulse { output: 'a', width_us: 2000, every: 1, phase: 0 }));
-        assert_eq!(Pulse::parse("d=1500/2+1"), Ok(Pulse { output: 'd', width_us: 1500, every: 2, phase: 1 }));
-        for bad in ["", "a", "e=5", "ab=5", "a=0", "a=-5", "a=5/0", "a=5/2+2", "a=5/2/3", "a=5 "] {
+        assert_eq!(Pulse::parse("a=2000"), Ok(Pulse { output: 'a', widths: Widths::one(2000), every: 1, phase: 0 }));
+        assert_eq!(Pulse::parse("d=1500/2+1"), Ok(Pulse { output: 'd', widths: Widths::one(1500), every: 2, phase: 1 }));
+        let p = Pulse::parse("b=300|1200|0/2+1").unwrap();
+        assert_eq!((p.widths, p.longest(), p.round()), (Widths::of(&[300, 1200, 0]).unwrap(), 1200, 6));
+        assert_eq!((-6..7).map(|n| p.width(n)).collect::<Vec<_>>(), [0, 300, 0, 1200, 0, 0, 0, 300, 0, 1200, 0, 0, 0]);
+        for bad in ["", "a", "e=5", "ab=5", "a=0", "a=-5", "a=5/0", "a=5/2+2", "a=5/2/3", "a=5 ", "a=0|0", "a=|5", "a=5|", "a=1|2|3|4|5|6|7|8|9"] {
             assert!(Pulse::parse(bad).is_err(), "{bad}");
         }
         let t = Train { t0_us: 5, period_ns: 33_321_484, pulses: vec![(Pulse::parse("d=1500/2").unwrap(), 23_294)], made: 0, boot: None };
         assert_eq!(t.path(77), "/strobe?owner=77&t0_us=5&period_ns=33321484&hold_ms=2000&d=1500,23294,2,0");
+        let t = Train { pulses: vec![(p, 23_294)], ..t };
+        assert!(t.path(77).ends_with("&b=300|1200|0,23294,2,1"));
+    }
+
+    /// Of two flashes in turn each comes with the laser and without: in every second frame it would only ever meet the short one.
+    #[test]
+    fn the_laser_meets_both_of_two_flashes() {
+        let o = Options::new("").with(pulses(&["a=300", "d=1500/2"]), false, Some(4.0)).unwrap().laser_in_both();
+        let mut c = Core::lit(&Options { measure: false, ..o }, 2500);
+        let mut w = World::new();
+        let told = play(&mut w, &mut c, 0, 600);
+        let (n, _) = check(&w, &told);
+        let count = |us: i64, laser: bool| told.iter().filter(|t| t.1.flash_ns == Some(us * 1000) && t.1.laser == Some(laser)).count();
+        let all = [count(300, true), count(1200, true), count(300, false), count(1200, false)];
+        assert!(n > 350 && all.iter().sum::<usize>() == n && all.iter().all(|k| k * 5 > n), "{all:?} of {n}");
+        // one that is in every frame, or has a cycle of its own, stays as it is
+        for d in ["d=2500", "d=1500|0|0"] {
+            let o = Options::new("").with(pulses(&["a=300", d]), false, Some(4.0)).unwrap();
+            assert_eq!(o.clone().laser_in_both().pulses, o.pulses);
+        }
+    }
+
+    /// The board cuts neither of two flashes: the short one begins shorter where the long one would be too long.
+    #[test]
+    fn the_long_flash_is_as_many_times_as_long_as_was_asked_for() {
+        for (us, times, want) in [(2000, 4.0, [625, 2500]), (300, 4.0, [300, 1200]), (2000, 1.5, [1666, 2499]), (2500, 1.0, [2500, 2500])] {
+            for auto in [false, true] {
+                let o = Options::new("").with(pulses(&[&format!("a={us}"), "d=2500"]), auto, Some(times)).unwrap();
+                assert_eq!(Core::lit(&o, 2500).pulses[0].widths.steps(), want, "{us} and {times} times");
+                assert_eq!(o.shorter(2500).map(|t| t.1["us"].clone()), (want[0] < us).then(|| json!(want)));
+            }
+        }
+        // one flash stays what it is
+        let o = Options::new("").with(pulses(&["a=2000", "b=900"]), false, None).unwrap();
+        assert_eq!(Core::lit(&o, 2500).pulses, o.pulses);
+        assert!(o.shorter(2500).is_none() && o.longest() == 2000);
+    }
+
+    /// Whatever flickers is warned of, and with 15 times a second where that is so.
+    #[test]
+    fn every_flicker_is_warned_of() {
+        let o = |measure, two| Options { measure, ..Options::new("") }.with(pulses(&["a=300", "d=2500"]), false, two).unwrap();
+        for (o, pair, says) in [(o(true, None), false, "in every second one: 15 times"), (o(false, None), false, "30 times"), (o(false, Some(4.0)), false, "15 times a second at 30"), (o(true, None), true, "about 15 times a second, and half"), (o(true, Some(4.0)), true, "7 times")] {
+            let w = o.warning(pair).unwrap();
+            assert!(w.contains(says) && w.contains("photosensitive epilepsy"), "{says}: {w}");
+        }
+        assert_eq!(Options::new("").with(pulses(&["d=2500"]), false, None).unwrap().warning(false), None, "the laser alone is a line");
     }
 
     #[test]
     fn brightness_is_a_mean_a_row() {
         let y: Vec<u8> = (0..8).flat_map(|r| [r * 10; 16]).collect();
-        assert_eq!(brightness(16, 8, &y, false), (0..8).map(|r| r as f32 * 10.0).collect::<Vec<_>>());
-        assert_eq!(brightness(4, 2, &[16, 16, 16, 16, 235, 235, 235, 235], true), [0.0, 255.0]);
+        assert_eq!(brightness(Luma { w: 16, h: 8, y: &y, limited: false }), (0..8).map(|r| r as f32 * 10.0).collect::<Vec<_>>());
+        assert_eq!(brightness(Luma { w: 4, h: 2, y: &[16, 16, 16, 16, 235, 235, 235, 235], limited: true }), [0.0, 255.0]);
     }
 }
